@@ -9,18 +9,28 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 pub mod cpu;
+pub mod gpu;
 pub mod memory;
 pub mod storage;
+pub mod storage_devices;
 
 pub use cpu::{collect_cpu_profile, CpuProfile, CpuRuntimeSettings};
+pub use gpu::{
+    collect_gpu_inventory, GpuClass, GpuDeviceProfile, GpuTelemetry, PcieLinkProfile,
+    GPU_INVENTORY_SCHEMA_VERSION,
+};
 pub use memory::{collect_memory_profile, MemoryProfile};
 pub use storage::{
     collect_storage_profile, run_storage_read_benchmark, StorageBenchmarkConfig,
     StorageBenchmarkReport, StorageProfile,
 };
+pub use storage_devices::{
+    collect_storage_devices, StorageDeviceProfile, StoragePartitionProfile, StorageTransport,
+    STORAGE_INVENTORY_SCHEMA_VERSION,
+};
 
 /// Current exported machine-profile schema.
-pub const MACHINE_PROFILE_SCHEMA_VERSION: u32 = 1;
+pub const MACHINE_PROFILE_SCHEMA_VERSION: u32 = 2;
 
 /// Where a value came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -191,6 +201,13 @@ pub struct MachineProfile {
     pub memory: MemoryProfile,
     pub storage: Vec<StorageProfile>,
     pub devices: Vec<DeviceProfile>,
+    /// OS-level GPU inventory. This is physical hardware evidence, not
+    /// backend availability; `devices` remains the native registry view.
+    #[serde(default)]
+    pub gpus: Vec<GpuDeviceProfile>,
+    /// OS-level block-device inventory, including unmounted devices.
+    #[serde(default)]
+    pub storage_devices: Vec<StorageDeviceProfile>,
     pub backends: Vec<BackendProfile>,
     /// Native backend registrations, independent of whether a usable
     /// physical device exists. Additive field; absent in older JSON.
@@ -277,6 +294,12 @@ impl MachineProfile {
             device.memory_total_bytes.validate()?;
             device.memory_free_bytes.validate()?;
         }
+        for gpu in &self.gpus {
+            gpu.validate().map_err(ProfileError::Invariant)?;
+        }
+        for device in &self.storage_devices {
+            device.validate().map_err(ProfileError::Invariant)?;
+        }
         Ok(())
     }
 
@@ -324,7 +347,14 @@ pub fn collect_machine_profile(config: &MachineProfileConfig) -> MachineProfile 
     let sequence = next_profile_sequence();
     let cpu = collect_cpu_profile(&config.cpu, sequence);
     let memory = collect_memory_profile(config.ram_budget_bytes, sequence);
-    let devices = collect_devices(sequence);
+    let registry = crate::execution::DeviceRegistry::discover();
+    let devices: Vec<DeviceProfile> = registry
+        .devices()
+        .iter()
+        .map(|device| device_profile(device, sequence))
+        .collect();
+    let gpus = collect_gpu_inventory(registry.devices(), sequence);
+    let storage_devices = collect_storage_devices(sequence);
     let backends = collect_backends(&devices);
     let backend_inventory = collect_backend_inventory(&devices);
     let mut storage = Vec::new();
@@ -361,9 +391,33 @@ pub fn collect_machine_profile(config: &MachineProfileConfig) -> MachineProfile 
         "Device memory free is not proof of exclusive availability.".to_string(),
         "Storage throughput is not page-cache throughput.".to_string(),
         "Unknown, unavailable, unsupported, and failed values are not zero.".to_string(),
+        "OS-level GPU inventory is physical hardware evidence, not backend availability."
+            .to_string(),
+        "An unmounted block device has no filesystem or free-space observation without privileged probing."
+            .to_string(),
     ];
     if storage.is_empty() {
         limitations.push("No storage path was inspected.".to_string());
+    }
+    if gpus.is_empty() {
+        limitations.push("No GPU was visible through DRM sysfs or nvidia-smi.".to_string());
+    } else if gpus
+        .iter()
+        .all(|gpu| !gpu.backend_selectable.as_ref().copied().unwrap_or(false))
+    {
+        limitations.push(
+            "A physical GPU exists but no registered inference backend can execute on it."
+                .to_string(),
+        );
+    }
+    if storage_devices
+        .iter()
+        .any(StorageDeviceProfile::is_rotational)
+    {
+        limitations.push(
+            "Rotational storage was detected. No writes, mounts, or model copies are performed by profiling."
+                .to_string(),
+        );
     }
     MachineProfile {
         schema_version: MACHINE_PROFILE_SCHEMA_VERSION,
@@ -378,18 +432,12 @@ pub fn collect_machine_profile(config: &MachineProfileConfig) -> MachineProfile 
         memory,
         storage,
         devices,
+        gpus,
+        storage_devices,
         backends,
         backend_inventory,
         limitations,
     }
-}
-
-fn collect_devices(sequence: u64) -> Vec<DeviceProfile> {
-    crate::execution::DeviceRegistry::discover()
-        .devices()
-        .iter()
-        .map(|device| device_profile(device, sequence))
-        .collect()
 }
 
 fn device_profile(device: &crate::execution::DeviceInfo, sequence: u64) -> DeviceProfile {

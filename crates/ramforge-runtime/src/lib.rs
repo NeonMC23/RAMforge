@@ -104,6 +104,7 @@ pub mod speculative;
 pub mod staging_plan;
 pub mod streaming_model;
 pub mod support;
+pub mod telemetry;
 
 use ramforge_core::{
     cache::BoundedCache, datasource::GgufDataSource, memory::MemoryBudget, GgufModel,
@@ -142,9 +143,12 @@ pub use execution_candidate::{
     PlanReason, EXECUTION_CANDIDATE_SCHEMA_VERSION,
 };
 pub use machine_profile::{
-    collect_machine_profile, BackendInventory, CpuRuntimeSettings, Freshness, MachineProfile,
-    MachineProfileConfig, ObservationState, Observed, Provenance, RegisteredBackend,
-    StorageBenchmarkConfig, StorageProfile, MACHINE_PROFILE_SCHEMA_VERSION,
+    collect_gpu_inventory, collect_machine_profile, collect_storage_devices, BackendInventory,
+    CpuRuntimeSettings, Freshness, GpuClass, GpuDeviceProfile, GpuTelemetry, MachineProfile,
+    MachineProfileConfig, ObservationState, Observed, PcieLinkProfile, Provenance,
+    RegisteredBackend, StorageBenchmarkConfig, StorageDeviceProfile, StoragePartitionProfile,
+    StorageProfile, StorageTransport, GPU_INVENTORY_SCHEMA_VERSION, MACHINE_PROFILE_SCHEMA_VERSION,
+    STORAGE_INVENTORY_SCHEMA_VERSION,
 };
 pub use forge_core::staging;
 pub use gpu_observability::{

@@ -163,7 +163,7 @@ pub struct HardwareProfile {
 }
 
 pub fn hardware_profile(machine: &MachineProfile) -> HardwareProfile {
-    let gpus: Vec<GpuProfile> = machine
+    let mut gpus: Vec<GpuProfile> = machine
         .devices
         .iter()
         .filter(|device| device.kind != "cpu")
@@ -176,6 +176,33 @@ pub fn hardware_profile(machine: &MachineProfile) -> HardwareProfile {
             selectable: device.selectable,
         })
         .collect();
+    // Physical GPUs that the current backend build does not register are still
+    // hardware facts. They are appended with an explicit `unavailable` backend
+    // and `selectable = false`; planning must not treat them as executable.
+    for physical in &machine.gpus {
+        let name = physical.name.as_ref().cloned().unwrap_or_default();
+        let already_present = gpus.iter().any(|gpu| {
+            gpu.name.eq_ignore_ascii_case(&name)
+                || (!name.is_empty() && gpu.name.contains(&name))
+                || (physical.id.starts_with("drm:card")
+                    && gpu.backend.eq_ignore_ascii_case("vulkan"))
+        });
+        if already_present {
+            continue;
+        }
+        gpus.push(GpuProfile {
+            id: physical.id.clone(),
+            backend: "unavailable".to_string(),
+            name: if name.is_empty() {
+                physical.id.clone()
+            } else {
+                name
+            },
+            total_bytes: physical.memory_total_bytes.as_ref().copied(),
+            free_bytes: physical.memory_free_bytes.as_ref().copied(),
+            selectable: false,
+        });
+    }
     let mut backends: Vec<String> = machine
         .backend_inventory
         .registered
@@ -212,11 +239,44 @@ pub fn hardware_profile(machine: &MachineProfile) -> HardwareProfile {
             .map(|device| format!("{}:{}", device.backend_id, device.name))
             .collect::<Vec<_>>()
             .join(","),
+        machine
+            .gpus
+            .iter()
+            .map(|gpu| {
+                format!(
+                    "{}:{}:{}",
+                    gpu.id,
+                    gpu.name.as_ref().map(String::as_str).unwrap_or(""),
+                    gpu.memory_total_bytes
+                        .as_ref()
+                        .map(u64::to_string)
+                        .unwrap_or_default()
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(","),
         backends.join(","),
         execution_environment.fingerprint.clone(),
     ] {
         identity.push_str(&part);
         identity.push('\u{1f}');
+    }
+    let mut notes = machine.limitations.clone();
+    if machine
+        .storage_devices
+        .iter()
+        .any(crate::machine_profile::StorageDeviceProfile::is_rotational)
+    {
+        notes.push(
+            "Rotational storage is present; tier-aware residency must treat it as a slow backing store, not as RAM."
+                .to_string(),
+        );
+    }
+    if machine.gpus.iter().any(|gpu| gpu.is_integrated()) {
+        notes.push(
+            "An integrated GPU is present. Shared-memory GPUs need explicit backend support and are not assumed usable."
+                .to_string(),
+        );
     }
     HardwareProfile {
         schema_version: PROFILING_SCHEMA_VERSION,
@@ -234,7 +294,7 @@ pub fn hardware_profile(machine: &MachineProfile) -> HardwareProfile {
         storage_read_bytes_per_second: storage_bps,
         cgroup_limit_bytes,
         execution_environment,
-        notes: machine.limitations.clone(),
+        notes,
     }
 }
 
@@ -244,7 +304,31 @@ impl HardwareProfile {
     }
 
     pub fn max_free_vram_bytes(&self) -> Option<u64> {
-        self.gpus.iter().filter_map(|gpu| gpu.free_bytes).max()
+        self.gpus
+            .iter()
+            .filter(|gpu| gpu.selectable)
+            .filter_map(|gpu| gpu.free_bytes)
+            .max()
+    }
+
+    /// Best free VRAM among *registered and executable* devices, together with
+    /// that device. Returns `None` when no GPU can execute.
+    pub fn best_executable_gpu(&self) -> Option<&GpuProfile> {
+        self.gpus
+            .iter()
+            .filter(|gpu| gpu.selectable)
+            .max_by_key(|gpu| gpu.free_bytes.unwrap_or(0))
+    }
+
+    /// Physical GPUs are reported even when no backend registers them. This is
+    /// detection evidence, never an execution claim.
+    pub fn detected_gpu_count(&self) -> usize {
+        self.gpus.len()
+    }
+
+    /// Number of GPUs the current process can actually execute on.
+    pub fn executable_gpu_count(&self) -> usize {
+        self.gpus.iter().filter(|gpu| gpu.selectable).count()
     }
 }
 

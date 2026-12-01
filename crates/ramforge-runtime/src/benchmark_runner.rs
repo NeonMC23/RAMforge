@@ -63,6 +63,10 @@ pub struct BenchmarkRun {
     /// available.
     #[serde(default)]
     pub cpu: Option<CpuUtilization>,
+    /// Sampled system telemetry (per-core CPU, memory pressure, GPU counters,
+    /// storage reads) for this run. Missing sources stay unknown.
+    #[serde(default)]
+    pub telemetry: Option<crate::telemetry::TelemetrySummary>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -334,6 +338,8 @@ pub fn run_benchmark(
     let mut runs = Vec::with_capacity(config.runs as usize);
     for index in 0..config.runs {
         let cpu_before = read_cpu_times();
+        let sampler =
+            crate::telemetry::TelemetrySampler::start(std::time::Duration::from_millis(200));
         let report = if config.draft_model.is_some() {
             service.generate_speculative(&options, &cancel, |_| Ok(()))?
         } else {
@@ -341,6 +347,7 @@ pub fn run_benchmark(
         };
         context_reuse_count = context_reuse_count.saturating_add(1);
         let cpu_after = read_cpu_times();
+        let telemetry = sampler.stop().summary;
         runs.push(BenchmarkRun {
             index,
             generated_tokens: report.stats.generated_tokens,
@@ -371,6 +378,7 @@ pub fn run_benchmark(
                 (Some(before), Some(after)) => cpu_utilization(before, after),
                 _ => None,
             },
+            telemetry: Some(telemetry),
         });
     }
     let memory_after_generation = Some(service.memory_observability()?);
