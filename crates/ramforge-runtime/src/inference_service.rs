@@ -425,6 +425,8 @@ pub struct InferenceService {
     min_draft_tokens: u32,
     prefix_reuse: bool,
     prefix_cache: Option<PrefixCache>,
+    /// Target weights exceed the resident window; used to seed adaptive K.
+    storage_bound: bool,
 }
 
 /// Longest common prefix that may be reused. At least one prompt token is
@@ -494,6 +496,7 @@ impl InferenceService {
             min_draft_tokens: 4,
             prefix_reuse: false,
             prefix_cache: None,
+            storage_bound: false,
         })
     }
 
@@ -944,6 +947,18 @@ impl InferenceService {
         }
         self.tokenizer = Some(tokenizer);
         self.model = Some(model);
+        let model_bytes = self
+            .model
+            .as_ref()
+            .map(|model| model.metadata().size_bytes)
+            .unwrap_or(0);
+        self.storage_bound = crate::machine_profile::collect_memory_profile(None, 0)
+            .os_available_bytes
+            .as_ref()
+            .copied()
+            .is_some_and(|available| {
+                available > 0 && model_bytes > available.saturating_mul(9) / 10
+            });
         self.draft_model = draft_model;
         self.staging_engine = staging_engine;
         self.staging_status.clear();
@@ -2661,6 +2676,7 @@ impl InferenceService {
                 max_tokens: options.max_tokens,
                 adaptive: self.adaptive_speculation,
                 min_draft_tokens: self.min_draft_tokens.min(draft_tokens),
+                storage_bound: self.storage_bound,
             },
             eos,
             |token| {

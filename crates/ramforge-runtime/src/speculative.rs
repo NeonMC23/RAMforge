@@ -25,6 +25,11 @@ pub struct SpeculativeConfig {
     pub adaptive: bool,
     /// Lower bound for adaptive K. Ignored when `adaptive` is false.
     pub min_draft_tokens: u32,
+    /// True when the target weights exceed the resident memory window, so a
+    /// verification batch is dominated by one weight read rather than
+    /// per-position compute. Adaptive mode starts at the maximum K in this
+    /// regime; the cost model still lowers it if acceptance does not justify it.
+    pub storage_bound: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -141,6 +146,11 @@ impl SpeculationController {
 
     /// Draft length to use for the next round, additionally bounded by the
     /// remaining context/output budget computed by the decoder.
+    /// Force the next draft length, clamped to the controller's bounds.
+    pub fn set_k(&mut self, k: u32) {
+        self.k = k.max(1).min(self.max_k).max(self.min_k);
+    }
+
     pub fn next_k(&self, limit: u32) -> u32 {
         self.k.min(limit.max(1)).max(1)
     }
@@ -229,12 +239,28 @@ impl SpeculationController {
                 (anchor * 0.75_f64.powi(gap.max(0))).clamp(0.0, 1.0)
             }
         };
+        // Verification cost shape depends on what dominates the target
+        // forward. A memory-resident model pays per-position compute, while an
+        // out-of-core model pays roughly one weight read per batch regardless
+        // of K. Measure the per-position target time and use a flatter exponent
+        // for the storage-bound regime instead of assuming one universal curve.
+        let positions_per_forward = if stats.target_forwards == 0 {
+            1.0
+        } else {
+            (stats.target_positions_evaluated as f64 / stats.target_forwards as f64).max(1.0)
+        };
+        let per_position_ns = t_last / positions_per_forward;
+        let cost_exponent = if per_position_ns >= 300_000_000.0 {
+            0.2
+        } else {
+            0.6
+        };
         let score = |k: u32| -> (f64, f64) {
             let mut expected = 1.0;
             for position in 0..k as usize {
                 expected += probability(position);
             }
-            let target = t_last * (((k + 1) as f64) / (last_k + 1.0)).powf(0.6);
+            let target = t_last * (((k + 1) as f64) / (last_k + 1.0)).powf(cost_exponent);
             let total = target + d * k as f64;
             if total <= 0.0 {
                 (0.0, expected)
@@ -474,6 +500,11 @@ where
     let mut controller = config
         .adaptive
         .then(|| SpeculationController::new(config.min_draft_tokens, config.max_draft_tokens));
+    if config.storage_bound {
+        if let Some(controller) = controller.as_mut() {
+            controller.set_k(config.max_draft_tokens);
+        }
+    }
 
     let mut target_position = prompt_tokens.len() as u32;
     let mut draft_position = prompt_tokens.len() as u32;
@@ -969,6 +1000,40 @@ mod tests {
         let decision = controller.choose_k_from_measurements(&stats, 4, 3, 12, 1);
         assert!(decision.chosen_k <= 4, "chosen K={}", decision.chosen_k);
         assert!(decision.reason.contains("cost model"));
+    }
+
+    #[test]
+    fn storage_bound_seed_starts_at_maximum() {
+        let mut controller = SpeculationController::new(1, 12);
+        assert_eq!(controller.k(), 1);
+        controller.set_k(12);
+        assert_eq!(controller.k(), 12);
+        controller.set_k(99);
+        assert_eq!(controller.k(), 12);
+    }
+
+    #[test]
+    fn storage_bound_verification_does_not_penalize_large_k() {
+        // Shape measured on the 32B out-of-core CPU target: a verification
+        // batch of 8 costs about the same as 4 because weights dominate.
+        let stats = stats_for_cost(
+            vec![2, 1, 1, 1, 1, 1, 1, 0],
+            vec![2, 1, 1, 1, 1, 1, 0, 0],
+            15_104_074_495,
+            2,
+            721_997_157,
+            8,
+            vec![7],
+            7,
+        );
+        let mut controller = SpeculationController::new(4, 8);
+        controller.k = 7;
+        let decision = controller.choose_k_from_measurements(&stats, 7, 7, 8, 4);
+        assert!(
+            decision.chosen_k >= 7,
+            "storage-bound cost should not shrink K: {}",
+            decision.chosen_k
+        );
     }
 
     #[test]

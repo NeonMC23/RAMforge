@@ -6358,6 +6358,7 @@ fn run_speculative_inference(
             max_tokens: u32::try_from(max_tokens).unwrap_or(u32::MAX),
             adaptive: false,
             min_draft_tokens: draft_tokens,
+            storage_bound: false,
         },
         tokenizer.eos_id,
         |token| {
