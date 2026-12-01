@@ -943,6 +943,7 @@ mod tests {
         assert_eq!(fallback, 2); // target argmax after candidate 2
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn stats_for_cost(
         attempts: Vec<u64>,
         accepts: Vec<u64>,

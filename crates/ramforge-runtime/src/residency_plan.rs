@@ -210,7 +210,7 @@ pub fn plan_residency(
         .unwrap_or(requested_gpu_layers);
     let per_layer_bytes = layers
         .filter(|layers| *layers > 0)
-        .map(|layers| weights_bytes / u64::from(layers))
+        .map(|layers| weights_bytes / layers)
         .unwrap_or(0);
     let weights_on_device = per_layer_bytes.saturating_mul(u64::from(gpu_layers));
     let weights_on_host = weights_bytes.saturating_sub(weights_on_device);
@@ -288,11 +288,10 @@ pub fn plan_residency(
     let estimated_forward_read_ns = per_forward_storage_read_bytes
         .zip(estimated_read_bytes_per_second)
         .map(|(bytes, bytes_per_second)| {
-            if bytes_per_second == 0 {
-                0
-            } else {
-                bytes.saturating_mul(1_000_000_000) / bytes_per_second
-            }
+            bytes
+                .saturating_mul(1_000_000_000)
+                .checked_div(bytes_per_second)
+                .unwrap_or(0)
         });
 
     let mut tiers = Vec::new();

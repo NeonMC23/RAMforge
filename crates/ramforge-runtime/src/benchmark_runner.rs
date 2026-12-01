@@ -406,8 +406,7 @@ pub fn run_benchmark(
         let telemetry = sampler.stop().summary;
         let cooperative = Some(crate::cooperative::assess_cooperative(
             &telemetry,
-            Some(report.stats.storage_read_bytes.unwrap_or(0))
-                .filter(|_| report.stats.storage_read_bytes.is_some()),
+            report.stats.storage_read_bytes,
         ));
         runs.push(BenchmarkRun {
             index,

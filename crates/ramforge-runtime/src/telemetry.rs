@@ -412,11 +412,7 @@ fn build_snapshot(
                 } else {
                     Some(bytes.saturating_mul(1000) / elapsed)
                 },
-                read_latency_us: if reads == 0 {
-                    None
-                } else {
-                    Some(read_ms.saturating_mul(1000) / reads)
-                },
+                read_latency_us: read_ms.saturating_mul(1000).checked_div(reads),
             }
         })
         .collect();
