@@ -170,6 +170,9 @@ pub fn run_profile_optimization(
                     adaptive_draft_tokens: false,
                     min_draft_tokens: 4,
                     prefix_reuse: false,
+                    multi_device_ids: Vec::new(),
+                    tensor_split: None,
+                    split_mode: "layer".to_string(),
                 },
             ) {
                 Ok(benchmark) => measurements.push(ProfileMeasurement {

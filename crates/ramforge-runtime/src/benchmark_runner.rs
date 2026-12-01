@@ -95,6 +95,10 @@ pub struct BenchmarkReport {
     pub requested_gpu_layers: Option<u32>,
     /// Native placement readback after model load.
     pub effective_gpu_layers: Option<u32>,
+    #[serde(default)]
+    pub layer_devices: Vec<String>,
+    #[serde(default)]
+    pub multi_device_ids: Vec<String>,
     pub gpu_transformer_layers: Option<u32>,
     pub cpu_transformer_layers: Option<u32>,
     pub output_device_type: Option<String>,
@@ -206,7 +210,7 @@ impl BenchmarkReport {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct BenchmarkConfig {
     pub runs: u32,
     pub warmup_runs: u32,
@@ -232,6 +236,10 @@ pub struct BenchmarkConfig {
     pub min_draft_tokens: u32,
     /// Reuse the resident KV prefix between requests.
     pub prefix_reuse: bool,
+    /// Explicit ordered multi-device IDs (empty = single-device path).
+    pub multi_device_ids: Vec<String>,
+    pub tensor_split: Option<Vec<f32>>,
+    pub split_mode: String,
 }
 
 impl Default for BenchmarkConfig {
@@ -257,6 +265,9 @@ impl Default for BenchmarkConfig {
             adaptive_draft_tokens: false,
             min_draft_tokens: 4,
             prefix_reuse: false,
+            multi_device_ids: Vec::new(),
+            tensor_split: None,
+            split_mode: "layer".to_string(),
         }
     }
 }
@@ -278,6 +289,22 @@ impl BenchmarkConfig {
                     "minimum draft tokens must not exceed the maximum draft tokens".to_string(),
                 );
             }
+        }
+        if !self.multi_device_ids.is_empty() {
+            if self.multi_device_ids.len() < 2 {
+                return Err("multi-device benchmark requires at least two devices".to_string());
+            }
+            if let Some(split) = self.tensor_split.as_ref() {
+                if split.len() < self.multi_device_ids.len()
+                    || split.iter().any(|value| !value.is_finite() || *value < 0.0)
+                {
+                    return Err(
+                        "tensor split must cover every device with finite, non-negative values"
+                            .to_string(),
+                    );
+                }
+            }
+            crate::multi_gpu::MultiGpuSplitMode::parse(&self.split_mode)?;
         }
         if self.warmup_runs > 3 {
             return Err("benchmark warmup runs must be at most 3".to_string());
@@ -327,6 +354,14 @@ pub fn run_benchmark(
         )
         .with_staging_request(staging_request)
         .with_prefix_reuse(config.prefix_reuse);
+    if !config.multi_device_ids.is_empty() {
+        service = service.with_multi_device(
+            config.multi_device_ids.clone(),
+            config.tensor_split.clone(),
+            crate::multi_gpu::MultiGpuSplitMode::parse(&config.split_mode)
+                .map_err(ServiceError::Configuration)?,
+        );
+    }
     if let Some(draft_model) = config.draft_model.clone() {
         service = if config.adaptive_draft_tokens {
             service.with_adaptive_speculation(config.min_draft_tokens)
@@ -494,6 +529,8 @@ pub fn run_benchmark(
         device_id,
         requested_gpu_layers,
         effective_gpu_layers: load_status.effective_gpu_layers,
+        layer_devices: status_after_generation.layer_devices,
+        multi_device_ids: status_after_generation.multi_device_ids,
         gpu_transformer_layers: load_status.gpu_transformer_layers,
         cpu_transformer_layers: load_status.cpu_transformer_layers,
         output_device_type: load_status.output_device_type,
@@ -741,6 +778,9 @@ mod tests {
             adaptive_draft_tokens: false,
             min_draft_tokens: 4,
             prefix_reuse: false,
+            multi_device_ids: Vec::new(),
+            tensor_split: None,
+            split_mode: "layer".to_string(),
         }
         .validate()
         .is_err());
@@ -765,10 +805,43 @@ mod tests {
             adaptive_draft_tokens: false,
             min_draft_tokens: 4,
             prefix_reuse: false,
+            multi_device_ids: Vec::new(),
+            tensor_split: None,
+            split_mode: "layer".to_string(),
         }
         .validate()
         .is_err());
         assert!(BenchmarkConfig::default().validate().is_ok());
+    }
+
+    #[test]
+    fn multi_device_configuration_is_validated() {
+        let one = BenchmarkConfig {
+            multi_device_ids: vec!["a".to_string()],
+            ..BenchmarkConfig::default()
+        };
+        assert!(one.validate().is_err());
+
+        let short_split = BenchmarkConfig {
+            multi_device_ids: vec!["a".to_string(), "b".to_string()],
+            tensor_split: Some(vec![1.0]),
+            ..BenchmarkConfig::default()
+        };
+        assert!(short_split.validate().is_err());
+
+        let bad_mode = BenchmarkConfig {
+            multi_device_ids: vec!["a".to_string(), "b".to_string()],
+            split_mode: "magic".to_string(),
+            ..BenchmarkConfig::default()
+        };
+        assert!(bad_mode.validate().is_err());
+
+        let valid = BenchmarkConfig {
+            multi_device_ids: vec!["a".to_string(), "b".to_string()],
+            tensor_split: Some(vec![0.25, 0.75]),
+            ..BenchmarkConfig::default()
+        };
+        assert!(valid.validate().is_ok());
     }
 
     #[test]

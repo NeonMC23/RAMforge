@@ -399,6 +399,9 @@ pub struct PerformanceIdentity {
     /// offload, and op-offload changes cannot reuse stale evidence.
     #[serde(default)]
     pub context_key: String,
+    /// Ordered multi-device IDs. Empty means single-device execution.
+    #[serde(default)]
+    pub multi_device_ids: Vec<String>,
     pub runtime_schema: u32,
 }
 
@@ -433,7 +436,12 @@ impl PerformanceIdentity {
                 .as_deref()
                 .unwrap_or(""),
         );
-        text.push_str(&format!("|{}|{}", self.context_key, self.runtime_schema));
+        text.push_str(&format!(
+            "|{}|{}|{}",
+            self.context_key,
+            self.multi_device_ids.join(","),
+            self.runtime_schema
+        ));
         fnv_hex(text.as_bytes())
     }
 }
@@ -452,6 +460,7 @@ pub fn performance_identity(
         device_id: workload.device_id.clone(),
         workload: workload.clone(),
         context_key: String::new(),
+        multi_device_ids: Vec::new(),
         runtime_schema: PROFILING_SCHEMA_VERSION,
     }
 }
@@ -479,6 +488,20 @@ pub fn performance_identity_with_plan(
         plan.effective.ubatch_tokens,
         plan.effective.sequence_max,
     );
+    identity
+}
+
+/// As [`performance_identity_with_plan`], but records explicit multi-device
+/// execution so a single-device measurement cannot satisfy a multi-device plan.
+pub fn performance_identity_with_devices(
+    model: &ModelProfile,
+    hardware: &HardwareProfile,
+    workload: &WorkloadProfile,
+    plan: &crate::runtime_plan::RuntimePlan,
+    multi_device_ids: &[String],
+) -> PerformanceIdentity {
+    let mut identity = performance_identity_with_plan(model, hardware, workload, plan);
+    identity.multi_device_ids = multi_device_ids.to_vec();
     identity
 }
 
@@ -1079,6 +1102,14 @@ mod tests {
         };
         let identity = performance_identity(&profile, &hardware, &workload);
         assert!(identity.is_reusable());
+        let single_key = identity.key();
+        let mut multi = identity.clone();
+        multi.multi_device_ids = vec!["a".to_string(), "b".to_string()];
+        assert_ne!(
+            single_key,
+            multi.key(),
+            "multi-device execution must change identity"
+        );
         let mut store = PerformanceProfileStore::default();
         store.insert(PerformanceRecord {
             identity: identity.clone(),
@@ -1168,6 +1199,7 @@ mod tests {
                 backend: "cpu".to_string(),
                 device_id: "cpu".to_string(),
                 context_key: String::new(),
+                multi_device_ids: Vec::new(),
                 workload: WorkloadProfile {
                     context_tokens: 128,
                     batch_tokens: 64,

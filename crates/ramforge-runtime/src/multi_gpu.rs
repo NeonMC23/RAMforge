@@ -33,6 +33,17 @@ impl MultiGpuSplitMode {
             Self::Tensor => "tensor",
         }
     }
+
+    pub fn parse(value: &str) -> Result<Self, String> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "layer" => Ok(Self::Layer),
+            "row" => Ok(Self::Row),
+            "tensor" => Ok(Self::Tensor),
+            other => Err(format!(
+                "unknown split mode '{other}'; expected layer, row, or tensor"
+            )),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -57,6 +68,9 @@ pub struct MultiGpuPlan {
     pub total_free_bytes: u64,
     pub estimated_weight_bytes: u64,
     pub feasible: bool,
+    /// True when the caller supplied measured performance weights. False means
+    /// the split follows free memory and is a capacity estimate only.
+    pub performance_weighted: bool,
     /// The adapter forwards these inputs, but no real multi-GPU execution has
     /// been validated in this campaign.
     pub hardware_validated: bool,
@@ -108,6 +122,24 @@ pub fn plan_multi_gpu(
     gpus: &[GpuProfile],
     split_mode: MultiGpuSplitMode,
 ) -> Option<MultiGpuPlan> {
+    plan_multi_gpu_weighted(model_layers, layer_bytes, gpus, split_mode, None)
+}
+
+/// Performance-weighted variant. `weights` must contain one non-negative
+/// relative-speed entry per selectable GPU in the same order as `gpus`.
+///
+/// Measured on this host: an equal free-VRAM split across Intel UHD and RTX
+/// 3050 delivered 13.5 tok/s on a 1.5B model, while 10% Intel / 90% NVIDIA
+/// reached 47.3 and NVIDIA-only reached 132. Free VRAM is therefore a capacity
+/// constraint, not a performance model. Callers without measurements should
+/// treat an unweighted plan as advisory and prefer a single device.
+pub fn plan_multi_gpu_weighted(
+    model_layers: u32,
+    layer_bytes: u64,
+    gpus: &[GpuProfile],
+    split_mode: MultiGpuSplitMode,
+    weights: Option<&[f32]>,
+) -> Option<MultiGpuPlan> {
     let executable: Vec<&GpuProfile> = gpus.iter().filter(|gpu| gpu.selectable).collect();
     if executable.len() < 2 {
         return None;
@@ -147,6 +179,7 @@ pub fn plan_multi_gpu(
             estimated_weight_bytes: 0,
             feasible: false,
             hardware_validated: false,
+            performance_weighted: weights.is_some(),
             notes: vec![
                 "no usable VRAM or layer size; multi-GPU placement is not feasible".to_string(),
             ],
@@ -161,11 +194,36 @@ pub fn plan_multi_gpu(
         .collect();
     let total_capacity: u32 = capacity_layers.iter().sum();
     let offloaded = total_capacity.min(model_layers);
+    let normalized_weights: Option<Vec<f64>> = weights.and_then(|weights| {
+        if weights.len() != usable.len()
+            || weights
+                .iter()
+                .any(|value| !value.is_finite() || *value < 0.0)
+        {
+            return None;
+        }
+        let total: f32 = weights.iter().sum();
+        if total <= 0.0 {
+            return None;
+        }
+        Some(
+            weights
+                .iter()
+                .map(|value| (*value as f64) / (total as f64))
+                .collect(),
+        )
+    });
     // Largest-remainder allocation so the sum is exact.
-    let raw: Vec<f64> = usable
-        .iter()
-        .map(|bytes| (*bytes as f64 / total_usable as f64) * f64::from(offloaded))
-        .collect();
+    let raw: Vec<f64> = match normalized_weights.as_ref() {
+        Some(weights) => weights
+            .iter()
+            .map(|share| share * f64::from(offloaded))
+            .collect(),
+        None => usable
+            .iter()
+            .map(|bytes| (*bytes as f64 / total_usable as f64) * f64::from(offloaded))
+            .collect(),
+    };
     let mut layers: Vec<u32> = raw.iter().map(|value| value.floor() as u32).collect();
     let assigned: u32 = layers.iter().sum();
     let mut remainder = offloaded.saturating_sub(assigned);
@@ -215,16 +273,25 @@ pub fn plan_multi_gpu(
             weight_bytes: u64::from(*layers).saturating_mul(layer_bytes),
         })
         .collect();
-    let notes = vec![
-        "Layer split is planned from free VRAM; native readback is still required after load."
-            .to_string(),
-        "No two-device inference run has been validated on this machine; treat execution as unvalidated."
+    let mut notes = vec![
+        "Layer split capacity is computed from free VRAM; native readback is still required after load."
             .to_string(),
         format!(
             "{} of {model_layers} transformer layers fit by capacity; remaining layers stay on CPU",
             offloaded
         ),
     ];
+    if normalized_weights.is_some() {
+        notes.push(
+            "Layer shares use caller-supplied performance weights, not free-VRAM proportions."
+                .to_string(),
+        );
+    } else {
+        notes.push(
+            "No performance weights were supplied: this is a free-VRAM capacity plan, not a performance recommendation. A single device may be faster."
+                .to_string(),
+        );
+    }
     Some(MultiGpuPlan {
         schema_version: MULTI_GPU_PLAN_SCHEMA_VERSION,
         split_mode,
@@ -239,6 +306,7 @@ pub fn plan_multi_gpu(
         estimated_weight_bytes: u64::from(sum_layers).saturating_mul(layer_bytes),
         feasible: sum_layers > 0,
         hardware_validated: false,
+        performance_weighted: normalized_weights.is_some(),
         notes,
     })
 }
@@ -314,6 +382,51 @@ mod tests {
         let plan = plan_multi_gpu(32, 1 << 20, &gpus, MultiGpuSplitMode::Layer).expect("plan");
         assert!(!plan.feasible);
         assert_eq!(plan.offloaded_layers, 0);
+    }
+
+    #[test]
+    fn measured_weights_drive_layer_share_not_free_vram() {
+        let gpus = [gpu("intel", 10 << 30), gpu("nvidia", 4 << 30)];
+        let plan = plan_multi_gpu_weighted(
+            40,
+            100 << 20,
+            &gpus,
+            MultiGpuSplitMode::Layer,
+            Some(&[0.1, 0.9]),
+        )
+        .expect("plan");
+        plan.validate().expect("valid");
+        assert!(plan.performance_weighted);
+        assert!(plan.assignments[1].layers > plan.assignments[0].layers);
+        assert!(
+            plan.notes
+                .iter()
+                .any(|note| note.contains("performance weights")),
+            "weighted plan must name its basis"
+        );
+    }
+
+    #[test]
+    fn unweighted_plan_is_capacity_only() {
+        let gpus = [gpu("intel", 10 << 30), gpu("nvidia", 4 << 30)];
+        let plan = plan_multi_gpu(40, 100 << 20, &gpus, MultiGpuSplitMode::Layer).expect("plan");
+        assert!(!plan.performance_weighted);
+        assert!(
+            plan.notes
+                .iter()
+                .any(|note| note.contains("not a performance recommendation")),
+            "unweighted plan must warn that free VRAM is not performance"
+        );
+    }
+
+    #[test]
+    fn malformed_weights_fall_back_to_capacity_with_warning() {
+        let gpus = [gpu("a", 4 << 30), gpu("b", 4 << 30)];
+        let plan =
+            plan_multi_gpu_weighted(20, 100 << 20, &gpus, MultiGpuSplitMode::Layer, Some(&[1.0]))
+                .expect("plan");
+        assert!(!plan.performance_weighted);
+        assert!(plan.feasible);
     }
 
     #[test]

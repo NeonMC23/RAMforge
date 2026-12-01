@@ -342,6 +342,7 @@ mod tests {
                     ram_budget_bytes: None,
                 },
                 context_key: String::new(),
+                multi_device_ids: Vec::new(),
                 runtime_schema: 1,
             },
             captured_at_unix_ms: Some(1),

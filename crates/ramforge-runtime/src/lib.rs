@@ -84,7 +84,7 @@ pub use adaptive::{
 };
 pub mod profiling;
 pub use profiling::{
-    hardware_profile, model_profile, performance_identity, performance_identity_with_plan,
+    hardware_profile, model_profile, performance_identity, performance_identity_with_devices, performance_identity_with_plan,
     recommend, workload_from_plan,
     AdaptiveRecommendation, HardwareProfile, MeasuredSummary, ModelProfile, PerformanceIdentity,
     PerformanceProfileStore, PerformanceRecord, PlacementAdvice, QuantizationBucket,

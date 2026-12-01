@@ -511,6 +511,17 @@ impl ForgeCoreModel {
             .map_err(|error| ForgeCoreAdapterError::Model(error.to_string()))
     }
 
+    /// Native device label for one transformer layer.
+    pub fn layer_device_label(&self, layer: u32) -> Result<String, ForgeCoreAdapterError> {
+        Ok(format!(
+            "{:?}",
+            self.model
+                .layer_device_type(layer)
+                .map_err(|error| ForgeCoreAdapterError::Model(error.to_string()))?
+        )
+        .to_ascii_lowercase())
+    }
+
     /// Whether the native model placed this transformer layer on CPU.
     pub fn layer_is_cpu(&self, layer: u32) -> Result<bool, ForgeCoreAdapterError> {
         self.model

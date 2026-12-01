@@ -644,6 +644,7 @@ mod tests {
                 device_id: "gpu0".to_string(),
                 workload: workload.clone(),
                 context_key: String::new(),
+                multi_device_ids: Vec::new(),
                 runtime_schema: crate::profiling::PROFILING_SCHEMA_VERSION,
             },
             captured_at_unix_ms: Some(1),

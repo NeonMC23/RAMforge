@@ -698,6 +698,19 @@ enum Commands {
         #[arg(long)]
         prefix_reuse: bool,
 
+        /// Explicit ordered GPU device IDs for multi-device layer split
+        /// (comma-separated; the first ID is the primary device)
+        #[arg(long, value_name = "ID,ID")]
+        multi_gpu: Option<String>,
+
+        /// Per-device tensor split ratios for --multi-gpu (comma-separated)
+        #[arg(long, value_name = "F,F", requires = "multi_gpu")]
+        tensor_split: Option<String>,
+
+        /// Multi-device split mode: layer, row, or tensor
+        #[arg(long, default_value = "layer", requires = "multi_gpu")]
+        split_mode: String,
+
         /// Append this benchmark's measured identity and result to a performance profile store
         #[arg(long, value_name = "PATH")]
         performance_profile: Option<PathBuf>,
@@ -1567,6 +1580,9 @@ fn main() {
             adaptive_k,
             min_draft_tokens,
             prefix_reuse,
+            multi_gpu,
+            tensor_split,
+            split_mode,
             performance_profile,
             staged_margin,
             selection_policy,
@@ -1601,6 +1617,9 @@ fn main() {
                 adaptive_k,
                 min_draft_tokens,
                 prefix_reuse,
+                multi_gpu,
+                tensor_split,
+                split_mode,
                 performance_profile,
                 staged_margin,
                 selection_policy,
@@ -2929,6 +2948,9 @@ fn run_throughput_benchmark(
     adaptive_k: bool,
     min_draft_tokens: u32,
     prefix_reuse: bool,
+    multi_gpu: Option<String>,
+    tensor_split: Option<String>,
+    split_mode: String,
     performance_profile: Option<PathBuf>,
     staged_margin: Option<String>,
     selection_policy: Option<String>,
@@ -2941,6 +2963,37 @@ fn run_throughput_benchmark(
     no_prefetch: bool,
     json: bool,
 ) -> anyhow::Result<()> {
+    let multi_device_ids: Vec<String> = multi_gpu
+        .as_deref()
+        .map(|value| {
+            value
+                .split(',')
+                .map(str::trim)
+                .filter(|part| !part.is_empty())
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let tensor_split: Option<Vec<f32>> = tensor_split
+        .as_deref()
+        .map(|value| {
+            value
+                .split(',')
+                .map(|part| {
+                    part.trim()
+                        .parse::<f32>()
+                        .map_err(|error| anyhow::anyhow!("invalid --tensor-split: {error}"))
+                })
+                .collect::<anyhow::Result<Vec<f32>>>()
+        })
+        .transpose()?;
+    if !multi_device_ids.is_empty() && multi_device_ids.len() < 2 {
+        anyhow::bail!("--multi-gpu requires at least two device IDs");
+    }
+    let device = multi_device_ids
+        .first()
+        .cloned()
+        .unwrap_or(device);
     let ram_bytes = ram
         .as_deref()
         .map(parse_memory_size)
@@ -3107,6 +3160,9 @@ fn run_throughput_benchmark(
             adaptive_draft_tokens: adaptive_k,
             min_draft_tokens,
             prefix_reuse,
+            multi_device_ids: multi_device_ids.clone(),
+            tensor_split,
+            split_mode,
         },
     )
     .map_err(|error| anyhow::anyhow!(error))?;
@@ -3131,11 +3187,12 @@ fn run_throughput_benchmark(
             workload.draft_model_fingerprint =
                 ramforge_runtime::model_profile(&draft_set.merged_model()).fingerprint;
         }
-        let identity = ramforge_runtime::performance_identity_with_plan(
+        let identity = ramforge_runtime::performance_identity_with_devices(
             &profile,
             &hardware,
             &workload,
             &report.plan,
+            &multi_device_ids,
         );
         let record = ramforge_runtime::PerformanceRecord::from_benchmark(identity, &report);
         let mut store = ramforge_runtime::PerformanceProfileStore::load(path)
@@ -4611,6 +4668,9 @@ fn execute_adaptive_strategy(
             adaptive_draft_tokens: strategy.adaptive_draft,
             min_draft_tokens: strategy.min_draft_tokens.max(1),
             prefix_reuse: false,
+            multi_device_ids: Vec::new(),
+            tensor_split: None,
+            split_mode: "layer".to_string(),
         },
     )
     .map_err(|error| anyhow::anyhow!(error))?;

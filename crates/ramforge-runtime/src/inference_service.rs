@@ -222,6 +222,11 @@ pub struct ServiceStatus {
     pub gpu_transformer_layers: Option<u32>,
     pub cpu_transformer_layers: Option<u32>,
     pub output_device_type: Option<String>,
+    /// Native per-layer device labels after load (lowercase).
+    #[serde(default)]
+    pub layer_devices: Vec<String>,
+    #[serde(default)]
+    pub multi_device_ids: Vec<String>,
     pub staged_layers: Vec<StagedLayerStatus>,
     pub draft_model: Option<String>,
     pub draft_tokens: Option<u32>,
@@ -427,6 +432,11 @@ pub struct InferenceService {
     prefix_cache: Option<PrefixCache>,
     /// Target weights exceed the resident window; used to seed adaptive K.
     storage_bound: bool,
+    /// Explicit multi-device offload, in native device-ID order.
+    multi_device_ids: Vec<String>,
+    multi_tensor_split: Option<Vec<f32>>,
+    multi_split_mode: crate::multi_gpu::MultiGpuSplitMode,
+    layer_devices: Vec<String>,
 }
 
 /// Longest common prefix that may be reused. At least one prompt token is
@@ -497,6 +507,10 @@ impl InferenceService {
             prefix_reuse: false,
             prefix_cache: None,
             storage_bound: false,
+            multi_device_ids: Vec::new(),
+            multi_tensor_split: None,
+            multi_split_mode: crate::multi_gpu::MultiGpuSplitMode::Layer,
+            layer_devices: Vec::new(),
         })
     }
 
@@ -616,6 +630,21 @@ impl InferenceService {
     /// performs and therefore must be part of the benchmark identity.
     pub fn with_prefix_reuse(mut self, enabled: bool) -> Self {
         self.prefix_reuse = enabled;
+        self
+    }
+
+    /// Offload across an explicit ordered device list. The first ID must match
+    /// the plan's primary device. Multi-device placement is verified after load
+    /// through native per-layer device readback.
+    pub fn with_multi_device(
+        mut self,
+        device_ids: Vec<String>,
+        tensor_split: Option<Vec<f32>>,
+        split_mode: crate::multi_gpu::MultiGpuSplitMode,
+    ) -> Self {
+        self.multi_device_ids = device_ids;
+        self.multi_tensor_split = tensor_split;
+        self.multi_split_mode = split_mode;
         self
     }
 
@@ -770,6 +799,8 @@ impl InferenceService {
                     ((self.prefetch_committed.saturating_mul(1000)) / self.prefetch_prepared) as u32
                 }),
             },
+            layer_devices: self.layer_devices.clone(),
+            multi_device_ids: self.multi_device_ids.clone(),
             pipeline_pending: self.pending_pipeline.is_some(),
             model_instance_id: model_id,
             context_id,
@@ -851,6 +882,50 @@ impl InferenceService {
                 self.plan.effective.device_id
             ))
         })?;
+        if !self.multi_device_ids.is_empty() {
+            if self.plan.effective.gpu_layers == 0 {
+                return Err(ServiceError::Configuration(
+                    "multi-device offload requires at least one offloaded layer".to_string(),
+                ));
+            }
+            if self.multi_device_ids.len() < 2 {
+                return Err(ServiceError::Configuration(
+                    "multi-device offload requires at least two device IDs".to_string(),
+                ));
+            }
+            let primary = self.multi_device_ids.first().cloned().unwrap_or_default();
+            if primary != self.plan.effective.device_id {
+                return Err(ServiceError::Configuration(format!(
+                    "multi-device primary '{primary}' does not match plan device '{}'",
+                    self.plan.effective.device_id
+                )));
+            }
+            for id in &self.multi_device_ids {
+                let Some(candidate) =
+                    registry.find_by_id(&ramforge_core::DeviceId::new(id.clone()))
+                else {
+                    return Err(ServiceError::UnsupportedExecution(format!(
+                        "multi-device ID '{id}' is not in the native registry"
+                    )));
+                };
+                if candidate.is_cpu() || !candidate.selectable {
+                    return Err(ServiceError::UnsupportedExecution(format!(
+                        "multi-device ID '{id}' is not a selectable offload device"
+                    )));
+                }
+            }
+            if let Some(split) = self.multi_tensor_split.as_ref() {
+                if split.len() < self.multi_device_ids.len()
+                    || split.iter().any(|value| !value.is_finite() || *value < 0.0)
+                    || split.iter().all(|value| *value == 0.0)
+                {
+                    return Err(ServiceError::Configuration(
+                        "tensor split must cover every device with finite, non-negative values"
+                            .to_string(),
+                    ));
+                }
+            }
+        }
         let execution = crate::ExecutionConfig {
             device: requested_device,
             cpu_thread_count: self.plan.effective.threads as usize,
@@ -891,6 +966,29 @@ impl InferenceService {
         };
         if self.plan.effective.load_mode == "mmap-no-prefetch" {
             options = options.with_no_prefetch();
+        }
+        if !self.multi_device_ids.is_empty() {
+            let mut indices = Vec::with_capacity(self.multi_device_ids.len());
+            for id in &self.multi_device_ids {
+                let device = registry
+                    .find_by_id(&ramforge_core::DeviceId::new(id.clone()))
+                    .ok_or_else(|| {
+                        ServiceError::UnsupportedExecution(format!(
+                            "multi-device ID '{id}' disappeared from the registry"
+                        ))
+                    })?;
+                indices.push(device.registry_index.ok_or_else(|| {
+                    ServiceError::UnsupportedExecution(format!(
+                        "multi-device ID '{id}' has no native registry index"
+                    ))
+                })?);
+            }
+            let split_mode = match self.multi_split_mode {
+                crate::multi_gpu::MultiGpuSplitMode::Layer => forge_core::SplitMode::Layer,
+                crate::multi_gpu::MultiGpuSplitMode::Row => forge_core::SplitMode::Row,
+                crate::multi_gpu::MultiGpuSplitMode::Tensor => forge_core::SplitMode::Tensor,
+            };
+            options = options.with_devices(indices, split_mode, self.multi_tensor_split.clone());
         }
         let model = ForgeCoreModel::load_for_execution_with_options(
             model_set.primary_path(),
@@ -952,6 +1050,16 @@ impl InferenceService {
             .as_ref()
             .map(|model| model.metadata().size_bytes)
             .unwrap_or(0);
+        if let Some(model) = self.model.as_ref() {
+            let count = model.metadata().layer_count;
+            self.layer_devices = (0..count)
+                .map(|layer| {
+                    model
+                        .layer_device_label(layer)
+                        .unwrap_or_else(|_| "unknown".to_string())
+                })
+                .collect();
+        }
         self.storage_bound = crate::machine_profile::collect_memory_profile(None, 0)
             .os_available_bytes
             .as_ref()
@@ -2752,7 +2860,8 @@ impl InferenceService {
             prompt_tokens_per_second: rate(
                 prompt_tokens
                     .len()
-                    .saturating_sub(spec_stats.prompt_reused_tokens as usize) as u64,
+                    .saturating_sub(spec_stats.prompt_reused_tokens as usize)
+                    as u64,
                 prompt_ns,
             ),
             decode_tokens_per_second: decode_ns.map(|ns| rate(generated.saturating_sub(1), ns)),
