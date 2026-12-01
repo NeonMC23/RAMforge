@@ -79,6 +79,8 @@ fn speculative_greedy_matches_ordinary_target_tokens() {
         SpeculativeConfig {
             max_draft_tokens: 4,
             max_tokens: 6,
+            adaptive: false,
+            min_draft_tokens: 2,
         },
         tokenizer.eos_id,
         |_| Ok(()),

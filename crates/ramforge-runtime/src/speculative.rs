@@ -20,6 +20,11 @@ use crate::forgecore::{ForgeCoreAdapterError, ForgeCoreLogits, ForgeCoreSession}
 pub struct SpeculativeConfig {
     pub max_draft_tokens: u32,
     pub max_tokens: u32,
+    /// Adjust the draft length between rounds from observed acceptance.
+    /// Disabled by default so existing benchmark identities remain comparable.
+    pub adaptive: bool,
+    /// Lower bound for adaptive K. Ignored when `adaptive` is false.
+    pub min_draft_tokens: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -63,6 +68,113 @@ pub struct SpeculativeStats {
     /// Number of candidates accepted at each draft index.
     #[serde(default)]
     pub position_accepts: Vec<u64>,
+    /// True when the draft length was adjusted between rounds.
+    #[serde(default)]
+    pub adaptive: bool,
+    /// Draft length used in each round.
+    #[serde(default)]
+    pub k_history: Vec<u32>,
+    /// Controller decisions, including unchanged rounds.
+    #[serde(default)]
+    pub k_decisions: Vec<SpeculationDecision>,
+}
+
+/// One adaptive-K decision. Kept in the stats so a benchmark can explain why
+/// the draft length changed instead of reporting only a final number.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpeculationDecision {
+    pub round: u32,
+    pub previous_k: u32,
+    pub chosen_k: u32,
+    pub accepted_last_round: u32,
+    pub candidates_last_round: u32,
+    pub reason: String,
+}
+
+/// Bounded acceptance-driven K controller.
+///
+/// The controller is intentionally conservative:
+/// - it starts at the caller's `max_draft_tokens`;
+/// - two consecutive rounds where every candidate was accepted raise K by 2;
+/// - two consecutive rounds where at most one candidate was accepted lower K
+///   by 2;
+/// - every change is clamped to `[min_k, max_k]`, so a noisy round cannot
+///   collapse or explode the draft length.
+///
+/// Acceptance is measured, not assumed. The controller never changes target
+/// verification semantics and never changes the draft model.
+#[derive(Debug, Clone)]
+pub struct SpeculationController {
+    min_k: u32,
+    max_k: u32,
+    k: u32,
+    full_streak: u32,
+    low_streak: u32,
+}
+
+impl SpeculationController {
+    pub fn new(min_k: u32, max_k: u32) -> Self {
+        let max_k = max_k.max(1);
+        let min_k = min_k.max(1).min(max_k);
+        Self {
+            min_k,
+            max_k,
+            k: max_k,
+            full_streak: 0,
+            low_streak: 0,
+        }
+    }
+
+    pub fn k(&self) -> u32 {
+        self.k
+    }
+
+    pub fn min_k(&self) -> u32 {
+        self.min_k
+    }
+
+    pub fn max_k(&self) -> u32 {
+        self.max_k
+    }
+
+    /// Draft length to use for the next round, additionally bounded by the
+    /// remaining context/output budget computed by the decoder.
+    pub fn next_k(&self, limit: u32) -> u32 {
+        self.k.min(limit.max(1)).max(1)
+    }
+
+    /// Observe the outcome of one verification round and update the state.
+    pub fn observe(&mut self, round: u32, candidates: u32, accepted: u32) -> SpeculationDecision {
+        let previous_k = self.k;
+        let mut reason = "steady".to_string();
+        if candidates > 0 && accepted >= candidates {
+            self.full_streak = self.full_streak.saturating_add(1);
+            self.low_streak = 0;
+        } else if candidates > 0 && accepted <= 1 {
+            self.low_streak = self.low_streak.saturating_add(1);
+            self.full_streak = 0;
+        } else {
+            self.full_streak = 0;
+            self.low_streak = 0;
+        }
+        if self.full_streak >= 2 && self.k < self.max_k {
+            self.k = self.k.saturating_add(2).min(self.max_k);
+            self.full_streak = 0;
+            reason = "all candidates accepted twice; increase draft length".to_string();
+        } else if self.low_streak >= 2 && self.k > self.min_k {
+            self.k = self.k.saturating_sub(2).max(self.min_k);
+            self.low_streak = 0;
+            reason = "at most one candidate accepted twice; reduce draft length".to_string();
+        }
+        SpeculationDecision {
+            round,
+            previous_k,
+            chosen_k: self.k,
+            accepted_last_round: accepted,
+            candidates_last_round: candidates,
+            reason,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -214,7 +326,14 @@ where
         rounds_detail: Vec::new(),
         position_attempts: vec![0; config.max_draft_tokens as usize],
         position_accepts: vec![0; config.max_draft_tokens as usize],
+        adaptive: config.adaptive,
+        k_history: Vec::new(),
+        k_decisions: Vec::new(),
     };
+
+    let mut controller = config
+        .adaptive
+        .then(|| SpeculationController::new(config.min_draft_tokens, config.max_draft_tokens));
 
     let mut target_position = prompt_tokens.len() as u32;
     let mut draft_position = prompt_tokens.len() as u32;
@@ -282,10 +401,15 @@ where
             .max_tokens
             .saturating_sub(token_ids.len() as u32)
             .saturating_sub(1);
-        let draft_limit = config
+        let hard_limit = config
             .max_draft_tokens
             .min(remaining_context)
             .min(remaining_output.max(1));
+        let draft_limit = match controller.as_ref() {
+            Some(controller) => controller.next_k(hard_limit),
+            None => hard_limit,
+        };
+        stats.k_history.push(draft_limit);
         let mut candidates = Vec::new();
         let mut drafted_ns = 0u64;
         for _ in 0..draft_limit {
@@ -385,6 +509,15 @@ where
                 stats.fallback_tokens += 1;
                 fallback_emitted = true;
             }
+        }
+
+        if let Some(controller) = controller.as_mut() {
+            let decision =
+                controller.observe(stats.rounds as u32, candidates.len() as u32, accepted);
+            if decision.reason != "steady" {
+                stats.k_decisions.push(decision.clone());
+            }
+            let _ = decision;
         }
 
         rounds_detail.push(SpeculativeRound {
@@ -623,6 +756,54 @@ mod tests {
         let (accepted, fallback) = verify_candidates(&[2, 1], false, &prompt, &logits);
         assert_eq!(accepted, 1);
         assert_eq!(fallback, 2); // target argmax after candidate 2
+    }
+
+    #[test]
+    fn controller_raises_k_after_two_full_rounds() {
+        let mut controller = SpeculationController::new(4, 20);
+        assert_eq!(controller.k(), 20);
+        assert_eq!(controller.next_k(12), 12);
+        let first = controller.observe(0, 12, 12);
+        assert_eq!(first.chosen_k, 20);
+        let second = controller.observe(1, 12, 12);
+        assert_eq!(second.chosen_k, 20, "already at maximum");
+        let mut controller = SpeculationController::new(4, 8);
+        let _ = controller.observe(0, 8, 8);
+        let decision = controller.observe(1, 8, 8);
+        assert_eq!(decision.chosen_k, 8);
+        let mut controller = SpeculationController::new(2, 4);
+        let _ = controller.observe(0, 4, 4);
+        let decision = controller.observe(1, 4, 4);
+        assert_eq!(decision.chosen_k, 4);
+    }
+
+    #[test]
+    fn controller_lowers_k_after_two_low_acceptance_rounds() {
+        let mut controller = SpeculationController::new(4, 20);
+        let _ = controller.observe(0, 20, 1);
+        let decision = controller.observe(1, 20, 0);
+        assert_eq!(decision.chosen_k, 18);
+        assert!(decision.reason.contains("reduce"));
+        let _ = controller.observe(2, 18, 0);
+        let decision = controller.observe(3, 18, 0);
+        assert_eq!(decision.chosen_k, 16);
+    }
+
+    #[test]
+    fn controller_never_leaves_bounds_and_resets_streaks() {
+        let mut controller = SpeculationController::new(6, 10);
+        let _ = controller.observe(0, 10, 0);
+        let _ = controller.observe(1, 10, 0);
+        assert_eq!(controller.k(), 8);
+        // One good round resets the low streak; K stays.
+        let _ = controller.observe(2, 8, 5);
+        assert_eq!(controller.k(), 8);
+        let _ = controller.observe(3, 8, 0);
+        let _ = controller.observe(4, 8, 0);
+        assert_eq!(controller.k(), 6);
+        let _ = controller.observe(5, 6, 0);
+        let _ = controller.observe(6, 6, 0);
+        assert_eq!(controller.k(), 6, "minimum bound holds");
     }
 
     #[test]

@@ -23,8 +23,8 @@ use crate::support::model_execution_support;
 
 /// Current schema. Record schemas 1 and 2 parse, but only records with the
 /// current schema are reusable through exact identity matching.
-pub const PROFILING_SCHEMA_VERSION: u32 = 3;
-const LEGACY_PROFILING_SCHEMA_VERSIONS: [u32; 2] = [1, 2];
+pub const PROFILING_SCHEMA_VERSION: u32 = 4;
+const LEGACY_PROFILING_SCHEMA_VERSIONS: [u32; 3] = [1, 2, 3];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QuantizationBucket {
@@ -393,6 +393,12 @@ pub struct PerformanceIdentity {
     pub backend: String,
     pub device_id: String,
     pub workload: WorkloadProfile,
+    /// Context/precision-relevant settings that are not part of
+    /// [`WorkloadProfile`]. Empty for legacy constructors; a benchmark path
+    /// fills it from the resolved runtime plan so flash-attention, KQV
+    /// offload, and op-offload changes cannot reuse stale evidence.
+    #[serde(default)]
+    pub context_key: String,
     pub runtime_schema: u32,
 }
 
@@ -427,7 +433,7 @@ impl PerformanceIdentity {
                 .as_deref()
                 .unwrap_or(""),
         );
-        text.push_str(&format!("|{}", self.runtime_schema));
+        text.push_str(&format!("|{}|{}", self.context_key, self.runtime_schema));
         fnv_hex(text.as_bytes())
     }
 }
@@ -445,8 +451,35 @@ pub fn performance_identity(
         backend: workload.backend.clone(),
         device_id: workload.device_id.clone(),
         workload: workload.clone(),
+        context_key: String::new(),
         runtime_schema: PROFILING_SCHEMA_VERSION,
     }
+}
+
+/// Build an identity whose context key comes from an explicit resolved plan.
+///
+/// The plan is the single place where requested context, batch, KV dtype,
+/// flash attention, KQV offload, and op offload are resolved together. Using
+/// it here prevents a benchmark from being reused for a materially different
+/// execution configuration.
+pub fn performance_identity_with_plan(
+    model: &ModelProfile,
+    hardware: &HardwareProfile,
+    workload: &WorkloadProfile,
+    plan: &crate::runtime_plan::RuntimePlan,
+) -> PerformanceIdentity {
+    let mut identity = performance_identity(model, hardware, workload);
+    identity.context_key = format!(
+        "flash={}|kqv={}|op={}|ctx={}|batch={}|ubatch={}|seq={}",
+        plan.effective.flash_attn,
+        plan.effective.offload_kqv,
+        plan.effective.op_offload,
+        plan.effective.context_tokens,
+        plan.effective.batch_tokens,
+        plan.effective.ubatch_tokens,
+        plan.effective.sequence_max,
+    );
+    identity
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1134,6 +1167,7 @@ mod tests {
                 hardware_fingerprint: "hw".to_string(),
                 backend: "cpu".to_string(),
                 device_id: "cpu".to_string(),
+                context_key: String::new(),
                 workload: WorkloadProfile {
                     context_tokens: 128,
                     batch_tokens: 64,

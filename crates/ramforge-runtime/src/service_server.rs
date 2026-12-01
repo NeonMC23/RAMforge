@@ -152,41 +152,65 @@ pub fn serve_stdio(mut service: InferenceService) -> Result<(), ServiceServerErr
                 let hierarchy = build_memory_hierarchy(&machine);
                 let plan = service.plan();
                 let placement = build_placement_model_for_plan(plan, None);
-                let (feasibility, requirements_note) =
-                    match ramforge_core::discover_model_set(Path::new(&plan.model_path)) {
-                        Ok(set) => {
-                            let mut requirements = model_requirements(
-                                &set.merged_model(),
-                                ModelRequirementConfig {
-                                    context_tokens: plan.effective.context_tokens,
-                                    batch_tokens: plan.effective.batch_tokens,
-                                    kv_bytes_per_element: 2,
-                                },
-                            );
-                            if let (Ok(kv_k), Ok(kv_v)) = (
-                                crate::context_config::KvCacheType::parse(
-                                    &plan.effective.kv_type_k,
-                                ),
-                                crate::context_config::KvCacheType::parse(
-                                    &plan.effective.kv_type_v,
-                                ),
-                            ) {
-                                let _ = requirements.apply_kv_cache_types(kv_k, kv_v);
+                let (feasibility, requirements_note) = match ramforge_core::discover_model_set(
+                    Path::new(&plan.model_path),
+                ) {
+                    Ok(set) => {
+                        let mut requirements = model_requirements(
+                            &set.merged_model(),
+                            ModelRequirementConfig {
+                                context_tokens: plan.effective.context_tokens,
+                                batch_tokens: plan.effective.batch_tokens,
+                                kv_bytes_per_element: 2,
+                            },
+                        );
+                        let mut note = None;
+                        match (
+                            crate::context_config::KvCacheType::parse(&plan.effective.kv_type_k),
+                            crate::context_config::KvCacheType::parse(&plan.effective.kv_type_v),
+                        ) {
+                            (Ok(kv_k), Ok(kv_v)) => {
+                                if let Err(error) = requirements.apply_kv_cache_types(kv_k, kv_v) {
+                                    note = Some(format!(
+                                            "planned KV type could not be sized; KV memory is unknown: {error}"
+                                        ));
+                                }
                             }
-                            (
-                                Some(evaluate_hierarchy_feasibility(
-                                    &machine,
-                                    &requirements,
-                                    plan,
-                                )),
-                                None,
-                            )
+                            _ => {
+                                note = Some(
+                                    "planned KV type is not recognized; KV memory is unknown"
+                                        .to_string(),
+                                );
+                            }
                         }
-                        Err(error) => (
-                            None,
-                            Some(format!("model requirements unavailable: {error}")),
-                        ),
-                    };
+                        if note.is_some() {
+                            // Never silently report an f16-sized KV estimate
+                            // for a plan that asked for another dtype.
+                            requirements.kv_cache_bytes =
+                                crate::model_requirements::RequirementBytes::unknown(
+                                    note.clone().unwrap_or_default(),
+                                );
+                            requirements.resident_weights_plus_kv_bytes = requirements
+                                .fully_resident_weight_bytes
+                                .checked_add(&requirements.kv_cache_bytes);
+                            requirements.mapped_weights_plus_kv_bytes = requirements
+                                .tensor_payload_bytes
+                                .checked_add(&requirements.kv_cache_bytes);
+                        }
+                        (
+                            Some(evaluate_hierarchy_feasibility(
+                                &machine,
+                                &requirements,
+                                plan,
+                            )),
+                            note,
+                        )
+                    }
+                    Err(error) => (
+                        None,
+                        Some(format!("model requirements unavailable: {error}")),
+                    ),
+                };
                 write_event(
                     &mut output,
                     serde_json::json!({

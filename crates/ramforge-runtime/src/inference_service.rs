@@ -417,6 +417,8 @@ pub struct InferenceService {
     draft_session: Option<ForgeCoreSession>,
     draft_tokens: u32,
     draft_threads: u32,
+    adaptive_speculation: bool,
+    min_draft_tokens: u32,
 }
 
 impl InferenceService {
@@ -461,6 +463,8 @@ impl InferenceService {
             draft_session: None,
             draft_tokens: 0,
             draft_threads: 0,
+            adaptive_speculation: false,
+            min_draft_tokens: 4,
         })
     }
 
@@ -562,6 +566,16 @@ impl InferenceService {
         self.draft_path = Some(path);
         self.draft_tokens = draft_tokens;
         self.draft_threads = draft_threads;
+        self
+    }
+
+    /// Adapt the draft length between verification rounds from measured
+    /// acceptance. `min_draft_tokens` is clamped to the configured maximum.
+    /// The target maximum remains the value passed to
+    /// [`Self::with_speculative_draft`].
+    pub fn with_adaptive_speculation(mut self, min_draft_tokens: u32) -> Self {
+        self.adaptive_speculation = true;
+        self.min_draft_tokens = min_draft_tokens.max(1);
         self
     }
 
@@ -2556,6 +2570,8 @@ impl InferenceService {
             crate::SpeculativeConfig {
                 max_draft_tokens: draft_tokens,
                 max_tokens: options.max_tokens,
+                adaptive: self.adaptive_speculation,
+                min_draft_tokens: self.min_draft_tokens.min(draft_tokens),
             },
             eos,
             |token| {

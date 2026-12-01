@@ -657,6 +657,14 @@ enum Commands {
         #[arg(long, requires = "draft_model")]
         draft_threads: Option<u32>,
 
+        /// Adapt the draft length between rounds from measured acceptance
+        #[arg(long, requires = "draft_model")]
+        adaptive_k: bool,
+
+        /// Lower bound for adaptive draft length
+        #[arg(long, default_value_t = 4, requires = "draft_model")]
+        min_draft_tokens: u32,
+
         /// Append this benchmark's measured identity and result to a performance profile store
         #[arg(long, value_name = "PATH")]
         performance_profile: Option<PathBuf>,
@@ -1501,6 +1509,8 @@ fn main() {
             draft_model,
             draft_tokens,
             draft_threads,
+            adaptive_k,
+            min_draft_tokens,
             performance_profile,
             staged_margin,
             selection_policy,
@@ -1532,6 +1542,8 @@ fn main() {
                 draft_model,
                 draft_tokens,
                 draft_threads,
+                adaptive_k,
+                min_draft_tokens,
                 performance_profile,
                 staged_margin,
                 selection_policy,
@@ -2857,6 +2869,8 @@ fn run_throughput_benchmark(
     draft_model: Option<PathBuf>,
     draft_tokens: u32,
     draft_threads: Option<u32>,
+    adaptive_k: bool,
+    min_draft_tokens: u32,
     performance_profile: Option<PathBuf>,
     staged_margin: Option<String>,
     selection_policy: Option<String>,
@@ -3032,6 +3046,8 @@ fn run_throughput_benchmark(
             draft_model,
             draft_tokens,
             draft_threads: draft_threads.unwrap_or(0),
+            adaptive_draft_tokens: adaptive_k,
+            min_draft_tokens,
         },
     )
     .map_err(|error| anyhow::anyhow!(error))?;
@@ -3056,7 +3072,12 @@ fn run_throughput_benchmark(
             workload.draft_model_fingerprint =
                 ramforge_runtime::model_profile(&draft_set.merged_model()).fingerprint;
         }
-        let identity = ramforge_runtime::performance_identity(&profile, &hardware, &workload);
+        let identity = ramforge_runtime::performance_identity_with_plan(
+            &profile,
+            &hardware,
+            &workload,
+            &report.plan,
+        );
         let record = ramforge_runtime::PerformanceRecord::from_benchmark(identity, &report);
         let mut store = ramforge_runtime::PerformanceProfileStore::load(path)
             .map_err(|error| anyhow::anyhow!(error))?;
@@ -4411,6 +4432,8 @@ fn execute_adaptive_strategy(
             draft_model: strategy.draft_model_path.as_ref().map(PathBuf::from),
             draft_tokens: strategy.draft_tokens.unwrap_or(0),
             draft_threads: 0,
+            adaptive_draft_tokens: false,
+            min_draft_tokens: 4,
         },
     )
     .map_err(|error| anyhow::anyhow!(error))?;
@@ -4439,8 +4462,12 @@ fn persist_adaptive_measurement(
         inputs.ram_budget_bytes,
     );
     workload.draft_model_fingerprint = inputs.draft_fingerprint.clone();
-    let identity =
-        ramforge_runtime::performance_identity(&inputs.model, &inputs.hardware, &workload);
+    let identity = ramforge_runtime::performance_identity_with_plan(
+        &inputs.model,
+        &inputs.hardware,
+        &workload,
+        &report.plan,
+    );
     let record = ramforge_runtime::PerformanceRecord::from_benchmark(identity, report);
     let mut store = ramforge_runtime::PerformanceProfileStore::load(path)
         .map_err(|error| anyhow::anyhow!(error))?;
@@ -6134,6 +6161,8 @@ fn run_speculative_inference(
         ramforge_runtime::SpeculativeConfig {
             max_draft_tokens: draft_tokens,
             max_tokens: u32::try_from(max_tokens).unwrap_or(u32::MAX),
+            adaptive: false,
+            min_draft_tokens: draft_tokens,
         },
         tokenizer.eos_id,
         |token| {

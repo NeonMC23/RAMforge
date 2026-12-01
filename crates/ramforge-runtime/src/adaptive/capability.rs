@@ -643,6 +643,7 @@ mod tests {
                 backend: "gpu".to_string(),
                 device_id: "gpu0".to_string(),
                 workload: workload.clone(),
+                context_key: String::new(),
                 runtime_schema: crate::profiling::PROFILING_SCHEMA_VERSION,
             },
             captured_at_unix_ms: Some(1),

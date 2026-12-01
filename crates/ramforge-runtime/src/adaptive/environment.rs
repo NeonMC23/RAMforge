@@ -341,6 +341,7 @@ mod tests {
                     max_tokens: Some(4),
                     ram_budget_bytes: None,
                 },
+                context_key: String::new(),
                 runtime_schema: 1,
             },
             captured_at_unix_ms: Some(1),

@@ -13,13 +13,13 @@ use std::path::{Path, PathBuf};
 
 use forge_core::{
     BatchBuilder, Context, ContextLifetimeState, ContextTraceOptions, DType,
-    ExpertRoutingObservation, ExpertRoutingOptions, ExpertRoutingSummary, FlashAttnType,
-    GpuLayers, Model, ModelLifetimeState, ModelLoadMode, ModelOptions, NodeDispatchEvent,
-    NodeDispatchOptions, NodeDispatchSummary, PageReleaseResult, ResidencyError, SplitMode,
-    TensorMappingInfo, TraceEvent, TraceSummary,
+    ExpertRoutingObservation, ExpertRoutingOptions, ExpertRoutingSummary, FlashAttnType, GpuLayers,
+    Model, ModelLifetimeState, ModelLoadMode, ModelOptions, NodeDispatchEvent, NodeDispatchOptions,
+    NodeDispatchSummary, PageReleaseResult, ResidencyError, SplitMode, TensorMappingInfo,
+    TraceEvent, TraceSummary,
 };
 
-use crate::context_config::{FlashAttentionMode, KvCacheType};
+use crate::context_config::{ContextConfig, FlashAttentionMode, KvCacheType};
 use crate::execution::{
     CapabilityState, DeviceInfo, DeviceRegistry, DeviceSelection, DeviceSelectionError,
     ExecutionConfig, ExecutionConfigError,
@@ -503,10 +503,28 @@ impl ForgeCoreModel {
     }
 
     /// Open a context using the selected execution configuration.
-    pub fn open_selected_context(&self) -> Result<ForgeCoreSession, ForgeCoreAdapterError> {
+    /// Open a context with the explicit context policy. Earlier revisions
+    /// silently used `ForgeCoreContextOptions::default()` here, which discarded
+    /// the caller's batch, sequence, KV and flash-attention settings.
+    pub fn open_selected_context(
+        &self,
+        config: &ContextConfig,
+    ) -> Result<ForgeCoreSession, ForgeCoreAdapterError> {
+        config
+            .validate()
+            .map_err(ForgeCoreAdapterError::Configuration)?;
         self.open_context(ForgeCoreContextOptions {
             n_ctx: self.execution.context_length,
             n_threads: self.execution.cpu_thread_count,
+            n_threads_batch: config.threads_batch.map(|value| value as usize),
+            n_batch: config.batch_tokens,
+            n_ubatch: config.ubatch_tokens,
+            n_seq_max: config.sequence_max,
+            kv_type_k: config.kv_type_k.unwrap_or_default(),
+            kv_type_v: config.kv_type_v.unwrap_or_default(),
+            flash_attn: config.flash_attn.unwrap_or_default(),
+            offload_kqv: config.offload_kqv,
+            op_offload: config.op_offload,
             ..ForgeCoreContextOptions::default()
         })
     }

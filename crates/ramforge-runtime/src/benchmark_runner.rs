@@ -92,6 +92,28 @@ pub struct BenchmarkReport {
     pub gpu_transformer_layers: Option<u32>,
     pub cpu_transformer_layers: Option<u32>,
     pub output_device_type: Option<String>,
+    /// Native context readback after session creation. `None` means the
+    /// field was not observed, never zero.
+    #[serde(default)]
+    pub effective_context_tokens: Option<u32>,
+    #[serde(default)]
+    pub effective_batch_tokens: Option<u32>,
+    #[serde(default)]
+    pub effective_ubatch_tokens: Option<u32>,
+    #[serde(default)]
+    pub effective_threads: Option<u32>,
+    #[serde(default)]
+    pub effective_threads_batch: Option<u32>,
+    #[serde(default)]
+    pub effective_sequence_max: Option<u32>,
+    /// False when the native revision has no KV dtype getter. A forwarded
+    /// option is not a verified effective value.
+    #[serde(default)]
+    pub kv_types_native_readback: Option<bool>,
+    /// True only when KV/flash options were actually handed to the native
+    /// context for this run.
+    #[serde(default)]
+    pub kv_options_forwarded: bool,
     /// Native free-memory snapshots for the selected device.
     pub device_memory_free_before_bytes: Option<u64>,
     pub device_memory_free_after_load_bytes: Option<u64>,
@@ -198,6 +220,10 @@ pub struct BenchmarkConfig {
     pub draft_model: Option<std::path::PathBuf>,
     pub draft_tokens: u32,
     pub draft_threads: u32,
+    /// Adapt the draft length between rounds from measured acceptance.
+    pub adaptive_draft_tokens: bool,
+    /// Lower bound for adaptive K.
+    pub min_draft_tokens: u32,
 }
 
 impl Default for BenchmarkConfig {
@@ -220,6 +246,8 @@ impl Default for BenchmarkConfig {
             draft_model: None,
             draft_tokens: 4,
             draft_threads: 0,
+            adaptive_draft_tokens: false,
+            min_draft_tokens: 4,
         }
     }
 }
@@ -228,6 +256,19 @@ impl BenchmarkConfig {
     pub fn validate(&self) -> Result<(), String> {
         if !(1..=10).contains(&self.runs) {
             return Err("benchmark runs must be in 1..=10".to_string());
+        }
+        if self.adaptive_draft_tokens {
+            if self.draft_model.is_none() {
+                return Err("adaptive draft tokens require a draft model".to_string());
+            }
+            if self.min_draft_tokens == 0 {
+                return Err("minimum draft tokens must be greater than zero".to_string());
+            }
+            if self.min_draft_tokens > self.draft_tokens {
+                return Err(
+                    "minimum draft tokens must not exceed the maximum draft tokens".to_string(),
+                );
+            }
         }
         if self.warmup_runs > 3 {
             return Err("benchmark warmup runs must be at most 3".to_string());
@@ -277,6 +318,11 @@ pub fn run_benchmark(
         )
         .with_staging_request(staging_request);
     if let Some(draft_model) = config.draft_model.clone() {
+        service = if config.adaptive_draft_tokens {
+            service.with_adaptive_speculation(config.min_draft_tokens)
+        } else {
+            service
+        };
         service = service.with_speculative_draft(
             draft_model,
             config.draft_tokens,
@@ -435,6 +481,14 @@ pub fn run_benchmark(
         gpu_transformer_layers: load_status.gpu_transformer_layers,
         cpu_transformer_layers: load_status.cpu_transformer_layers,
         output_device_type: load_status.output_device_type,
+        effective_context_tokens: status_after_generation.effective_context_tokens,
+        effective_batch_tokens: status_after_generation.effective_batch_tokens,
+        effective_ubatch_tokens: status_after_generation.effective_ubatch_tokens,
+        effective_threads: status_after_generation.effective_threads,
+        effective_threads_batch: status_after_generation.effective_threads_batch,
+        effective_sequence_max: status_after_generation.effective_sequence_max,
+        kv_types_native_readback: status_after_generation.kv_types_native_readback,
+        kv_options_forwarded: status_after_generation.kv_types_native_readback.is_some(),
         device_memory_free_before_bytes: free_before,
         device_memory_free_after_load_bytes: free_after_load,
         device_memory_free_after_warmup_bytes: free_after_warmup,
@@ -668,6 +722,8 @@ mod tests {
             draft_model: None,
             draft_tokens: 4,
             draft_threads: 0,
+            adaptive_draft_tokens: false,
+            min_draft_tokens: 4,
         }
         .validate()
         .is_err());
@@ -689,6 +745,8 @@ mod tests {
             draft_model: None,
             draft_tokens: 4,
             draft_threads: 0,
+            adaptive_draft_tokens: false,
+            min_draft_tokens: 4,
         }
         .validate()
         .is_err());
