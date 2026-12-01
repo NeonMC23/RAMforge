@@ -14,6 +14,86 @@ fn fixture() -> Option<PathBuf> {
     path.is_file().then_some(path)
 }
 
+fn service_for(path: &std::path::Path, context: u32, prefix_reuse: bool) -> InferenceService {
+    let model_set = ramforge_core::discover_model_set(path).expect("model set");
+    let gguf = model_set.merged_model();
+    let requirements = model_requirements(
+        &gguf,
+        ModelRequirementConfig {
+            context_tokens: context,
+            batch_tokens: 1,
+            kv_bytes_per_element: 2,
+        },
+    );
+    let machine = collect_machine_profile(&MachineProfileConfig {
+        model_path: Some(path.to_path_buf()),
+        ram_budget_bytes: Some(2 * 1024 * 1024 * 1024),
+        ..MachineProfileConfig::default()
+    });
+    let plan = RuntimePlan::resolve(
+        &machine,
+        &requirements,
+        path.to_string_lossy().as_ref(),
+        RuntimeProfileKind::Custom,
+        &CustomRuntimeRequest {
+            context_tokens: Some(context),
+            batch_tokens: Some(1),
+            threads: Some(4),
+            load_mode: Some("mmap".to_string()),
+            no_repack: Some(true),
+            device: Some("cpu".to_string()),
+            gpu_layers: Some(0),
+        },
+    )
+    .expect("plan");
+    let mut service = InferenceService::new(plan)
+        .expect("service")
+        .with_prefix_reuse(prefix_reuse);
+    service.load().expect("load");
+    service.create_session().expect("session");
+    service
+}
+
+fn generate_ids(service: &mut InferenceService, prompt: &str, max_tokens: u32) -> (Vec<u32>, u64) {
+    let cancel = AtomicBool::new(false);
+    let report = service
+        .generate(
+            &GenerationOptions {
+                prompt: prompt.to_string(),
+                max_tokens,
+                temperature: 0.0,
+                top_k: None,
+                top_p: None,
+            },
+            &cancel,
+            |_| Ok(()),
+        )
+        .expect("generation");
+    (report.token_ids, report.stats.prompt_reused_tokens)
+}
+
+#[test]
+#[ignore = "requires FORGE_TEST_MODEL and a native build"]
+fn prefix_reuse_matches_fresh_generation() {
+    let Some(path) = fixture() else {
+        eprintln!("SKIP: FORGE_TEST_MODEL not set");
+        return;
+    };
+    let first = "The capital of France is";
+    let second = "The capital of France is Paris. The capital of Germany is";
+    let mut reused_service = service_for(&path, 256, true);
+    let _ = generate_ids(&mut reused_service, first, 4);
+    let (reused_ids, reused_tokens) = generate_ids(&mut reused_service, second, 4);
+    let mut fresh_service = service_for(&path, 256, false);
+    let (fresh_ids, fresh_reused) = generate_ids(&mut fresh_service, second, 4);
+    assert_eq!(fresh_reused, 0);
+    assert!(reused_tokens > 0, "common prefix should be reused");
+    assert_eq!(
+        reused_ids, fresh_ids,
+        "prefix reuse must not change greedy tokens"
+    );
+}
+
 #[test]
 #[ignore = "requires FORGE_TEST_MODEL and a native build"]
 fn service_executes_streams_and_reports_throughput() {
