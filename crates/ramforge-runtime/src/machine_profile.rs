@@ -170,6 +170,19 @@ pub struct DeviceProfile {
     pub selectable: bool,
     pub memory_total_bytes: Observed<u64>,
     pub memory_free_bytes: Observed<u64>,
+    /// Backend device id (often a PCI address), when exposed.
+    #[serde(default)]
+    pub native_device_id: Option<String>,
+    #[serde(default)]
+    pub native_async_compute: bool,
+    #[serde(default)]
+    pub native_events: bool,
+    #[serde(default)]
+    pub native_host_buffer: bool,
+    #[serde(default)]
+    pub native_buffer_from_host_ptr: bool,
+    #[serde(default)]
+    pub native_mmap: bool,
     pub backend_initialization: String,
     pub model_execution: String,
     pub static_model_offload: String,
@@ -486,6 +499,12 @@ fn device_profile(device: &crate::execution::DeviceInfo, sequence: u64) -> Devic
         selectable: device.selectable,
         memory_total_bytes: memory_total,
         memory_free_bytes: memory_free,
+        native_device_id: device.native_device_id.clone(),
+        native_async_compute: device.capabilities.native_async_compute,
+        native_events: device.capabilities.native_events,
+        native_host_buffer: device.capabilities.native_host_buffer,
+        native_buffer_from_host_ptr: device.capabilities.native_buffer_from_host_ptr,
+        native_mmap: device.capabilities.native_mmap,
         backend_initialization: label(device.capabilities.backend_initialization),
         model_execution: label(device.capabilities.model_execution),
         static_model_offload: label(device.capabilities.static_model_offload),

@@ -94,6 +94,17 @@ pub struct DeviceCapabilities {
     pub static_model_offload: CapabilityState,
     pub memory_reporting: CapabilityState,
     pub cpu_thread_configuration: CapabilityState,
+    /// Native backend reports asynchronous compute. This is not proof that
+    /// RAMforge has a safe overlapping execution path.
+    pub native_async_compute: bool,
+    /// Native backend reports event objects for ordering.
+    pub native_events: bool,
+    /// Native backend can allocate host-visible buffers.
+    pub native_host_buffer: bool,
+    /// Native backend can wrap caller-owned host pointers.
+    pub native_buffer_from_host_ptr: bool,
+    /// Native backend build supports memory mapping.
+    pub native_mmap: bool,
 }
 
 /// A stable-enough, owned device snapshot. The native registry index is kept
@@ -108,6 +119,8 @@ pub struct DeviceInfo {
     pub description: String,
     /// The verified ForgeCore device API does not expose a vendor field.
     pub vendor: Option<String>,
+    /// Backend-specific id (often a PCI address); `None` when not exposed.
+    pub native_device_id: Option<String>,
     pub memory_total: ByteMeasurement,
     pub memory_free: ByteMeasurement,
     pub capabilities: DeviceCapabilities,
@@ -450,6 +463,7 @@ fn cpu_device_info() -> DeviceInfo {
         name: "CPU".to_string(),
         description: "ForgeCore CPU model/context execution".to_string(),
         vendor: None,
+        native_device_id: None,
         memory_total: ByteMeasurement::unknown("ForgeCore CPU device memory is not reported"),
         memory_free: ByteMeasurement::unknown("ForgeCore CPU device memory is not reported"),
         capabilities: DeviceCapabilities {
@@ -458,6 +472,11 @@ fn cpu_device_info() -> DeviceInfo {
             static_model_offload: CapabilityState::Unsupported,
             memory_reporting: CapabilityState::Unknown,
             cpu_thread_configuration: CapabilityState::Supported,
+            native_async_compute: false,
+            native_events: false,
+            native_host_buffer: false,
+            native_buffer_from_host_ptr: false,
+            native_mmap: false,
         },
         available: true,
         selectable: true,
@@ -525,6 +544,7 @@ fn device_info_from_forgecore_with_offload(
         name: info.name,
         description: info.description,
         vendor: None,
+        native_device_id: info.device_id.clone(),
         memory_total: native_memory_measurement(info.memory_total, "total"),
         memory_free: native_memory_measurement(info.memory_free, "free"),
         capabilities: DeviceCapabilities {
@@ -537,6 +557,11 @@ fn device_info_from_forgecore_with_offload(
             } else {
                 CapabilityState::Unsupported
             },
+            native_async_compute: info.caps.async_compute,
+            native_events: info.caps.events,
+            native_host_buffer: info.caps.host_buffer,
+            native_buffer_from_host_ptr: info.caps.buffer_from_host_ptr,
+            native_mmap: info.caps.mmap,
         },
         available: true,
         selectable,
@@ -590,6 +615,8 @@ mod tests {
                 device_type: DeviceType::Gpu,
                 memory_free: 4096,
                 memory_total: 8192,
+                device_id: None,
+                caps: forge_core::DeviceCaps::default(),
             },
             true,
         )
@@ -654,6 +681,8 @@ mod tests {
                 device_type: DeviceType::Gpu,
                 memory_free: 4096,
                 memory_total: 8192,
+                device_id: None,
+                caps: forge_core::DeviceCaps::default(),
             },
             false,
         );
@@ -719,6 +748,8 @@ mod tests {
             device_type: DeviceType::Unknown(99),
             memory_free: 0,
             memory_total: 0,
+            device_id: None,
+            caps: forge_core::DeviceCaps::default(),
         });
         assert_eq!(
             info.capabilities.model_execution,

@@ -708,6 +708,12 @@ mod tests {
             description: "test fixture".to_string(),
             available: true,
             selectable: true,
+            native_device_id: None,
+            native_async_compute: false,
+            native_events: false,
+            native_host_buffer: false,
+            native_buffer_from_host_ptr: false,
+            native_mmap: false,
             memory_total_bytes: crate::machine_profile::Observed::known(
                 8 * 1024 * 1024 * 1024,
                 crate::machine_profile::Provenance::NativeBackend,
@@ -796,9 +802,10 @@ mod tests {
         assert_eq!(plan.effective.kv_type_k, "q8_0");
         assert_eq!(plan.effective.kv_type_v, "q8_0");
         assert_eq!(plan.effective.flash_attn, "enabled");
-        assert!(plan.fields.iter().any(|field| {
-            field.field == "kv_type_k" && field.status == FieldStatus::Forwarded
-        }));
+        assert!(plan
+            .fields
+            .iter()
+            .any(|field| { field.field == "kv_type_k" && field.status == FieldStatus::Forwarded }));
     }
 
     #[test]

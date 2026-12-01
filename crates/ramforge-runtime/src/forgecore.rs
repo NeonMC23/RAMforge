@@ -1395,7 +1395,13 @@ mod tests {
             vendor: None,
             memory_total: ByteMeasurement::unknown("test"),
             memory_free: ByteMeasurement::unknown("test"),
+            native_device_id: None,
             capabilities: crate::execution::DeviceCapabilities {
+                native_async_compute: false,
+                native_events: false,
+                native_host_buffer: false,
+                native_buffer_from_host_ptr: false,
+                native_mmap: false,
                 backend_initialization: crate::execution::CapabilityState::Supported,
                 model_execution: crate::execution::CapabilityState::Unsupported,
                 static_model_offload: crate::execution::CapabilityState::Unsupported,
