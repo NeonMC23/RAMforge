@@ -259,7 +259,26 @@ fn candidate(
     let workload = strategy_workload(base, &strategy);
     let request = CompatibilityRequest::from_workload(&workload, draft_compatible);
     let compatibility = resolve_compatibility(model, hardware, &workload, &request);
-    let budget = assess_budget(model, hardware, &workload, requirements, draft_bytes);
+    // A dtype variant must be budgeted with its own KV size. Previously every
+    // candidate inherited the baseline KV estimate, so a q8_0 plan looked as
+    // expensive as f16 (or, when metadata was missing, silently used f16).
+    let candidate_requirements = requirements.map(|requirements| {
+        let mut requirements = requirements.clone();
+        if let (Ok(kv_k), Ok(kv_v)) = (
+            crate::context_config::KvCacheType::parse(&strategy.kv_type_k),
+            crate::context_config::KvCacheType::parse(&strategy.kv_type_v),
+        ) {
+            let _ = requirements.apply_kv_cache_types(kv_k, kv_v);
+        }
+        requirements
+    });
+    let budget = assess_budget(
+        model,
+        hardware,
+        &workload,
+        candidate_requirements.as_ref(),
+        draft_bytes,
+    );
     let status = if compatibility.overall == SupportClass::Unsupported {
         CandidateStatus::Unsupported {
             reason: compatibility
@@ -359,8 +378,54 @@ pub fn generate_candidates(
         }
     };
 
-    // Speculative variants come first for CPU-target experiments: this is the
-    // historically measured general win when the target is oversized.
+    // Placement candidates are generated before speculative sweeps. A CPU
+    // baseline with several speculative K values previously consumed the
+    // candidate budget and dropped the GPU/hybrid options entirely.
+    let gpu = hardware.gpu_available();
+    if gpu && baseline.gpu_layers == 0 && baseline.residency != "staged" {
+        let mut strategy = baseline.clone();
+        strategy.label = "staged-residency".to_string();
+        strategy.axis = StrategyAxis::StagedResidency;
+        strategy.execution_mode = "hybrid".to_string();
+        strategy.residency = "staged".to_string();
+        strategy.staged_auto = true;
+        push(strategy);
+    }
+
+    if gpu && baseline.gpu_layers == 0 {
+        if let (Some(layers), Some(device)) = (model.layer_count, hardware.best_executable_gpu()) {
+            let free = device.free_bytes.unwrap_or(0);
+            let per_layer = model.file_bytes.checked_div(layers).unwrap_or(0);
+            let fit = free
+                .saturating_sub(256 * 1024 * 1024)
+                .checked_div(per_layer)
+                .unwrap_or(0)
+                .min(layers);
+            // Full fit first, then one half-placement hybrid. The latter is
+            // useful when the GPU can hold only part of the model and transfer
+            // or KV headroom matters. `gpu_layers < layers` is a hybrid plan,
+            // not a "gpu" plan.
+            for (suffix, count) in [("max", fit), ("half", fit / 2)] {
+                if count == 0 || (suffix == "half" && count == fit) {
+                    continue;
+                }
+                let mut strategy = baseline.clone();
+                strategy.label = format!("gpu-{}-{count}-layers", device.id);
+                strategy.axis = StrategyAxis::GpuPlacement;
+                strategy.execution_mode = if count >= layers {
+                    "gpu".to_string()
+                } else {
+                    "hybrid".to_string()
+                };
+                strategy.device_id = device.id.clone();
+                strategy.gpu_layers = count as u32;
+                push(strategy);
+            }
+        }
+    }
+
+    // Speculative variants are only meaningful for a CPU-target experiment:
+    // this is the historically measured general win when the target is oversized.
     if draft_compatible == Some(true) && baseline.is_cpu_target() {
         if let Some(draft_path) = baseline.draft_model_path.clone() {
             let k_values: &[u32] = if baseline.residency == "staged"
@@ -384,12 +449,24 @@ pub fn generate_candidates(
         }
     }
 
+    // Offer both the physical-core count and the logical count when they
+    // differ. Oversubscribing SMT is not automatically faster for a
+    // memory-bound forward pass, and the old code only offered the maximum.
+    let mut thread_options = Vec::new();
+    if let Some(physical) = hardware.physical_cores {
+        thread_options.push(physical);
+    }
     if let Some(logical) = hardware.logical_cpus {
-        if logical > baseline.threads {
+        thread_options.push(logical);
+    }
+    thread_options.sort_unstable();
+    thread_options.dedup();
+    for threads in thread_options {
+        if threads > baseline.threads {
             let mut strategy = baseline.clone();
-            strategy.label = format!("threads-{logical}");
+            strategy.label = format!("threads-{threads}");
             strategy.axis = StrategyAxis::ThreadCount;
-            strategy.threads = logical;
+            strategy.threads = threads;
             push(strategy);
         }
     }
@@ -401,42 +478,6 @@ pub fn generate_candidates(
         strategy.kv_type_k = "q8_0".to_string();
         strategy.kv_type_v = "q8_0".to_string();
         push(strategy);
-    }
-
-    let gpu = hardware.gpu_available();
-    if gpu && baseline.gpu_layers == 0 && baseline.residency != "staged" {
-        let mut strategy = baseline.clone();
-        strategy.label = "staged-residency".to_string();
-        strategy.axis = StrategyAxis::StagedResidency;
-        strategy.execution_mode = "hybrid".to_string();
-        strategy.residency = "staged".to_string();
-        strategy.staged_auto = true;
-        push(strategy);
-    }
-
-    if gpu && baseline.gpu_layers == 0 {
-        if let Some(layers) = model.layer_count {
-            let free = hardware.max_free_vram_bytes().unwrap_or(0);
-            let per_layer = model.file_bytes.checked_div(layers).unwrap_or(0);
-            let fit = free
-                .saturating_sub(256 * 1024 * 1024)
-                .checked_div(per_layer)
-                .unwrap_or(0);
-            if fit > 0 {
-                let mut strategy = baseline.clone();
-                strategy.label = format!("gpu-{}-layers", fit.min(layers));
-                strategy.axis = StrategyAxis::GpuPlacement;
-                strategy.execution_mode = "gpu".to_string();
-                strategy.device_id = hardware
-                    .gpus
-                    .iter()
-                    .find(|gpu| gpu.selectable)
-                    .map(|gpu| gpu.id.clone())
-                    .unwrap_or_else(|| "auto".to_string());
-                strategy.gpu_layers = fit.min(layers) as u32;
-                push(strategy);
-            }
-        }
     }
 
     drop(push);
@@ -1164,6 +1205,76 @@ mod tests {
             .candidates
             .iter()
             .any(|candidate| candidate.strategy.axis == StrategyAxis::GpuPlacement));
+    }
+
+    #[test]
+    fn placement_candidate_survives_a_tight_candidate_limit() {
+        let limits = CandidateLimits {
+            max_candidates: 3,
+            ..CandidateLimits::default()
+        };
+        let mut base = baseline_strategy(&workload());
+        base.draft_model_path = Some("draft.gguf".to_string());
+        base.draft_tokens = Some(8);
+        let set = generate_candidates(
+            &model(),
+            &hardware(true, 12),
+            &workload(),
+            &base,
+            None,
+            Some(true),
+            Some(1 << 30),
+            &limits,
+        );
+        assert!(set.candidates.len() <= 3);
+        assert!(
+            set.candidates
+                .iter()
+                .any(|candidate| candidate.strategy.axis == StrategyAxis::GpuPlacement),
+            "placement must be generated before a speculative K sweep"
+        );
+    }
+
+    #[test]
+    fn partial_vram_placement_is_reported_as_hybrid() {
+        let mut hw = hardware(true, 12);
+        hw.gpus[0].free_bytes = Some(1 << 30);
+        let limits = CandidateLimits::default();
+        let base = baseline_strategy(&workload());
+        let set = generate_candidates(&model(), &hw, &workload(), &base, None, None, None, &limits);
+        let gpu = set
+            .candidates
+            .iter()
+            .find(|candidate| candidate.strategy.axis == StrategyAxis::GpuPlacement)
+            .expect("gpu candidate");
+        assert!(gpu.strategy.gpu_layers > 0);
+        assert!(gpu.strategy.gpu_layers < 24);
+        assert_eq!(gpu.strategy.execution_mode, "hybrid");
+    }
+
+    #[test]
+    fn physical_and_logical_thread_candidates_are_distinct() {
+        let limits = CandidateLimits::default();
+        let mut base = baseline_strategy(&workload());
+        base.threads = 2;
+        let set = generate_candidates(
+            &model(),
+            &hardware(false, 12),
+            &workload(),
+            &base,
+            None,
+            None,
+            None,
+            &limits,
+        );
+        let threads: Vec<u32> = set
+            .candidates
+            .iter()
+            .filter(|candidate| candidate.strategy.axis == StrategyAxis::ThreadCount)
+            .map(|candidate| candidate.strategy.threads)
+            .collect();
+        assert!(threads.contains(&6));
+        assert!(threads.contains(&12));
     }
 
     #[test]

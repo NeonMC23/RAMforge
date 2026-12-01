@@ -70,6 +70,9 @@ pub struct BenchmarkRun {
     /// storage reads) for this run. Missing sources stay unknown.
     #[serde(default)]
     pub telemetry: Option<crate::telemetry::TelemetrySummary>,
+    /// Coarse CPU/GPU concurrency evidence derived from the telemetry summary.
+    #[serde(default)]
+    pub cooperative: Option<crate::cooperative::CooperativeEvidence>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -392,7 +395,7 @@ pub fn run_benchmark(
     for index in 0..config.runs {
         let cpu_before = read_cpu_times();
         let sampler =
-            crate::telemetry::TelemetrySampler::start(std::time::Duration::from_millis(200));
+            crate::telemetry::TelemetrySampler::start(std::time::Duration::from_millis(50));
         let report = if config.draft_model.is_some() {
             service.generate_speculative(&options, &cancel, |_| Ok(()))?
         } else {
@@ -401,6 +404,11 @@ pub fn run_benchmark(
         context_reuse_count = context_reuse_count.saturating_add(1);
         let cpu_after = read_cpu_times();
         let telemetry = sampler.stop().summary;
+        let cooperative = Some(crate::cooperative::assess_cooperative(
+            &telemetry,
+            Some(report.stats.storage_read_bytes.unwrap_or(0))
+                .filter(|_| report.stats.storage_read_bytes.is_some()),
+        ));
         runs.push(BenchmarkRun {
             index,
             generated_tokens: report.stats.generated_tokens,
@@ -433,6 +441,7 @@ pub fn run_benchmark(
                 _ => None,
             },
             telemetry: Some(telemetry),
+            cooperative,
         });
     }
     let memory_after_generation = Some(service.memory_observability()?);

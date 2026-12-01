@@ -20,6 +20,7 @@ pub mod backend;
 pub mod benchmark_runner;
 pub mod capacity;
 pub mod context_config;
+pub mod cooperative;
 pub mod dense_residency;
 pub mod host_staging;
 pub mod hw_calibration;
@@ -49,6 +50,7 @@ pub mod model_architecture;
 pub mod model_executor;
 pub mod model_requirements;
 pub mod moe_routing;
+pub mod multi_gpu;
 pub mod model_storage;
 pub mod observation_contract;
 pub mod ops;
@@ -91,6 +93,7 @@ pub use profiling::{
 pub mod profile;
 pub mod residency;
 pub mod residency_engine;
+pub mod residency_plan;
 pub mod resource_lifetime;
 pub mod runtime_calibration;
 pub mod runtime_config;
@@ -124,6 +127,9 @@ pub use forge_core::{
     NodeDispatchEvent, NodeDispatchOptions, NodeDispatchSource, NodeDispatchSummary,
     NodeSamplingStrategy, PageReleaseResult, PageSample, PageSampleStatus, TensorMappingInfo,
     MAX_NODE_DISPATCH_EVENTS,
+};
+pub use cooperative::{
+    assess_cooperative, ActivityVerdict, CooperativeEvidence, COOPERATIVE_EVIDENCE_SCHEMA_VERSION,
 };
 pub use benchmark_runner::{
     run_benchmark, BenchmarkConfig, BenchmarkReport, BenchmarkRun, CpuUtilization,
@@ -165,10 +171,15 @@ pub use memory_hierarchy::{
     PlacementState, MEMORY_HIERARCHY_SCHEMA_VERSION,
 };
 pub use model_architecture::{inspect_architecture, ArchitectureKind, ModelArchitecture};
+pub use multi_gpu::{
+    normalized_split, plan_multi_gpu, GpuAssignment, MultiGpuPlan, MultiGpuSplitMode,
+    MULTI_GPU_PLAN_SCHEMA_VERSION,
+};
 pub use moe_routing::{
-    aggregate_routing, expert_byte_ranges, expert_layout, ExpertByteRange, ExpertLayerLayout,
-    ExpertLayout, LayerRoutingReport, PrefetchAssessment, ResidencySimulation, RoutingAggregate,
-    RoutingObservationRecord, SimulationPolicy, MOE_ROUTING_SCHEMA_VERSION,
+    aggregate_routing, expert_byte_ranges, expert_layout, plan_expert_residency, ExpertByteRange,
+    ExpertLayerLayout, ExpertLayout, ExpertResidencyPolicy, HotExpert, LayerRoutingReport,
+    PrefetchAssessment, ResidencySimulation, RoutingAggregate, RoutingObservationRecord,
+    SimulationPolicy, EXPERT_POLICY_SCHEMA_VERSION, MOE_ROUTING_SCHEMA_VERSION,
 };
 pub use model_storage::{
     assess_storage, copy_model_verified, CopyReport, DestinationAssessment, StorageRecommendation,
@@ -197,6 +208,10 @@ pub use plan_persistence::{
     PersistedExecutionPlan, PersistedPlanCompatibilityContext, PersistedPlanValidationError,
     PlanCompatibilityReason, PlanCompatibilityReport, PlanPersistenceError,
     PERSISTED_EXECUTION_PLAN_SCHEMA_VERSION,
+};
+pub use residency_plan::{
+    plan_residency, refine_tier_for_device, tier_from_storage_kind, DataState, ResidencyAdmission,
+    ResidencyPlan, TierAllocation, TierKind, RESIDENCY_PLAN_SCHEMA_VERSION,
 };
 pub use ramforge_core::{
     CacheError, CacheStats, DataSourceError, GgufError, MemoryError, ParseSizeError,

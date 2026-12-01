@@ -284,6 +284,118 @@ pub struct PrefetchAssessment {
     pub note: String,
 }
 
+/// Advisory expert-residency policy derived from measured routing.
+///
+/// This is a planning artifact. Expert-granular movement is not executable at
+/// the pinned native revision: the native page API accepts whole tensor
+/// indices, and routing is only known after the top-k tensor is produced.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExpertResidencyPolicy {
+    pub schema_version: u32,
+    pub capacity_slots: u32,
+    pub unique_experts: u32,
+    pub total_selections: u64,
+    /// Highest-frequency `(layer, expert)` entries that fit the capacity.
+    pub hot_experts: Vec<HotExpert>,
+    pub cold_expert_slots: u32,
+    pub predicted_lru_hit_rate_bps: Option<u32>,
+    pub predicted_frequency_hit_rate_bps: Option<u32>,
+    pub predicted_avoided_transfer_bytes: Option<u64>,
+    /// Always false at this revision. Reserved for a future safe execution path.
+    pub executable: bool,
+    pub blocker: String,
+    pub notes: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HotExpert {
+    pub layer: u32,
+    pub expert: u32,
+    pub selections: u64,
+    pub share_bps: u32,
+}
+
+pub const EXPERT_POLICY_SCHEMA_VERSION: u32 = 1;
+
+/// Choose a hot-expert working set from measured selection counts.
+///
+/// The policy is stable-frequency based. It does not account for recency
+/// beyond what the LRU simulation reports; both simulated hit rates are
+/// included so the caller can see whether recency matters.
+pub fn plan_expert_residency(
+    aggregate: &RoutingAggregate,
+    capacity_slots: u32,
+) -> ExpertResidencyPolicy {
+    let mut ranked: Vec<(u32, u32, u64)> = Vec::new();
+    for layer in &aggregate.layers {
+        for (expert, count) in layer.selection_counts.iter().enumerate() {
+            if *count > 0 {
+                ranked.push((layer.layer, expert as u32, *count));
+            }
+        }
+    }
+    ranked.sort_by(|left, right| {
+        right
+            .2
+            .cmp(&left.2)
+            .then(left.0.cmp(&right.0))
+            .then(left.1.cmp(&right.1))
+    });
+    let total_selections = ranked.iter().map(|(_, _, count)| *count).sum::<u64>();
+    let capacity = capacity_slots.max(1);
+    let hot_experts: Vec<HotExpert> = ranked
+        .iter()
+        .take(capacity as usize)
+        .map(|(layer, expert, count)| HotExpert {
+            layer: *layer,
+            expert: *expert,
+            selections: *count,
+            share_bps: count
+                .checked_mul(10_000)
+                .and_then(|value| value.checked_div(total_selections.max(1)))
+                .and_then(|value| u32::try_from(value).ok())
+                .unwrap_or(0),
+        })
+        .collect();
+    let unique = ranked.len() as u32;
+    let simulated = |policy: SimulationPolicy| {
+        aggregate
+            .simulations
+            .iter()
+            .find(|simulation| simulation.capacity_slots == capacity && simulation.policy == policy)
+    };
+    let lru = simulated(SimulationPolicy::Lru);
+    let frequency = simulated(SimulationPolicy::OfflineFrequency);
+    let mut notes = vec![
+        "Precision note: routing observations cover decode tokens on CPU only.".to_string(),
+        "This policy is a planning artifact; no expert data is moved, pinned, or evicted."
+            .to_string(),
+    ];
+    if lru.is_none() || frequency.is_none() {
+        notes.push(
+            "Requested capacity was not present in the routing simulation set; hit rates are unknown."
+                .to_string(),
+        );
+    }
+    ExpertResidencyPolicy {
+        schema_version: EXPERT_POLICY_SCHEMA_VERSION,
+        capacity_slots: capacity,
+        unique_experts: unique,
+        total_selections,
+        hot_experts,
+        cold_expert_slots: unique.saturating_sub(capacity),
+        predicted_lru_hit_rate_bps: lru.map(|simulation| simulation.hit_rate_bps),
+        predicted_frequency_hit_rate_bps: frequency.map(|simulation| simulation.hit_rate_bps),
+        predicted_avoided_transfer_bytes: frequency
+            .or(lru)
+            .map(|simulation| simulation.avoided_transfer_bytes),
+        executable: false,
+        blocker: "the pinned native page API operates on whole tensor indices; routing is only observed after the top-k tensor is produced, so expert-granular prefetch or eviction cannot be issued safely"
+            .to_string(),
+        notes,
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RoutingAggregate {
     pub schema_version: u32,
@@ -762,5 +874,85 @@ mod tests {
         assert_eq!(aggregate.complete_decode_observations, 0);
         assert_eq!(aggregate.invalid_indices, 1);
         assert!(aggregate.simulations.iter().all(|sim| sim.requests == 0));
+    }
+
+    fn policy_aggregate() -> RoutingAggregate {
+        RoutingAggregate {
+            schema_version: MOE_ROUTING_SCHEMA_VERSION,
+            expert_count: 8,
+            expert_used_count: 2,
+            total_observations: 10,
+            complete_decode_observations: 10,
+            partial_observations: 0,
+            invalid_indices: 0,
+            executions: 10,
+            selected_expert_slots: 20,
+            unique_experts: 4,
+            selection_counts: vec![0; 8],
+            layers: vec![LayerRoutingReport {
+                layer: 0,
+                observations: 10,
+                unique_experts: 4,
+                selection_counts: vec![10, 6, 3, 1, 0, 0, 0, 0],
+                top_experts: vec![(0, 10), (1, 6), (2, 3), (3, 1)],
+                consecutive_overlap_bps: Some(5_000),
+                mean_reuse_distance: None,
+                per_expert_bytes: Some(1 << 20),
+                unique_expert_bytes: None,
+                mean_active_bytes_per_token: None,
+            }],
+            consecutive_overlap_bps: Some(5_000),
+            mean_reuse_distance: None,
+            simulations: vec![
+                ResidencySimulation {
+                    policy: SimulationPolicy::Lru,
+                    capacity_slots: 2,
+                    requests: 20,
+                    hits: 10,
+                    misses: 10,
+                    hit_rate_bps: 5_000,
+                    avoided_transfer_bytes: 10 << 20,
+                    note: String::new(),
+                },
+                ResidencySimulation {
+                    policy: SimulationPolicy::OfflineFrequency,
+                    capacity_slots: 2,
+                    requests: 20,
+                    hits: 16,
+                    misses: 4,
+                    hit_rate_bps: 8_000,
+                    avoided_transfer_bytes: 16 << 20,
+                    note: String::new(),
+                },
+            ],
+            prefetch: None,
+            notes: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn expert_policy_ranks_hot_experts_and_stays_non_executable() {
+        let aggregate = policy_aggregate();
+        let policy = plan_expert_residency(&aggregate, 2);
+        assert_eq!(policy.schema_version, EXPERT_POLICY_SCHEMA_VERSION);
+        assert_eq!(policy.hot_experts.len(), 2);
+        assert_eq!(policy.hot_experts[0].expert, 0);
+        assert_eq!(policy.hot_experts[1].expert, 1);
+        assert_eq!(policy.cold_expert_slots, 2);
+        assert!(!policy.executable);
+        assert!(policy.blocker.contains("whole tensor"));
+        assert_eq!(policy.predicted_lru_hit_rate_bps, Some(5_000));
+        assert_eq!(policy.predicted_frequency_hit_rate_bps, Some(8_000));
+    }
+
+    #[test]
+    fn expert_policy_handles_empty_trace() {
+        let mut aggregate = policy_aggregate();
+        aggregate.layers.clear();
+        let policy = plan_expert_residency(&aggregate, 64);
+        assert_eq!(policy.unique_experts, 0);
+        assert!(policy.hot_experts.is_empty());
+        assert_eq!(policy.total_selections, 0);
+        assert!(!policy.executable);
     }
 }

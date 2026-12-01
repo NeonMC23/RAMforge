@@ -488,6 +488,35 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
+    /// Show a tier-aware residency plan (planning only; no allocation or I/O writes)
+    ResidencyPlan {
+        /// GGUF model file
+        model: PathBuf,
+
+        /// RAM budget used for admission
+        #[arg(long)]
+        ram: Option<String>,
+
+        /// Context length used for the KV estimate
+        #[arg(long, default_value_t = 128)]
+        context: u32,
+
+        /// CPU threads in the hypothetical plan
+        #[arg(long, default_value_t = 6)]
+        threads: u32,
+
+        /// Requested offloaded layers in the hypothetical plan
+        #[arg(long, default_value_t = 0)]
+        gpu_layers: u32,
+
+        /// Optional draft model whose file size participates in the budget
+        #[arg(long)]
+        draft_model: Option<PathBuf>,
+
+        /// JSON output
+        #[arg(long)]
+        json: bool,
+    },
     /// Compare runtime profiles using bounded measured generation
     Optimize {
         /// GGUF model file
@@ -1426,6 +1455,28 @@ fn main() {
             if let Err(error) =
                 run_storage(model, destinations, copy, destination, yes, overwrite, json)
             {
+                eprintln!("Error: {error}");
+                std::process::exit(1);
+            }
+        }
+        Commands::ResidencyPlan {
+            model,
+            ram,
+            context,
+            threads,
+            gpu_layers,
+            draft_model,
+            json,
+        } => {
+            if let Err(error) = run_residency_plan(
+                model,
+                ram,
+                context,
+                threads,
+                gpu_layers,
+                draft_model,
+                json,
+            ) {
                 eprintln!("Error: {error}");
                 std::process::exit(1);
             }
@@ -4056,6 +4107,123 @@ fn run_machine(
 }
 
 #[allow(clippy::too_many_arguments)]
+fn run_residency_plan(
+    model_path: PathBuf,
+    ram_str: Option<String>,
+    context: u32,
+    threads: u32,
+    gpu_layers: u32,
+    draft_model: Option<PathBuf>,
+    json_output: bool,
+) -> anyhow::Result<()> {
+    let ram_bytes = ram_str
+        .as_deref()
+        .map(parse_memory_size)
+        .transpose()
+        .map_err(|error| anyhow::anyhow!("invalid --ram: {error}"))?;
+    let model_set = discover_model_set(&model_path).map_err(|error| anyhow::anyhow!(error))?;
+    let gguf = model_set.merged_model();
+    let requirements = model_requirements(
+        &gguf,
+        ModelRequirementConfig {
+            context_tokens: context,
+            batch_tokens: 1,
+            kv_bytes_per_element: 2,
+        },
+    );
+    let machine = collect_machine_profile(&MachineProfileConfig {
+        model_path: Some(model_path.clone()),
+        ram_budget_bytes: ram_bytes,
+        cpu: CpuRuntimeSettings {
+            selected_threads: Some(threads),
+            user_thread_limit: None,
+        },
+        ..MachineProfileConfig::default()
+    });
+    let plan = RuntimePlan::resolve_with_context(
+        &machine,
+        &requirements,
+        model_path.to_string_lossy().as_ref(),
+        RuntimeProfileKind::MaximumPerformance,
+        &ramforge_runtime::CustomRuntimeRequest {
+            context_tokens: Some(context),
+            batch_tokens: None,
+            threads: Some(threads),
+            load_mode: Some("mmap".to_string()),
+            no_repack: Some(false),
+            device: if gpu_layers > 0 {
+                None
+            } else {
+                Some("cpu".to_string())
+            },
+            gpu_layers: Some(gpu_layers),
+        },
+        &ramforge_runtime::ContextConfig::default(),
+    )
+    .map_err(|error| anyhow::anyhow!(error))?;
+    let draft_bytes = draft_model
+        .as_ref()
+        .and_then(|path| std::fs::metadata(path).ok())
+        .map(|metadata| metadata.len());
+    let measured_bps = machine
+        .storage
+        .first()
+        .and_then(|storage| storage.benchmark.as_ref())
+        .map(|benchmark| benchmark.median_bytes_per_second);
+    let residency = ramforge_runtime::plan_residency(
+        &machine,
+        &requirements,
+        &plan,
+        draft_bytes,
+        measured_bps,
+    );
+    if json_output {
+        println!("{}", serde_json::to_string_pretty(&residency)?);
+    } else {
+        println!("model={}", residency.model_path);
+        println!(
+            "admission={:?} storage_tier={:?} gpu_layers={}",
+            residency.admission, residency.storage_tier, residency.gpu_layers
+        );
+        if let (Some(required), Some(available)) = (
+            residency.host_required_bytes,
+            residency.host_available_bytes,
+        ) {
+            println!("host_required={required} host_available={available}");
+        }
+        if let (Some(required), Some(available)) = (
+            residency.vram_required_bytes,
+            residency.vram_available_bytes,
+        ) {
+            println!("vram_required={required} vram_available={available}");
+        }
+        if let Some(bytes) = residency.per_forward_storage_read_bytes {
+            println!(
+                "per_forward_storage_read_bytes={bytes} estimated_read_ms={} origin={}",
+                residency
+                    .estimated_forward_read_ns
+                    .map(|ns| ns / 1_000_000)
+                    .unwrap_or(0),
+                residency.read_estimate_origin
+            );
+        }
+        for tier in &residency.tiers {
+            println!(
+                "tier={:?} device={:?} assigned={} available={:?} state={:?}",
+                tier.tier, tier.device, tier.assigned_bytes, tier.available_bytes, tier.data_state
+            );
+        }
+        for assumption in &residency.assumptions {
+            println!("assumption: {assumption}");
+        }
+        for unknown in &residency.unknowns {
+            println!("unknown: {unknown}");
+        }
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
 fn run_recommend(
     model_path: PathBuf,
     ram_str: Option<String>,
@@ -5368,6 +5536,22 @@ fn emit_routing_report(
                 layer.consecutive_overlap_bps,
                 layer.per_expert_bytes,
                 layer.top_experts.iter().take(5).collect::<Vec<_>>()
+            );
+        }
+        let policy = ramforge_runtime::plan_expert_residency(aggregate, 256);
+        eprintln!(
+            "  expert policy: capacity_slots={} unique={} lru_hit_bps={:?} frequency_hit_bps={:?} executable={} blocker={}",
+            policy.capacity_slots,
+            policy.unique_experts,
+            policy.predicted_lru_hit_rate_bps,
+            policy.predicted_frequency_hit_rate_bps,
+            policy.executable,
+            policy.blocker
+        );
+        for expert in policy.hot_experts.iter().take(5) {
+            eprintln!(
+                "    hot layer={} expert={} selections={} share_bps={}",
+                expert.layer, expert.expert, expert.selections, expert.share_bps
             );
         }
         for simulation in &aggregate.simulations {

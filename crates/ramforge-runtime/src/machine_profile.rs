@@ -22,7 +22,7 @@ pub use gpu::{
 pub use memory::{collect_memory_profile, MemoryProfile};
 pub use storage::{
     collect_storage_profile, run_storage_read_benchmark, StorageBenchmarkConfig,
-    StorageBenchmarkReport, StorageProfile,
+    StorageBenchmarkReport, StorageKind, StorageProfile,
 };
 pub use storage_devices::{
     collect_storage_devices, StorageDeviceProfile, StoragePartitionProfile, StorageTransport,

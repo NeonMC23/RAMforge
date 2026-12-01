@@ -70,7 +70,7 @@ fn map_residency_error(error: ResidencyError) -> ForgeCoreAdapterError {
 }
 
 /// Model-loading options exposed by the RAMforge adapter.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ForgeCoreModelOptions {
     /// Ask libllama to validate tensor payloads while loading.
     pub check_tensors: bool,
@@ -89,6 +89,17 @@ pub struct ForgeCoreModelOptions {
     /// this keeps quantized weights in the file-backed mapping and removes a
     /// large anonymous allocation, at the cost of slower generic kernels.
     pub use_extra_bufts: bool,
+    /// Native registry indices for multi-device offload. Empty or one entry
+    /// preserves the single-device path; two or more entries require
+    /// `gpu_layers > 0` and a split mode supported by the backend.
+    pub gpu_device_indices: Vec<usize>,
+    /// How offloaded layers are distributed across `gpu_device_indices`.
+    pub split_mode: SplitMode,
+    /// Index into the device list for the whole model under `SplitMode::None`.
+    pub main_gpu: usize,
+    /// Optional per-device offload proportions. Length must be at least the
+    /// number of selected devices; entries must be finite and non-negative.
+    pub tensor_split: Option<Vec<f32>>,
 }
 
 impl Default for ForgeCoreModelOptions {
@@ -100,7 +111,27 @@ impl Default for ForgeCoreModelOptions {
             extra_device_index: None,
             load_mode: ModelLoadMode::Mmap,
             use_extra_bufts: true,
+            gpu_device_indices: Vec::new(),
+            split_mode: SplitMode::None,
+            main_gpu: 0,
+            tensor_split: None,
         }
+    }
+}
+
+impl ForgeCoreModelOptions {
+    /// Declare an explicit multi-device placement. The caller must still pass
+    /// `gpu_layers > 0` and a compatible native device selection.
+    pub fn with_devices(
+        mut self,
+        indices: Vec<usize>,
+        split_mode: SplitMode,
+        tensor_split: Option<Vec<f32>>,
+    ) -> Self {
+        self.gpu_device_indices = indices;
+        self.split_mode = split_mode;
+        self.tensor_split = tensor_split;
+        self
     }
 }
 
@@ -109,6 +140,57 @@ impl ForgeCoreModelOptions {
     pub fn with_no_prefetch(mut self) -> Self {
         self.load_mode = ModelLoadMode::MmapNoPrefetch;
         self
+    }
+}
+
+impl ForgeCoreModelOptions {
+    fn validate(&self) -> Result<(), ForgeCoreAdapterError> {
+        if self.gpu_device_indices.len() > 1 {
+            if self.gpu_layers == 0 {
+                return Err(ForgeCoreAdapterError::Configuration(
+                    "multiple GPU devices require at least one offloaded layer".to_string(),
+                ));
+            }
+            let mut unique = self.gpu_device_indices.clone();
+            unique.sort_unstable();
+            unique.dedup();
+            if unique.len() != self.gpu_device_indices.len() {
+                return Err(ForgeCoreAdapterError::Configuration(
+                    "GPU device indices must be unique".to_string(),
+                ));
+            }
+            if self.split_mode == SplitMode::None {
+                return Err(ForgeCoreAdapterError::Configuration(
+                    "multiple GPU devices require a layer, row, or tensor split mode".to_string(),
+                ));
+            }
+            if let Some(split) = self.tensor_split.as_deref() {
+                if split.len() < self.gpu_device_indices.len() {
+                    return Err(ForgeCoreAdapterError::Configuration(format!(
+                        "tensor split has {} entries for {} devices",
+                        split.len(),
+                        self.gpu_device_indices.len()
+                    )));
+                }
+                if split.iter().any(|value| !value.is_finite() || *value < 0.0) {
+                    return Err(ForgeCoreAdapterError::Configuration(
+                        "tensor split entries must be finite and non-negative".to_string(),
+                    ));
+                }
+                if split.iter().all(|value| *value == 0.0) {
+                    return Err(ForgeCoreAdapterError::Configuration(
+                        "tensor split must contain at least one positive entry".to_string(),
+                    ));
+                }
+            }
+        }
+        if self.main_gpu >= self.gpu_device_indices.len().max(1) {
+            return Err(ForgeCoreAdapterError::Configuration(format!(
+                "main_gpu {} is outside the selected device list",
+                self.main_gpu
+            )));
+        }
+        Ok(())
     }
 }
 
@@ -190,6 +272,7 @@ impl ForgeCoreModel {
         let selected = registry
             .select(&DeviceSelection::Cpu)
             .map_err(|error| ForgeCoreAdapterError::DeviceSelection(error.to_string()))?;
+        options.validate()?;
         Self::load_native(path, options, execution, selected.info().clone())
     }
 
@@ -241,6 +324,7 @@ impl ForgeCoreModel {
                 selected.info().id
             )));
         }
+        options.validate()?;
         Self::load_native(path, options, execution, selected.info().clone())
     }
 
@@ -301,23 +385,43 @@ impl ForgeCoreModel {
                     "GPU layers requested on a CPU device".to_string(),
                 ));
             }
-            let index = options.gpu_device_index.ok_or_else(|| {
-                ForgeCoreAdapterError::Configuration(
-                    "GPU layers requested without a native device index".to_string(),
-                )
-            })?;
-            let native_device = forge_core::enumerate_devices()
-                .into_iter()
-                .find(|candidate| candidate.index == index)
-                .ok_or_else(|| {
-                    ForgeCoreAdapterError::DeviceSelection(format!(
-                        "GPU registry index {index} is no longer available"
-                    ))
-                })?;
+            let selected_indices = if options.gpu_device_indices.is_empty() {
+                vec![options.gpu_device_index.ok_or_else(|| {
+                    ForgeCoreAdapterError::Configuration(
+                        "GPU layers requested without a native device index".to_string(),
+                    )
+                })?]
+            } else {
+                options.gpu_device_indices.clone()
+            };
+            let registry = forge_core::enumerate_devices();
+            let mut native_devices = Vec::with_capacity(selected_indices.len());
+            for index in &selected_indices {
+                let native_device = registry
+                    .iter()
+                    .find(|candidate| candidate.index == *index)
+                    .cloned()
+                    .ok_or_else(|| {
+                        ForgeCoreAdapterError::DeviceSelection(format!(
+                            "GPU registry index {index} is no longer available"
+                        ))
+                    })?;
+                if matches!(native_device.device_type, forge_core::DeviceType::Cpu) {
+                    return Err(ForgeCoreAdapterError::DeviceSelection(format!(
+                        "registry index {index} is CPU, not an offload device"
+                    )));
+                }
+                native_devices.push(native_device);
+            }
             model_options.gpu_layers = GpuLayers::Count(options.gpu_layers);
-            model_options.split_mode = SplitMode::None;
-            model_options.main_gpu = 0;
-            model_options.devices = Some(vec![native_device]);
+            model_options.split_mode = if native_devices.len() > 1 {
+                options.split_mode
+            } else {
+                SplitMode::None
+            };
+            model_options.main_gpu = options.main_gpu.min(native_devices.len().saturating_sub(1));
+            model_options.tensor_split = options.tensor_split.clone();
+            model_options.devices = Some(native_devices);
         }
         model_options.check_tensors = options.check_tensors;
         model_options.load_mode = options.load_mode;
@@ -1311,6 +1415,35 @@ mod tests {
         )
         .unwrap_err();
         assert!(matches!(error, ForgeCoreAdapterError::UnsupportedDevice(_)));
+    }
+
+    #[test]
+    fn multi_device_options_are_validated_before_loading() {
+        let base = ForgeCoreModelOptions::default();
+        let no_layers =
+            base.clone()
+                .with_devices(vec![0, 1], SplitMode::Layer, Some(vec![0.5, 0.5]));
+        assert!(no_layers.validate().is_err());
+
+        let mut no_split = base.clone().with_devices(vec![0, 1], SplitMode::None, None);
+        no_split.gpu_layers = 8;
+        assert!(no_split.validate().is_err());
+
+        let mut wrong_split =
+            base.clone()
+                .with_devices(vec![0, 1], SplitMode::Layer, Some(vec![1.0]));
+        wrong_split.gpu_layers = 8;
+        assert!(wrong_split.validate().is_err());
+
+        let mut duplicate =
+            base.clone()
+                .with_devices(vec![0, 0], SplitMode::Layer, Some(vec![0.5, 0.5]));
+        duplicate.gpu_layers = 8;
+        assert!(duplicate.validate().is_err());
+
+        let mut valid = base.with_devices(vec![0, 1], SplitMode::Layer, Some(vec![0.6, 0.4]));
+        valid.gpu_layers = 8;
+        assert!(valid.validate().is_ok());
     }
 
     #[test]
