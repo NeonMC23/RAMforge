@@ -94,12 +94,14 @@ pub struct SpeculationDecision {
 /// Bounded acceptance-driven K controller.
 ///
 /// The controller is intentionally conservative:
-/// - it starts at the caller's `max_draft_tokens`;
-/// - two consecutive rounds where every candidate was accepted raise K by 2;
-/// - two consecutive rounds where at most one candidate was accepted lower K
-///   by 2;
-/// - every change is clamped to `[min_k, max_k]`, so a noisy round cannot
-///   collapse or explode the draft length.
+/// - it starts at `min_k`, so a low-acceptance workload pays almost no draft
+///   cost while the first measurement is collected;
+/// - `choose_k_from_measurements` then selects K by maximizing expected
+///   emitted tokens per estimated round time, using measured acceptance and
+///   target/draft costs;
+/// - every change is clamped to `[min_k, max_k]` and requires a 2% predicted
+///   improvement, so a noisy round cannot collapse or explode the draft
+///   length.
 ///
 /// Acceptance is measured, not assumed. The controller never changes target
 /// verification semantics and never changes the draft model.
@@ -119,7 +121,7 @@ impl SpeculationController {
         Self {
             min_k,
             max_k,
-            k: max_k,
+            k: min_k,
             full_streak: 0,
             low_streak: 0,
         }
@@ -141,6 +143,144 @@ impl SpeculationController {
     /// remaining context/output budget computed by the decoder.
     pub fn next_k(&self, limit: u32) -> u32 {
         self.k.min(limit.max(1)).max(1)
+    }
+
+    /// True once at least one round has produced target and draft timings.
+    pub fn has_cost_measurements(&self, stats: &SpeculativeStats) -> bool {
+        stats.target_forwards > 0
+            && stats.draft_tokens_generated > 0
+            && stats.target_forward_ns > 0
+            && stats.draft_forward_ns > 0
+    }
+
+    /// Choose K by maximizing expected accepted tokens per estimated round
+    /// time, using measured per-position acceptance and measured target/draft
+    /// costs.
+    ///
+    /// Target cost is modeled as `T_last * ((K+1)/(K_last+1))^0.6`: verification
+    /// batches amortize weight reads but still grow with the number of
+    /// positions. The exponent is a measured-shape approximation, not a
+    /// universal constant; the current K is retained unless the new estimate
+    /// is at least 2% better.
+    pub fn choose_k_from_measurements(
+        &mut self,
+        stats: &SpeculativeStats,
+        candidates_last_round: u32,
+        accepted_last_round: u32,
+        limit: u32,
+        min_k: u32,
+    ) -> SpeculationDecision {
+        let previous_k = self.k;
+        let hard_max = limit.min(self.max_k).max(1);
+        let floor = min_k.max(1).min(hard_max);
+        if !self.has_cost_measurements(stats) || stats.k_history.is_empty() {
+            self.k = self.k.min(hard_max).max(floor);
+            return SpeculationDecision {
+                round: stats.rounds as u32,
+                previous_k,
+                chosen_k: self.k,
+                accepted_last_round,
+                candidates_last_round,
+                reason: "insufficient timing data; keep current draft length".to_string(),
+            };
+        }
+        let last_k = *stats.k_history.last().unwrap_or(&self.k) as f64;
+        let t_last = stats.target_forward_ns as f64 / stats.target_forwards.max(1) as f64;
+        let d = stats.draft_forward_ns as f64 / stats.draft_tokens_generated.max(1) as f64;
+        if !t_last.is_finite() || !d.is_finite() || t_last <= 0.0 || d <= 0.0 {
+            return SpeculationDecision {
+                round: stats.rounds as u32,
+                previous_k,
+                chosen_k: self.k,
+                accepted_last_round,
+                candidates_last_round,
+                reason: "timing values are not usable; keep current draft length".to_string(),
+            };
+        }
+        let global_p = if stats.draft_tokens_generated == 0 {
+            0.0
+        } else {
+            stats.accepted_tokens as f64 / stats.draft_tokens_generated as f64
+        }
+        .clamp(0.0, 1.0);
+        // Last position that actually produced observations. Unseen positions
+        // decay from that rate instead of inheriting the global average, which
+        // would make an untested long draft look as good as the first token.
+        let last_observed = stats
+            .position_attempts
+            .iter()
+            .rposition(|attempts| *attempts > 0);
+        let probability = |position: usize| -> f64 {
+            let attempts = stats.position_attempts.get(position).copied().unwrap_or(0);
+            let accepts = stats.position_accepts.get(position).copied().unwrap_or(0);
+            if attempts > 0 {
+                // Laplace-smoothed Bernoulli estimate.
+                ((accepts as f64) + 1.0) / ((attempts as f64) + 2.0)
+            } else {
+                let (anchor, anchor_position) = match last_observed {
+                    Some(index) => {
+                        let a = stats.position_accepts.get(index).copied().unwrap_or(0) as f64;
+                        let n = stats.position_attempts.get(index).copied().unwrap_or(0) as f64;
+                        (((a + 1.0) / (n + 2.0)), index)
+                    }
+                    None => (global_p, 0),
+                };
+                let gap = position.saturating_sub(anchor_position) as i32;
+                (anchor * 0.75_f64.powi(gap.max(0))).clamp(0.0, 1.0)
+            }
+        };
+        let score = |k: u32| -> (f64, f64) {
+            let mut expected = 1.0;
+            for position in 0..k as usize {
+                expected += probability(position);
+            }
+            let target = t_last * (((k + 1) as f64) / (last_k + 1.0)).powf(0.6);
+            let total = target + d * k as f64;
+            if total <= 0.0 {
+                (0.0, expected)
+            } else {
+                (expected / total, expected)
+            }
+        };
+        // Explore upward gradually. A large jump charges the full draft cost
+        // before its acceptance can be measured, which is exactly the failure
+        // this controller exists to avoid.
+        let explore_max = if self.k < hard_max {
+            (self.k.saturating_add(4)).min(hard_max)
+        } else {
+            hard_max
+        };
+        let mut best_k = floor;
+        let mut best = score(floor);
+        for k in (floor + 1)..=explore_max.max(floor) {
+            let candidate = score(k);
+            if candidate.0 > best.0 {
+                best = candidate;
+                best_k = k;
+            }
+        }
+        let current = score(self.k.min(hard_max).max(floor));
+        if best.0 <= current.0 * 1.02 {
+            best_k = self.k.min(hard_max).max(floor);
+        }
+        self.k = best_k;
+        let reason = if best_k == previous_k {
+            "cost model keeps the current draft length".to_string()
+        } else {
+            format!(
+                "cost model selects K={best_k} from measured acceptance and target/draft timings (predicted {:.3} emitted tokens/ms vs {:.3})",
+                best.0 * 1000.0,
+                current.0 * 1000.0
+            )
+        };
+        SpeculationDecision {
+            round: stats.rounds as u32,
+            previous_k,
+            chosen_k: best_k,
+            accepted_last_round,
+            candidates_last_round,
+            reason,
+        }
     }
 
     /// Observe the outcome of one verification round and update the state.
@@ -405,8 +545,31 @@ where
             .max_draft_tokens
             .min(remaining_context)
             .min(remaining_output.max(1));
-        let draft_limit = match controller.as_ref() {
-            Some(controller) => controller.next_k(hard_limit),
+        let draft_limit = match controller.as_mut() {
+            Some(controller) => {
+                if stats.rounds > 0 {
+                    let (candidates_last, accepted_last) = stats
+                        .rounds_detail
+                        .last()
+                        .map(|round| (round.candidates, round.accepted))
+                        .unwrap_or((0, 0));
+                    let decision = controller.choose_k_from_measurements(
+                        &stats,
+                        candidates_last,
+                        accepted_last,
+                        hard_limit,
+                        config.min_draft_tokens,
+                    );
+                    if decision.reason != "cost model keeps the current draft length"
+                        && !decision.reason.contains("insufficient timing data")
+                    {
+                        stats.k_decisions.push(decision.clone());
+                    }
+                    decision.chosen_k
+                } else {
+                    controller.next_k(hard_limit)
+                }
+            }
             None => hard_limit,
         };
         stats.k_history.push(draft_limit);
@@ -509,15 +672,6 @@ where
                 stats.fallback_tokens += 1;
                 fallback_emitted = true;
             }
-        }
-
-        if let Some(controller) = controller.as_mut() {
-            let decision =
-                controller.observe(stats.rounds as u32, candidates.len() as u32, accepted);
-            if decision.reason != "steady" {
-                stats.k_decisions.push(decision.clone());
-            }
-            let _ = decision;
         }
 
         rounds_detail.push(SpeculativeRound {
@@ -758,20 +912,101 @@ mod tests {
         assert_eq!(fallback, 2); // target argmax after candidate 2
     }
 
+    fn stats_for_cost(
+        attempts: Vec<u64>,
+        accepts: Vec<u64>,
+        target_ns: u64,
+        target_forwards: u64,
+        draft_ns: u64,
+        draft_tokens: u64,
+        k_history: Vec<u32>,
+        accepted: u64,
+    ) -> SpeculativeStats {
+        SpeculativeStats {
+            prompt_tokens: 8,
+            emitted_tokens: 8,
+            rounds: 4,
+            draft_tokens_generated: draft_tokens,
+            target_positions_evaluated: 20,
+            accepted_tokens: accepted,
+            rejected_tokens: draft_tokens.saturating_sub(accepted),
+            fallback_tokens: 4,
+            target_only_tokens: 0,
+            target_forwards,
+            acceptance_rate_bps: 0,
+            avg_accepted_per_round_x100: 0,
+            target_forward_ns: target_ns,
+            draft_forward_ns: draft_ns,
+            used_target_only_fallback: false,
+            prompt_ns: 1,
+            first_token_ns: None,
+            total_ns: 1,
+            stop_reason: String::new(),
+            rounds_detail: Vec::new(),
+            position_attempts: attempts,
+            position_accepts: accepts,
+            adaptive: true,
+            k_history,
+            k_decisions: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn cost_model_reduces_k_when_draft_cost_outweighs_acceptance() {
+        // Shape measured on the 7B CPU target with a 1.5B draft: acceptance
+        // decays and each draft token costs about 30 ms.
+        let stats = stats_for_cost(
+            vec![12, 12, 12, 12, 10, 9, 9, 9, 9, 9, 8, 7],
+            vec![7, 6, 4, 3, 1, 0, 0, 0, 0, 0, 0, 0],
+            2_359_330_750,
+            12,
+            1_434_255_603,
+            48,
+            vec![4],
+            20,
+        );
+        let mut controller = SpeculationController::new(1, 12);
+        let decision = controller.choose_k_from_measurements(&stats, 4, 3, 12, 1);
+        assert!(decision.chosen_k <= 4, "chosen K={}", decision.chosen_k);
+        assert!(decision.reason.contains("cost model"));
+    }
+
+    #[test]
+    fn cost_model_keeps_or_raises_k_when_acceptance_is_high_and_draft_is_cheap() {
+        let stats = stats_for_cost(
+            vec![10, 10, 10, 10, 10, 10],
+            vec![10, 10, 10, 10, 10, 10],
+            2_000_000_000,
+            10,
+            100_000_000,
+            100,
+            vec![6],
+            60,
+        );
+        let mut controller = SpeculationController::new(1, 12);
+        controller.k = 6;
+        let decision = controller.choose_k_from_measurements(&stats, 6, 6, 12, 1);
+        assert!(decision.chosen_k >= 6, "chosen K={}", decision.chosen_k);
+    }
+
+    #[test]
+    fn cost_model_waits_for_measurements() {
+        let stats = stats_for_cost(vec![0; 4], vec![0; 4], 0, 0, 0, 0, Vec::new(), 0);
+        let mut controller = SpeculationController::new(2, 8);
+        let decision = controller.choose_k_from_measurements(&stats, 0, 0, 8, 2);
+        assert_eq!(decision.chosen_k, 2, "starts at the requested floor");
+        assert!(decision.reason.contains("insufficient timing data"));
+    }
+
     #[test]
     fn controller_raises_k_after_two_full_rounds() {
-        let mut controller = SpeculationController::new(4, 20);
-        assert_eq!(controller.k(), 20);
-        assert_eq!(controller.next_k(12), 12);
-        let first = controller.observe(0, 12, 12);
-        assert_eq!(first.chosen_k, 20);
-        let second = controller.observe(1, 12, 12);
-        assert_eq!(second.chosen_k, 20, "already at maximum");
         let mut controller = SpeculationController::new(4, 8);
+        assert_eq!(controller.k(), 4);
         let _ = controller.observe(0, 8, 8);
         let decision = controller.observe(1, 8, 8);
-        assert_eq!(decision.chosen_k, 8);
+        assert_eq!(decision.chosen_k, 6);
         let mut controller = SpeculationController::new(2, 4);
+        assert_eq!(controller.k(), 2);
         let _ = controller.observe(0, 4, 4);
         let decision = controller.observe(1, 4, 4);
         assert_eq!(decision.chosen_k, 4);
@@ -780,6 +1015,7 @@ mod tests {
     #[test]
     fn controller_lowers_k_after_two_low_acceptance_rounds() {
         let mut controller = SpeculationController::new(4, 20);
+        controller.k = 20;
         let _ = controller.observe(0, 20, 1);
         let decision = controller.observe(1, 20, 0);
         assert_eq!(decision.chosen_k, 18);
@@ -792,6 +1028,7 @@ mod tests {
     #[test]
     fn controller_never_leaves_bounds_and_resets_streaks() {
         let mut controller = SpeculationController::new(6, 10);
+        controller.k = 10;
         let _ = controller.observe(0, 10, 0);
         let _ = controller.observe(1, 10, 0);
         assert_eq!(controller.k(), 8);

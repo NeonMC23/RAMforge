@@ -233,9 +233,14 @@ pub fn build_plan(
         decisions.push(PlanDecision {
             decision: "speculative".to_string(),
             value: format!(
-                "greedy K={} draft={}",
+                "greedy K={} draft={}{}",
                 strategy.draft_tokens.unwrap_or(0),
-                draft_model_path.as_deref().unwrap_or("unavailable")
+                draft_model_path.as_deref().unwrap_or("unavailable"),
+                if strategy.adaptive_draft {
+                    format!(" adaptive-min-k={}", strategy.min_draft_tokens.max(1))
+                } else {
+                    String::new()
+                }
             ),
             evidence: vec![Evidence::SupportRegistry, Evidence::GgufMetadata],
             explanation:

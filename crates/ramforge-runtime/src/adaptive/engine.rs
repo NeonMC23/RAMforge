@@ -55,12 +55,18 @@ pub struct AdaptiveStrategy {
     pub draft_model_path: Option<String>,
     pub draft_tokens: Option<u32>,
     pub speculative: bool,
+    /// Adapt the draft length between rounds from measured acceptance.
+    #[serde(default)]
+    pub adaptive_draft: bool,
+    /// Lower bound for adaptive K; ignored when `adaptive_draft` is false.
+    #[serde(default)]
+    pub min_draft_tokens: u32,
 }
 
 impl AdaptiveStrategy {
     pub fn key(&self) -> String {
         format!(
-            "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
+            "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
             self.execution_mode,
             self.device_id,
             self.gpu_layers,
@@ -76,6 +82,8 @@ impl AdaptiveStrategy {
             self.staged_auto,
             self.draft_tokens.unwrap_or(0),
             self.draft_model_path.as_deref().unwrap_or(""),
+            self.adaptive_draft,
+            self.min_draft_tokens,
         )
     }
 
@@ -223,6 +231,8 @@ pub fn baseline_strategy(workload: &WorkloadProfile) -> AdaptiveStrategy {
         draft_model_path: None,
         draft_tokens: workload.draft_tokens,
         speculative: workload.draft_tokens.is_some(),
+        adaptive_draft: false,
+        min_draft_tokens: 4,
     };
     strategy.id = strategy.key();
     strategy
@@ -428,6 +438,20 @@ pub fn generate_candidates(
     // this is the historically measured general win when the target is oversized.
     if draft_compatible == Some(true) && baseline.is_cpu_target() {
         if let Some(draft_path) = baseline.draft_model_path.clone() {
+            // One adaptive candidate starts at the baseline maximum and lets
+            // measured acceptance choose the floor. It is generated before the
+            // fixed sweep so a tight budget does not remove the only variant
+            // that can react to acceptance decay.
+            let mut adaptive = baseline.clone();
+            let max_k = baseline.draft_tokens.unwrap_or(16).clamp(4, 63);
+            adaptive.label = format!("speculative-adaptive-k{max_k}");
+            adaptive.axis = StrategyAxis::Speculative;
+            adaptive.speculative = true;
+            adaptive.adaptive_draft = true;
+            adaptive.min_draft_tokens = 4.min(max_k);
+            adaptive.draft_tokens = Some(max_k);
+            adaptive.draft_model_path = Some(draft_path.clone());
+            push(adaptive);
             let k_values: &[u32] = if baseline.residency == "staged"
                 && draft_bytes.unwrap_or(u64::MAX) <= 2 * 1024 * 1024 * 1024
             {
@@ -1122,6 +1146,8 @@ mod tests {
                 draft_model_path: None,
                 draft_tokens: None,
                 speculative: false,
+                adaptive_draft: false,
+                min_draft_tokens: 4,
             },
             status: ExperimentStatus::Completed,
             measurement: Some(MeasurementSummary {
@@ -1205,6 +1231,47 @@ mod tests {
             .candidates
             .iter()
             .any(|candidate| candidate.strategy.axis == StrategyAxis::GpuPlacement));
+    }
+
+    #[test]
+    fn adaptive_speculative_candidate_is_generated_before_fixed_k() {
+        let limits = CandidateLimits::default();
+        let mut base = baseline_strategy(&workload());
+        base.draft_model_path = Some("draft.gguf".to_string());
+        base.draft_tokens = Some(16);
+        let set = generate_candidates(
+            &model(),
+            &hardware(false, 12),
+            &workload(),
+            &base,
+            None,
+            Some(true),
+            Some(1 << 30),
+            &limits,
+        );
+        let adaptive: Vec<&AdaptiveStrategy> = set
+            .candidates
+            .iter()
+            .map(|candidate| &candidate.strategy)
+            .filter(|strategy| strategy.adaptive_draft)
+            .collect();
+        assert_eq!(adaptive.len(), 1);
+        assert_eq!(adaptive[0].draft_tokens, Some(16));
+        assert!(adaptive[0].min_draft_tokens >= 1);
+        let adaptive_index = set
+            .candidates
+            .iter()
+            .position(|candidate| candidate.strategy.adaptive_draft)
+            .unwrap();
+        let fixed_index = set
+            .candidates
+            .iter()
+            .position(|candidate| {
+                candidate.strategy.axis == StrategyAxis::Speculative
+                    && !candidate.strategy.adaptive_draft
+            })
+            .unwrap();
+        assert!(adaptive_index < fixed_index);
     }
 
     #[test]

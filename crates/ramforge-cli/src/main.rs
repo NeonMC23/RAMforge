@@ -691,7 +691,7 @@ enum Commands {
         adaptive_k: bool,
 
         /// Lower bound for adaptive draft length
-        #[arg(long, default_value_t = 4, requires = "draft_model")]
+        #[arg(long, default_value_t = 1, requires = "draft_model")]
         min_draft_tokens: u32,
 
         /// Reuse the resident KV prefix for prompts sharing a prefix
@@ -4608,8 +4608,8 @@ fn execute_adaptive_strategy(
             draft_model: strategy.draft_model_path.as_ref().map(PathBuf::from),
             draft_tokens: strategy.draft_tokens.unwrap_or(0),
             draft_threads: 0,
-            adaptive_draft_tokens: false,
-            min_draft_tokens: 4,
+            adaptive_draft_tokens: strategy.adaptive_draft,
+            min_draft_tokens: strategy.min_draft_tokens.max(1),
             prefix_reuse: false,
         },
     )
@@ -4753,6 +4753,8 @@ fn adaptive_strategy_from_recommendation(
                 .map(|path| path.display().to_string())
         })
         .flatten();
+    strategy.adaptive_draft = false;
+    strategy.min_draft_tokens = 4;
     strategy = strategy.with_identity();
     strategy
 }
