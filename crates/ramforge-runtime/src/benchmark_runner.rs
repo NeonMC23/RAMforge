@@ -37,6 +37,9 @@ pub struct BenchmarkRun {
     pub index: u32,
     pub generated_tokens: u64,
     pub prompt_tokens: u64,
+    /// Prompt tokens served from a retained KV prefix.
+    #[serde(default)]
+    pub prompt_reused_tokens: u64,
     pub generation_ns: u64,
     pub time_to_first_token_ns: Option<u64>,
     pub decode_ns: Option<u64>,
@@ -224,6 +227,8 @@ pub struct BenchmarkConfig {
     pub adaptive_draft_tokens: bool,
     /// Lower bound for adaptive K.
     pub min_draft_tokens: u32,
+    /// Reuse the resident KV prefix between requests.
+    pub prefix_reuse: bool,
 }
 
 impl Default for BenchmarkConfig {
@@ -248,6 +253,7 @@ impl Default for BenchmarkConfig {
             draft_threads: 0,
             adaptive_draft_tokens: false,
             min_draft_tokens: 4,
+            prefix_reuse: false,
         }
     }
 }
@@ -316,7 +322,8 @@ pub fn run_benchmark(
             config.storage_concurrency,
             config.storage_max_outstanding_bytes,
         )
-        .with_staging_request(staging_request);
+        .with_staging_request(staging_request)
+        .with_prefix_reuse(config.prefix_reuse);
     if let Some(draft_model) = config.draft_model.clone() {
         service = if config.adaptive_draft_tokens {
             service.with_adaptive_speculation(config.min_draft_tokens)
@@ -398,6 +405,7 @@ pub fn run_benchmark(
             index,
             generated_tokens: report.stats.generated_tokens,
             prompt_tokens: report.stats.prompt_tokens,
+            prompt_reused_tokens: report.stats.prompt_reused_tokens,
             generation_ns: report.stats.total_generation_ns,
             time_to_first_token_ns: report.stats.time_to_first_token_ns,
             decode_ns: report.stats.decode_ns,
@@ -724,6 +732,7 @@ mod tests {
             draft_threads: 0,
             adaptive_draft_tokens: false,
             min_draft_tokens: 4,
+            prefix_reuse: false,
         }
         .validate()
         .is_err());
@@ -747,6 +756,7 @@ mod tests {
             draft_threads: 0,
             adaptive_draft_tokens: false,
             min_draft_tokens: 4,
+            prefix_reuse: false,
         }
         .validate()
         .is_err());

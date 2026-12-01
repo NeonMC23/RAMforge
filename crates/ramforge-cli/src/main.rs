@@ -665,6 +665,10 @@ enum Commands {
         #[arg(long, default_value_t = 4, requires = "draft_model")]
         min_draft_tokens: u32,
 
+        /// Reuse the resident KV prefix for prompts sharing a prefix
+        #[arg(long)]
+        prefix_reuse: bool,
+
         /// Append this benchmark's measured identity and result to a performance profile store
         #[arg(long, value_name = "PATH")]
         performance_profile: Option<PathBuf>,
@@ -1511,6 +1515,7 @@ fn main() {
             draft_threads,
             adaptive_k,
             min_draft_tokens,
+            prefix_reuse,
             performance_profile,
             staged_margin,
             selection_policy,
@@ -1544,6 +1549,7 @@ fn main() {
                 draft_threads,
                 adaptive_k,
                 min_draft_tokens,
+                prefix_reuse,
                 performance_profile,
                 staged_margin,
                 selection_policy,
@@ -2871,6 +2877,7 @@ fn run_throughput_benchmark(
     draft_threads: Option<u32>,
     adaptive_k: bool,
     min_draft_tokens: u32,
+    prefix_reuse: bool,
     performance_profile: Option<PathBuf>,
     staged_margin: Option<String>,
     selection_policy: Option<String>,
@@ -3048,6 +3055,7 @@ fn run_throughput_benchmark(
             draft_threads: draft_threads.unwrap_or(0),
             adaptive_draft_tokens: adaptive_k,
             min_draft_tokens,
+            prefix_reuse,
         },
     )
     .map_err(|error| anyhow::anyhow!(error))?;
@@ -4434,6 +4442,7 @@ fn execute_adaptive_strategy(
             draft_threads: 0,
             adaptive_draft_tokens: false,
             min_draft_tokens: 4,
+            prefix_reuse: false,
         },
     )
     .map_err(|error| anyhow::anyhow!(error))?;

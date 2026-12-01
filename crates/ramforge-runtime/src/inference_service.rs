@@ -280,6 +280,10 @@ pub struct TokenIo {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GenerationStats {
     pub prompt_tokens: u64,
+    /// Prompt tokens served from the retained KV prefix instead of being
+    /// prefilled again. Zero when prefix reuse is disabled or unavailable.
+    #[serde(default)]
+    pub prompt_reused_tokens: u64,
     pub generated_tokens: u64,
     pub prompt_processing_ns: u64,
     pub time_to_first_token_ns: Option<u64>,
@@ -419,6 +423,29 @@ pub struct InferenceService {
     draft_threads: u32,
     adaptive_speculation: bool,
     min_draft_tokens: u32,
+    prefix_reuse: bool,
+    prefix_cache: Option<PrefixCache>,
+}
+
+/// Longest common prefix that may be reused. At least one prompt token is
+/// always decoded so the target can produce generation logits.
+fn common_reusable_prefix(cached: &[u32], prompt: &[u32]) -> usize {
+    if prompt.len() < 2 {
+        return 0;
+    }
+    let common = cached
+        .iter()
+        .zip(prompt)
+        .take_while(|(left, right)| left == right)
+        .count();
+    common.min(prompt.len().saturating_sub(1))
+}
+
+/// Tokens whose KV state is known to be resident for the current context.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PrefixCache {
+    key: String,
+    tokens: Vec<u32>,
 }
 
 impl InferenceService {
@@ -465,6 +492,8 @@ impl InferenceService {
             draft_threads: 0,
             adaptive_speculation: false,
             min_draft_tokens: 4,
+            prefix_reuse: false,
+            prefix_cache: None,
         })
     }
 
@@ -577,6 +606,41 @@ impl InferenceService {
         self.adaptive_speculation = true;
         self.min_draft_tokens = min_draft_tokens.max(1);
         self
+    }
+
+    /// Reuse the resident KV prefix between requests with a common prompt
+    /// prefix. This is opt-in because it changes how much prefill a request
+    /// performs and therefore must be part of the benchmark identity.
+    pub fn with_prefix_reuse(mut self, enabled: bool) -> Self {
+        self.prefix_reuse = enabled;
+        self
+    }
+
+    fn prefix_key(&self) -> String {
+        format!(
+            "{}|{}|{}|{}|{}|{}",
+            self.plan.model_path,
+            self.plan.effective.context_tokens,
+            self.plan.effective.batch_tokens,
+            self.plan.effective.kv_type_k,
+            self.plan.effective.kv_type_v,
+            self.plan.effective.flash_attn,
+        )
+    }
+
+    /// Longest safe prompt prefix that can be kept. The final prompt token is
+    /// always decoded so the adapter can obtain logits for generation.
+    fn reusable_prefix(&self, prompt_tokens: &[u32]) -> usize {
+        if !self.prefix_reuse || prompt_tokens.len() < 2 {
+            return 0;
+        }
+        let Some(cache) = self.prefix_cache.as_ref() else {
+            return 0;
+        };
+        if cache.key != self.prefix_key() {
+            return 0;
+        }
+        common_reusable_prefix(&cache.tokens, prompt_tokens)
     }
 
     /// Enable read-only expert-routing observation for subsequent sessions.
@@ -2289,6 +2353,17 @@ impl InferenceService {
                 expected: "tokenizer loaded".to_string(),
                 actual: self.state,
             })?;
+        let prompt_tokens = tokenizer.encode(&options.prompt, true);
+        if prompt_tokens.is_empty() {
+            return Err(ServiceError::Tokenizer(
+                "prompt tokenization produced no tokens".to_string(),
+            ));
+        }
+        // Decide prefix reuse before borrowing the session mutably.
+        let reused = self.reusable_prefix(&prompt_tokens);
+        if reused == 0 {
+            self.prefix_cache = None;
+        }
         let session = self
             .session
             .as_mut()
@@ -2296,12 +2371,6 @@ impl InferenceService {
                 expected: "session ready".to_string(),
                 actual: self.state,
             })?;
-        let prompt_tokens = tokenizer.encode(&options.prompt, true);
-        if prompt_tokens.is_empty() {
-            return Err(ServiceError::Tokenizer(
-                "prompt tokenization produced no tokens".to_string(),
-            ));
-        }
         if prompt_tokens.len() >= session.context_length() as usize {
             return Err(ServiceError::Configuration(format!(
                 "prompt has {} tokens but context length is {}",
@@ -2309,9 +2378,18 @@ impl InferenceService {
                 session.context_length()
             )));
         }
-        // Generation is repeatable within one live context: clear only the KV
-        // cache, never staged weight allocations.
-        session.clear_kv();
+        // Generation is repeatable within one live context: reuse a matching
+        // KV prefix when explicitly enabled, otherwise clear only the KV cache.
+        if reused == 0 {
+            session.clear_kv();
+        } else if let Err(error) = session.remove_kv_range(0, reused as u32, None) {
+            // Fail closed: a partial trim would leave a prefix claim that is not
+            // backed by resident KV state.
+            self.prefix_cache = None;
+            return Err(ServiceError::Execution(format!(
+                "prefix reuse could not trim KV: {error}"
+            )));
+        }
         self.state = ServiceState::Generating;
         let rss_before = process_rss();
         let io_before = process_io();
@@ -2320,10 +2398,11 @@ impl InferenceService {
         let prompt_started = Instant::now();
         let prompt_io_before = process_io();
         let prompt_faults_before = process_faults();
-        let mut logits = match session.decode_tokens(&prompt_tokens, 0) {
+        let mut logits = match session.decode_tokens(&prompt_tokens[reused..], reused as u32) {
             Ok(logits) => logits,
             Err(error) => {
                 self.state = ServiceState::Ready;
+                self.prefix_cache = None;
                 return Err(ServiceError::Execution(error.to_string()));
             }
         };
@@ -2427,12 +2506,16 @@ impl InferenceService {
             |before: Option<u64>, after: Option<u64>| Some(after?.saturating_sub(before?));
         let stats = GenerationStats {
             prompt_tokens: prompt_tokens.len() as u64,
+            prompt_reused_tokens: reused as u64,
             generated_tokens: generated,
             prompt_processing_ns: prompt_ns,
             time_to_first_token_ns: first_token.map(duration_ns),
             decode_ns,
             total_generation_ns: total_ns,
-            prompt_tokens_per_second: rate(prompt_tokens.len() as u64, prompt_ns),
+            prompt_tokens_per_second: rate(
+                prompt_tokens.len().saturating_sub(reused) as u64,
+                prompt_ns,
+            ),
             decode_tokens_per_second: decode_ns.map(|ns| rate(decode_tokens, ns)),
             generation_tokens_per_second: rate(generated, total_ns),
             stop_reason: stop_reason.to_string(),
@@ -2471,6 +2554,12 @@ impl InferenceService {
             speculative: None,
         };
         self.state = ServiceState::Ready;
+        if self.prefix_reuse {
+            self.prefix_cache = Some(PrefixCache {
+                key: self.prefix_key(),
+                tokens: prompt_tokens.clone(),
+            });
+        }
         if stop_reason == "cancelled" {
             return Err(ServiceError::Cancelled);
         }
@@ -2622,6 +2711,7 @@ impl InferenceService {
         let generated = output.token_ids.len() as u64;
         let generation = GenerationStats {
             prompt_tokens: prompt_tokens.len() as u64,
+            prompt_reused_tokens: 0,
             generated_tokens: generated,
             prompt_processing_ns: prompt_ns,
             time_to_first_token_ns: first_token_ns,
@@ -2958,5 +3048,14 @@ mod tests {
         let error = service.load().unwrap_err();
         assert!(matches!(error, ServiceError::Model(_)));
         assert_eq!(service.state(), ServiceState::Empty);
+    }
+
+    #[test]
+    fn prefix_reuse_keeps_one_token_for_logits() {
+        assert_eq!(common_reusable_prefix(&[1, 2, 3], &[1, 2, 3]), 2);
+        assert_eq!(common_reusable_prefix(&[1, 2, 3], &[1, 2, 4]), 2);
+        assert_eq!(common_reusable_prefix(&[1, 2, 3], &[9, 2, 3]), 0);
+        assert_eq!(common_reusable_prefix(&[1], &[1]), 0);
+        assert_eq!(common_reusable_prefix(&[], &[1, 2]), 0);
     }
 }

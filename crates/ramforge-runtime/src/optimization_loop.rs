@@ -169,6 +169,7 @@ pub fn run_profile_optimization(
                     draft_threads: 0,
                     adaptive_draft_tokens: false,
                     min_draft_tokens: 4,
+                    prefix_reuse: false,
                 },
             ) {
                 Ok(benchmark) => measurements.push(ProfileMeasurement {
