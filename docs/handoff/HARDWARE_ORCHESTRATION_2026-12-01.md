@@ -367,6 +367,26 @@ No mount, write, format, copy, or cache drop was performed. The 990 PRO
 (`nvme0n1p1`) is also unmounted; using it would require explicit authorization
 and a destination/cleanup plan.
 
+## 11.5 Tests and validation
+
+| Target | Result |
+|---|---|
+| RAMforge `cargo test --workspace` | **748 passed, 0 failed, 51 ignored** |
+| forgeCORE `cargo test --workspace` | **427 passed, 0 failed, 23 ignored** |
+| RAMforge Clippy (`ramforge-runtime`, `ramforge-cli`, all targets) | clean |
+| forgeCORE Clippy (`forge-core`, all targets) | one pre-existing loop-index warning in context code, not introduced here |
+| Release build | `ramforge` release binary built and used for all reported benchmarks |
+| Real-model prefix correctness | ignored test run manually on Qwen2.5-1.5B; partial-prefix ids matched fresh generation |
+| Native integrity | pin unchanged; 12 files; +2449/−2; SHA-256 match |
+
+Ignored tests are the existing real-model/cgroup/native suites that require
+`FORGE_TEST_MODEL`, delegated cgroups, or unavailable GPU runtimes. None were
+weakened or converted into synthetic successes.
+
+Campaign code heads at report time: RAMforge `a364f38`, forgeCORE `fe272f5`,
+root workspace at the following synchronization commit. Final heads and push
+status are reported in the session summary and can be checked with `git log`.
+
 ## 12. Limitations and next steps
 
 1. **Install/authorize CUDA runtime** (or build a Vulkan backend) to validate
