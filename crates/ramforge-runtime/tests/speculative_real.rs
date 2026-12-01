@@ -82,6 +82,7 @@ fn speculative_greedy_matches_ordinary_target_tokens() {
             adaptive: false,
             min_draft_tokens: 2,
             storage_bound: false,
+            prefix_reused_tokens: 0,
         },
         tokenizer.eos_id,
         |_| Ok(()),

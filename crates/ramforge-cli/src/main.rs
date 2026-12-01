@@ -6359,6 +6359,7 @@ fn run_speculative_inference(
             adaptive: false,
             min_draft_tokens: draft_tokens,
             storage_bound: false,
+            prefix_reused_tokens: 0,
         },
         tokenizer.eos_id,
         |token| {

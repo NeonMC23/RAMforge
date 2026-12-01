@@ -30,6 +30,9 @@ pub struct SpeculativeConfig {
     /// per-position compute. Adaptive mode starts at the maximum K in this
     /// regime; the cost model still lowers it if acceptance does not justify it.
     pub storage_bound: bool,
+    /// Prompt tokens already resident in both contexts' KV cache. The caller
+    /// must have trimmed KV to exactly this prefix before the call.
+    pub prefix_reused_tokens: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -73,6 +76,9 @@ pub struct SpeculativeStats {
     /// Number of candidates accepted at each draft index.
     #[serde(default)]
     pub position_accepts: Vec<u64>,
+    /// Prompt tokens served from a retained KV prefix.
+    #[serde(default)]
+    pub prompt_reused_tokens: u64,
     /// True when the draft length was adjusted between rounds.
     #[serde(default)]
     pub adaptive: bool,
@@ -462,9 +468,15 @@ where
                 .to_string(),
         ));
     }
+    if config.prefix_reused_tokens as usize >= prompt_tokens.len() {
+        return Err(ForgeCoreAdapterError::Configuration(
+            "prefix reuse must leave at least one prompt token to decode".to_string(),
+        ));
+    }
+    let reused = config.prefix_reused_tokens as usize;
     let prompt_started = Instant::now();
-    let prompt_logits = target.decode_tokens(prompt_tokens, 0)?;
-    let mut draft_logits = draft.decode_tokens(prompt_tokens, 0)?;
+    let prompt_logits = target.decode_tokens(&prompt_tokens[reused..], reused as u32)?;
+    let mut draft_logits = draft.decode_tokens(&prompt_tokens[reused..], reused as u32)?;
     let prompt_ns = prompt_started.elapsed().as_nanos() as u64;
 
     let mut token_ids = Vec::new();
@@ -492,6 +504,7 @@ where
         rounds_detail: Vec::new(),
         position_attempts: vec![0; config.max_draft_tokens as usize],
         position_accepts: vec![0; config.max_draft_tokens as usize],
+        prompt_reused_tokens: reused as u64,
         adaptive: config.adaptive,
         k_history: Vec::new(),
         k_decisions: Vec::new(),
@@ -977,6 +990,7 @@ mod tests {
             rounds_detail: Vec::new(),
             position_attempts: attempts,
             position_accepts: accepts,
+            prompt_reused_tokens: 0,
             adaptive: true,
             k_history,
             k_decisions: Vec::new(),

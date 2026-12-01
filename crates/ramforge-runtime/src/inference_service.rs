@@ -2633,6 +2633,10 @@ impl InferenceService {
                 self.plan.effective.context_tokens
             )));
         }
+        let reused = self.reusable_prefix(&prompt_tokens);
+        if reused == 0 {
+            self.prefix_cache = None;
+        }
         let draft_tokens = self.draft_tokens.max(1);
         let effective = self.session.as_ref().map(|session| {
             (
@@ -2657,8 +2661,19 @@ impl InferenceService {
                 expected: "draft session ready".to_string(),
                 actual: self.state,
             })?;
-        target.clear_kv();
-        draft.clear_kv();
+        if reused == 0 {
+            target.clear_kv();
+            draft.clear_kv();
+        } else {
+            for session in [&mut *target, &mut *draft] {
+                if let Err(error) = session.remove_kv_range(0, reused as u32, None) {
+                    self.prefix_cache = None;
+                    return Err(ServiceError::Execution(format!(
+                        "speculative prefix reuse could not trim KV: {error}"
+                    )));
+                }
+            }
+        }
         self.state = ServiceState::Generating;
         let rss_before = process_rss();
         let io_before = process_io();
@@ -2677,6 +2692,7 @@ impl InferenceService {
                 adaptive: self.adaptive_speculation,
                 min_draft_tokens: self.min_draft_tokens.min(draft_tokens),
                 storage_bound: self.storage_bound,
+                prefix_reused_tokens: reused as u32,
             },
             eos,
             |token| {
@@ -2727,13 +2743,18 @@ impl InferenceService {
         let generated = output.token_ids.len() as u64;
         let generation = GenerationStats {
             prompt_tokens: prompt_tokens.len() as u64,
-            prompt_reused_tokens: 0,
+            prompt_reused_tokens: spec_stats.prompt_reused_tokens,
             generated_tokens: generated,
             prompt_processing_ns: prompt_ns,
             time_to_first_token_ns: first_token_ns,
             decode_ns,
             total_generation_ns: total_ns,
-            prompt_tokens_per_second: rate(prompt_tokens.len() as u64, prompt_ns),
+            prompt_tokens_per_second: rate(
+                prompt_tokens
+                    .len()
+                    .saturating_sub(spec_stats.prompt_reused_tokens as usize) as u64,
+                prompt_ns,
+            ),
             decode_tokens_per_second: decode_ns.map(|ns| rate(generated.saturating_sub(1), ns)),
             generation_tokens_per_second: rate(generated, total_ns),
             stop_reason: spec_stats.stop_reason.clone(),
@@ -2781,6 +2802,12 @@ impl InferenceService {
                 .unwrap_or(self.plan.effective.sequence_max),
             speculative: Some(output.stats),
         };
+        if self.prefix_reuse {
+            self.prefix_cache = Some(PrefixCache {
+                key: self.prefix_key(),
+                tokens: prompt_tokens.clone(),
+            });
+        }
         Ok(report)
     }
 

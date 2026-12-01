@@ -225,6 +225,11 @@ Qwen2.5-1.5B Q4_0, CPU, 50-token prompt, 8 generated tokens, two runs:
 Repeated-prefix TTFT fell by 86% with byte-identical output. This is a
 single-model CPU validation; it does not prove GPU KV reuse.
 
+The speculative path shares the same prefix logic and trims both target and
+draft KV. Qwen2.5-7B + 1.5B draft, K4, 8 tokens, CPU: second-run TTFT 932.5 ms
+without reuse and **389.9 ms** with reuse (18 prompt tokens reused), generation
+4.86 → 7.57 tok/s, identical output ids.
+
 ## 8. Track 6 — speculative decoding 2.0
 
 ### Implemented
