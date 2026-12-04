@@ -23,7 +23,7 @@ Source IDs: [SOURCES.md](SOURCES.md).
 | Continuous batching | Supported (server, default on) | Supported | Supported | Supported | Supported | Unsupported (single-request service; batched prompts documented unsupported) |
 | Speculative decoding | Supported (`common/speculative`) | Supported | Supported + adaptive | Supported (small draft/EAGLE/Medusa) | Supported | Supported (MTP) |
 | Quantization | Broad GGUF (K/I/MXFP4) | Very broad | Very broad | Broad, compiled | EXL3 (QTIP-derived) | GGUF read-in-place + custom int4 |
-| Autotuning | Partial: memory fit (`--fit`), manual bench | Partial: compile/kernel autotune | Partial: kernel/graph autotune, adaptive spec; no plan DB | Unsupported (fixed schedules, no tuning DB) | Partial: kernel autotune + expert profiles; no plan DB | Yes: measured `coli tune` + profiles |
+| Autotuning | Partial: memory fit (`--fit`), manual bench | Partial: kernel/tuned configs, startup plan; no general predictor | Partial: kernel/graph autotune, adaptive spec; no plan DB | Unsupported (fixed schedules, no tuning DB) | Partial: kernel autotune + expert profiles; no plan DB | Yes: measured `coli tune` + profiles |
 | Hardware profiling | Partial: memory breakdown/backends | Partial: memory profile/metrics | Partial: memory/metrics | Limited runtime; compiler targets | Limited | Yes: plan/measure/tune |
 | Persistent profiles | Unsupported | Unsupported | Not verified | Unsupported | Unsupported | Supported (fingerprinted JSON) |
 | Adaptive scheduling | Partial (server slots, OS paging) | Partial (request scheduling) | Partial (cache/adaptive spec) | Partial (engine actions) | Partial (dynamic expert placement) | Yes (expert tiers, repin, prefetch) |

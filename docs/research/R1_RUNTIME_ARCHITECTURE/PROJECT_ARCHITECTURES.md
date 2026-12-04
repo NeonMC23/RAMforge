@@ -163,17 +163,22 @@ primary execution tier `[V8][V14]`.
 ### 2.4 Scheduling and parallelism
 
 Continuous batching is fundamental. The scheduler is token-budget based and
-supports chunked prefill, prefix caching, speculative decoding, preemption and
-KV swapping/offload. CUDA Graphs and compilation reduce launch overhead.
+supports chunked prefill, prefix caching, speculative decoding, and preemption.
+V1 preemption is **recompute-only**: there is no scheduler KV swap mode; a
+preempted request loses its blocks and restarts. Optional KV-offload connectors
+are separate from preemption `[V9][V14]`. CUDA Graphs and compilation reduce launch overhead.
 Parallelism is throughput-oriented: TP/PP/DP/EP across GPUs, not CPU/GPU
 co-execution of one forward pass.
 
 ### 2.5 Memory and KV
 
-PagedAttention block pool, block tables, copy-on-write sharing, prefix caching,
-KV dtype/quantization, CPU KV offload and sleep mode (weights to CPU, KV
-discarded; level 2 discards parameters too) `[V7]`. `gpu_memory_utilization`
-defaults to a resolved 0.92 bound; `kv_cache_memory_bytes` can override it `[V8]`.
+PagedAttention block pool, block tables, copy-on-write sharing, prefix caching
+(enabled by default), KV dtype/quantization, CPU KV offload and sleep mode
+(weights to CPU, KV discarded; level 2 discards parameters too) `[V7][V8]`.
+The class default `gpu_memory_utilization` is 0.92, but the **resolved default is
+1.0 when the extensible KV cache is active** (CUDA/ROCm); otherwise 0.92.
+`kv_cache_memory_bytes` can override it. The extensible cache reserves a margin
+(≥1 GiB, 3 GiB ROCm) and sizes KV after a measured warmup `[V8][V15]`.
 There is no disk-backed weight streaming; sleep mode frees GPU memory but is not
 an execution tier.
 
@@ -186,12 +191,14 @@ quantization exists for selected paths.
 
 ### 2.7 Profiling and autotuning
 
-- `profile_run`/`determine_available_memory` for KV sizing.
-- TorchInductor compile cache, optional `max_autotune` and kernel-specific
-  autotune flags.
-- No persistent per-model/hardware performance profile or runtime throughput
-  predictor. Configuration is static per launch; compilation caching is not a
-  performance model.
+- `profile_run`/`determine_available_memory` for KV sizing, plus an optional
+  persisted startup plan (`VLLM_ENABLE_STARTUP_PLAN`, off by default).
+- Persistent kernel/tuned-config caches: shipped MoE tuned configs keyed by
+  `(experts, intermediate, device, dtype)`, FlashInfer autotune cache, Helion
+  configs, TorchInductor compile cache.
+- There is **no general model/workload latency or throughput predictor**;
+  configuration is static per launch. The caches are kernel/startup evidence,
+  not a planning model.
 - Metrics expose cache/throughput/latency, but not automatic plan selection.
 
 ### 2.8 Extensibility
@@ -207,6 +214,13 @@ Reuse concepts: block KV accounting, prefix identity, token-budget/chunked
 prefill scheduling, sleep/offload levels, compilation/cudagraph separation. Do
 not adopt as the local runtime: process model, Python/PyTorch footprint,
 homogeneous-GPU assumptions and server memory policy are mismatched.
+
+For constrained local use, V1 defaults to a multi-process engine (even offline),
+large batch/token budgets on sub-70 GiB GPUs, persistent runner state, startup
+compilation/kernel autotuning/graph capture, and recompute-only preemption.
+Small VRAM requires explicit `--max-num-batched-tokens`/`--max-num-seqs`,
+eager/reduced graph settings, and a lowered memory fraction; there is no
+dedicated single-user low-memory mode.
 
 ---
 

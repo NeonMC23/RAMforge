@@ -37,6 +37,7 @@ numbers drift, so citations use file/function names where possible.
 | V12 | PagedAttention paper | https://arxiv.org/abs/2309.06180 | SOSP 2023; 2–4× throughput claim |
 | V13 | vLLM launch blog | https://vllm.ai/blog/2023-06-20-vllm | Project-reported up-to-24× vs HF |
 | V14 | Weight offload config | https://github.com/vllm-project/vllm/blob/a4355878766db3707ffde3fe45b918ff3950309f/vllm/config/offload.py | `cpu_offload_gb`, async prefetch |
+| V15 | Extensible KV cache | https://github.com/vllm-project/vllm/blob/a4355878766db3707ffde3fe45b918ff3950309f/vllm/v1/worker/extensible_kv_cache.py | Measured KV sizing, headroom margins |
 
 ## SGLang
 
