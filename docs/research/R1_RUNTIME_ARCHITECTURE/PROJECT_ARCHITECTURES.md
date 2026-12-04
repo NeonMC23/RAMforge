@@ -442,9 +442,10 @@ inference engine for large MoE models, not a general dense-model runtime.
 
 ### 6.2 Architecture
 
-One C engine per model family: `glm`/`colibri.c`, `qwen36.c`, `qwen38.c`,
+One C engine per family group: `glm`/`colibri.c`, `qwen36.c`, `qwen38.c`,
 `deepseek_v4.c`, `deepseek_v41.c`, `kimi_k3.c`, `mimo.c`, `olmoe.c`, `inkling.c`,
-`glm53.c`, plus decision/image engines. A shared `family_registry.py` drives the
+`glm53.c`, plus decision/image engines. Several registry entries cover multiple
+model families, and some are amalgamated headers rather than literally one file. A shared `family_registry.py` drives the
 Python control plane; `c/tier.h`, `c/backend_*.c`, `c/omp_tune.h`, `c/autotune.py`
 are shared infrastructure `[C2][C11]`. Thirteen engines are documented.
 
@@ -480,18 +481,21 @@ experts `[C10]`.
 
 ### 6.6 Calibration and `coli tune`
 
-`coli plan` uses an analytical `model_fit.py` estimator (RAM bandwidth measured
-with a memchr scan, GPU bandwidth from driver/name, disk class) to choose
-gpu/hybrid/ram/ssd placement `[C8]`. `coli tune` sweeps only scheduling knobs
-(OMP threads, NUMA, PIPE, DIRECT, CUDA pipe/async, V4 loader lanes, expert
-capacity), never weights/quantization/top-k/sampling. It uses a fixed replay or
-rotating deterministic prompts, compares greedy output byte-for-byte, and rejects
-a candidate on any drift. Acceptance requires ≥3% median gain, expert hit rate
-within 0.5 pp, p99/TTFT within +20%, and a reverse-order winner/baseline
-confirmation `[C7]`. Profiles are stored under
-`$XDG_CONFIG_HOME/colibri/tuning` with a fingerprint over model files, engine
-binary, CPU topology and GPU inventory; resource winners are re-admitted against
-the current plan `[C7]`.
+`coli setup`/catalog uses an analytical `model_fit.py` estimator (measured RAM
+bandwidth, GPU bandwidth from driver/name, **assumed** disk rates) to choose a
+candidate model/placement `[C8]`. `coli plan` itself is exact-byte capacity
+planning with a heuristic bottleneck, not a decode-speed predictor.
+
+`coli tune` sweeps only scheduling knobs (OMP threads, NUMA, PIPE, DIRECT, CUDA
+pipe/async, V4 loader lanes, expert capacity), never weights/quantization/top-k/
+sampling. GLM uses a fixed replay that forces reference tokens and times decode;
+sibling engines keep a live process, rotate deterministic prompts, and reject any
+output byte drift. The docs' blanket byte-equality claim is not true of the GLM
+replay path. Acceptance requires ≥3% median gain, expert hit rate within 0.5 pp,
+p99/TTFT within +20%, and reverse-order winner/baseline confirmation `[C7]`.
+Profiles are stored under `$XDG_CONFIG_HOME/colibri/tuning` with a fingerprint
+over model files, engine binary, CPU topology and GPU inventory; resource winners
+are re-admitted against the current plan `[C7]`.
 
 ### 6.7 Backends
 

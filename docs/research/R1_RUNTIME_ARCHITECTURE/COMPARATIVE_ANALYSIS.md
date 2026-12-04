@@ -35,7 +35,7 @@ Source IDs: [SOURCES.md](SOURCES.md).
 ### 2.1 Generic engine versus per-family engines
 
 llama.cpp, vLLM, SGLang, MLC and ExLlamaV3 all use a **shared runtime** with
-model-specific modules/adapters. Colibrì uses **one engine per family**. The
+model-specific modules/adapters. Colibrì uses **one engine per family group** (13 registry entries, several covering multiple families). The
 shared-runtime model amortises scheduling, KV, memory, testing and tooling; the
 per-family model permits aggressive fusion and layout specialisation but
 duplicates everything.

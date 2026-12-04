@@ -136,7 +136,10 @@ and tail-latency gates. Colibrì does this well for its engine `[C7]`.
 
 **Improvement:** adopt the process in RAMforge: candidate scheduling-only
 changes, deterministic prompts, token/perplexity gate, TTFT/p99 limits, reverse
-confirmation, persisted profile with admission.
+confirmation, persisted profile with admission. Note the Colibrì asymmetry: its
+GLM replay times a forced continuation rather than comparing a free generation;
+RAMforge should compare free greedy output (or a quality metric) for every
+candidate.
 
 **Benefit:** prevents silent quality loss; makes tuning trustworthy.
 

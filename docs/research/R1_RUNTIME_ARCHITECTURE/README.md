@@ -86,7 +86,8 @@ They occupy different design points:
    It classifies experts hot/warm/cold, keeps a heat/recency LFRU policy, streams
    cold experts with `pread`/`io_uring` + a `PIPE` worker pool, uses router
    lookahead (`PILOT`) and an optional cache-aware routing lever, and has a
-   quality-preserving `coli tune` loop with persisted per-machine profiles.
+   quality-gated `coli tune` loop with persisted per-machine profiles (note the
+   GLM replay path forces reference tokens rather than comparing free output).
    Its one-engine-per-family design is an implementation trade-off: it enables
    aggressive specialisation but duplicates kernels, loaders, tests, and tuning.
 5. **RAMforge's differentiator should be intelligence, not another kernel engine.**
