@@ -237,8 +237,9 @@ single-user constrained hardware.
 
 NVIDIA CUDA, AMD ROCm, Intel XPU, Ascend NPU, MLU, MUSA, CPU and Apple MLX/MPS
 paths exist in varying maturity `[S1]`. Multi-GPU supports TP, DP, EP and PD
-disaggregation. It is homogeneous-accelerator oriented; no CPU+iGPU layer split
-for one forward.
+disaggregation. There is a narrow CPU+GPU MoE expert offload via KTransformers
+(`kt_*` options), but no general CPU+iGPU+dGPU layer split for one dense forward
+`[S1]`.
 
 ### 3.4 Scheduling and parallelism
 
@@ -251,8 +252,10 @@ hysteresis and prebuilt CUDA-graph states `[S4][S9]`.
 
 Radix tree with LRU/LFU/SLRU/TLRU/state-cost eviction policies `[S3]`; paged KV;
 FP8/FP4/INT8 KV cache; HiCache L1 GPU / L2 host / L3 storage `[S5][S12]`.
-Weight offload is limited; the emphasis is KV reuse and tiering rather than
-streaming weights from disk.
+Layer weight offload exists (`cpu_offload_gb`, offload groups) but is off by
+default; the emphasis is KV reuse and tiering rather than streaming dense
+weights from disk `[S1]`. Integrated GPUs are detected and free memory uses host
+available memory; HiCache switches to buffer-only on shared-memory GPUs `[S1]`.
 
 ### 3.6 Quantization
 
@@ -262,9 +265,12 @@ tables; KV quant is explicit and attention-backend-dependent `[S5][S6]`.
 ### 3.7 Profiling and autotuning
 
 Server args expose memory fractions, attention backend, CUDA graph and compile
-choices; `autotune_configs` exists in-tree. There is no documented persistent
-per-machine performance profile comparable to Colibrì. Adaptive speculation is
-runtime adaptation, not a general plan predictor.
+choices. FlashInfer kernel autotuning has a persistent tactic cache, CUDA graph
+persistence is optional (Foundry), and adaptive speculation has runtime state.
+There is no general per-machine model/workload performance profile or latency
+predictor comparable to Colibrì; chunk sizing and DSPARK SPS tables are narrow.
+`ServerArgs` resolution is a hook pipeline, so behavior is model/platform
+dependent `[S1]`.
 
 ### 3.8 Extensibility
 
@@ -277,6 +283,12 @@ paths.
 Reuse ideas: radix/prefix tree, eviction policy diversity, HiCache tier model,
 adaptive speculation with per-batch-size state, overlap scheduling. Do not adopt
 the serving stack.
+
+For constrained local use, SGLang's fixed per-request context-width table,
+startup multi-bucket CUDA-graph capture, chunked-prefill TTFT, device-only KV
+unless HiCache is enabled, and manual quantization/offload/attention-backend
+choice are real obstacles. They do not prevent small-GPU execution, but they are
+server-oriented defaults rather than a dedicated local low-memory mode.
 
 ---
 

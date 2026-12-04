@@ -13,17 +13,17 @@ Source IDs: [SOURCES.md](SOURCES.md).
 | Target hardware | CPU, NVIDIA, AMD, Intel, Apple, edge | NVIDIA, AMD, Intel, CPU, TPU | NVIDIA, AMD, Intel, Ascend, CPU, Apple | NVIDIA, AMD, Intel, Apple, mobile, web | NVIDIA (ROCm partial) | CPU, NVIDIA, AMD, Intel, Apple |
 | CPU inference | Supported | Supported (secondary) | Supported (secondary) | Supported via codegen | Unsupported (MoE offload only) | Supported |
 | GPU inference | Supported | Supported | Supported | Supported | Supported | Supported |
-| Heterogeneous execution | Supported (layer offload; iGPU via Vulkan) | Unsupported | Unsupported | Unsupported | Partial (MoE CPU offload) | Supported (VRAM/RAM/disk tiers) |
+| Heterogeneous execution | Supported (layer offload; iGPU via Vulkan) | Unsupported | Partial (narrow KTransformers CPU-expert offload) | Unsupported | Partial (MoE CPU offload) | Supported (VRAM/RAM/disk tiers) |
 | Multi-GPU | Supported (layer/row/tensor) | Supported (TP/PP/DP/EP) | Supported (TP/DP/EP/PD) | Supported (TP, CUDA/ROCm only) | Supported (TP/EP) | Partial (expert/layer placement, sequential layers) |
 | Architecture coverage | Broad GGUF registry | Broad HF registry | Broad HF registry | Broad via compiler models | Broad HF (documented table) | Narrow: 13 engines/families |
 | MoE support | Supported (graph + routing observation patch) | Supported (EP/fused MoE) | Supported (EP/fused MoE) | Supported | Supported + experimental CPU experts | Core focus |
 | KV cache management | Unified/per-seq, quant types, offload KQV | Paged blocks, prefix cache, CPU KV offload | Paged blocks, radix tree, L1/L2/L3 HiCache | Paged KV (page 16), radix prefix cache, chunked prefill | 3-tier paged KV (GPU/pinned CPU/disk), 2–8-bit | Per-engine KV, prefix/share options |
-| Weight streaming | Partial (mmap demand paging) | Unsupported (weight CPU offload only) | Unsupported | Unsupported | Partial (MoE CPU; disk embeddings) | Supported (expert slabs) |
+| Weight streaming | Partial (mmap demand paging) | Unsupported (weight CPU offload only) | Partial (layer weight offload, off by default) | Unsupported | Partial (MoE CPU; disk embeddings) | Supported (expert slabs) |
 | Disk-backed execution | Partial (OS mmap/paging) | Unsupported | Partial (KV L3 only) | Unsupported | Partial (KV disk tier) | Supported (cold experts) |
 | Continuous batching | Supported (server, default on) | Supported | Supported | Supported | Supported | Unsupported (single-request service; batched prompts documented unsupported) |
 | Speculative decoding | Supported (`common/speculative`) | Supported | Supported + adaptive | Supported (small draft/EAGLE/Medusa) | Supported | Supported (MTP) |
 | Quantization | Broad GGUF (K/I/MXFP4) | Very broad | Very broad | Broad, compiled | EXL3 (QTIP-derived) | GGUF read-in-place + custom int4 |
-| Autotuning | Partial: memory fit (`--fit`), manual bench | Partial: compile/kernel autotune | Partial: configs, adaptive spec | Unsupported (fixed schedules, no tuning DB) | Partial: kernel autotune + expert profiles; no plan DB | Yes: measured `coli tune` + profiles |
+| Autotuning | Partial: memory fit (`--fit`), manual bench | Partial: compile/kernel autotune | Partial: kernel/graph autotune, adaptive spec; no plan DB | Unsupported (fixed schedules, no tuning DB) | Partial: kernel autotune + expert profiles; no plan DB | Yes: measured `coli tune` + profiles |
 | Hardware profiling | Partial: memory breakdown/backends | Partial: memory profile/metrics | Partial: memory/metrics | Limited runtime; compiler targets | Limited | Yes: plan/measure/tune |
 | Persistent profiles | Unsupported | Unsupported | Not verified | Unsupported | Unsupported | Supported (fingerprinted JSON) |
 | Adaptive scheduling | Partial (server slots, OS paging) | Partial (request scheduling) | Partial (cache/adaptive spec) | Partial (engine actions) | Partial (dynamic expert placement) | Yes (expert tiers, repin, prefetch) |
@@ -115,8 +115,10 @@ less turnkey; vLLM/SGLang CPU paths are secondary.
 ### 3.7 Heterogeneous inference
 
 **Best fit:** llama.cpp (CPU+GPU layer split, iGPU via Vulkan) and Colibrì
-(VRAM/RAM/disk expert tiers). No studied server engine does CPU+iGPU+dGPU
-co-execution of one model. This remains a RAMforge differentiator.
+(VRAM/RAM/disk expert tiers). SGLang has a narrow KTransformers CPU-expert
+offload, not a general CPU+iGPU+dGPU layer split. No studied server engine does
+general heterogeneous co-execution of one dense model; this remains a RAMforge
+differentiator.
 
 ### 3.8 Automated performance optimization
 
