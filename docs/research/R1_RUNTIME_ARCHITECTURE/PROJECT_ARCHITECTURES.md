@@ -115,7 +115,7 @@ quantization in the core path in the same sense as server engines.
 ### 1.8 Extensibility and maintenance
 
 Strengths: backend ABI, architecture registry, shared graph infrastructure,
-MIT license, very large test/CI surface, broad hardware coverage. Costs: large
+MIT license `[L10]`, very large test/CI surface, broad hardware coverage. Costs: large
 native codebase, graph builders per architecture, backend-specific kernels, and
 ABI churn are non-trivial. For RAMforge, it is the correct execution substrate;
 RAMforge should not duplicate its kernels or graph scheduler.
@@ -285,7 +285,8 @@ the serving stack.
 ### 4.1 Design philosophy
 
 MLC LLM is a **compiler-first** deployment engine: models are imported into TVM
-Unity, optimised/quantised, and compiled into a platform-specific model library;
+Unity, optimised/quantised, and compiled into a platform-specific model library
+using TensorIR-based compiler infrastructure `[M9]`;
 a lightweight C++ runtime (MLCEngine) executes the compiled library `[M2][M3][M5]`.
 It targets universal deployment across NVIDIA/AMD/Intel/Apple GPUs, browsers,
 mobile and CPUs.
@@ -411,7 +412,7 @@ throughput planning `[E3][E6]`.
 
 ### 5.8 Extensibility and limits
 
-Modular model/architecture framework; MIT license. Limits for RAMforge: CUDA
+Modular model/architecture framework; MIT license `[E11]`. Limits for RAMforge: CUDA
 vendor focus, HF-format not GGUF, no CPU/Vulkan/iGPU path, no disk weight
 streaming for dense models, and a Torch extension build matrix.
 
@@ -484,15 +485,18 @@ the current plan `[C7]`.
 
 CPU (OpenMP, AVX2/AVX-512/VNNI, NEON/SDOT), CUDA, Vulkan, Metal, HIP, and
 experimental XDNA/NPU paths; the shared Vulkan tier supports a second device as
-an expert tier `[C2][C10]`. Multi-GPU is expert/layer placement, not generic
+an expert tier `[C2][C10][C12]`. Multi-GPU is expert/layer placement, not generic
 tensor parallelism; layers execute sequentially.
 
 ### 6.8 Limits
 
-MoE-first; limited family coverage; custom kernels/loaders; no general dense
-model execution; aggressive specialisation increases maintenance; performance
-depends heavily on storage and expert locality; benchmark evidence is largely
-project-reported with a strong protocol but limited independent replication.
+MoE-first; limited family coverage; custom kernels/loaders; selected dense
+models run through the qwen36 engine but there is no general dense-model
+coverage; aggressive specialisation increases maintenance; performance
+depends heavily on storage and expert locality. The OpenAI-compatible server
+documents batched prompts as unsupported and one request per slot, so it is not
+a continuous-batching server. Benchmark evidence is largely project-reported
+with a strong protocol but limited independent replication `[C2]`.
 
 ### 6.9 Engine-per-family versus common engine + adapters
 

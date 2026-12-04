@@ -20,7 +20,7 @@ Source IDs: [SOURCES.md](SOURCES.md).
 | KV cache management | Unified/per-seq, quant types, offload KQV | Paged blocks, prefix cache, CPU KV offload | Paged blocks, radix tree, L1/L2/L3 HiCache | Paged KV (page 16), radix prefix cache, chunked prefill | 3-tier paged KV (GPU/pinned CPU/disk), 2–8-bit | Per-engine KV, prefix/share options |
 | Weight streaming | Partial (mmap demand paging) | Unsupported (weight CPU offload only) | Unsupported | Unsupported | Partial (MoE CPU; disk embeddings) | Supported (expert slabs) |
 | Disk-backed execution | Partial (OS mmap/paging) | Unsupported | Partial (KV L3 only) | Unsupported | Partial (KV disk tier) | Supported (cold experts) |
-| Continuous batching | Supported (server, default on) | Supported | Supported | Supported | Supported | Partial / not verified as a general scheduler |
+| Continuous batching | Supported (server, default on) | Supported | Supported | Supported | Supported | Unsupported (single-request service; batched prompts documented unsupported) |
 | Speculative decoding | Supported (`common/speculative`) | Supported | Supported + adaptive | Supported (small draft/EAGLE/Medusa) | Supported | Supported (MTP) |
 | Quantization | Broad GGUF (K/I/MXFP4) | Very broad | Very broad | Broad, compiled | EXL3 (QTIP-derived) | GGUF read-in-place + custom int4 |
 | Autotuning | Partial: memory fit (`--fit`), manual bench | Partial: compile/kernel autotune | Partial: configs, adaptive spec | Unsupported (fixed schedules, no tuning DB) | Partial: kernel autotune + expert profiles; no plan DB | Yes: measured `coli tune` + profiles |

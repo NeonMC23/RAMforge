@@ -18,6 +18,21 @@ execution, memory, tuning, and extensibility lessons for RAMforge:
 Secondary systems (PowerInfer, FlexGen, TensorRT-LLM, vAttention) are referenced
 only where they expose a genuinely different execution idea.
 
+## Versions examined
+
+| Project | Revision examined | Version / date | License |
+|---|---|---|---|
+| llama.cpp | `7fe450e19305b828c199d602c23a8337aaa1f03b` | v0.5.0, 2026-09-23 (pinned) | MIT |
+| vLLM | `a4355878766db3707ffde3fe45b918ff3950309f` | main, 2026-12-04 | Apache-2.0 |
+| SGLang | `95fd43809d1a9247f6eb9a7b78aaf62a8ce4ca19` | main, 2026-12-04 | Apache-2.0 |
+| MLC LLM | `ca6274826acda36fc87c9f40218a8819318ff6bb` | 0.20.0.dev0, 2026-11-21 | Apache-2.0 |
+| ExLlamaV3 | `1a572759cac402190a9a2b4e0d2cd0bed08c0896` | 1.7.0, 2026-12-04 | MIT |
+| Colibrì | `2a89b1db88c2dac71d365c11385522da45e2e3b3` | 2.3.0, 2026-12-03 | Apache-2.0 |
+
+ExLlamaV2 is archived; its README points to ExLlamaV3. MLC's shallow clone did
+not populate `3rdparty/tvm`/`xgrammar`, so its kernel internals are cited from
+MLC-side wiring and official docs, not from the TVM submodule.
+
 ## Method and evidence labels
 
 Evidence was collected from official repositories (shallow clones at the commits
