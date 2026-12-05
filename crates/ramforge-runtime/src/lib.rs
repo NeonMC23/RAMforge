@@ -40,6 +40,7 @@ pub mod inference;
 pub mod inference_service;
 pub mod intelligence;
 pub mod kv_cache;
+pub mod kv_intel;
 pub mod layer;
 pub(crate) mod layer_cache;
 pub(crate) mod layer_read;

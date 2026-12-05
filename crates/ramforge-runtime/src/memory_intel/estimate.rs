@@ -54,7 +54,12 @@ pub fn estimate_memory_with_repack(
         .unwrap_or(0);
     let kv = requirements.kv_cache_bytes.bytes.unwrap_or(0);
     let sequences = sequences.max(1);
-    let kv = kv.saturating_mul(u64::from(sequences));
+    // llama.cpp partitions the same total cell budget across sequences; the
+    // KV byte total is not multiplied by n_seq_max. Measured R6 runs at
+    // n_ctx=512 with 1 and 2 sequences both allocated 14,680,064 bytes for a
+    // Qwen2.5-1.5B F16 cache. Native 256-token padding can still raise the
+    // allocated total above the requested context.
+
     let gpu_layers = gpu_layers.min(layers as u32);
     let gpu_share_bps = u64::from(gpu_layers)
         .saturating_mul(10_000)
@@ -240,10 +245,11 @@ mod tests {
     }
 
     #[test]
-    fn sequences_multiply_kv() {
+    fn sequences_partition_but_do_not_multiply_total_kv() {
         let one = estimate_memory(&model(10, 1_000), &requirements(256, 100), 0, false, 1);
         let two = estimate_memory(&model(10, 1_000), &requirements(256, 100), 0, false, 2);
-        assert_eq!(two.kv_cache_bytes, one.kv_cache_bytes * 2);
+        assert_eq!(two.kv_cache_bytes, one.kv_cache_bytes);
+        assert_eq!(two.sequences, 2);
     }
 
     #[test]

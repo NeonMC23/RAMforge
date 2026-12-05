@@ -840,7 +840,11 @@ fn native_kv_type(value: KvCacheType) -> DType {
     match value {
         KvCacheType::F32 => DType::F32,
         KvCacheType::F16 => DType::F16,
+        KvCacheType::BF16 => DType::BF16,
         KvCacheType::Q8_0 => DType::Q8_0,
+        KvCacheType::Q5_1 => DType::Q5_1,
+        KvCacheType::Q5_0 => DType::Q5_0,
+        KvCacheType::Q4_1 => DType::Q4_1,
         KvCacheType::Q4_0 => DType::Q4_0,
     }
 }

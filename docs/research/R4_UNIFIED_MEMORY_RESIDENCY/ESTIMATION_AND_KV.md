@@ -11,7 +11,9 @@
 
 ```text
 weights          = GGUF tensor payload bytes (fallback file size)
-kv               = architecture-derived KV per context × sequences
+kv               = architecture-derived KV for the padded allocated cell count
+                   (R6 correction: sequences partition the cell budget; they do
+                   not multiply the total byte count)
 compute          = 256 MiB + 32 KiB per 1,024 context (estimate)
 runtime overhead = 512 MiB
 repack overhead  = 50% of host weights when CPU repacking
@@ -28,6 +30,11 @@ and fragmentation are not exact.
 KV uses layer count, KV head count, head dimension, context, KV dtype and
 sequence count. The estimate is exact for the tested Qwen architectures because
 the metadata exposes all required dimensions.
+
+> **R6 correction (2026-12-05).** Native measurement showed that
+> `n_seq_max` partitions the padded KV cell budget; it does not multiply total
+> KV bytes. R6 also models the native 256-token padding. See
+> `docs/research/R6_ADVANCED_KV_CONTEXT_INTELLIGENCE/ALLOCATION_AND_CONTEXT.md`.
 
 Measured comparisons:
 

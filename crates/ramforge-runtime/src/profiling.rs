@@ -875,6 +875,9 @@ pub struct PerformanceProfileStore {
     /// Compiled adaptive execution plans and application/session history.
     #[serde(default)]
     pub execution: crate::execution_intel::ExecutionRegistry,
+    /// KV architecture, allocation and quality evidence.
+    #[serde(default)]
+    pub kv: crate::kv_intel::KvRegistry,
 }
 
 impl Default for PerformanceProfileStore {
@@ -888,6 +891,7 @@ impl Default for PerformanceProfileStore {
             validation: crate::validation::ValidationRegistry::default(),
             memory: crate::memory_intel::MemoryRegistry::default(),
             execution: crate::execution_intel::ExecutionRegistry::default(),
+            kv: crate::kv_intel::KvRegistry::default(),
         }
     }
 }
@@ -1009,6 +1013,7 @@ impl PerformanceProfileStore {
         self.validation.validate()?;
         self.memory.validate()?;
         self.execution.validate()?;
+        self.kv.validate()?;
         Ok(())
     }
 

@@ -18,7 +18,11 @@ pub enum KvCacheType {
     F32,
     #[default]
     F16,
+    BF16,
     Q8_0,
+    Q5_1,
+    Q5_0,
+    Q4_1,
     Q4_0,
 }
 
@@ -27,10 +31,14 @@ impl KvCacheType {
         match value.trim().to_ascii_lowercase().as_str() {
             "f32" => Ok(Self::F32),
             "f16" | "fp16" | "half" => Ok(Self::F16),
+            "bf16" | "bfloat16" => Ok(Self::BF16),
             "q8" | "q8_0" => Ok(Self::Q8_0),
+            "q5" | "q5_0" => Ok(Self::Q5_0),
+            "q5_1" => Ok(Self::Q5_1),
             "q4" | "q4_0" => Ok(Self::Q4_0),
+            "q4_1" => Ok(Self::Q4_1),
             other => Err(format!(
-                "unknown KV cache type '{other}'; expected f32, f16, q8_0, or q4_0"
+                "unknown KV cache type '{other}'; expected f32, f16, bf16, q8_0, q5_1, q5_0, q4_0, or q4_1"
             )),
         }
     }
@@ -39,27 +47,37 @@ impl KvCacheType {
         match self {
             Self::F32 => "f32",
             Self::F16 => "f16",
+            Self::BF16 => "bf16",
             Self::Q8_0 => "q8_0",
+            Self::Q5_1 => "q5_1",
+            Self::Q5_0 => "q5_0",
+            Self::Q4_1 => "q4_1",
             Self::Q4_0 => "q4_0",
         }
     }
 
     pub fn is_quantized(self) -> bool {
-        matches!(self, Self::Q8_0 | Self::Q4_0)
+        matches!(
+            self,
+            Self::Q8_0 | Self::Q5_1 | Self::Q5_0 | Self::Q4_1 | Self::Q4_0
+        )
     }
 
     /// Quantized KV blocks are 32 elements wide at the pinned ggml revision.
     fn block_width(self) -> Option<u64> {
         match self {
-            Self::F32 | Self::F16 => None,
-            Self::Q8_0 | Self::Q4_0 => Some(32),
+            Self::F32 | Self::F16 | Self::BF16 => None,
+            Self::Q8_0 | Self::Q5_1 | Self::Q5_0 | Self::Q4_1 | Self::Q4_0 => Some(32),
         }
     }
 
     fn block_bytes(self) -> Option<u64> {
         match self {
-            Self::F32 | Self::F16 => None,
+            Self::F32 | Self::F16 | Self::BF16 => None,
             Self::Q8_0 => Some(34),
+            Self::Q5_1 => Some(24),
+            Self::Q5_0 => Some(22),
+            Self::Q4_1 => Some(20),
             Self::Q4_0 => Some(18),
         }
     }
@@ -74,8 +92,12 @@ impl KvCacheType {
             _ => {
                 let width = match self {
                     Self::F32 => 4,
-                    Self::F16 => 2,
-                    Self::Q8_0 | Self::Q4_0 => return None,
+                    Self::F16 | Self::BF16 => 2,
+                    Self::Q8_0
+                    | Self::Q5_1
+                    | Self::Q5_0
+                    | Self::Q4_1
+                    | Self::Q4_0 => return None,
                 };
                 elements.checked_mul(width)
             }
@@ -209,7 +231,12 @@ mod tests {
         assert_eq!(KvCacheType::parse("Q8_0").unwrap(), KvCacheType::Q8_0);
         assert_eq!(KvCacheType::parse("f16").unwrap(), KvCacheType::F16);
         assert_eq!(KvCacheType::parse("q4").unwrap(), KvCacheType::Q4_0);
-        assert!(KvCacheType::parse("q5_1").is_err());
+        assert_eq!(KvCacheType::parse("bf16").unwrap(), KvCacheType::BF16);
+        assert_eq!(KvCacheType::parse("q5").unwrap(), KvCacheType::Q5_0);
+        assert_eq!(KvCacheType::parse("q5_0").unwrap(), KvCacheType::Q5_0);
+        assert_eq!(KvCacheType::parse("q5_1").unwrap(), KvCacheType::Q5_1);
+        assert_eq!(KvCacheType::parse("q4_1").unwrap(), KvCacheType::Q4_1);
+        assert!(KvCacheType::parse("q6_k").is_err());
     }
 
     #[test]

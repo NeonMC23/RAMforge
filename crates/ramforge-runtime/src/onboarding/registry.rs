@@ -290,6 +290,7 @@ impl<'a> OnboardingRegistry<'a> {
         merged.validation.merge(&other.validation)?;
         merged.memory.merge(&other.memory)?;
         merged.execution.merge(&other.execution)?;
+        merged.kv.merge(&other.kv)?;
         Ok(merged)
     }
 }

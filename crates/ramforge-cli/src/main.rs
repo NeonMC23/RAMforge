@@ -75,11 +75,11 @@ struct ContextArgs {
     #[arg(long)]
     ubatch: Option<u32>,
 
-    /// K cache type: f32, f16, q8_0, q4_0
+    /// K cache type: f32, f16, bf16, q8_0, q5_1, q5_0, q4_1, q4_0
     #[arg(long, default_value = "f16")]
     kv_type_k: String,
 
-    /// V cache type: f32, f16, q8_0, q4_0
+    /// V cache type: f32, f16, bf16, q8_0, q5_1, q5_0, q4_1, q4_0
     #[arg(long, default_value = "f16")]
     kv_type_v: String,
 
@@ -197,6 +197,149 @@ impl ResidencyPolicyArg {
 
 #[allow(clippy::large_enum_variant)]
 #[derive(Subcommand)]
+enum KvCommands {
+    /// Inspect model KV architecture and format capabilities
+    Inspect {
+        model: PathBuf,
+        #[arg(long, default_value_t = 256)]
+        context: u64,
+        #[arg(long, default_value_t = 1)]
+        sequences: u64,
+        #[arg(long, value_name = "PATH")]
+        performance_profile: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Estimate KV memory across formats and contexts without loading the model
+    Estimate {
+        model: PathBuf,
+        #[arg(long, default_value_t = 256)]
+        context: u64,
+        #[arg(long, default_value_t = 1)]
+        sequences: u64,
+        #[arg(long, default_value = "f16,bf16,q8_0,q5_1,q5_0,q4_1,q4_0")]
+        formats: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Measure native KV allocation for one format/context
+    Allocation {
+        model: PathBuf,
+        #[arg(long, default_value_t = 256)]
+        context: u32,
+        #[arg(long, default_value_t = 1)]
+        sequences: u32,
+        #[arg(long, default_value = "f16")]
+        kv_type_k: String,
+        #[arg(long, default_value = "f16")]
+        kv_type_v: String,
+        #[arg(long, default_value = "auto")]
+        flash_attn: String,
+        #[arg(long, default_value = "cpu")]
+        device: String,
+        #[arg(long, default_value_t = 0)]
+        gpu_layers: u32,
+        #[arg(long, value_name = "PATH")]
+        performance_profile: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Compare reference and candidate KV formats on real free output
+    Quality {
+        model: PathBuf,
+        #[arg(long, default_value_t = 256)]
+        context: u32,
+        #[arg(long, default_value_t = 1)]
+        sequences: u32,
+        #[arg(long, default_value = "cpu")]
+        device: String,
+        #[arg(long, default_value_t = 0)]
+        gpu_layers: u32,
+        #[arg(long, default_value = "f16")]
+        reference_format: String,
+        #[arg(long, default_value = "q8_0")]
+        candidate_format: String,
+        #[arg(long, default_value = "auto")]
+        flash_attn: String,
+        #[arg(long, default_value = "The capital of France is")]
+        prompt: String,
+        #[arg(long, default_value_t = 32)]
+        max_tokens: u32,
+        #[arg(long, default_value_t = 2)]
+        runs: u32,
+        #[arg(long, default_value_t = 1)]
+        warmup: u32,
+        #[arg(long, value_name = "PATH")]
+        performance_profile: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Plan the largest fitted context per format and sequence count
+    Budget {
+        model: PathBuf,
+        #[arg(long)]
+        ram: Option<String>,
+        #[arg(long)]
+        vram: Option<String>,
+        #[arg(long, default_value = "1GiB")]
+        reserve: String,
+        #[arg(long, default_value = "f16,bf16,q8_0,q5_1,q5_0,q4_1,q4_0")]
+        formats: String,
+        #[arg(long, default_value = "1,2")]
+        sequences: String,
+        #[arg(long)]
+        max_context: Option<u64>,
+        #[arg(long, default_value = "cpu")]
+        device: String,
+        #[arg(long, default_value_t = 0)]
+        gpu_layers: u32,
+        #[arg(long, value_name = "PATH")]
+        performance_profile: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Measure prompt-prefix reuse with and without resident KV reuse
+    Reuse {
+        model: PathBuf,
+        #[arg(long, default_value_t = 256)]
+        context: u32,
+        #[arg(long, default_value_t = 1)]
+        sequences: u32,
+        #[arg(long, default_value = "cpu")]
+        device: String,
+        #[arg(long, default_value_t = 0)]
+        gpu_layers: u32,
+        #[arg(long, default_value = "f16")]
+        kv_type_k: String,
+        #[arg(long, default_value = "f16")]
+        kv_type_v: String,
+        #[arg(long, default_value = "auto")]
+        flash_attn: String,
+        #[arg(long, default_value = "The capital of France is")]
+        prompt: String,
+        #[arg(long, default_value_t = 8)]
+        max_tokens: u32,
+        #[arg(long, default_value_t = 3)]
+        runs: u32,
+        #[arg(long, default_value_t = 1)]
+        warmup: u32,
+        #[arg(long, value_name = "PATH")]
+        performance_profile: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show persisted KV allocation and quality evidence
+    History {
+        #[arg(long, value_name = "PATH")]
+        performance_profile: PathBuf,
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand)]
 enum ExecutionCommands {
     /// Compile an executable configuration from model/hardware/memory evidence
     Plan {
@@ -221,6 +364,12 @@ enum ExecutionCommands {
         max_vram: Option<String>,
         #[arg(long, default_value_t = 32)]
         max_tokens: u32,
+        /// Comma-separated KV formats to compare (default: context args KV types)
+        #[arg(long)]
+        kv_types: Option<String>,
+        /// Maximum sequences per candidate
+        #[arg(long, default_value_t = 1)]
+        sequences: u32,
         #[arg(long)]
         json: bool,
     },
@@ -1112,6 +1261,11 @@ enum Commands {
     Scenarios {
         #[command(subcommand)]
         command: ScenarioCommands,
+    },
+    /// Advanced KV architecture, allocation, quality and format intelligence
+    Kv {
+        #[command(subcommand)]
+        command: KvCommands,
     },
     /// Compile and apply adaptive execution configurations
     Execution {
@@ -2380,6 +2534,12 @@ fn main() {
         }
         Commands::Scenarios { command } => {
             if let Err(error) = run_scenarios(command) {
+                eprintln!("Error: {error}");
+                std::process::exit(1);
+            }
+        }
+        Commands::Kv { command } => {
+            if let Err(error) = run_kv(command) {
                 eprintln!("Error: {error}");
                 std::process::exit(1);
             }
@@ -13331,17 +13491,59 @@ fn execution_context_config(
     })
 }
 
+fn execution_kv_quality_allows(
+    store: &ramforge_runtime::PerformanceProfileStore,
+    inputs: &AdaptiveInputs,
+    config: &ramforge_runtime::execution_intel::ExecutableConfiguration,
+) -> Result<(), String> {
+    let format_k = ramforge_runtime::KvCacheType::parse(&config.kv_type_k)
+        .map_err(|error| error.to_string())?;
+    let format_v = ramforge_runtime::KvCacheType::parse(&config.kv_type_v)
+        .map_err(|error| error.to_string())?;
+    if !format_k.is_quantized() && !format_v.is_quantized() {
+        return Ok(());
+    }
+    if format_k != format_v || !format_k.is_quantized() {
+        return Err("mixed quantized KV has no quality evidence model".to_string());
+    }
+    store.kv.format_allowed(
+        inputs.model.fingerprint.as_deref().unwrap_or(""),
+        &inputs.hardware.fingerprint,
+        format_k.label(),
+        config.context_tokens,
+        config.gpu_layers == 0,
+    )
+}
+
 fn estimate_for_execution_config(
     inputs: &AdaptiveInputs,
     config: &ramforge_runtime::execution_intel::ExecutableConfiguration,
 ) -> anyhow::Result<ramforge_runtime::memory_intel::MemoryEstimate> {
     let context_config = execution_context_config(config)?;
-    let requirements = memory_requirements(
+    let mut requirements = memory_requirements(
         inputs,
         config.context_tokens,
         config.batch_tokens,
         &context_config,
     )?;
+    if let (Ok(architecture), Ok(format_k), Ok(format_v)) = (
+        kv_architecture_for(&inputs.gguf, &inputs.model),
+        ramforge_runtime::KvCacheType::parse(&config.kv_type_k),
+        ramforge_runtime::KvCacheType::parse(&config.kv_type_v),
+    ) {
+        if let Ok(estimate) = architecture.estimate(
+            format_k,
+            format_v,
+            u64::from(config.context_tokens),
+            u64::from(config.sequence_max),
+        ) {
+            requirements.kv_cache_bytes =
+                ramforge_runtime::model_requirements::RequirementBytes::estimated(
+                    estimate.total_bytes,
+                    "R6 native-padding- and sequence-aware KV estimate",
+                );
+        }
+    }
     Ok(ramforge_runtime::memory_intel::estimate_memory_named(
         &inputs.model,
         &requirements,
@@ -13505,6 +13707,963 @@ fn print_execution_session(session: &ramforge_runtime::execution_intel::Executio
     }
 }
 
+
+fn kv_parse_formats(value: &str) -> anyhow::Result<Vec<ramforge_runtime::KvCacheType>> {
+    let mut formats = Vec::new();
+    for part in value.split(',') {
+        let part = part.trim();
+        if part.is_empty() {
+            continue;
+        }
+        let format = ramforge_runtime::KvCacheType::parse(part)
+            .map_err(|error| anyhow::anyhow!(error))?;
+        if !formats.contains(&format) {
+            formats.push(format);
+        }
+    }
+    if formats.is_empty() {
+        return Err(anyhow::anyhow!("no KV format was provided"));
+    }
+    Ok(formats)
+}
+
+fn kv_metadata_u64(gguf: &GgufModel, suffix: &str) -> Option<u64> {
+    let architecture = gguf.info().architecture?;
+    gguf.get_metadata(&format!("{architecture}.{suffix}"))
+        .and_then(|value| value.as_u64())
+}
+
+fn kv_architecture_for(
+    gguf: &GgufModel,
+    model: &ramforge_runtime::ModelProfile,
+) -> anyhow::Result<ramforge_runtime::kv_intel::KvArchitecture> {
+    let key_length = kv_metadata_u64(gguf, "attention.key_length");
+    let value_length = kv_metadata_u64(gguf, "attention.value_length");
+    let sliding_window = kv_metadata_u64(gguf, "attention.sliding_window");
+    ramforge_runtime::kv_intel::KvArchitecture::from_model(
+        model,
+        key_length,
+        value_length,
+        sliding_window,
+    )
+    .map_err(|error| anyhow::anyhow!(error))
+}
+
+fn kv_native_context_bytes(report: &ramforge_runtime::BenchmarkReport) -> Option<u64> {
+    let observation = report.memory_observation.as_ref()?;
+    if observation.context_breakdown.is_empty() {
+        return None;
+    }
+    Some(
+        observation
+            .context_breakdown
+            .iter()
+            .map(|buffer| buffer.context_bytes)
+            .sum(),
+    )
+}
+
+fn kv_measured_backend(device: &str, report: &ramforge_runtime::BenchmarkReport) -> String {
+    if device.eq_ignore_ascii_case("cpu") || report.plan.effective.gpu_layers == 0 {
+        "cpu".to_string()
+    } else {
+        report.plan.effective.device_id.clone()
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn kv_run_measurement(
+    inputs: &AdaptiveInputs,
+    base: &ramforge_runtime::ContextConfig,
+    threads: u32,
+    batch: u32,
+    format_k: ramforge_runtime::KvCacheType,
+    format_v: ramforge_runtime::KvCacheType,
+    context: u32,
+    sequences: u32,
+    device: &str,
+    gpu_layers: u32,
+    prefix_reuse: bool,
+    prompt: &str,
+    max_tokens: u32,
+    runs: u32,
+    warmup: u32,
+) -> anyhow::Result<ramforge_runtime::BenchmarkReport> {
+    let mut context_config = base.clone();
+    context_config.kv_type_k = Some(format_k);
+    context_config.kv_type_v = Some(format_v);
+    context_config.sequence_max = Some(sequences);
+    context_config.batch_tokens = Some(batch);
+    context_config.validate().map_err(|error| anyhow::anyhow!(error))?;
+    let requirements = memory_requirements(inputs, context, batch, &context_config)?;
+    let target_device = if gpu_layers == 0 {
+        "cpu".to_string()
+    } else {
+        device.to_string()
+    };
+    let plan = RuntimePlan::resolve_with_context(
+        &inputs.machine,
+        &requirements,
+        inputs.model.path.as_deref().unwrap_or_default(),
+        RuntimeProfileKind::MaximumPerformance,
+        &ramforge_runtime::CustomRuntimeRequest {
+            context_tokens: Some(context),
+            batch_tokens: Some(batch),
+            threads: Some(threads),
+            load_mode: Some("mmap".to_string()),
+            no_repack: Some(false),
+            device: Some(target_device),
+            gpu_layers: Some(gpu_layers),
+        },
+        &context_config,
+    )
+    .map_err(|error| anyhow::anyhow!(error))?;
+    run_benchmark(
+        plan,
+        BenchmarkConfig {
+            runs,
+            warmup_runs: warmup,
+            prompt: prompt.to_string(),
+            max_tokens,
+            prefix_reuse,
+            ..BenchmarkConfig::default()
+        },
+    )
+    .map_err(|error| anyhow::anyhow!(error))
+}
+
+fn kv_record_allocation(
+    store: &mut ramforge_runtime::PerformanceProfileStore,
+    inputs: &AdaptiveInputs,
+    architecture: &ramforge_runtime::kv_intel::KvArchitecture,
+    format_k: ramforge_runtime::KvCacheType,
+    format_v: ramforge_runtime::KvCacheType,
+    context: u32,
+    sequences: u32,
+    device: &str,
+    report: &ramforge_runtime::BenchmarkReport,
+) -> anyhow::Result<ramforge_runtime::kv_intel::KvAllocationObservation> {
+    let estimated = architecture
+        .estimate(format_k, format_v, u64::from(context), u64::from(sequences))
+        .map_err(|error| anyhow::anyhow!(error))?;
+    let native = kv_native_context_bytes(report);
+    let relative_error_bps = native.and_then(|native| {
+        if native == 0 {
+            None
+        } else {
+            let delta = estimated.total_bytes as i128 - native as i128;
+            Some((delta * 10_000 / native as i128) as i64)
+        }
+    });
+    let backend = kv_measured_backend(device, report);
+    let observation = ramforge_runtime::kv_intel::KvAllocationObservation {
+        schema_version: ramforge_runtime::kv_intel::KV_REGISTRY_SCHEMA_VERSION,
+        model_fingerprint: inputs.model.fingerprint.clone(),
+        hardware_fingerprint: inputs.hardware.fingerprint.clone(),
+        backend: backend.clone(),
+        format_k: format_k.label().to_string(),
+        format_v: format_v.label().to_string(),
+        context_tokens: context,
+        sequences,
+        estimated_bytes: Some(estimated.total_bytes),
+        native_context_bytes: native,
+        relative_error_bps,
+        source: if native.is_some() {
+            "native-context-buffer-observation".to_string()
+        } else {
+            "analytical-estimate-only".to_string()
+        },
+        captured_at_unix_ms: ramforge_runtime::profiling::now_unix_ms(),
+        limitations: vec![
+            "native context bytes are backend buffer allocations, not a peak".to_string(),
+            "estimate is analytical and does not include compute/graph buffers".to_string(),
+        ],
+    };
+    store
+        .kv
+        .record_allocation(observation.clone())
+        .map_err(|error| anyhow::anyhow!(error))?;
+    Ok(observation)
+}
+
+fn run_kv(command: KvCommands) -> anyhow::Result<()> {
+    match command {
+        KvCommands::Inspect {
+            model,
+            context,
+            sequences,
+            performance_profile,
+            json,
+        } => {
+            let model_set = discover_model_set(&model).map_err(|error| anyhow::anyhow!(error))?;
+            let gguf = model_set.merged_model();
+            let profile = ramforge_runtime::model_profile(&gguf);
+            let architecture = kv_architecture_for(&gguf, &profile)?;
+            if let Some(path) = performance_profile.as_ref() {
+                let mut store = ramforge_runtime::PerformanceProfileStore::load(path)
+                    .map_err(|error| anyhow::anyhow!(error))?;
+                store.register_model(&profile);
+                store.kv.record_architecture(architecture.clone());
+                store.save(path).map_err(|error| anyhow::anyhow!(error))?;
+            }
+            let estimates = [
+                ramforge_runtime::KvCacheType::F32,
+                ramforge_runtime::KvCacheType::F16,
+                ramforge_runtime::KvCacheType::BF16,
+                ramforge_runtime::KvCacheType::Q8_0,
+                ramforge_runtime::KvCacheType::Q5_1,
+                ramforge_runtime::KvCacheType::Q5_0,
+                ramforge_runtime::KvCacheType::Q4_1,
+                ramforge_runtime::KvCacheType::Q4_0,
+            ]
+            .into_iter()
+            .filter_map(|format| {
+                architecture
+                    .estimate(format, format, context, sequences)
+                    .ok()
+            })
+            .collect::<Vec<_>>();
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "architecture": architecture,
+                        "estimates": estimates,
+                        "format_matrix": ramforge_runtime::kv_intel::format_matrix(),
+                    }))?
+                );
+            } else {
+                println!(
+                    "KV architecture: {} ({:?}), layers={} kv_heads={} head_dim_k={} head_dim_v={} context_max={:?} sliding_window={:?}",
+                    architecture.architecture.as_deref().unwrap_or("unknown"),
+                    architecture.attention_kind,
+                    architecture.layers,
+                    architecture.kv_heads,
+                    architecture.head_dim_k,
+                    architecture.head_dim_v,
+                    architecture.context_max,
+                    architecture.sliding_window
+                );
+                for estimate in estimates {
+                    println!(
+                        "  {:5}/{}\tctx={}\tseq={}\tK={} V={} total={} B/token={} confidence={}bps",
+                        estimate.format_k,
+                        estimate.format_v,
+                        estimate.context_tokens,
+                        estimate.sequences,
+                        format_bytes(estimate.k_bytes),
+                        format_bytes(estimate.v_bytes),
+                        format_bytes(estimate.total_bytes),
+                        estimate.bytes_per_token,
+                        estimate.confidence_bps
+                    );
+                }
+                for note in &architecture.assumptions {
+                    println!("  assumption: {note}");
+                }
+                for note in &architecture.unknowns {
+                    println!("  unknown: {note}");
+                }
+            }
+            Ok(())
+        }
+        KvCommands::Estimate {
+            model,
+            context,
+            sequences,
+            formats,
+            json,
+        } => {
+            let model_set = discover_model_set(&model).map_err(|error| anyhow::anyhow!(error))?;
+            let gguf = model_set.merged_model();
+            let profile = ramforge_runtime::model_profile(&gguf);
+            let architecture = kv_architecture_for(&gguf, &profile)?;
+            let formats = kv_parse_formats(&formats)?;
+            let mut estimates = Vec::new();
+            for format in formats {
+                estimates.push(
+                    architecture
+                        .estimate(format, format, context, sequences)
+                        .map_err(|error| anyhow::anyhow!(error))?,
+                );
+            }
+            if json {
+                println!("{}", serde_json::to_string_pretty(&estimates)?);
+            } else {
+                for estimate in estimates {
+                    println!(
+                        "{:5} ctx={} seq={} K={} V={} total={} bytes_per_token={} confidence={}bps",
+                        estimate.format_k,
+                        estimate.context_tokens,
+                        estimate.sequences,
+                        format_bytes(estimate.k_bytes),
+                        format_bytes(estimate.v_bytes),
+                        format_bytes(estimate.total_bytes),
+                        estimate.bytes_per_token,
+                        estimate.confidence_bps
+                    );
+                }
+            }
+            Ok(())
+        }
+        KvCommands::Allocation {
+            model,
+            context,
+            sequences,
+            kv_type_k,
+            kv_type_v,
+            flash_attn,
+            device,
+            gpu_layers,
+            performance_profile,
+            json,
+        } => {
+            let format_k = ramforge_runtime::KvCacheType::parse(&kv_type_k)
+                .map_err(|error| anyhow::anyhow!(error))?;
+            let format_v = ramforge_runtime::KvCacheType::parse(&kv_type_v)
+                .map_err(|error| anyhow::anyhow!(error))?;
+            let threads = resolve_thread_count(0)?;
+            let flash_attn = ramforge_runtime::FlashAttentionMode::parse(&flash_attn)
+                .map_err(|error| anyhow::anyhow!(error))?;
+            let base = ramforge_runtime::ContextConfig {
+                flash_attn: Some(flash_attn),
+                batch_tokens: Some(64),
+                ..ramforge_runtime::ContextConfig::default()
+            };
+            let inputs = collect_adaptive_inputs(
+                &model,
+                None,
+                context,
+                64,
+                threads,
+                &base,
+                None,
+            )?;
+            let architecture = kv_architecture_for(&inputs.gguf, &inputs.model)?;
+            let report = kv_run_measurement(
+                &inputs,
+                &base,
+                threads,
+                64,
+                format_k,
+                format_v,
+                context,
+                sequences,
+                &device,
+                gpu_layers,
+                false,
+                "The capital of France is",
+                1,
+                1,
+                0,
+            )?;
+            let mut store = match performance_profile.as_ref() {
+                Some(path) => ramforge_runtime::PerformanceProfileStore::load(path)
+                    .map_err(|error| anyhow::anyhow!(error))?,
+                None => ramforge_runtime::PerformanceProfileStore::default(),
+            };
+            store.register_model(&inputs.model);
+            store.register_hardware(&inputs.hardware);
+            store.kv.record_architecture(architecture.clone());
+            let observation = kv_record_allocation(
+                &mut store,
+                &inputs,
+                &architecture,
+                format_k,
+                format_v,
+                context,
+                sequences,
+                &device,
+                &report,
+            )?;
+            if let Some(path) = performance_profile.as_ref() {
+                store.save(path).map_err(|error| anyhow::anyhow!(error))?;
+            }
+            if json {
+                println!("{}", serde_json::to_string_pretty(&observation)?);
+            } else {
+                println!(
+                    "KV allocation: {}/{} ctx={} seq={} estimated={} native={} error={:?}bps source={}",
+                    observation.format_k,
+                    observation.format_v,
+                    observation.context_tokens,
+                    observation.sequences,
+                    observation
+                        .estimated_bytes
+                        .map(format_bytes)
+                        .unwrap_or_else(|| "unknown".to_string()),
+                    observation
+                        .native_context_bytes
+                        .map(format_bytes)
+                        .unwrap_or_else(|| "unobserved".to_string()),
+                    observation.relative_error_bps,
+                    observation.source
+                );
+            }
+            Ok(())
+        }
+        KvCommands::Quality {
+            model,
+            context,
+            sequences,
+            device,
+            gpu_layers,
+            reference_format,
+            candidate_format,
+            flash_attn,
+            prompt,
+            max_tokens,
+            runs,
+            warmup,
+            performance_profile,
+            json,
+        } => {
+            if runs == 0 {
+                return Err(anyhow::anyhow!("--runs must be greater than zero"));
+            }
+            let reference = ramforge_runtime::KvCacheType::parse(&reference_format)
+                .map_err(|error| anyhow::anyhow!(error))?;
+            let candidate = ramforge_runtime::KvCacheType::parse(&candidate_format)
+                .map_err(|error| anyhow::anyhow!(error))?;
+            if reference == candidate {
+                return Err(anyhow::anyhow!(
+                    "reference and candidate KV formats must differ"
+                ));
+            }
+            let threads = resolve_thread_count(0)?;
+            let flash_attn = ramforge_runtime::FlashAttentionMode::parse(&flash_attn)
+                .map_err(|error| anyhow::anyhow!(error))?;
+            let base = ramforge_runtime::ContextConfig {
+                flash_attn: Some(flash_attn),
+                batch_tokens: Some(64),
+                ..ramforge_runtime::ContextConfig::default()
+            };
+            let inputs =
+                collect_adaptive_inputs(&model, None, context, 64, threads, &base, None)?;
+            let architecture = kv_architecture_for(&inputs.gguf, &inputs.model)?;
+            let baseline_report = kv_run_measurement(
+                &inputs,
+                &base,
+                threads,
+                64,
+                reference,
+                reference,
+                context,
+                sequences,
+                &device,
+                gpu_layers,
+                false,
+                &prompt,
+                max_tokens,
+                runs,
+                warmup,
+            )?;
+            let candidate_report = kv_run_measurement(
+                &inputs,
+                &base,
+                threads,
+                64,
+                candidate,
+                candidate,
+                context,
+                sequences,
+                &device,
+                gpu_layers,
+                false,
+                &prompt,
+                max_tokens,
+                runs,
+                warmup,
+            )?;
+            let baseline_samples = baseline_report
+                .runs_detail
+                .iter()
+                .map(ramforge_runtime::intelligence::OutputSample::from_run)
+                .collect::<Vec<_>>();
+            let candidate_samples = candidate_report
+                .runs_detail
+                .iter()
+                .map(ramforge_runtime::intelligence::OutputSample::from_run)
+                .collect::<Vec<_>>();
+            let quality = ramforge_runtime::intelligence::evaluate_quality(
+                &baseline_samples,
+                &candidate_samples,
+                &ramforge_runtime::intelligence::QualityGateConfig::default(),
+            );
+            let backend = kv_measured_backend(&device, &candidate_report);
+            let comparison = ramforge_runtime::kv_intel::KvQualityComparison {
+                schema_version: ramforge_runtime::kv_intel::KV_REGISTRY_SCHEMA_VERSION,
+                model_fingerprint: inputs.model.fingerprint.clone(),
+                hardware_fingerprint: inputs.hardware.fingerprint.clone(),
+                backend,
+                reference_format: reference.label().to_string(),
+                candidate_format: candidate.label().to_string(),
+                context_tokens: context,
+                sequences,
+                prompt: prompt.clone(),
+                status: quality.status,
+                exact_matches: quality.exact_matches,
+                prompts: quality.prompts,
+                token_agreement_bps: quality.mean_token_agreement_bps,
+                token_edit_similarity_bps: quality.mean_token_edit_similarity_bps,
+                text_similarity_bps: quality.mean_text_similarity_bps,
+                captured_at_unix_ms: ramforge_runtime::profiling::now_unix_ms(),
+                limitations: vec![
+                    "greedy short-output comparison; not a semantic quality benchmark"
+                        .to_string(),
+                    "token similarity is lexical and does not establish correctness".to_string(),
+                ],
+            };
+            let mut store = match performance_profile.as_ref() {
+                Some(path) => ramforge_runtime::PerformanceProfileStore::load(path)
+                    .map_err(|error| anyhow::anyhow!(error))?,
+                None => ramforge_runtime::PerformanceProfileStore::default(),
+            };
+            store.register_model(&inputs.model);
+            store.register_hardware(&inputs.hardware);
+            store.kv.record_architecture(architecture.clone());
+            store
+                .kv
+                .record_quality(comparison.clone())
+                .map_err(|error| anyhow::anyhow!(error))?;
+            if let Some(path) = performance_profile.as_ref() {
+                store.save(path).map_err(|error| anyhow::anyhow!(error))?;
+            }
+            if json {
+                println!("{}", serde_json::to_string_pretty(&comparison)?);
+            } else {
+                println!(
+                    "KV quality: {} -> {} status={} prompts={} exact={} agreement={}bps edit={}bps text={:?}bps",
+                    comparison.reference_format,
+                    comparison.candidate_format,
+                    comparison.status.label(),
+                    comparison.prompts,
+                    comparison.exact_matches,
+                    comparison.token_agreement_bps,
+                    comparison.token_edit_similarity_bps,
+                    comparison.text_similarity_bps
+                );
+                for reason in &quality.reasons {
+                    println!("  reason: {reason}");
+                }
+                for limitation in &comparison.limitations {
+                    println!("  limitation: {limitation}");
+                }
+            }
+            if comparison.status == ramforge_runtime::intelligence::quality::QualityStatus::RegressionDetected
+            {
+                return Err(anyhow::anyhow!(
+                    "KV quality gate detected a regression for {}",
+                    candidate.label()
+                ));
+            }
+            Ok(())
+        }
+        KvCommands::Budget {
+            model,
+            ram,
+            vram,
+            reserve,
+            formats,
+            sequences,
+            max_context,
+            device,
+            gpu_layers,
+            performance_profile,
+            json,
+        } => {
+            let reserve_bytes =
+                parse_memory_size(&reserve).map_err(|error| anyhow::anyhow!("invalid --reserve: {error}"))?;
+            let ram_bytes = ram
+                .as_deref()
+                .map(parse_memory_size)
+                .transpose()
+                .map_err(|error| anyhow::anyhow!("invalid --ram: {error}"))?;
+            let vram_bytes = vram
+                .as_deref()
+                .map(parse_memory_size)
+                .transpose()
+                .map_err(|error| anyhow::anyhow!("invalid --vram: {error}"))?;
+            let formats = kv_parse_formats(&formats)?;
+            let mut sequence_options = Vec::new();
+            for part in sequences.split(',') {
+                let part = part.trim();
+                if part.is_empty() {
+                    continue;
+                }
+                let value = part
+                    .parse::<u64>()
+                    .map_err(|error| anyhow::anyhow!("invalid --sequences value {part:?}: {error}"))?;
+                if value == 0 || value > 256 {
+                    return Err(anyhow::anyhow!(
+                        "each --sequences value must be between 1 and 256"
+                    ));
+                }
+                if !sequence_options.contains(&value) {
+                    sequence_options.push(value);
+                }
+            }
+            if sequence_options.is_empty() {
+                return Err(anyhow::anyhow!("no sequence count was provided"));
+            }
+            let threads = resolve_thread_count(0)?;
+            let base = ramforge_runtime::ContextConfig {
+                flash_attn: Some(ramforge_runtime::FlashAttentionMode::Auto),
+                batch_tokens: Some(64),
+                ..ramforge_runtime::ContextConfig::default()
+            };
+            let inputs =
+                collect_adaptive_inputs(&model, ram_bytes, 256, 64, threads, &base, None)?;
+            let architecture = kv_architecture_for(&inputs.gguf, &inputs.model)?;
+            let (budget_tier, available) = if gpu_layers > 0 {
+                (
+                    "vram",
+                    vram_bytes.or_else(|| {
+                        inputs
+                            .hardware
+                            .best_executable_gpu()
+                            .and_then(|gpu| gpu.free_bytes)
+                    }),
+                )
+            } else {
+                (
+                    "host-ram",
+                    ram_bytes.or_else(|| {
+                        inputs
+                            .machine
+                            .memory
+                            .os_available_bytes
+                            .as_ref()
+                            .copied()
+                    }),
+                )
+            };
+            let available = available.ok_or_else(|| {
+                anyhow::anyhow!(
+                    "available {budget_tier} is unobservable; provide --{} to compute a context budget",
+                    if gpu_layers > 0 { "vram" } else { "ram" }
+                )
+            })?;
+            let usable = available.saturating_sub(reserve_bytes);
+            let store = match performance_profile.as_ref() {
+                Some(path) => ramforge_runtime::PerformanceProfileStore::load(path)
+                    .map_err(|error| anyhow::anyhow!(error))?,
+                None => ramforge_runtime::PerformanceProfileStore::default(),
+            };
+            let cpu_only = gpu_layers == 0;
+            let mut options = Vec::new();
+            for format in formats {
+                for &sequence_count in &sequence_options {
+                    // Without a model context maximum, keep the search bounded
+                    // instead of requesting an overflowing context length.
+                    let model_cap = architecture.context_max.unwrap_or(1_048_576);
+                    let cap = max_context.unwrap_or(u64::MAX).min(model_cap);
+                    let fitted = architecture
+                        .max_context_for_budget(
+                            format,
+                            format,
+                            sequence_count,
+                            usable,
+                            (cap != u64::MAX).then_some(cap),
+                        )
+                        .map_err(|error| anyhow::anyhow!(error))?;
+                    let (context, estimated_bytes, allocated, allocated_per_sequence) =
+                        match fitted {
+                            Some((context, estimate)) => (
+                                context,
+                                Some(estimate.total_bytes),
+                                Some(estimate.allocated_context_tokens),
+                                Some(estimate.allocated_context_tokens_per_sequence),
+                            ),
+                            None => (0, None, None, None),
+                        };
+                    let quality = if context == 0 {
+                        "no-fit".to_string()
+                    } else if format.is_quantized() {
+                        store
+                            .kv
+                            .quality_evidence_for(
+                                inputs.model.fingerprint.as_deref().unwrap_or(""),
+                                &inputs.hardware.fingerprint,
+                                format.label(),
+                                context as u32,
+                                cpu_only,
+                            )
+                            .map(|evidence| evidence.status.label().to_string())
+                            .unwrap_or_else(|| "no-evidence".to_string())
+                    } else {
+                        "reference".to_string()
+                    };
+                    options.push(serde_json::json!({
+                        "format": format.label(),
+                        "quantized": format.is_quantized(),
+                        "sequences": sequence_count,
+                        "usable_bytes": usable,
+                        "context_cap": if cap == u64::MAX { serde_json::Value::Null } else { serde_json::json!(cap) },
+                        "fitted_context": context,
+                        "estimated_bytes": estimated_bytes,
+                        "allocated_context_tokens": allocated,
+                        "allocated_context_tokens_per_sequence": allocated_per_sequence,
+                        "quality_status_at_fitted_context": quality,
+                    }));
+                }
+            }
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "model_fingerprint": inputs.model.fingerprint,
+                        "hardware_fingerprint": inputs.hardware.fingerprint,
+                        "available_bytes": available,
+                        "reserve_bytes": reserve_bytes,
+                        "usable_bytes": usable,
+                        "architecture": architecture,
+                        "budget_tier": budget_tier,
+                        "device": device,
+                        "gpu_layers": gpu_layers,
+                        "options": options,
+                    }))?
+                );
+            } else {
+                println!(
+                    "Context budget: tier={} device={} gpu_layers={} available={} reserve={} usable={}",
+                    budget_tier,
+                    device,
+                    gpu_layers,
+                    format_bytes(available),
+                    format_bytes(reserve_bytes),
+                    format_bytes(usable)
+                );
+                for option in options {
+                    println!(
+                        "  {:5} seq={} fitted_context={} allocated={} est_bytes={} cap={} quality={}",
+                        option["format"].as_str().unwrap_or("?"),
+                        option["sequences"],
+                        option["fitted_context"],
+                        option["allocated_context_tokens"],
+                        option["estimated_bytes"],
+                        option["context_cap"],
+                        option["quality_status_at_fitted_context"].as_str().unwrap_or("?")
+                    );
+                }
+            }
+            Ok(())
+        }
+        KvCommands::Reuse {
+            model,
+            context,
+            sequences,
+            device,
+            gpu_layers,
+            kv_type_k,
+            kv_type_v,
+            flash_attn,
+            prompt,
+            max_tokens,
+            runs,
+            warmup,
+            performance_profile,
+            json,
+        } => {
+            if runs == 0 {
+                return Err(anyhow::anyhow!("--runs must be greater than zero"));
+            }
+            let format_k = ramforge_runtime::KvCacheType::parse(&kv_type_k)
+                .map_err(|error| anyhow::anyhow!(error))?;
+            let format_v = ramforge_runtime::KvCacheType::parse(&kv_type_v)
+                .map_err(|error| anyhow::anyhow!(error))?;
+            let threads = resolve_thread_count(0)?;
+            let flash_attn = ramforge_runtime::FlashAttentionMode::parse(&flash_attn)
+                .map_err(|error| anyhow::anyhow!(error))?;
+            let base = ramforge_runtime::ContextConfig {
+                flash_attn: Some(flash_attn),
+                batch_tokens: Some(64),
+                ..ramforge_runtime::ContextConfig::default()
+            };
+            let inputs =
+                collect_adaptive_inputs(&model, None, context, 64, threads, &base, None)?;
+            let architecture = kv_architecture_for(&inputs.gguf, &inputs.model)?;
+            let without = kv_run_measurement(
+                &inputs,
+                &base,
+                threads,
+                64,
+                format_k,
+                format_v,
+                context,
+                sequences,
+                &device,
+                gpu_layers,
+                false,
+                &prompt,
+                max_tokens,
+                runs,
+                warmup,
+            )?;
+            let with = kv_run_measurement(
+                &inputs,
+                &base,
+                threads,
+                64,
+                format_k,
+                format_v,
+                context,
+                sequences,
+                &device,
+                gpu_layers,
+                true,
+                &prompt,
+                max_tokens,
+                runs,
+                warmup,
+            )?;
+            let reused_tokens = with
+                .runs_detail
+                .iter()
+                .map(|run| u64::from(run.prompt_reused_tokens))
+                .max()
+                .unwrap_or(0);
+            let prompt_tokens = with
+                .runs_detail
+                .last()
+                .map(|run| u64::from(run.prompt_tokens))
+                .unwrap_or(0);
+            let backend = kv_measured_backend(&device, &with);
+            let observation = ramforge_runtime::kv_intel::KvReuseObservation {
+                schema_version: ramforge_runtime::kv_intel::KV_REGISTRY_SCHEMA_VERSION,
+                model_fingerprint: inputs.model.fingerprint.clone(),
+                hardware_fingerprint: inputs.hardware.fingerprint.clone(),
+                backend,
+                context_tokens: context,
+                prompt_tokens,
+                reused_tokens,
+                ttft_ns: with.median_time_to_first_token_ns,
+                memory_bytes: kv_native_context_bytes(&with),
+                source: "benchmark-prefix-reuse".to_string(),
+                captured_at_unix_ms: ramforge_runtime::profiling::now_unix_ms(),
+                limitations: vec![
+                    "single-model repeated-prompt measurement; not a general cache-hit rate"
+                        .to_string(),
+                    "TTFT difference includes run-order and cache-warmth effects".to_string(),
+                ],
+            };
+            let mut store = match performance_profile.as_ref() {
+                Some(path) => ramforge_runtime::PerformanceProfileStore::load(path)
+                    .map_err(|error| anyhow::anyhow!(error))?,
+                None => ramforge_runtime::PerformanceProfileStore::default(),
+            };
+            store.register_model(&inputs.model);
+            store.register_hardware(&inputs.hardware);
+            store.kv.record_architecture(architecture);
+            store.kv.record_reuse(observation.clone());
+            if let Some(path) = performance_profile.as_ref() {
+                store.save(path).map_err(|error| anyhow::anyhow!(error))?;
+            }
+            let summary = serde_json::json!({
+                "observation": observation,
+                "without_prefix_reuse": {
+                    "median_ttft_ns": without.median_time_to_first_token_ns,
+                    "median_prefill_tokens_per_second": without.median_prompt_tokens_per_second,
+                    "median_generation_tokens_per_second": without.median_generation_tokens_per_second,
+                    "prompt_reused_tokens": without.runs_detail.iter().map(|run| run.prompt_reused_tokens).max().unwrap_or(0),
+                },
+                "with_prefix_reuse": {
+                    "median_ttft_ns": with.median_time_to_first_token_ns,
+                    "median_prefill_tokens_per_second": with.median_prompt_tokens_per_second,
+                    "median_generation_tokens_per_second": with.median_generation_tokens_per_second,
+                    "prompt_reused_tokens": reused_tokens,
+                },
+            });
+            if json {
+                println!("{}", serde_json::to_string_pretty(&summary)?);
+            } else {
+                println!(
+                    "Prefix reuse: prompt_tokens={} reused_tokens={} ttft_without={:?}ns ttft_with={:?}ns prefill_without={:?} prefill_with={:?}",
+                    prompt_tokens,
+                    reused_tokens,
+                    without.median_time_to_first_token_ns,
+                    with.median_time_to_first_token_ns,
+                    without.median_prompt_tokens_per_second,
+                    with.median_prompt_tokens_per_second
+                );
+                for limitation in &observation.limitations {
+                    println!("  limitation: {}", limitation);
+                }
+            }
+            Ok(())
+        }
+        KvCommands::History {
+            performance_profile,
+            limit,
+            json,
+        } => {
+            let store = ramforge_runtime::PerformanceProfileStore::load(&performance_profile)
+                .map_err(|error| anyhow::anyhow!(error))?;
+            let allocations = store
+                .kv
+                .allocations
+                .iter()
+                .rev()
+                .take(limit)
+                .cloned()
+                .collect::<Vec<_>>();
+            let quality = store
+                .kv
+                .quality
+                .iter()
+                .rev()
+                .take(limit)
+                .cloned()
+                .collect::<Vec<_>>();
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "schema_version": store.kv.schema_version,
+                        "architectures": store.kv.architectures,
+                        "allocations": allocations,
+                        "quality": quality,
+                        "reuse": store.kv.reuse,
+                    }))?
+                );
+            } else {
+                println!(
+                    "KV evidence: architectures={} allocations={} quality={} reuse={}",
+                    store.kv.architectures.len(),
+                    store.kv.allocations.len(),
+                    store.kv.quality.len(),
+                    store.kv.reuse.len()
+                );
+                for allocation in allocations {
+                    println!(
+                        "  allocation {} {}/{} ctx={} seq={} estimate={:?} native={:?} error={:?}bps",
+                        allocation.backend,
+                        allocation.format_k,
+                        allocation.format_v,
+                        allocation.context_tokens,
+                        allocation.sequences,
+                        allocation.estimated_bytes,
+                        allocation.native_context_bytes,
+                        allocation.relative_error_bps
+                    );
+                }
+                for comparison in quality {
+                    println!(
+                        "  quality {} {}->{} status={} agreement={}bps edit={}bps",
+                        comparison.backend,
+                        comparison.reference_format,
+                        comparison.candidate_format,
+                        comparison.status.label(),
+                        comparison.token_agreement_bps,
+                        comparison.token_edit_similarity_bps
+                    );
+                }
+            }
+            Ok(())
+        }
+    }
+}
+
 fn run_execution(command: ExecutionCommands) -> anyhow::Result<()> {
     match command {
         ExecutionCommands::Plan {
@@ -13519,8 +14678,15 @@ fn run_execution(command: ExecutionCommands) -> anyhow::Result<()> {
             max_ram,
             max_vram,
             max_tokens,
+            kv_types,
+            sequences,
             json,
         } => {
+            if sequences == 0 || sequences > 256 {
+                return Err(anyhow::anyhow!(
+                    "--sequences must be between 1 and 256"
+                ));
+            }
             let objective = ramforge_runtime::memory_intel::MemoryObjective::parse(&objective)
                 .ok_or_else(|| anyhow::anyhow!("unknown objective {objective:?}"))?;
             let ram_bytes = ram
@@ -13561,7 +14727,36 @@ fn run_execution(command: ExecutionCommands) -> anyhow::Result<()> {
             }
             layer_options.sort_unstable();
             layer_options.dedup();
-            let requirements = memory_requirements(&inputs, context, batch, &context_config)?;
+            let mut kv_configs = Vec::new();
+            match kv_types.as_deref() {
+                Some(list) => {
+                    for format in kv_parse_formats(list)? {
+                        let mut config = context_config.clone();
+                        config.kv_type_k = Some(format);
+                        config.kv_type_v = Some(format);
+                        config.sequence_max = Some(sequences);
+                        config.validate().map_err(|error| anyhow::anyhow!(error))?;
+                        kv_configs.push(config);
+                    }
+                }
+                None => {
+                    let mut config = context_config.clone();
+                    config.sequence_max = Some(sequences);
+                    config.validate().map_err(|error| anyhow::anyhow!(error))?;
+                    kv_configs.push(config);
+                }
+            }
+            let max_ram_bytes = max_ram
+                .as_deref()
+                .map(parse_memory_size)
+                .transpose()
+                .map_err(|error| anyhow::anyhow!("invalid --max-ram: {error}"))?;
+            let max_vram_bytes = max_vram
+                .as_deref()
+                .map(parse_memory_size)
+                .transpose()
+                .map_err(|error| anyhow::anyhow!("invalid --max-vram: {error}"))?;
+            let mut kv_notes: Vec<String> = Vec::new();
             let mut candidates: Vec<(
                 ramforge_runtime::execution_intel::ExecutableConfiguration,
                 ramforge_runtime::memory_intel::MemoryEstimate,
@@ -13572,93 +14767,140 @@ fn run_execution(command: ExecutionCommands) -> anyhow::Result<()> {
                 f64,
                 Vec<String>,
             )> = Vec::new();
-            for layers in layer_options {
-                let target_device = if layers == 0 { "cpu" } else { device.as_str() };
-                let resolved = match RuntimePlan::resolve_with_context(
-                    &inputs.machine,
-                    &requirements,
-                    inputs.model.path.as_deref().unwrap_or_default(),
-                    RuntimeProfileKind::MaximumPerformance,
-                    &ramforge_runtime::CustomRuntimeRequest {
-                        context_tokens: Some(context),
-                        batch_tokens: Some(batch),
-                        threads: Some(threads),
-                        load_mode: Some("mmap".to_string()),
-                        no_repack: Some(false),
-                        device: Some(target_device.to_string()),
-                        gpu_layers: Some(layers),
-                    },
-                    &context_config,
-                ) {
-                    Ok(plan) => plan,
-                    Err(error) => {
-                        eprintln!("Skipping {layers} GPU layers: {error}");
+            for kv_context_config in &kv_configs {
+                let requirements =
+                    memory_requirements(&inputs, context, batch, kv_context_config)?;
+                for &layers in &layer_options {
+                    let target_device = if layers == 0 { "cpu" } else { device.as_str() };
+                    let format_k = kv_context_config.kv_type_k.unwrap_or_default();
+                    let format_v = kv_context_config.kv_type_v.unwrap_or_default();
+                    let mixed_quantized = format_k.is_quantized() && format_v.is_quantized()
+                        && format_k != format_v;
+                    if format_k.is_quantized() != format_v.is_quantized() || mixed_quantized {
+                        kv_notes.push(format!(
+                            "skipped mixed quantized KV {}/{}: no quality evidence model exists for mixed KV",
+                            format_k.label(),
+                            format_v.label()
+                        ));
                         continue;
                     }
-                };
-                let config = ramforge_runtime::execution_intel::ExecutableConfiguration::from_runtime_plan(
-                    &resolved,
-                    &inputs.model,
-                    &inputs.hardware,
-                    max_tokens,
-                );
-                let estimate = estimate_for_execution_config(&inputs, &config)?;
-                let identity = ramforge_runtime::performance_identity_with_plan(
-                    &inputs.model,
-                    &inputs.hardware,
-                    &ramforge_runtime::workload_from_plan(
+                    if format_k.is_quantized() {
+                        let model = inputs.model.fingerprint.as_deref().unwrap_or("");
+                        if let Err(reason) = store.kv.format_allowed(
+                            model,
+                            &inputs.hardware.fingerprint,
+                            format_k.label(),
+                            context,
+                            layers == 0,
+                        ) {
+                            kv_notes.push(format!(
+                                "skipped {}/{} at {} GPU layers: {reason}",
+                                format_k.label(),
+                                format_v.label(),
+                                layers
+                            ));
+                            continue;
+                        }
+                    }
+                    let resolved = match RuntimePlan::resolve_with_context(
+                        &inputs.machine,
+                        &requirements,
+                        inputs.model.path.as_deref().unwrap_or_default(),
+                        RuntimeProfileKind::MaximumPerformance,
+                        &ramforge_runtime::CustomRuntimeRequest {
+                            context_tokens: Some(context),
+                            batch_tokens: Some(batch),
+                            threads: Some(threads),
+                            load_mode: Some("mmap".to_string()),
+                            no_repack: Some(false),
+                            device: Some(target_device.to_string()),
+                            gpu_layers: Some(layers),
+                        },
+                        kv_context_config,
+                    ) {
+                        Ok(plan) => plan,
+                        Err(error) => {
+                            eprintln!(
+                                "Skipping {layers} GPU layers with KV {}/{}: {error}",
+                                kv_context_config
+                                    .kv_type_k
+                                    .map(|format| format.label())
+                                    .unwrap_or("default"),
+                                kv_context_config
+                                    .kv_type_v
+                                    .map(|format| format.label())
+                                    .unwrap_or("default")
+                            );
+                            continue;
+                        }
+                    };
+                    let config =
+                        ramforge_runtime::execution_intel::ExecutableConfiguration::from_runtime_plan(
+                            &resolved,
+                            &inputs.model,
+                            &inputs.hardware,
+                            max_tokens,
+                        );
+                    let estimate = estimate_for_execution_config(&inputs, &config)?;
+                    let identity = ramforge_runtime::performance_identity_with_plan(
+                        &inputs.model,
+                        &inputs.hardware,
+                        &ramforge_runtime::workload_from_plan(
+                            &resolved,
+                            "off",
+                            None,
+                            Some(max_tokens),
+                            ram_bytes,
+                        ),
                         &resolved,
-                        "off",
-                        None,
-                        Some(max_tokens),
-                        ram_bytes,
-                    ),
-                    &resolved,
-                );
-                let mut predictions = std::collections::BTreeMap::new();
-                let mut decode = None;
-                let mut ttft = None;
-                for metric in [
-                    ramforge_runtime::intelligence::PredictionMetric::DecodeTokensPerSecond,
-                    ramforge_runtime::intelligence::PredictionMetric::PrefillTokensPerSecond,
-                    ramforge_runtime::intelligence::PredictionMetric::GenerationTokensPerSecond,
-                    ramforge_runtime::intelligence::PredictionMetric::TimeToFirstTokenNs,
-                    ramforge_runtime::intelligence::PredictionMetric::PeakRamBytes,
-                    ramforge_runtime::intelligence::PredictionMetric::PeakVramBytes,
-                    ramforge_runtime::intelligence::PredictionMetric::GenerationLatencyNs,
-                ] {
-                    let prediction = predictor.predict(&identity, metric);
-                    if metric
-                        == ramforge_runtime::intelligence::PredictionMetric::DecodeTokensPerSecond
-                    {
-                        decode = prediction.estimate;
+                    );
+                    let mut predictions = std::collections::BTreeMap::new();
+                    let mut decode = None;
+                    let mut ttft = None;
+                    for metric in [
+                        ramforge_runtime::intelligence::PredictionMetric::DecodeTokensPerSecond,
+                        ramforge_runtime::intelligence::PredictionMetric::PrefillTokensPerSecond,
+                        ramforge_runtime::intelligence::PredictionMetric::GenerationTokensPerSecond,
+                        ramforge_runtime::intelligence::PredictionMetric::TimeToFirstTokenNs,
+                        ramforge_runtime::intelligence::PredictionMetric::PeakRamBytes,
+                        ramforge_runtime::intelligence::PredictionMetric::PeakVramBytes,
+                        ramforge_runtime::intelligence::PredictionMetric::GenerationLatencyNs,
+                    ] {
+                        let prediction = predictor.predict(&identity, metric);
+                        if metric
+                            == ramforge_runtime::intelligence::PredictionMetric::DecodeTokensPerSecond
+                        {
+                            decode = prediction.estimate;
+                        }
+                        if metric
+                            == ramforge_runtime::intelligence::PredictionMetric::TimeToFirstTokenNs
+                        {
+                            ttft = prediction.estimate;
+                        }
+                        predictions.insert(metric, prediction);
                     }
-                    if metric
-                        == ramforge_runtime::intelligence::PredictionMetric::TimeToFirstTokenNs
-                    {
-                        ttft = prediction.estimate;
+                    let score = execution_score(
+                        objective,
+                        decode,
+                        ttft,
+                        estimate
+                            .host_required_bytes
+                            .saturating_add(estimate.vram_required_bytes),
+                        context,
+                    );
+                    let mut reasons = Vec::new();
+                    if let Some(max) = max_ram_bytes {
+                        if estimate.host_required_bytes > max {
+                            reasons.push(format!("host estimate exceeds {max} bytes"));
+                        }
                     }
-                    predictions.insert(metric, prediction);
+                    if let Some(max) = max_vram_bytes {
+                        if estimate.vram_required_bytes > max {
+                            reasons.push(format!("VRAM estimate exceeds {max} bytes"));
+                        }
+                    }
+                    candidates.push((config, estimate, predictions, score, reasons));
                 }
-                let score = execution_score(
-                    objective,
-                    decode,
-                    ttft,
-                    estimate.host_required_bytes.saturating_add(estimate.vram_required_bytes),
-                    context,
-                );
-                let mut reasons = Vec::new();
-                if let Some(max) = max_ram.as_deref().map(parse_memory_size).transpose().map_err(|error| anyhow::anyhow!("invalid --max-ram: {error}"))? {
-                    if estimate.host_required_bytes > max {
-                        reasons.push(format!("host estimate exceeds {max} bytes"));
-                    }
-                }
-                if let Some(max) = max_vram.as_deref().map(parse_memory_size).transpose().map_err(|error| anyhow::anyhow!("invalid --max-vram: {error}"))? {
-                    if estimate.vram_required_bytes > max {
-                        reasons.push(format!("VRAM estimate exceeds {max} bytes"));
-                    }
-                }
-                candidates.push((config, estimate, predictions, score, reasons));
             }
             if candidates.is_empty() {
                 return Err(anyhow::anyhow!("no executable candidate could be resolved"));
@@ -13688,8 +14930,10 @@ fn run_execution(command: ExecutionCommands) -> anyhow::Result<()> {
                 &selected_config,
             );
             let mut explanations = vec![format!(
-                "selected {} by {}: host={} vram={}",
+                "selected {} (KV {}/{}) by {}: host={} vram={}",
                 selected_config.config_id,
+                selected_config.kv_type_k,
+                selected_config.kv_type_v,
                 objective.label(),
                 selected_estimate.host_required_bytes,
                 selected_estimate.vram_required_bytes
@@ -13707,6 +14951,7 @@ fn run_execution(command: ExecutionCommands) -> anyhow::Result<()> {
             for reason in selected_reasons {
                 explanations.push(format!("constraint warning: {reason}"));
             }
+            explanations.extend(kv_notes);
             for (candidate_config, _, _, _, reasons) in &candidates {
                 if !reasons.is_empty() {
                     explanations.push(format!(
@@ -13808,6 +15053,11 @@ fn run_execution(command: ExecutionCommands) -> anyhow::Result<()> {
                     max_tokens
                 ));
             }
+            execution_kv_quality_allows(&store, &inputs, &plan.config).map_err(|reason| {
+                anyhow::anyhow!(
+                    "quantized KV plan cannot be applied without passing quality evidence: {reason}"
+                )
+            })?;
             let mut config = plan.config.clone();
             let estimate = estimate_for_execution_config(&inputs, &config)?;
             let pressure = ramforge_runtime::memory_intel::classify_pressure(
@@ -13838,6 +15088,9 @@ fn run_execution(command: ExecutionCommands) -> anyhow::Result<()> {
                 && policy == ramforge_runtime::execution_intel::ApplicationPolicy::BestEffort
             {
                 for alternative in plan.alternatives.iter().take(2) {
+                    if execution_kv_quality_allows(&store, &inputs, alternative).is_err() {
+                        continue;
+                    }
                     let alternative_estimate = estimate_for_execution_config(&inputs, alternative)?;
                     let alternative_preflight = ramforge_runtime::execution_intel::preflight(
                         alternative,
@@ -13987,6 +15240,36 @@ fn run_execution(command: ExecutionCommands) -> anyhow::Result<()> {
                 &mut config,
                 &report,
             );
+            let mut kv_note = None;
+            if let (Ok(format_k), Ok(format_v)) = (
+                ramforge_runtime::KvCacheType::parse(&config.kv_type_k),
+                ramforge_runtime::KvCacheType::parse(&config.kv_type_v),
+            ) {
+                let architecture = kv_architecture_for(&inputs.gguf, &inputs.model)?;
+                let measurement_device = if config.gpu_layers == 0 {
+                    "cpu".to_string()
+                } else {
+                    config.device_id.clone()
+                };
+                let allocation = kv_record_allocation(
+                    &mut store,
+                    &inputs,
+                    &architecture,
+                    format_k,
+                    format_v,
+                    config.context_tokens,
+                    config.sequence_max,
+                    &measurement_device,
+                    &report,
+                )?;
+                if let Some(error_bps) = allocation.relative_error_bps {
+                    if error_bps.abs() > 500 {
+                        kv_note = Some(format!(
+                            "KV allocation estimate differs from native context bytes by {error_bps} bps"
+                        ));
+                    }
+                }
+            }
             let observation = ramforge_runtime::execution_intel::ExecutionObservation::from_report(
                 &report,
                 snapshot.as_ref(),
@@ -14027,13 +15310,20 @@ fn run_execution(command: ExecutionCommands) -> anyhow::Result<()> {
                     quality = attempt.status;
                 }
             }
-            let promotion = ramforge_runtime::execution_intel::promotion_decision(
+            let mut promotion = ramforge_runtime::execution_intel::promotion_decision(
                 &config,
                 &reconciliation,
                 &report,
                 quality,
                 require_quality,
             );
+            if let Err(reason) = execution_kv_quality_allows(&store, &inputs, &config) {
+                promotion.decision =
+                    ramforge_runtime::execution_intel::PromotionDecision::Rejected;
+                promotion
+                    .reasons
+                    .push(format!("quantized KV promotion blocked: {reason}"));
+            }
             if promotion.decision
                 == ramforge_runtime::execution_intel::PromotionDecision::Promoted
             {
@@ -14062,6 +15352,9 @@ fn run_execution(command: ExecutionCommands) -> anyhow::Result<()> {
             session.prediction_comparison = Some(comparison);
             session.quality = quality;
             session.promotion = Some(promotion);
+            if let Some(note) = kv_note {
+                session.notes.push(note);
+            }
             session.transition(
                 ramforge_runtime::execution_intel::ApplicationState::ExecutionCompleted,
                 "execution and reconciliation completed",
