@@ -868,6 +868,10 @@ pub struct PerformanceProfileStore {
     /// distinct domain stored in the same versioned file.
     #[serde(default)]
     pub validation: crate::validation::ValidationRegistry,
+    /// Memory snapshots, plans, calibration runs, MoE profiles and transfer
+    /// measurements. Distinct from performance and quality evidence.
+    #[serde(default)]
+    pub memory: crate::memory_intel::MemoryRegistry,
 }
 
 impl Default for PerformanceProfileStore {
@@ -879,6 +883,7 @@ impl Default for PerformanceProfileStore {
             model_profiles: Vec::new(),
             calibration_runs: Vec::new(),
             validation: crate::validation::ValidationRegistry::default(),
+            memory: crate::memory_intel::MemoryRegistry::default(),
         }
     }
 }
@@ -998,6 +1003,7 @@ impl PerformanceProfileStore {
             run.validate()?;
         }
         self.validation.validate()?;
+        self.memory.validate()?;
         Ok(())
     }
 

@@ -43,6 +43,7 @@ pub mod layer;
 pub(crate) mod layer_cache;
 pub(crate) mod layer_read;
 pub mod memory_hierarchy;
+pub mod memory_intel;
 pub mod memory_ledger;
 pub mod memory_report;
 pub mod model;

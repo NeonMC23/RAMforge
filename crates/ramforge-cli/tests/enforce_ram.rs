@@ -2158,3 +2158,24 @@ fn r31_help_surfaces_user_controlled_validation() {
     assert!(run_text.contains("--evidence"));
     assert!(run_text.contains("--performance-profile"));
 }
+
+#[test]
+fn r4_memory_help_surfaces_inspection_and_capability_boundaries() {
+    let root = ramforge().arg("--help").output().unwrap();
+    assert!(root.status.success());
+    let text = String::from_utf8_lossy(&root.stdout);
+    for command in ["memory", "moe"] {
+        assert!(text.contains(command), "root help must list {command}");
+    }
+    let memory = ramforge().args(["memory", "--help"]).output().unwrap();
+    assert!(memory.status.success());
+    let text = String::from_utf8_lossy(&memory.stdout);
+    for command in ["inspect", "estimate", "plan", "calibrate", "pressure", "transfer-bench"] {
+        assert!(text.contains(command), "memory help must list {command}");
+    }
+    let moe = ramforge().args(["moe", "--help"]).output().unwrap();
+    assert!(moe.status.success());
+    let text = String::from_utf8_lossy(&moe.stdout);
+    assert!(text.contains("inspect"));
+    assert!(text.contains("profile"));
+}

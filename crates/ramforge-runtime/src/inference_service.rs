@@ -811,6 +811,74 @@ impl InferenceService {
 
     /// Point-in-time device and native buffer observability. Device values are
     /// available without a session; model/context/compute buffers require one.
+    /// Point-in-time native model/context memory breakdown plus tensor storage
+    /// ownership. This does not include a full process or device snapshot; the
+    /// caller combines it with hardware identity.
+    pub fn memory_observation(
+        &self,
+    ) -> Result<crate::memory_intel::RuntimeMemoryObservation, ServiceError> {
+        let model = self.model.as_ref().ok_or_else(|| ServiceError::InvalidState {
+            expected: "model loaded".to_string(),
+            actual: self.state,
+        })?;
+        let convert = |entries: Vec<forge_core::context::BufferMemory>| {
+            entries
+                .into_iter()
+                .map(|entry| crate::memory_intel::BufferUsage {
+                    buffer_type: entry.buffer_type,
+                    device_name: entry.device_name,
+                    model_bytes: entry.model_bytes,
+                    context_bytes: entry.context_bytes,
+                    compute_bytes: entry.compute_bytes,
+                })
+                .collect::<Vec<_>>()
+        };
+        let model_breakdown = convert(
+            model
+                .memory_breakdown()
+                .map_err(|error| ServiceError::Execution(error.to_string()))?,
+        );
+        let context_breakdown = match self.session.as_ref() {
+            Some(session) => convert(
+                session
+                    .memory_breakdown()
+                    .map_err(|error| ServiceError::Execution(error.to_string()))?,
+            ),
+            None => Vec::new(),
+        };
+        let tensors = model
+            .tensor_storage()
+            .map_err(|error| ServiceError::Execution(error.to_string()))?
+            .into_iter()
+            .map(|tensor| crate::memory_intel::TensorStorageRecord {
+                name: tensor.name,
+                layer: tensor.layer,
+                buffer_type: tensor.buffer_type,
+                device_name: tensor.device_name,
+                type_name: tensor.type_name,
+                is_host: tensor.is_host,
+                file_backed: tensor.file_backed,
+                tensor_bytes: tensor.tensor_bytes,
+                buffer_bytes: tensor.buffer_bytes,
+            })
+            .collect::<Vec<_>>();
+        let mapping = crate::page_residency::model_mapping_residency(std::path::Path::new(
+            &self.plan.model_path,
+        ));
+        let process = crate::memory_report::process_memory_split();
+        Ok(crate::memory_intel::RuntimeMemoryObservation {
+            model_breakdown,
+            context_breakdown,
+            tensors,
+            mapping_mapped_bytes: mapping.as_ref().map(|mapping| mapping.mapped_bytes),
+            mapping_resident_bytes: mapping.as_ref().map(|mapping| mapping.rss_bytes),
+            mapping_pss_bytes: mapping.as_ref().map(|mapping| mapping.pss_bytes),
+            process_rss_bytes: process.as_ref().map(|process| process.rss_bytes),
+            process_pss_bytes: process.as_ref().map(|process| process.pss_bytes),
+            sampled_at_unix_ms: crate::profiling::now_unix_ms(),
+        })
+    }
+
     pub fn memory_observability(&self) -> Result<GpuObservability, ServiceError> {
         let registry = crate::DeviceRegistry::discover();
         let mut observability =

@@ -40,6 +40,10 @@ pub struct RegistrySummary {
     pub stale_records: u32,
     pub models: Vec<RegistryModelSummary>,
     pub validation: crate::validation::ValidationSummary,
+    pub memory_snapshots: u32,
+    pub memory_plans: u32,
+    pub moe_profiles: u32,
+    pub transfer_measurements: u32,
     pub warnings: Vec<String>,
 }
 
@@ -173,6 +177,10 @@ impl<'a> OnboardingRegistry<'a> {
             stale_records,
             models,
             validation: self.store.validation.summary(),
+            memory_snapshots: self.store.memory.snapshots.len() as u32,
+            memory_plans: self.store.memory.plans.len() as u32,
+            moe_profiles: self.store.memory.moe_profiles.len() as u32,
+            transfer_measurements: self.store.memory.transfers.len() as u32,
             warnings,
         }
     }
@@ -276,6 +284,7 @@ impl<'a> OnboardingRegistry<'a> {
             }
         }
         merged.validation.merge(&other.validation)?;
+        merged.memory.merge(&other.memory)?;
         Ok(merged)
     }
 }
