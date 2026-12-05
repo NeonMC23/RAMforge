@@ -54,6 +54,7 @@ pub mod moe_routing;
 pub mod multi_gpu;
 pub mod model_storage;
 pub mod observation_contract;
+pub mod onboarding;
 pub mod ops;
 pub mod optimization_loop;
 pub mod orchestration;
@@ -89,8 +90,9 @@ pub use profiling::{
     recommend, workload_from_plan,
     AdaptiveRecommendation, HardwareProfile, MeasuredSummary, MeasurementConditions,
     MeasurementProvenance, ModelProfile, PerformanceIdentity, PerformanceProfileStore,
-    PerformanceRecord, PlacementAdvice, QualityEvidence, QuantizationBucket, ResidencyAdvice,
-    SpeculativeAdvice, WorkloadProfile, PROFILING_SCHEMA_VERSION,
+    CalibrationRunRecord, PerformanceRecord, PlacementAdvice, QualityEvidence, QuantizationBucket,
+    ResidencyAdvice, SpeculativeAdvice, WorkloadProfile, CALIBRATION_RUN_SCHEMA_VERSION,
+    MAX_CALIBRATION_RUNS, MAX_STORED_MODELS, PROFILING_SCHEMA_VERSION,
 };
 pub mod profile;
 pub mod residency;

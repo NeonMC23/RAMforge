@@ -24,8 +24,9 @@ pub use envelope::{
     PerformanceEnvelope, ResourceEnvelope, ENVELOPE_SCHEMA_VERSION,
 };
 pub use identity::{
-    assess_compatibility, assess_compatibility_at, assess_hardware_compatibility, hardware_tier,
-    CompatibilityAssessment, IdentityTier, DEFAULT_MAX_AGE_MS, IDENTITY_SCHEMA_VERSION,
+    assess_compatibility, assess_compatibility_at, assess_compatibility_with_hardware,
+    assess_hardware_compatibility, hardware_tier, CompatibilityAssessment, IdentityTier,
+    DEFAULT_MAX_AGE_MS, IDENTITY_SCHEMA_VERSION,
 };
 pub use planner::{
     plan_execution, CalibrationAdvice, CandidateEvaluation, IntelligencePlan, PlanCandidateRequest,

@@ -21,8 +21,7 @@ use crate::profiling::{
 
 use super::envelope::{percentile_sorted, EnvelopeMetric};
 use super::identity::{
-    assess_compatibility_at, assess_hardware_compatibility, hardware_tier, CompatibilityAssessment,
-    IdentityTier, DEFAULT_MAX_AGE_MS,
+    assess_compatibility_with_hardware, CompatibilityAssessment, IdentityTier, DEFAULT_MAX_AGE_MS,
 };
 
 pub const PREDICTION_SCHEMA_VERSION: u32 = 1;
@@ -253,6 +252,10 @@ pub struct PredictionPolicy {
     /// A single observation never claims more than this confidence.
     pub single_observation_confidence_cap_bps: u16,
     pub include_imported: bool,
+    /// Performance evidence from a different model file is not used by
+    /// default. It can only inform a prediction when a caller explicitly opts
+    /// in, and even then the compatibility tier reduces confidence.
+    pub allow_cross_model_evidence: bool,
 }
 
 impl Default for PredictionPolicy {
@@ -264,6 +267,7 @@ impl Default for PredictionPolicy {
             max_context_extrapolation_bps: 2_500,
             single_observation_confidence_cap_bps: 5_500,
             include_imported: true,
+            allow_cross_model_evidence: false,
         }
     }
 }
@@ -479,6 +483,11 @@ impl<'a> Predictor<'a> {
             if record.conditions.interrupted {
                 continue;
             }
+            if !self.policy.allow_cross_model_evidence
+                && record.identity.model_fingerprint != target.model_fingerprint
+            {
+                continue;
+            }
             let provenance_weight = match record.provenance {
                 crate::profiling::MeasurementProvenance::Measured => 1.0,
                 crate::profiling::MeasurementProvenance::Imported
@@ -488,34 +497,16 @@ impl<'a> Predictor<'a> {
                 }
                 _ => continue,
             };
-            let mut assessment = assess_compatibility_at(
+            let assessment = assess_compatibility_with_hardware(
                 &record.identity,
                 record.captured_at_unix_ms,
+                self.store
+                    .hardware_for(&record.identity.hardware_fingerprint),
                 target,
+                self.hardware,
                 self.now_unix_ms,
                 self.policy.max_age_ms,
             );
-            if assessment.tier == IdentityTier::Incompatible
-                && record.identity.backend == target.backend
-            {
-                if let (Some(current), Some(observed_hardware)) = (
-                    self.hardware,
-                    self.store
-                        .hardware_for(&record.identity.hardware_fingerprint),
-                ) {
-                    let similarity = assess_hardware_compatibility(observed_hardware, current);
-                    let same_model = record.identity.model_fingerprint.is_some()
-                        && record.identity.model_fingerprint == target.model_fingerprint;
-                    if let Some(tier) = hardware_tier(similarity, same_model) {
-                        assessment.tier = tier;
-                        assessment.similarity_bps = similarity.min(8_000);
-                        assessment.reasons.push(
-                            "hardware differs but is partially compatible; confidence is reduced"
-                                .to_string(),
-                        );
-                    }
-                }
-            }
             if !assessment.tier.is_usable()
                 || assessment.similarity_bps < self.policy.min_similarity_bps
             {
@@ -1371,7 +1362,8 @@ mod tests {
     #[test]
     fn cross_architecture_estimate_has_low_confidence() {
         let store = predictor(vec![record(256, 64, 10.0, 3)]);
-        let predict = Predictor::new(&store);
+        let mut predict = Predictor::new(&store);
+        predict.policy.allow_cross_model_evidence = true;
         let prediction = predict.predict(
             &identity(256, 64, "another-model"),
             PredictionMetric::GenerationTokensPerSecond,

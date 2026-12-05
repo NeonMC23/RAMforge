@@ -29,6 +29,46 @@ const LEGACY_PROFILING_SCHEMA_VERSIONS: [u32; 3] = [1, 2, 3];
 /// small metadata; a multi-megabyte file is either corrupt or misuse.
 pub const MAX_PROFILE_STORE_BYTES: u64 = 64 * 1024 * 1024;
 pub const MAX_PROFILE_RECORDS: usize = 20_000;
+pub const MAX_STORED_MODELS: usize = 512;
+pub const MAX_CALIBRATION_RUNS: usize = 10_000;
+pub const CALIBRATION_RUN_SCHEMA_VERSION: u32 = 1;
+
+/// A bounded record of a calibration attempt, including skips and failures.
+/// A skipped or failed attempt is not a measurement and must not be confused
+/// with a performance record.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CalibrationRunRecord {
+    pub schema_version: u32,
+    pub model_fingerprint: Option<String>,
+    pub hardware_fingerprint: String,
+    /// Stable key of the target execution configuration.
+    pub runtime_key: String,
+    pub adapter_id: String,
+    pub level: String,
+    pub status: String,
+    pub reason: String,
+    pub captured_at_unix_ms: Option<u64>,
+    pub measurement_key: Option<String>,
+    pub notes: Vec<String>,
+}
+
+impl CalibrationRunRecord {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.schema_version != CALIBRATION_RUN_SCHEMA_VERSION {
+            return Err(format!(
+                "unsupported calibration run schema {}",
+                self.schema_version
+            ));
+        }
+        if self.hardware_fingerprint.is_empty() {
+            return Err("calibration run has no hardware fingerprint".to_string());
+        }
+        if self.adapter_id.is_empty() || self.level.is_empty() || self.status.is_empty() {
+            return Err("calibration run identity fields are empty".to_string());
+        }
+        Ok(())
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QuantizationBucket {
@@ -817,6 +857,13 @@ pub struct PerformanceProfileStore {
     /// fingerprint remains authoritative for exact matches.
     #[serde(default)]
     pub hardware_profiles: Vec<HardwareProfile>,
+    /// Inspected model facts, retained so onboarding does not re-read the
+    /// artifact on every launch. Model measurements remain in `records`.
+    #[serde(default)]
+    pub model_profiles: Vec<ModelProfile>,
+    /// Calibration attempts, including explicit skips and failures.
+    #[serde(default)]
+    pub calibration_runs: Vec<CalibrationRunRecord>,
 }
 
 impl Default for PerformanceProfileStore {
@@ -825,6 +872,8 @@ impl Default for PerformanceProfileStore {
             schema_version: PROFILING_SCHEMA_VERSION,
             records: Vec::new(),
             hardware_profiles: Vec::new(),
+            model_profiles: Vec::new(),
+            calibration_runs: Vec::new(),
         }
     }
 }
@@ -923,8 +972,25 @@ impl PerformanceProfileStore {
                 MAX_PROFILE_RECORDS
             ));
         }
+        if self.model_profiles.len() > MAX_STORED_MODELS {
+            return Err(format!(
+                "performance profile store has {} model profiles; limit is {}",
+                self.model_profiles.len(),
+                MAX_STORED_MODELS
+            ));
+        }
+        if self.calibration_runs.len() > MAX_CALIBRATION_RUNS {
+            return Err(format!(
+                "performance profile store has {} calibration runs; limit is {}",
+                self.calibration_runs.len(),
+                MAX_CALIBRATION_RUNS
+            ));
+        }
         for record in &self.records {
             record.validate()?;
+        }
+        for run in &self.calibration_runs {
+            run.validate()?;
         }
         Ok(())
     }
@@ -970,6 +1036,53 @@ impl PerformanceProfileStore {
         } else {
             self.records.push(record);
         }
+    }
+
+    /// Register or refresh an inspected model profile.
+    pub fn register_model(&mut self, model: &ModelProfile) {
+        let Some(fingerprint) = model.fingerprint.as_deref() else {
+            return;
+        };
+        if let Some(existing) = self
+            .model_profiles
+            .iter_mut()
+            .find(|existing| existing.fingerprint.as_deref() == Some(fingerprint))
+        {
+            *existing = model.clone();
+        } else {
+            self.model_profiles.push(model.clone());
+        }
+        if self.model_profiles.len() > MAX_STORED_MODELS {
+            self.model_profiles.remove(0);
+        }
+    }
+
+    pub fn model_for(&self, fingerprint: &str) -> Option<&ModelProfile> {
+        self.model_profiles
+            .iter()
+            .find(|model| model.fingerprint.as_deref() == Some(fingerprint))
+    }
+
+    pub fn record_calibration(&mut self, run: CalibrationRunRecord) {
+        self.calibration_runs.push(run);
+        if self.calibration_runs.len() > MAX_CALIBRATION_RUNS {
+            let excess = self.calibration_runs.len() - MAX_CALIBRATION_RUNS;
+            self.calibration_runs.drain(0..excess);
+        }
+    }
+
+    pub fn calibrations_for(
+        &self,
+        model_fingerprint: Option<&str>,
+        hardware_fingerprint: &str,
+    ) -> Vec<&CalibrationRunRecord> {
+        self.calibration_runs
+            .iter()
+            .filter(|run| {
+                run.model_fingerprint.as_deref() == model_fingerprint
+                    && run.hardware_fingerprint == hardware_fingerprint
+            })
+            .collect()
     }
 
     /// Register or refresh the hardware profile referenced by measurements.
@@ -1527,6 +1640,21 @@ mod tests {
         assert!(!advice.residency.stage_layers);
         assert_eq!(advice.placement.mode, "cpu");
         assert_eq!(advice.evidence_quality, "metadata-estimate");
+    }
+
+    #[test]
+    fn legacy_store_without_onboarding_fields_loads() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("legacy.json");
+        std::fs::write(
+            &path,
+            r#"{"schema_version":4,"records":[],"hardware_profiles":[]}"#,
+        )
+        .unwrap();
+        let store = PerformanceProfileStore::load(&path).unwrap();
+        assert!(store.records.is_empty());
+        assert!(store.model_profiles.is_empty());
+        assert!(store.calibration_runs.is_empty());
     }
 
     #[test]

@@ -16,8 +16,10 @@
 //! upstream dispatch tables.
 
 use ramforge_core::{model::GgufModel, types::GgmlType};
+use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum RunSupport {
     Supported,
     NotYet,
@@ -323,7 +325,7 @@ pub fn unsupported_inference_tensor_formats(model: &GgufModel) -> Vec<String> {
 /// `unsupported_tensor_formats` is a legacy-executor concept. The
 /// forgeCORE/libllama backend delegates tensor-type support to the pinned
 /// native runtime and must not be labelled unsupported from this list.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModelExecutionSupport {
     pub architecture: Option<String>,
     pub legacy_run: RunSupport,

@@ -420,6 +420,49 @@ fn classify(
     IdentityTier::Incompatible
 }
 
+/// Compatibility with partial hardware-profile evidence.
+///
+/// If the opaque hardware fingerprints differ but both profiles are available
+/// and similar enough, the tier is reduced to same-model/same-architecture
+/// hardware rather than rejected. The result is never `Exact`.
+pub fn assess_compatibility_with_hardware(
+    observed: &PerformanceIdentity,
+    observed_captured_at_unix_ms: Option<u64>,
+    observed_hardware: Option<&HardwareProfile>,
+    target: &PerformanceIdentity,
+    target_hardware: Option<&HardwareProfile>,
+    now_unix_ms: Option<u64>,
+    max_age_ms: u64,
+) -> CompatibilityAssessment {
+    let mut assessment = assess_compatibility_at(
+        observed,
+        observed_captured_at_unix_ms,
+        target,
+        now_unix_ms,
+        max_age_ms,
+    );
+    if assessment.tier == IdentityTier::Incompatible
+        && observed.backend == target.backend
+    {
+        if let (Some(observed_hardware), Some(target_hardware)) =
+            (observed_hardware, target_hardware)
+        {
+            let similarity = assess_hardware_compatibility(observed_hardware, target_hardware);
+            let same_model = observed.model_fingerprint.is_some()
+                && observed.model_fingerprint == target.model_fingerprint;
+            if let Some(tier) = hardware_tier(similarity, same_model) {
+                assessment.tier = tier;
+                assessment.similarity_bps = similarity.min(8_000);
+                assessment.reasons.push(
+                    "hardware differs but is partially compatible; confidence is reduced"
+                        .to_string(),
+                );
+            }
+        }
+    }
+    assessment
+}
+
 /// Similarity between two stored hardware profiles in basis points.
 ///
 /// This is used only when the opaque hardware fingerprints differ. It lets a
@@ -564,6 +607,56 @@ mod tests {
             .reasons
             .iter()
             .any(|reason| reason.contains("context")));
+    }
+
+    #[test]
+    fn similar_hardware_profile_is_partial_not_exact() {
+        use crate::adaptive::environment::ExecutionEnvironment;
+        use crate::profiling::HardwareProfile;
+        let hardware = |fingerprint: &str, ram: u64| HardwareProfile {
+            schema_version: 4,
+            fingerprint: fingerprint.to_string(),
+            cpu_model: Some("cpu".to_string()),
+            physical_cores: Some(6),
+            logical_cpus: Some(12),
+            total_ram_bytes: Some(ram),
+            available_ram_bytes: Some(ram / 2),
+            os: "linux".to_string(),
+            kernel: Some("6.0".to_string()),
+            gpus: Vec::new(),
+            backends: vec!["cpu".to_string()],
+            storage_kind: Some("nvme".to_string()),
+            storage_read_bytes_per_second: None,
+            cgroup_limit_bytes: None,
+            execution_environment: ExecutionEnvironment {
+                schema_version: 1,
+                os: "linux".to_string(),
+                kernel: Some("6.0".to_string()),
+                ramforge_version: "test".to_string(),
+                native_contract_version: 1,
+                native_revision: None,
+                backend_build: "cpu".to_string(),
+                gpu_driver_version: None,
+                cpu_feature_fingerprint: None,
+                fingerprint: "env".to_string(),
+            },
+            notes: Vec::new(),
+        };
+        let observed = identity(256, 64, 4, 0);
+        let mut target = identity(256, 64, 4, 0);
+        target.hardware_fingerprint = "hw-new".to_string();
+        let assessment = assess_compatibility_with_hardware(
+            &observed,
+            Some(1_000),
+            Some(&hardware("hw", 16 * 1024 * 1024 * 1024)),
+            &target,
+            Some(&hardware("hw-new", 32 * 1024 * 1024 * 1024)),
+            Some(1_100),
+            DEFAULT_MAX_AGE_MS,
+        );
+        assert_ne!(assessment.tier, IdentityTier::Exact);
+        assert!(assessment.tier.is_usable());
+        assert!(assessment.similarity_bps <= 8_000);
     }
 
     #[test]
