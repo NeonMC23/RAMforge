@@ -79,15 +79,25 @@ pub fn estimate_memory_with_repack(
     let overhead = 512 * MIB;
     let staging = if gpu_layers > 0 { 64 * MIB } else { 0 };
     let repack_overhead = if repacking { host_weights / 2 } else { 0 };
+    // KV follows the offloaded layer share when KQV offload is enabled. A
+    // partial (hybrid) layer split therefore places only the corresponding
+    // fraction of KV on the device; measured R6.1 CUDA/CPU hybrid runs show
+    // this split directly in the native context breakdown.
+    let kv_on_device_bytes = if kv_on_device {
+        kv.saturating_mul(gpu_share_bps).checked_div(10_000).unwrap_or(0)
+    } else {
+        0
+    };
+    let kv_on_host_bytes = kv.saturating_sub(kv_on_device_bytes);
     let host_required = host_weights
         .saturating_add(repack_overhead)
-        .saturating_add(if kv_on_device { 0 } else { kv })
+        .saturating_add(kv_on_host_bytes)
         .saturating_add(if gpu_layers > 0 { 0 } else { compute })
         .saturating_add(overhead)
         .saturating_add(if gpu_layers > 0 { staging } else { 0 });
     let vram_required = if gpu_layers > 0 {
         gpu_weights
-            .saturating_add(if kv_on_device { kv } else { 0 })
+            .saturating_add(kv_on_device_bytes)
             .saturating_add(compute)
             .saturating_add(staging)
     } else {
@@ -242,6 +252,18 @@ mod tests {
         let estimate = estimate_memory(&model(10, 1_000), &requirements(256, 100), 5, false, 1);
         assert!(estimate.host_required_bytes > 500);
         assert!(estimate.vram_required_bytes > 0);
+    }
+
+    #[test]
+    fn hybrid_kv_is_split_by_layer_share() {
+        let estimate = estimate_memory(&model(10, 1_000), &requirements(256, 1_000), 5, true, 1);
+        // Half the layers are offloaded, so half of KV is charged to VRAM.
+        assert!(estimate.vram_required_bytes >= 500);
+        assert!(estimate.host_required_bytes >= 500);
+        assert!(
+            estimate.vram_required_bytes + estimate.host_required_bytes
+                >= estimate.kv_cache_bytes
+        );
     }
 
     #[test]

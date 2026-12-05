@@ -635,6 +635,7 @@ impl ForgeCoreModel {
             n_batch: config.batch_tokens,
             n_ubatch: config.ubatch_tokens,
             n_seq_max: config.sequence_max,
+            kv_unified: config.kv_unified,
             kv_type_k: config.kv_type_k.unwrap_or_default(),
             kv_type_v: config.kv_type_v.unwrap_or_default(),
             flash_attn: config.flash_attn.unwrap_or_default(),
@@ -676,6 +677,9 @@ impl ForgeCoreModel {
         }
         if let Some(sequences) = options.n_seq_max {
             context_options.n_seq_max = sequences;
+        }
+        if let Some(unified) = options.kv_unified {
+            context_options.kv_unified = unified;
         }
         if let Some(outputs) = options.n_outputs_max {
             context_options.n_outputs_max = outputs;
@@ -729,6 +733,9 @@ pub struct ForgeCoreContextOptions {
     pub n_ubatch: Option<u32>,
     /// Maximum distinct sequences. `None` preserves the native default.
     pub n_seq_max: Option<u32>,
+    /// Use one unified KV buffer across sequences. `None` preserves the native
+    /// default (`false`: split per-sequence storage at the pinned revision).
+    pub kv_unified: Option<bool>,
     /// Graph-sizing hint: maximum outputs per micro-batch.
     pub n_outputs_max: Option<u32>,
     /// Graph-sizing hint: maximum outputs per sequence. Multi-token
@@ -760,6 +767,7 @@ impl Default for ForgeCoreContextOptions {
             n_batch: None,
             n_ubatch: None,
             n_seq_max: None,
+            kv_unified: None,
             n_outputs_max: None,
             n_outputs_max_per_seq: None,
             kv_type_k: KvCacheType::F16,
@@ -1299,6 +1307,128 @@ impl ForgeCoreSession {
             .decode(&batch)
             .map_err(|error| ForgeCoreAdapterError::Decode(error.to_string()))?;
         self.logits(token_index)
+    }
+
+    /// Decode tokens on an explicit sequence id. This is the low-level
+    /// primitive for multi-sequence diagnostics: it uses ForgeCore's public
+    /// batch API and never bypasses the adapter.
+    pub fn decode_sequence_tokens(
+        &mut self,
+        tokens: &[u32],
+        start_position: u32,
+        sequence: u32,
+    ) -> Result<ForgeCoreLogits, ForgeCoreAdapterError> {
+        if tokens.is_empty() {
+            return Err(ForgeCoreAdapterError::Batch(
+                "at least one token is required".to_string(),
+            ));
+        }
+        if sequence >= self.context.n_seq_max() {
+            return Err(ForgeCoreAdapterError::Configuration(format!(
+                "sequence id {sequence} is outside n_seq_max {}",
+                self.context.n_seq_max()
+            )));
+        }
+        let batch_limit = usize::try_from(self.context.n_batch()).unwrap_or(1).max(1);
+        let mut offset = 0usize;
+        let mut last = None;
+        while offset < tokens.len() {
+            let end = offset.saturating_add(batch_limit).min(tokens.len());
+            let mut builder = BatchBuilder::new(self.model.metadata.vocab_size);
+            for (index, &token) in tokens[offset..end].iter().enumerate() {
+                let position = u32::try_from(offset + index)
+                    .ok()
+                    .and_then(|index| start_position.checked_add(index))
+                    .ok_or_else(|| {
+                        ForgeCoreAdapterError::Batch("token position overflows u32".to_string())
+                    })?;
+                builder
+                    .push_on_sequences(
+                        token,
+                        position,
+                        &[sequence],
+                        index + 1 == end - offset,
+                    )
+                    .map_err(|error| ForgeCoreAdapterError::Batch(error.to_string()))?;
+            }
+            let batch = builder
+                .build()
+                .map_err(|error| ForgeCoreAdapterError::Batch(error.to_string()))?;
+            self.context
+                .decode(&batch)
+                .map_err(|error| ForgeCoreAdapterError::Decode(error.to_string()))?;
+            let token_index = u32::try_from(end - offset - 1).map_err(|_| {
+                ForgeCoreAdapterError::Batch("batch logits index exceeds u32".to_string())
+            })?;
+            last = Some(self.logits(token_index)?);
+            offset = end;
+        }
+        last.ok_or_else(|| {
+            ForgeCoreAdapterError::Batch("sequence batch produced no logits".to_string())
+        })
+    }
+
+    /// Decode one prefill batch containing several independent sequences.
+    /// Each sequence contributes a contiguous token run and exactly its last
+    /// token has a logits output. This is a real concurrent native prefill,
+    /// not a sequential loop; it requires the context to have been opened with
+    /// `n_seq_max >= sequences.len()`.
+    pub fn decode_multi_sequence(
+        &mut self,
+        sequences: &[(u32, &[u32], u32)],
+    ) -> Result<Vec<ForgeCoreLogits>, ForgeCoreAdapterError> {
+        if sequences.is_empty() {
+            return Err(ForgeCoreAdapterError::Batch(
+                "at least one sequence is required".to_string(),
+            ));
+        }
+        let mut builder = BatchBuilder::new(self.model.metadata.vocab_size);
+        let mut logits_indices = Vec::with_capacity(sequences.len());
+        let mut batch_index = 0usize;
+        for (sequence, tokens, start_position) in sequences {
+            if *sequence >= self.context.n_seq_max() {
+                return Err(ForgeCoreAdapterError::Configuration(format!(
+                    "sequence id {sequence} is outside n_seq_max {}",
+                    self.context.n_seq_max()
+                )));
+            }
+            if tokens.is_empty() {
+                return Err(ForgeCoreAdapterError::Batch(
+                    "each sequence needs at least one token".to_string(),
+                ));
+            }
+            for (index, &token) in tokens.iter().enumerate() {
+                let position = u32::try_from(index)
+                    .ok()
+                    .and_then(|index| start_position.checked_add(index))
+                    .ok_or_else(|| {
+                        ForgeCoreAdapterError::Batch("token position overflows u32".to_string())
+                    })?;
+                builder
+                    .push_on_sequences(
+                        token,
+                        position,
+                        &[*sequence],
+                        index + 1 == tokens.len(),
+                    )
+                    .map_err(|error| ForgeCoreAdapterError::Batch(error.to_string()))?;
+                batch_index += 1;
+            }
+            logits_indices.push(batch_index - 1);
+        }
+        let batch = builder
+            .build()
+            .map_err(|error| ForgeCoreAdapterError::Batch(error.to_string()))?;
+        self.context
+            .decode(&batch)
+            .map_err(|error| ForgeCoreAdapterError::Decode(error.to_string()))?;
+        let mut outputs = Vec::with_capacity(logits_indices.len());
+        for index in logits_indices {
+            let index = u32::try_from(index)
+                .map_err(|_| ForgeCoreAdapterError::Batch("logits index exceeds u32".to_string()))?;
+            outputs.push(self.logits(index)?);
+        }
+        Ok(outputs)
     }
 
     /// Decode a multi-token batch and return logits for every position.

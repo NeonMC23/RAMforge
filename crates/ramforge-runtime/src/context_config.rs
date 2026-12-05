@@ -63,6 +63,14 @@ impl KvCacheType {
         )
     }
 
+    /// Reduced-precision formats can change outputs relative to the F16
+    /// reference and therefore require measured quality evidence before
+    /// selection or promotion. BF16 is not "quantized" in ggml terms but it
+    /// has fewer mantissa bits than F16 and must not be treated as a reference.
+    pub fn is_reduced_precision(self) -> bool {
+        self == Self::BF16 || self.is_quantized()
+    }
+
     /// Quantized KV blocks are 32 elements wide at the pinned ggml revision.
     fn block_width(self) -> Option<u64> {
         match self {
@@ -183,6 +191,9 @@ pub struct ContextConfig {
     pub batch_tokens: Option<u32>,
     pub ubatch_tokens: Option<u32>,
     pub sequence_max: Option<u32>,
+    /// Use one unified KV cell budget across sequences. `None` preserves the
+    /// native default (split per-sequence storage at the pinned revision).
+    pub kv_unified: Option<bool>,
     pub threads_batch: Option<u32>,
     pub offload_kqv: Option<bool>,
     pub op_offload: Option<bool>,
@@ -237,6 +248,10 @@ mod tests {
         assert_eq!(KvCacheType::parse("q5_1").unwrap(), KvCacheType::Q5_1);
         assert_eq!(KvCacheType::parse("q4_1").unwrap(), KvCacheType::Q4_1);
         assert!(KvCacheType::parse("q6_k").is_err());
+        assert!(KvCacheType::BF16.is_reduced_precision());
+        assert!(!KvCacheType::F16.is_reduced_precision());
+        assert!(!KvCacheType::F32.is_reduced_precision());
+        assert!(KvCacheType::Q8_0.is_reduced_precision());
     }
 
     #[test]

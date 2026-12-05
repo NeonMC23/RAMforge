@@ -372,6 +372,137 @@ pub fn evaluate_quality(
     }
 }
 
+/// Evaluate several independent prompt groups while preserving per-prompt
+/// determinism. Repeated greedy runs of the same prompt must match; different
+/// prompts are expected to produce different tokens and must not make the
+/// whole comparison look non-deterministic.
+pub fn evaluate_quality_groups(
+    baseline_groups: &[Vec<OutputSample>],
+    candidate_groups: &[Vec<OutputSample>],
+    config: &QualityGateConfig,
+) -> QualityReport {
+    if baseline_groups.is_empty()
+        || candidate_groups.is_empty()
+        || baseline_groups.len() != candidate_groups.len()
+    {
+        let mut report = QualityReport::not_evaluated();
+        report.config = config.clone();
+        report.reasons = vec![
+            "grouped quality requires the same non-zero number of baseline and candidate prompt groups"
+                .to_string(),
+        ];
+        return report;
+    }
+    let mut reports = Vec::new();
+    for (baseline, candidate) in baseline_groups.iter().zip(candidate_groups) {
+        reports.push(evaluate_quality(baseline, candidate, config));
+    }
+    let status = if reports
+        .iter()
+        .any(|report| report.status == QualityStatus::InsufficientEvidence)
+    {
+        QualityStatus::InsufficientEvidence
+    } else if reports
+        .iter()
+        .any(|report| report.status == QualityStatus::RegressionDetected)
+    {
+        QualityStatus::RegressionDetected
+    } else if reports
+        .iter()
+        .all(|report| report.status == QualityStatus::ExactValidated)
+    {
+        QualityStatus::ExactValidated
+    } else if reports.iter().all(|report| {
+        matches!(
+            report.status,
+            QualityStatus::ExactValidated | QualityStatus::QualityValidated
+        )
+    }) {
+        QualityStatus::QualityValidated
+    } else {
+        QualityStatus::InsufficientEvidence
+    };
+    let comparisons = reports
+        .iter()
+        .flat_map(|report| report.comparisons.iter().cloned())
+        .collect::<Vec<_>>();
+    let prompts = reports.iter().map(|report| report.prompts).sum();
+    let exact_matches = reports.iter().map(|report| report.exact_matches).sum();
+    let baseline_deterministic = reports.iter().all(|report| report.baseline_deterministic);
+    let candidate_deterministic = reports.iter().all(|report| report.candidate_deterministic);
+    let mean = |values: Vec<u32>| -> u32 {
+        if values.is_empty() {
+            0
+        } else {
+            (values.iter().map(|value| u64::from(*value)).sum::<u64>() / values.len() as u64) as u32
+        }
+    };
+    let mean_token_agreement_bps = mean(
+        comparisons
+            .iter()
+            .map(|comparison| comparison.token_agreement_bps)
+            .collect(),
+    );
+    let mean_token_edit_similarity_bps = mean(
+        comparisons
+            .iter()
+            .map(|comparison| comparison.token_edit_similarity_bps)
+            .collect(),
+    );
+    let text_values = comparisons
+        .iter()
+        .filter_map(|comparison| comparison.text_similarity_bps)
+        .collect::<Vec<_>>();
+    let mean_text_similarity_bps = if text_values.is_empty() {
+        None
+    } else {
+        Some(mean(text_values))
+    };
+    let worst_token_edit_similarity_bps = comparisons
+        .iter()
+        .map(|comparison| comparison.token_edit_similarity_bps)
+        .min()
+        .unwrap_or(0);
+    let stop_reason_matches = reports.iter().map(|report| report.stop_reason_matches).sum();
+    let max_abs_length_delta = reports
+        .iter()
+        .map(|report| report.max_abs_length_delta)
+        .max()
+        .unwrap_or(0);
+    let mut reasons = Vec::new();
+    let mut limitations = Vec::new();
+    for report in &reports {
+        for reason in &report.reasons {
+            if !reasons.contains(reason) {
+                reasons.push(reason.clone());
+            }
+        }
+        for limitation in &report.limitations {
+            if !limitations.contains(limitation) {
+                limitations.push(limitation.clone());
+            }
+        }
+    }
+    QualityReport {
+        schema_version: QUALITY_SCHEMA_VERSION,
+        status,
+        prompts,
+        exact_matches,
+        baseline_deterministic,
+        candidate_deterministic,
+        mean_token_agreement_bps,
+        mean_token_edit_similarity_bps,
+        mean_text_similarity_bps,
+        worst_token_edit_similarity_bps,
+        stop_reason_matches,
+        max_abs_length_delta,
+        config: config.clone(),
+        comparisons,
+        reasons,
+        limitations,
+    }
+}
+
 fn all_identical(samples: &[OutputSample]) -> bool {
     samples
         .windows(2)
@@ -484,5 +615,36 @@ mod tests {
         let comparison = OutputComparison::compare(&sample(&[1, 2, 3, 4]), &sample(&[1, 2, 3]));
         assert_eq!(comparison.length_delta, -1);
         assert!(comparison.token_edit_similarity_bps > 7_000);
+    }
+
+    #[test]
+    fn grouped_evaluation_preserves_per_prompt_determinism() {
+        let first = sample(&[1, 2, 3]);
+        let second = sample(&[9, 8, 7]);
+        let report = evaluate_quality_groups(
+            &[
+                vec![first.clone(), first.clone()],
+                vec![second.clone(), second.clone()],
+            ],
+            &[vec![first.clone(), first], vec![second.clone(), second]],
+            &QualityGateConfig::default(),
+        );
+        assert_eq!(report.status, QualityStatus::ExactValidated);
+        assert!(report.baseline_deterministic);
+        assert!(report.candidate_deterministic);
+        assert_eq!(report.prompts, 4);
+    }
+
+    #[test]
+    fn grouped_evaluation_combines_exact_and_similar_groups() {
+        let exact = sample(&[1, 2, 3]);
+        let baseline = sample(&[1, 2, 3, 4, 5, 6, 7, 8]);
+        let candidate = sample(&[1, 2, 3, 4, 5, 6, 7, 9]);
+        let report = evaluate_quality_groups(
+            &[vec![exact.clone()], vec![baseline]],
+            &[vec![exact], vec![candidate]],
+            &QualityGateConfig::default(),
+        );
+        assert_eq!(report.status, QualityStatus::QualityValidated);
     }
 }

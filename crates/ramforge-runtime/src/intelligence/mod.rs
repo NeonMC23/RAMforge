@@ -38,6 +38,6 @@ pub use predict::{
     ValidationReport, PREDICTION_SCHEMA_VERSION,
 };
 pub use quality::{
-    evaluate_quality, samples_from_report, OutputComparison, OutputSample, QualityGateConfig,
-    QualityReport, QualityStatus, QUALITY_SCHEMA_VERSION,
+    evaluate_quality, evaluate_quality_groups, samples_from_report, OutputComparison, OutputSample,
+    QualityGateConfig, QualityReport, QualityStatus, QUALITY_SCHEMA_VERSION,
 };

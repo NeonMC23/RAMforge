@@ -25,7 +25,10 @@ pub struct KvFormatCapability {
     pub k_supported: KvSupport,
     pub v_supported: KvSupport,
     pub independent_kv: KvSupport,
+    /// Retained compatibility flag: true when the V side needs flash attention.
     pub requires_flash_attention: bool,
+    pub k_requires_flash_attention: bool,
+    pub v_requires_flash_attention: bool,
     pub note: String,
 }
 
@@ -57,6 +60,8 @@ fn capability(format: KvCacheType) -> KvFormatCapability {
         },
         independent_kv: KvSupport::Supported,
         requires_flash_attention: quantized,
+        k_requires_flash_attention: false,
+        v_requires_flash_attention: quantized,
         note: if quantized {
             "block size must divide the head dimension; quantized V requires flash attention; MLA/DeepSeek4 require matching K/V"
                 .to_string()
@@ -85,29 +90,51 @@ pub fn format_matrix() -> Vec<KvFormatCapability> {
     .collect()
 }
 
-/// Runtime restrictions for a model.
-pub fn format_supported(
+/// Side of the KV cache. Quantized V requires flash attention; quantized K
+/// does not at the pinned revision.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KvSide {
+    K,
+    V,
+}
+
+/// Runtime restrictions for one KV side.
+pub fn format_supported_for_side(
     format: KvCacheType,
-    head_dim_k: u64,
-    head_dim_v: u64,
+    side: KvSide,
+    head_dim: u64,
     flash_attention: bool,
     mla_like: bool,
 ) -> (KvSupport, Vec<String>) {
     let mut notes = Vec::new();
+    if head_dim == 0 {
+        return (
+            KvSupport::Unsupported,
+            vec!["head dimension must be greater than zero".to_string()],
+        );
+    }
     if format.is_quantized() {
-        if !flash_attention {
+        if side == KvSide::V && !flash_attention {
             return (
                 KvSupport::Unsupported,
-                vec!["quantized KV requires flash attention".to_string()],
+                vec!["quantized V requires flash attention".to_string()],
             );
         }
         let width = 32u64;
-        if head_dim_k % width != 0 || head_dim_v % width != 0 {
+        if head_dim % width != 0 {
             return (
                 KvSupport::Unsupported,
                 vec![format!(
-                    "block size {width} does not divide K/V head dimensions {head_dim_k}/{head_dim_v}"
+                    "block size {width} does not divide {:?} head dimension {head_dim}",
+                    side
                 )],
+            );
+        }
+        if side == KvSide::K && !flash_attention {
+            notes.push(
+                "quantized K without flash attention is accepted by the pinned runtime but backend kernels still need empirical validation"
+                    .to_string(),
             );
         }
     }
@@ -123,6 +150,29 @@ pub fn format_supported(
         KvSupport::Supported
     };
     (status, notes)
+}
+
+/// Conservative both-sides check retained for callers that do not model K and
+/// V separately. A quantized V requires flash attention.
+pub fn format_supported(
+    format: KvCacheType,
+    head_dim_k: u64,
+    head_dim_v: u64,
+    flash_attention: bool,
+    mla_like: bool,
+) -> (KvSupport, Vec<String>) {
+    let (k_status, mut notes) =
+        format_supported_for_side(format, KvSide::K, head_dim_k, flash_attention, mla_like);
+    let (v_status, v_notes) =
+        format_supported_for_side(format, KvSide::V, head_dim_v, flash_attention, mla_like);
+    notes.extend(v_notes);
+    if k_status == KvSupport::Unsupported || v_status == KvSupport::Unsupported {
+        (KvSupport::Unsupported, notes)
+    } else if format.is_quantized() {
+        (KvSupport::SupportedWithRestrictions, notes)
+    } else {
+        (KvSupport::Supported, notes)
+    }
 }
 
 #[cfg(test)]
@@ -142,12 +192,19 @@ mod tests {
     }
 
     #[test]
-    fn quantized_requires_flash_and_alignment() {
-        let (status, _) = format_supported(KvCacheType::Q4_0, 128, 128, false, false);
+    fn quantized_v_requires_flash_but_quantized_k_does_not() {
+        let (status, _) =
+            format_supported_for_side(KvCacheType::Q4_0, KvSide::V, 128, false, false);
         assert_eq!(status, KvSupport::Unsupported);
-        let (status, _) = format_supported(KvCacheType::Q4_0, 80, 128, true, false);
-        assert_eq!(status, KvSupport::Unsupported);
-        let (status, _) = format_supported(KvCacheType::Q4_0, 128, 128, true, false);
+        let (status, notes) =
+            format_supported_for_side(KvCacheType::Q4_0, KvSide::K, 128, false, false);
         assert_eq!(status, KvSupport::SupportedWithRestrictions);
+        assert!(notes.iter().any(|note| note.contains("empirical")));
+        let (status, _) = format_supported_for_side(KvCacheType::Q4_0, KvSide::V, 80, true, false);
+        assert_eq!(status, KvSupport::Unsupported);
+        let (status, _) = format_supported_for_side(KvCacheType::Q4_0, KvSide::V, 128, true, false);
+        assert_eq!(status, KvSupport::SupportedWithRestrictions);
+        let (status, _) = format_supported_for_side(KvCacheType::F16, KvSide::V, 0, false, false);
+        assert_eq!(status, KvSupport::Unsupported);
     }
 }

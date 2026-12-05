@@ -171,12 +171,13 @@ impl ModelRequirements {
         let layers = architecture
             .layer_count
             .ok_or_else(|| "layer count is unavailable; cannot size KV".to_string())?;
-        let kv_heads = architecture
-            .head_count_kv
-            .ok_or_else(|| "KV head count is unavailable; cannot size KV".to_string())?;
         let heads = architecture
             .head_count
             .ok_or_else(|| "head count is unavailable; cannot derive head dimension".to_string())?;
+        // Missing head_count_kv means multi-head attention, where every query
+        // head owns a KV head. This is also the native interpretation for
+        // models such as LFM3 that omit the KV-head metadata field.
+        let kv_heads = architecture.head_count_kv.unwrap_or(heads);
         let embedding = architecture
             .embedding_length
             .ok_or_else(|| "embedding length is unavailable; cannot derive head dimension".to_string())?;

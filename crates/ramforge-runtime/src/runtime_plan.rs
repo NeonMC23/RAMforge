@@ -69,6 +69,11 @@ pub struct EffectiveRuntimeConfig {
     pub batch_tokens: u32,
     pub ubatch_tokens: u32,
     pub sequence_max: u32,
+    /// Native unified KV storage request. The pinned runtime has no public
+    /// getter for the effective mode, so this is a requested value unless the
+    /// allocation observation confirms its effect.
+    #[serde(default)]
+    pub kv_unified: bool,
     pub threads: u32,
     pub threads_batch: u32,
     pub load_mode: String,
@@ -245,6 +250,7 @@ impl RuntimePlan {
             .max(1);
         let ubatch = requested_ubatch.min(batch);
         let sequence_max = context_config.sequence_max.unwrap_or(1);
+        let kv_unified = context_config.kv_unified.unwrap_or(false);
         let requested_threads = custom.threads.unwrap_or(match profile {
             RuntimeProfileKind::MaximumPerformance => physical,
             RuntimeProfileKind::Balanced => physical,
@@ -421,6 +427,17 @@ impl RuntimePlan {
         );
         push(
             &mut fields,
+            "kv_unified",
+            FieldStatus::Applied,
+            context_config.kv_unified.map(|value| value.to_string()),
+            Some(kv_unified.to_string()),
+            Some(
+                "forwarded to forgeCORE; the pinned runtime has no effective-mode getter"
+                    .to_string(),
+            ),
+        );
+        push(
+            &mut fields,
             "sequence_max",
             FieldStatus::Applied,
             Some(sequence_max.to_string()),
@@ -562,6 +579,7 @@ impl RuntimePlan {
                 batch_tokens: batch,
                 ubatch_tokens: ubatch,
                 sequence_max,
+                kv_unified,
                 threads,
                 threads_batch,
                 load_mode,

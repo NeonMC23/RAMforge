@@ -300,6 +300,7 @@ mod tests {
                 batch_tokens: 64,
                 ubatch_tokens: 64,
                 sequence_max: 1,
+                kv_unified: false,
                 kv_type_k: "f16".to_string(),
                 kv_type_v: "f16".to_string(),
                 load_mode: "mmap".to_string(),

@@ -4,12 +4,17 @@ pub mod architecture;
 pub mod formats;
 pub mod registry;
 
-pub use architecture::{AttentionKind, KvArchitecture, KvEstimate, KV_ARCH_SCHEMA_VERSION};
+pub use architecture::{
+    allocated_context_tokens, allocated_context_tokens_checked, AttentionKind, KvArchitecture,
+    KvEstimate, KvSequenceMode, KV_ARCH_SCHEMA_VERSION,
+};
 pub use formats::{
-    format_matrix, format_supported, KvFormatCapability, KvSupport, KV_FORMAT_SCHEMA_VERSION,
+    format_matrix, format_supported, format_supported_for_side, KvFormatCapability, KvSide,
+    KvSupport, KV_FORMAT_SCHEMA_VERSION,
 };
 pub use registry::{
-    KvAllocationObservation, KvQualityComparison, KvRegistry, KvReuseObservation,
-    KV_REGISTRY_SCHEMA_VERSION, MAX_KV_ALLOCATIONS, MAX_KV_ARCHITECTURES, MAX_KV_QUALITY,
-    MAX_KV_REUSE,
+    KvAllocationObservation, KvBufferPlacement, KvQualityComparison, KvQualityQuery, KvRegistry,
+    KvReuseObservation, KV_QUALITY_EVIDENCE_VERSION, KV_REGISTRY_SCHEMA_VERSION,
+    MAX_KV_ALLOCATIONS, MAX_KV_ARCHITECTURES, MAX_KV_BUFFERS, MAX_KV_QUALITY, MAX_KV_REUSE,
+    MIN_KV_QUALITY_PROMPTS,
 };

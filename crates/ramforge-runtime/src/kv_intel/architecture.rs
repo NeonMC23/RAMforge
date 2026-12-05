@@ -7,6 +7,25 @@ use crate::profiling::ModelProfile;
 
 pub const KV_ARCH_SCHEMA_VERSION: u32 = 1;
 
+/// Native KV sequence-storage mode. The pinned runtime defaults to split
+/// per-sequence storage; unified storage is opt-in through `kv_unified`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KvSequenceMode {
+    /// `n_ctx` is padded to 256 and divided across sequences, with each
+    /// per-sequence cell count padded to 256 again.
+    PerSequence,
+    /// One cell budget is shared by all sequences. `n_ctx_seq` is the full
+    /// padded context and total KV bytes do not grow with sequence count.
+    Unified,
+}
+
+impl Default for KvSequenceMode {
+    fn default() -> Self {
+        Self::PerSequence
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AttentionKind {
@@ -45,6 +64,9 @@ impl KvArchitecture {
         let layers = model
             .layer_count
             .ok_or_else(|| "layer count is unavailable".to_string())?;
+        if layers == 0 {
+            return Err("layer count must be greater than zero".to_string());
+        }
         let heads = model.head_count;
         let kv_heads = model
             .head_count_kv
@@ -68,6 +90,12 @@ impl KvArchitecture {
                 "V head dimension cannot be derived and value_length is absent".to_string()
             })?,
         };
+        if kv_heads == 0 {
+            return Err("KV head count must be greater than zero".to_string());
+        }
+        if head_dim_k == 0 || head_dim_v == 0 {
+            return Err("K/V head dimensions must be greater than zero".to_string());
+        }
         let architecture = model.architecture.clone();
         let mla_like = architecture.as_deref().is_some_and(|arch| {
             arch.contains("deepseek2") || arch.contains("deepseek_v4") || arch.contains("deepseek4")
@@ -130,11 +158,28 @@ impl KvArchitecture {
         context_tokens: u64,
         sequences: u64,
     ) -> Result<KvEstimate, String> {
+        self.estimate_with_mode(
+            format_k,
+            format_v,
+            context_tokens,
+            sequences,
+            KvSequenceMode::PerSequence,
+        )
+    }
+
+    pub fn estimate_with_mode(
+        &self,
+        format_k: KvCacheType,
+        format_v: KvCacheType,
+        context_tokens: u64,
+        sequences: u64,
+        sequence_mode: KvSequenceMode,
+    ) -> Result<KvEstimate, String> {
         if context_tokens == 0 || sequences == 0 {
             return Err("context and sequences must be greater than zero".to_string());
         }
         let (allocated_total, allocated_per_sequence) =
-            allocated_context_tokens(context_tokens, sequences);
+            allocated_context_tokens_checked(context_tokens, sequences, sequence_mode)?;
         let k_bytes = format_k
             .cache_side_bytes(self.layers, self.kv_heads, self.head_dim_k, allocated_total)
             .ok_or_else(|| "K cache byte arithmetic overflowed".to_string())?;
@@ -153,6 +198,7 @@ impl KvArchitecture {
             format_v: format_v.label().to_string(),
             context_tokens,
             sequences,
+            sequence_mode,
             allocated_context_tokens: allocated_total,
             allocated_context_tokens_per_sequence: allocated_per_sequence,
             k_bytes,
@@ -181,12 +227,32 @@ impl KvArchitecture {
         budget_bytes: u64,
         cap: Option<u64>,
     ) -> Result<Option<(u64, KvEstimate)>, String> {
+        self.max_context_for_budget_with_mode(
+            format_k,
+            format_v,
+            sequences,
+            budget_bytes,
+            cap,
+            KvSequenceMode::PerSequence,
+        )
+    }
+
+    pub fn max_context_for_budget_with_mode(
+        &self,
+        format_k: KvCacheType,
+        format_v: KvCacheType,
+        sequences: u64,
+        budget_bytes: u64,
+        cap: Option<u64>,
+        sequence_mode: KvSequenceMode,
+    ) -> Result<Option<(u64, KvEstimate)>, String> {
         if sequences == 0 {
             return Err("sequences must be greater than zero".to_string());
         }
         let cap = cap.unwrap_or(1_048_576).max(1);
         let fits = |context: u64| -> Result<Option<KvEstimate>, String> {
-            let estimate = self.estimate(format_k, format_v, context, sequences)?;
+            let estimate =
+                self.estimate_with_mode(format_k, format_v, context, sequences, sequence_mode)?;
             Ok((estimate.total_bytes <= budget_bytes).then_some(estimate))
         };
         let Some(first) = fits(1)? else {
@@ -217,10 +283,48 @@ impl KvArchitecture {
 /// stream's cell count to 256 again. The total cell count is the product, so
 /// requesting more sequences can allocate more cells than the requested
 /// context, while per-sequence capacity shrinks.
+///
+/// Unified KV shares one padded cell budget across sequences; total cells do
+/// not grow with sequence count and every sequence can see the full window.
+pub fn allocated_context_tokens_checked(
+    context_tokens: u64,
+    sequences: u64,
+    sequence_mode: KvSequenceMode,
+) -> Result<(u64, u64), String> {
+    if context_tokens == 0 || sequences == 0 {
+        return Err("context and sequences must be greater than zero".to_string());
+    }
+    let padded = context_tokens
+        .max(1)
+        .checked_add(255)
+        .ok_or_else(|| "context padding overflowed".to_string())?
+        .div_euclid(256)
+        .checked_mul(256)
+        .ok_or_else(|| "context padding overflowed".to_string())?;
+    let (total, per_sequence) = match sequence_mode {
+        KvSequenceMode::Unified => (padded, padded),
+        KvSequenceMode::PerSequence => {
+            let per_sequence = (padded / sequences)
+                .max(1)
+                .checked_add(255)
+                .ok_or_else(|| "per-sequence context padding overflowed".to_string())?
+                .div_euclid(256)
+                .checked_mul(256)
+                .ok_or_else(|| "per-sequence context padding overflowed".to_string())?;
+            let total = per_sequence
+                .checked_mul(sequences)
+                .ok_or_else(|| "sequence cell count overflowed".to_string())?;
+            (total, per_sequence)
+        }
+    };
+    Ok((total, per_sequence))
+}
+
+/// Backwards-compatible per-sequence helper. Extreme values saturate rather
+/// than panic; callers that need errors should use the checked function.
 pub fn allocated_context_tokens(context_tokens: u64, sequences: u64) -> (u64, u64) {
-    let padded = context_tokens.div_ceil(256).max(1) * 256;
-    let per_sequence = (padded / sequences.max(1)).max(1).div_ceil(256) * 256;
-    (per_sequence.saturating_mul(sequences.max(1)), per_sequence)
+    allocated_context_tokens_checked(context_tokens, sequences, KvSequenceMode::PerSequence)
+        .unwrap_or((u64::MAX, u64::MAX))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -232,6 +336,8 @@ pub struct KvEstimate {
     pub format_v: String,
     pub context_tokens: u64,
     pub sequences: u64,
+    #[serde(default)]
+    pub sequence_mode: KvSequenceMode,
     /// Native allocated cell count after 256-token padding and sequence
     /// partitioning. This is the quantity the memory estimate is based on.
     pub allocated_context_tokens: u64,
@@ -289,6 +395,27 @@ mod tests {
     }
 
     #[test]
+    fn missing_kv_head_metadata_is_treated_as_mha() {
+        let mut profile = model(1, 64, 6144);
+        profile.head_count_kv = None;
+        profile.layer_count = Some(44);
+        let arch = KvArchitecture::from_model(&profile, None, None, None).unwrap();
+        assert_eq!(arch.attention_kind, AttentionKind::Mha);
+        assert_eq!(arch.kv_heads, 64);
+        assert_eq!(arch.head_dim_k, 96);
+    }
+
+    #[test]
+    fn invalid_dimensions_are_rejected() {
+        let mut profile = model(2, 12, 1536);
+        profile.layer_count = Some(0);
+        assert!(KvArchitecture::from_model(&profile, None, None, None).is_err());
+        let mut profile = model(2, 12, 1536);
+        profile.head_count_kv = Some(0);
+        assert!(KvArchitecture::from_model(&profile, None, None, None).is_err());
+    }
+
+    #[test]
     fn mqa_is_classified() {
         let arch = KvArchitecture::from_model(&model(1, 12, 1536), None, None, None).unwrap();
         assert_eq!(arch.attention_kind, AttentionKind::Mqa);
@@ -328,6 +455,55 @@ mod tests {
         assert_eq!(allocated_context_tokens(300, 2), (512, 256));
         assert_eq!(allocated_context_tokens(300, 3), (768, 256));
         assert_eq!(allocated_context_tokens(700, 2), (1024, 512));
+    }
+
+    #[test]
+    fn unified_context_shares_one_cell_budget() {
+        assert_eq!(
+            allocated_context_tokens_checked(300, 3, KvSequenceMode::Unified).unwrap(),
+            (512, 512)
+        );
+        assert_eq!(
+            allocated_context_tokens_checked(100, 2, KvSequenceMode::Unified).unwrap(),
+            (256, 256)
+        );
+        assert_eq!(
+            allocated_context_tokens_checked(300, 3, KvSequenceMode::PerSequence).unwrap(),
+            (768, 256)
+        );
+        let arch = KvArchitecture::from_model(&model(2, 12, 1536), None, None, None).unwrap();
+        let split = arch
+            .estimate_with_mode(
+                KvCacheType::F16,
+                KvCacheType::F16,
+                300,
+                3,
+                KvSequenceMode::PerSequence,
+            )
+            .unwrap();
+        let unified = arch
+            .estimate_with_mode(
+                KvCacheType::F16,
+                KvCacheType::F16,
+                300,
+                3,
+                KvSequenceMode::Unified,
+            )
+            .unwrap();
+        assert_eq!(split.total_bytes, unified.total_bytes * 3 / 2);
+        assert_eq!(unified.allocated_context_tokens, 512);
+    }
+
+    #[test]
+    fn extreme_values_do_not_panic() {
+        assert!(
+            allocated_context_tokens_checked(u64::MAX, 1, KvSequenceMode::PerSequence).is_err()
+        );
+        assert!(allocated_context_tokens_checked(u64::MAX, 1, KvSequenceMode::Unified).is_err());
+        let arch = KvArchitecture::from_model(&model(2, 12, 1536), None, None, None).unwrap();
+        assert!(arch
+            .estimate(KvCacheType::F16, KvCacheType::F16, u64::MAX, 1)
+            .is_err());
     }
 
     #[test]

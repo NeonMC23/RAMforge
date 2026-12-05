@@ -316,6 +316,52 @@ pub struct GenerationStats {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SequenceProbeOutput {
+    pub sequence: u32,
+    pub prompt_index: usize,
+    pub prompt_digest: String,
+    pub prompt_tokens: u64,
+    pub first_token_id: u32,
+    pub logits_checksum_bps: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SequenceProbeReport {
+    pub schema_version: u32,
+    pub batched: bool,
+    pub requested_sequences: u32,
+    pub effective_sequence_max: u32,
+    pub total_prompt_tokens: u64,
+    pub effective_batch_tokens: u32,
+    pub outputs: Vec<SequenceProbeOutput>,
+    pub notes: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SequenceGenerationOutput {
+    pub sequence: u32,
+    pub prompt_index: usize,
+    pub prompt_digest: String,
+    pub prompt_tokens: u64,
+    pub tokens: Vec<u32>,
+    pub text: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SequenceGenerationReport {
+    pub schema_version: u32,
+    pub batched: bool,
+    pub max_tokens: u32,
+    pub requested_sequences: u32,
+    pub effective_sequence_max: u32,
+    pub effective_batch_tokens: u32,
+    pub prefill_ns: u64,
+    pub generation_ns: u64,
+    pub outputs: Vec<SequenceGenerationOutput>,
+    pub notes: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GenerationReport {
     pub text: String,
     pub token_ids: Vec<u32>,
@@ -437,6 +483,49 @@ pub struct InferenceService {
     multi_tensor_split: Option<Vec<f32>>,
     multi_split_mode: crate::multi_gpu::MultiGpuSplitMode,
     layer_devices: Vec<String>,
+}
+
+fn sequence_probe_output(
+    prompt_index: usize,
+    prompt_tokens: usize,
+    prompt: &str,
+    logits: &[f32],
+) -> SequenceProbeOutput {
+    let mut best = 0usize;
+    let mut checksum = 0i64;
+    for (index, value) in logits.iter().enumerate() {
+        if *value > logits[best] {
+            best = index;
+        }
+        checksum = checksum.wrapping_add((*value * 10_000.0) as i64);
+    }
+    SequenceProbeOutput {
+        sequence: u32::try_from(prompt_index).unwrap_or(u32::MAX),
+        prompt_index,
+        prompt_digest: format!("len={}:fnv={:016x}", prompt.len(), fnv1a64(prompt.as_bytes())),
+        prompt_tokens: prompt_tokens as u64,
+        first_token_id: u32::try_from(best).unwrap_or(u32::MAX),
+        logits_checksum_bps: checksum,
+    }
+}
+
+fn argmax(values: &[f32]) -> u32 {
+    let mut best = 0usize;
+    for (index, value) in values.iter().enumerate() {
+        if *value > values[best] {
+            best = index;
+        }
+    }
+    u32::try_from(best).unwrap_or(u32::MAX)
+}
+
+fn fnv1a64(bytes: &[u8]) -> u64 {
+    let mut hash = 0xcbf29ce484222325u64;
+    for byte in bytes {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
 }
 
 /// Longest common prefix that may be reused. At least one prompt token is
@@ -697,6 +786,289 @@ impl InferenceService {
 
     pub fn staged_layers(&self) -> &[u32] {
         &self.staged_layers
+    }
+
+    /// Real multi-sequence prefill probe using the current session. The caller
+    /// supplies prompt text; each prompt occupies its own sequence id.
+    /// `batched` performs one concurrent native decode, while sequential mode
+    /// reuses the same context one sequence at a time.
+    pub fn sequence_probe(
+        &mut self,
+        prompts: &[&str],
+        batched: bool,
+    ) -> Result<SequenceProbeReport, ServiceError> {
+        if prompts.is_empty() {
+            return Err(ServiceError::Configuration(
+                "sequence probe requires at least one prompt".to_string(),
+            ));
+        }
+        self.ensure_session()?;
+        let tokenizer = self.tokenizer.as_ref().ok_or_else(|| {
+            ServiceError::Configuration("sequence probe requires a loaded tokenizer".to_string())
+        })?;
+        let tokenized = prompts
+            .iter()
+            .map(|prompt| tokenizer.encode(prompt, true))
+            .collect::<Vec<_>>();
+        if tokenized.iter().any(|tokens| tokens.is_empty()) {
+            return Err(ServiceError::Configuration(
+                "sequence probe prompt tokenized to zero tokens".to_string(),
+            ));
+        }
+        if tokenized.len() > 256 {
+            return Err(ServiceError::Configuration(
+                "sequence probe supports at most 256 sequences".to_string(),
+            ));
+        }
+        let session = self.session.as_mut().ok_or_else(|| {
+            ServiceError::Configuration("sequence probe requires a created session".to_string())
+        })?;
+        let requested = u32::try_from(tokenized.len()).unwrap_or(u32::MAX);
+        if requested > session.effective_sequence_max() {
+            return Err(ServiceError::Configuration(format!(
+                "sequence probe has {requested} prompts but context n_seq_max is {}",
+                session.effective_sequence_max()
+            )));
+        }
+        let total_prompt_tokens = tokenized.iter().map(|tokens| tokens.len() as u64).sum();
+        if batched && total_prompt_tokens > u64::from(session.effective_batch_tokens()) {
+            return Err(ServiceError::Configuration(format!(
+                "batched sequence probe has {total_prompt_tokens} tokens, above n_batch {}",
+                session.effective_batch_tokens()
+            )));
+        }
+        session.clear_kv();
+        let mut outputs = Vec::with_capacity(tokenized.len());
+        if batched {
+            let sequences = tokenized
+                .iter()
+                .enumerate()
+                .map(|(index, tokens)| {
+                    (
+                        u32::try_from(index).unwrap_or(u32::MAX),
+                        tokens.as_slice(),
+                        0u32,
+                    )
+                })
+                .collect::<Vec<_>>();
+            let logits = session
+                .decode_multi_sequence(&sequences)
+                .map_err(|error| ServiceError::Execution(error.to_string()))?;
+            for (index, logits) in logits.into_iter().enumerate() {
+                outputs.push(sequence_probe_output(
+                    index,
+                    tokenized[index].len(),
+                    prompts[index],
+                    logits.values(),
+                ));
+            }
+        } else {
+            for (index, tokens) in tokenized.iter().enumerate() {
+                let sequence = u32::try_from(index).unwrap_or(u32::MAX);
+                let logits = session
+                    .decode_sequence_tokens(tokens, 0, sequence)
+                    .map_err(|error| ServiceError::Execution(error.to_string()))?;
+                outputs.push(sequence_probe_output(
+                    index,
+                    tokens.len(),
+                    prompts[index],
+                    logits.values(),
+                ));
+            }
+        }
+        Ok(SequenceProbeReport {
+            schema_version: 1,
+            batched,
+            requested_sequences: requested,
+            effective_sequence_max: session.effective_sequence_max(),
+            total_prompt_tokens,
+            effective_batch_tokens: session.effective_batch_tokens(),
+            outputs,
+            notes: vec![
+                "probe measures first-token logits only; it is not a generation benchmark"
+                    .to_string(),
+                "batched mode is one native decode of independent sequences".to_string(),
+                "sequential mode reuses one context but does not run concurrently".to_string(),
+            ],
+        })
+    }
+
+    /// Generate a bounded number of greedy tokens per sequence. In batched
+    /// mode every step is one native decode containing one token from each
+    /// independent sequence; sequential mode runs each sequence to completion
+    /// inside the same context. Outputs can be compared across modes and order.
+    pub fn sequence_generation_probe(
+        &mut self,
+        prompts: &[&str],
+        max_tokens: u32,
+        batched: bool,
+    ) -> Result<SequenceGenerationReport, ServiceError> {
+        if prompts.is_empty() {
+            return Err(ServiceError::Configuration(
+                "sequence generation probe requires at least one prompt".to_string(),
+            ));
+        }
+        if max_tokens == 0 || max_tokens > 128 {
+            return Err(ServiceError::Configuration(
+                "sequence generation max_tokens must be in 1..=128".to_string(),
+            ));
+        }
+        self.ensure_session()?;
+        let tokenizer = self.tokenizer.as_ref().ok_or_else(|| {
+            ServiceError::Configuration(
+                "sequence generation probe requires a loaded tokenizer".to_string(),
+            )
+        })?;
+        let tokenized = prompts
+            .iter()
+            .map(|prompt| tokenizer.encode(prompt, true))
+            .collect::<Vec<_>>();
+        if tokenized.iter().any(|tokens| tokens.is_empty()) {
+            return Err(ServiceError::Configuration(
+                "sequence generation prompt tokenized to zero tokens".to_string(),
+            ));
+        }
+        let session = self.session.as_mut().ok_or_else(|| {
+            ServiceError::Configuration(
+                "sequence generation probe requires a created session".to_string(),
+            )
+        })?;
+        let requested = u32::try_from(tokenized.len()).unwrap_or(u32::MAX);
+        if requested > session.effective_sequence_max() {
+            return Err(ServiceError::Configuration(format!(
+                "sequence generation has {requested} prompts but context n_seq_max is {}",
+                session.effective_sequence_max()
+            )));
+        }
+        session.clear_kv();
+        let mut generated = vec![Vec::<u32>::new(); tokenized.len()];
+        let mut prefill_ns = 0u64;
+        let mut generation_ns = 0u64;
+        if batched {
+            let total = tokenized.iter().map(Vec::len).sum::<usize>();
+            if total > usize::try_from(session.effective_batch_tokens()).unwrap_or(0) {
+                return Err(ServiceError::Configuration(format!(
+                    "batched prefill has {total} tokens, above n_batch {}",
+                    session.effective_batch_tokens()
+                )));
+            }
+            let sequences = tokenized
+                .iter()
+                .enumerate()
+                .map(|(index, tokens)| {
+                    (
+                        u32::try_from(index).unwrap_or(u32::MAX),
+                        tokens.as_slice(),
+                        0u32,
+                    )
+                })
+                .collect::<Vec<_>>();
+            let prefill_started = Instant::now();
+            let mut logits = session
+                .decode_multi_sequence(&sequences)
+                .map_err(|error| ServiceError::Execution(error.to_string()))?;
+            prefill_ns = duration_ns(prefill_started.elapsed());
+            let generation_started = Instant::now();
+            for _ in 0..max_tokens {
+                let mut step = Vec::with_capacity(logits.len());
+                for (index, values) in logits.iter().enumerate() {
+                    let token = argmax(values.values());
+                    generated[index].push(token);
+                    let position = u32::try_from(tokenized[index].len() + generated[index].len() - 1)
+                        .map_err(|_| {
+                            ServiceError::Configuration(
+                                "generated position exceeds u32".to_string(),
+                            )
+                        })?;
+                    step.push((
+                        u32::try_from(index).unwrap_or(u32::MAX),
+                        token,
+                        position,
+                    ));
+                }
+                if generated[0].len() >= max_tokens as usize {
+                    break;
+                }
+                let sequences = step
+                    .iter()
+                    .map(|(sequence, token, position)| {
+                        (*sequence, std::slice::from_ref(token), *position)
+                    })
+                    .collect::<Vec<_>>();
+                logits = session
+                    .decode_multi_sequence(&sequences)
+                    .map_err(|error| ServiceError::Execution(error.to_string()))?;
+            }
+            generation_ns = duration_ns(generation_started.elapsed());
+        } else {
+            for (index, tokens) in tokenized.iter().enumerate() {
+                let sequence = u32::try_from(index).unwrap_or(u32::MAX);
+                let prefill_started = Instant::now();
+                let mut logits = session
+                    .decode_sequence_tokens(tokens, 0, sequence)
+                    .map_err(|error| ServiceError::Execution(error.to_string()))?;
+                prefill_ns = prefill_ns.saturating_add(duration_ns(prefill_started.elapsed()));
+                let generation_started = Instant::now();
+                for step in 0..max_tokens {
+                    let token = argmax(logits.values());
+                    generated[index].push(token);
+                    if step + 1 == max_tokens {
+                        break;
+                    }
+                    let position = u32::try_from(tokens.len() + generated[index].len() - 1)
+                        .map_err(|_| {
+                            ServiceError::Configuration(
+                                "generated position exceeds u32".to_string(),
+                            )
+                        })?;
+                    logits = session
+                        .decode_sequence_tokens(&[token], position, sequence)
+                        .map_err(|error| ServiceError::Execution(error.to_string()))?;
+                }
+                generation_ns = generation_ns.saturating_add(duration_ns(generation_started.elapsed()));
+            }
+        }
+        let outputs = generated
+            .into_iter()
+            .enumerate()
+            .map(|(index, tokens)| {
+                let mut decoder = tokenizer.decoder();
+                let text = tokens
+                    .iter()
+                    .map(|token| decoder.push(*token))
+                    .collect::<String>();
+                SequenceGenerationOutput {
+                    sequence: u32::try_from(index).unwrap_or(u32::MAX),
+                    prompt_index: index,
+                    prompt_digest: format!(
+                        "len={}:fnv={:016x}",
+                        prompts[index].len(),
+                        fnv1a64(prompts[index].as_bytes())
+                    ),
+                    prompt_tokens: tokenized[index].len() as u64,
+                    tokens,
+                    text: Some(text),
+                }
+            })
+            .collect();
+        Ok(SequenceGenerationReport {
+            schema_version: 1,
+            batched,
+            max_tokens,
+            requested_sequences: requested,
+            effective_sequence_max: session.effective_sequence_max(),
+            effective_batch_tokens: session.effective_batch_tokens(),
+            prefill_ns,
+            generation_ns,
+            outputs,
+            notes: vec![
+                "greedy generation only; temperature and sampling are not varied".to_string(),
+                "batched mode decodes one token per sequence in a single native batch"
+                    .to_string(),
+                "sequential mode keeps all sequences in one context but runs them one at a time"
+                    .to_string(),
+            ],
+        })
     }
 
     pub fn status(&self) -> ServiceStatus {
@@ -1192,6 +1564,7 @@ impl InferenceService {
                 n_batch: Some(self.plan.effective.batch_tokens),
                 n_ubatch: Some(self.plan.effective.ubatch_tokens),
                 n_seq_max: Some(self.plan.effective.sequence_max),
+                kv_unified: Some(self.plan.effective.kv_unified),
                 n_outputs_max: speculative_outputs,
                 n_outputs_max_per_seq: speculative_outputs,
                 kv_type_k: KvCacheType::parse(&self.plan.effective.kv_type_k)
@@ -1247,6 +1620,7 @@ impl InferenceService {
                 n_batch: Some(self.draft_tokens.saturating_add(1)),
                 n_ubatch: Some(self.draft_tokens.saturating_add(1)),
                 n_seq_max: Some(1),
+                kv_unified: None,
                 n_outputs_max: Some(self.draft_tokens.saturating_add(1)),
                 n_outputs_max_per_seq: Some(self.draft_tokens.saturating_add(1)),
                 kv_type_k: KvCacheType::F16,
@@ -3277,5 +3651,18 @@ mod tests {
         assert_eq!(common_reusable_prefix(&[1, 2, 3], &[9, 2, 3]), 0);
         assert_eq!(common_reusable_prefix(&[1], &[1]), 0);
         assert_eq!(common_reusable_prefix(&[], &[1, 2]), 0);
+    }
+
+    #[test]
+    fn sequence_probe_helpers_are_deterministic() {
+        assert_eq!(argmax(&[0.1, 0.9, 0.2]), 1);
+        assert_eq!(argmax(&[-1.0, -0.5]), 1);
+        assert_eq!(fnv1a64(b"abc"), fnv1a64(b"abc"));
+        assert_ne!(fnv1a64(b"abc"), fnv1a64(b"abd"));
+        let output = sequence_probe_output(2, 7, "abc", &[0.0, 2.0, 1.0]);
+        assert_eq!(output.sequence, 2);
+        assert_eq!(output.first_token_id, 1);
+        assert_eq!(output.prompt_tokens, 7);
+        assert!(output.prompt_digest.contains("len=3"));
     }
 }
