@@ -14,12 +14,16 @@ use crate::intelligence::predict::{PredictionMetric, Predictor};
 use crate::profiling::{PerformanceIdentity, PerformanceProfileStore};
 
 use super::adapter::{select_adapter, CalibrationLevel, CalibrationStatus};
+use crate::validation::ValidationMode;
+
 use super::model::ModelIntelligence;
 
 pub const ONBOARDING_POLICY_SCHEMA_VERSION: u32 = 1;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct OnboardingBudget {
+    /// User-selected validation mode. The default is inspect-only.
+    pub mode: ValidationMode,
     pub max_level: CalibrationLevel,
     pub max_experiments: u32,
     pub max_runs_per_experiment: u32,
@@ -34,6 +38,7 @@ pub struct OnboardingBudget {
 impl Default for OnboardingBudget {
     fn default() -> Self {
         Self {
+            mode: ValidationMode::None,
             max_level: CalibrationLevel::Microbenchmark,
             max_experiments: 1,
             max_runs_per_experiment: 3,
@@ -265,6 +270,40 @@ pub fn decide_onboarding(
                     .to_string(),
             ],
             limitations,
+        };
+    }
+
+    if !budget.mode.includes_calibration() {
+        let reason = match budget.mode {
+            ValidationMode::None => {
+                "validation mode is none; model was inspected but no test or calibration ran"
+            }
+            ValidationMode::QualityOnly => {
+                "validation mode is quality-only; performance calibration was not requested"
+            }
+            ValidationMode::CalibrationOnly | ValidationMode::Full => {
+                "calibration is disabled by policy"
+            }
+        };
+        return OnboardingDecision {
+            schema_version: ONBOARDING_POLICY_SCHEMA_VERSION,
+            action: if evidence.compatible_records > 0 {
+                OnboardingAction::ReuseCompatible
+            } else {
+                OnboardingAction::Skip
+            },
+            level: CalibrationLevel::Structural,
+            adapter_id: selection.adapter.as_ref().map(|adapter| adapter.id.clone()),
+            calibration_status: CalibrationStatus::Skipped,
+            reason: reason.to_string(),
+            evidence,
+            estimated_minutes: 0,
+            calibration_allowed: false,
+            missing_metrics,
+            warnings,
+            limitations: vec![
+                "no performance measurement was created by this mode".to_string(),
+            ],
         };
     }
 

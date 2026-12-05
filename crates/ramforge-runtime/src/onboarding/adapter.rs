@@ -35,7 +35,7 @@ impl CalibrationLevel {
         match value.to_ascii_lowercase().as_str() {
             "0" | "structural" => Some(Self::Structural),
             "1" | "smoke" => Some(Self::Smoke),
-            "2" | "microbenchmark" | "micro" => Some(Self::Microbenchmark),
+            "2" | "microbenchmark" | "micro" | "quick" => Some(Self::Microbenchmark),
             "3" | "extended" => Some(Self::Extended),
             _ => None,
         }
@@ -476,6 +476,7 @@ mod tests {
                 architecture: Some("test".to_string()),
                 quantization: Some("Q4_0".to_string()),
                 complete: true,
+                verification: crate::onboarding::model::ArtifactVerification::FastUnverified,
             },
             execution: ModelExecutionSupport {
                 architecture: Some("test".to_string()),

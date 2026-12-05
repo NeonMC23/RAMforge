@@ -113,6 +113,7 @@ pub mod staging_plan;
 pub mod streaming_model;
 pub mod support;
 pub mod telemetry;
+pub mod validation;
 
 use ramforge_core::{
     cache::BoundedCache, datasource::GgufDataSource, memory::MemoryBudget, GgufModel,

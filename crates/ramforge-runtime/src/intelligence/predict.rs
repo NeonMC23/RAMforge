@@ -604,6 +604,9 @@ impl<'a> Predictor<'a> {
         let reason = if target.model_fingerprint.is_none() {
             reasons.push("target model fingerprint is unknown".to_string());
             AbstentionReason::UnknownModelCharacteristics
+        } else if self.store.records.is_empty() {
+            reasons.push("no performance records exist in the registry".to_string());
+            AbstentionReason::InsufficientEvidence
         } else if self
             .store
             .records

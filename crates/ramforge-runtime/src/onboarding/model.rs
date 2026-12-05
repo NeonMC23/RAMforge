@@ -75,6 +75,18 @@ impl Modality {
 
 /// Bounded artifact identity. The fingerprint is not a cryptographic hash; it
 /// samples a bounded header and includes the exact file size.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ArtifactVerification {
+    /// Fast header sample + size; not cryptographic.
+    #[default]
+    FastUnverified,
+    /// A complete artifact hash was computed and cached.
+    CompleteCached,
+    /// Some shards or metadata were unavailable.
+    Incomplete,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ArtifactIdentity {
     pub fingerprint: Option<String>,
@@ -84,6 +96,8 @@ pub struct ArtifactIdentity {
     pub architecture: Option<String>,
     pub quantization: Option<String>,
     pub complete: bool,
+    #[serde(default)]
+    pub verification: ArtifactVerification,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -421,6 +435,7 @@ pub fn inspect_model(model: &GgufModel) -> ModelIntelligence {
             architecture: info.architecture.clone(),
             quantization: profile.quantization.clone(),
             complete: profile.fingerprint.is_some() && info.architecture.is_some(),
+            verification: ArtifactVerification::FastUnverified,
         },
         profile,
         architecture,
@@ -432,6 +447,69 @@ pub fn inspect_model(model: &GgufModel) -> ModelIntelligence {
         unknown_fields,
         inspected_at_unix_ms: crate::profiling::now_unix_ms(),
     }
+}
+
+/// Inspect a model-set, including all shard headers in the fast fingerprint.
+///
+/// This does not claim cryptographic identity. A multi-shard model gets
+/// `shard_count > 1` and a fingerprint that changes if any shard header/size
+/// changes. Missing or unreadable shards keep verification incomplete.
+pub fn inspect_model_set(model: &GgufModel, shard_paths: &[std::path::PathBuf]) -> ModelIntelligence {
+    let mut intelligence = inspect_model(model);
+    if shard_paths.len() > 1 {
+        let mut hash = 0xcbf2_9ce4_8422_2325u64;
+        let mut total = 0u64;
+        let mut readable = true;
+        for (index, path) in shard_paths.iter().enumerate() {
+            let metadata = match std::fs::metadata(path) {
+                Ok(metadata) => metadata,
+                Err(_) => {
+                    readable = false;
+                    break;
+                }
+            };
+            total = total.saturating_add(metadata.len());
+            hash ^= index as u64;
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+            hash ^= metadata.len();
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+            let mut file = match std::fs::File::open(path) {
+                Ok(file) => file,
+                Err(_) => {
+                    readable = false;
+                    break;
+                }
+            };
+            let mut header = vec![0u8; 64 * 1024];
+            use std::io::Read;
+            let read = match file.read(&mut header) {
+                Ok(read) => read,
+                Err(_) => {
+                    readable = false;
+                    break;
+                }
+            };
+            for byte in &header[..read] {
+                hash ^= u64::from(*byte);
+                hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+            }
+        }
+        if readable {
+            intelligence.artifact.fingerprint =
+                Some(format!("fnv1a64:{hash:016x}:shards={}:size={total}", shard_paths.len()));
+            intelligence.artifact.method = format!(
+                "multi-shard GGUF headers + exact shard sizes (FNV-1a, non-cryptographic), {} shards",
+                shard_paths.len()
+            );
+            intelligence.artifact.shard_count = shard_paths.len();
+            intelligence.artifact.file_bytes = total;
+            intelligence.artifact.verification = ArtifactVerification::FastUnverified;
+        } else {
+            intelligence.artifact.verification = ArtifactVerification::Incomplete;
+            intelligence.unknown_fields.push("complete shard set".to_string());
+        }
+    }
+    intelligence
 }
 
 #[cfg(test)]
@@ -518,6 +596,53 @@ mod tests {
         assert!(intelligence
             .unknown_fields
             .contains(&"block_count".to_string()));
+    }
+
+    #[test]
+    fn modifying_the_artifact_changes_the_fast_fingerprint() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("model.gguf");
+        std::fs::write(&path, vec![1u8; 4096]).unwrap();
+        let mut model = model("qwen2", &[]);
+        model.path = path.clone();
+        let first = inspect_model(&model).artifact.fingerprint;
+        let mut bytes = vec![1u8; 4096];
+        bytes[10] = 9;
+        std::fs::write(&path, bytes).unwrap();
+        let second = inspect_model(&model).artifact.fingerprint;
+        assert_ne!(first, second);
+    }
+
+    #[test]
+    fn multi_shard_fingerprint_includes_every_shard() {
+        let directory = tempfile::tempdir().unwrap();
+        let first = directory.path().join("model-00001-of-00002.gguf");
+        let second = directory.path().join("model-00002-of-00002.gguf");
+        std::fs::write(&first, vec![1u8; 2048]).unwrap();
+        std::fs::write(&second, vec![2u8; 2048]).unwrap();
+        let mut model = model("qwen2", &[]);
+        model.path = first.clone();
+        let one = inspect_model_set(&model, &[first.clone()]);
+        let two = inspect_model_set(&model, &[first.clone(), second.clone()]);
+        assert_eq!(one.artifact.shard_count, 1);
+        assert_eq!(two.artifact.shard_count, 2);
+        assert_ne!(one.artifact.fingerprint, two.artifact.fingerprint);
+        assert_eq!(two.artifact.verification, ArtifactVerification::FastUnverified);
+        std::fs::write(&second, vec![3u8; 2048]).unwrap();
+        let changed = inspect_model_set(&model, &[first, second]);
+        assert_ne!(two.artifact.fingerprint, changed.artifact.fingerprint);
+    }
+
+    #[test]
+    fn missing_shard_marks_identity_incomplete() {
+        let directory = tempfile::tempdir().unwrap();
+        let first = directory.path().join("model-00001-of-00002.gguf");
+        let missing = directory.path().join("model-00002-of-00002.gguf");
+        std::fs::write(&first, vec![1u8; 2048]).unwrap();
+        let mut model = model("qwen2", &[]);
+        model.path = first.clone();
+        let result = inspect_model_set(&model, &[first, missing]);
+        assert_eq!(result.artifact.verification, ArtifactVerification::Incomplete);
     }
 
     #[test]

@@ -16,6 +16,7 @@ use super::hardware::HardwareState;
 use super::model::ModelIntelligence;
 use super::policy::{decide_onboarding, OnboardingAction, OnboardingBudget, OnboardingDecision};
 use super::registry::{OnboardingRegistry, RegistryStatus};
+use crate::validation::{QualityEvidenceStatus, ValidationMode};
 
 pub const ONBOARDING_SCHEMA_VERSION: u32 = 1;
 
@@ -65,6 +66,9 @@ pub struct CalibrationOutcome {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct OnboardingReport {
     pub schema_version: u32,
+    pub validation_mode: ValidationMode,
+    pub quality_status: QualityEvidenceStatus,
+    pub latest_quality_run_id: Option<String>,
     pub model: ModelIntelligence,
     pub hardware: HardwareState,
     pub target: PerformanceIdentity,
@@ -427,8 +431,18 @@ pub fn onboard(
         notes.push("dynamic RAM/VRAM must be refreshed immediately before execution".to_string());
     }
 
+    let quality_status = store
+        .validation
+        .quality_status_for(request.model.fingerprint().unwrap_or(""));
+    let latest_quality_run_id = store
+        .validation
+        .latest_quality_run(request.model.fingerprint().unwrap_or(""))
+        .map(|run| run.run_id.clone());
     let report = OnboardingReport {
         schema_version: ONBOARDING_SCHEMA_VERSION,
+        validation_mode: request.budget.mode,
+        quality_status,
+        latest_quality_run_id,
         model: request.model,
         hardware: request.hardware,
         target: request.target,

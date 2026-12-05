@@ -2118,3 +2118,43 @@ fn storage_copy_is_verified_and_preserves_source() {
     );
     let _ = std::fs::remove_file(destination);
 }
+
+#[test]
+fn r31_help_surfaces_user_controlled_validation() {
+    let root = ramforge().arg("--help").output().unwrap();
+    assert!(root.status.success());
+    let root_text = String::from_utf8_lossy(&root.stdout);
+    for command in ["onboard", "test", "evidence", "scenarios", "profiles"] {
+        assert!(
+            root_text.contains(command),
+            "root help must list {command}: {root_text}"
+        );
+    }
+    let onboard = ramforge().args(["onboard", "--help"]).output().unwrap();
+    assert!(onboard.status.success());
+    let onboard_text = String::from_utf8_lossy(&onboard.stdout);
+    assert!(onboard_text.contains("--mode"));
+    assert!(onboard_text.contains("none (default)"));
+    assert!(onboard_text.contains("quality-only"));
+    assert!(onboard_text.contains("calibration-only"));
+    let test = ramforge().args(["test", "--help"]).output().unwrap();
+    assert!(test.status.success());
+    let test_text = String::from_utf8_lossy(&test.stdout);
+    for flag in ["--prompt", "--prompt-file", "--scenario", "--suite", "--automatic"] {
+        assert!(test_text.contains(flag), "test help must list {flag}");
+    }
+    let scenarios = ramforge().args(["scenarios", "--help"]).output().unwrap();
+    assert!(scenarios.status.success());
+    let scenarios_text = String::from_utf8_lossy(&scenarios.stdout);
+    for command in ["list", "show", "add", "remove"] {
+        assert!(
+            scenarios_text.contains(command),
+            "scenarios help must list {command}"
+        );
+    }
+    let run = ramforge().args(["run", "--help"]).output().unwrap();
+    assert!(run.status.success());
+    let run_text = String::from_utf8_lossy(&run.stdout);
+    assert!(run_text.contains("--evidence"));
+    assert!(run_text.contains("--performance-profile"));
+}

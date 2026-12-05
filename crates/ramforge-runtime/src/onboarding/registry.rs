@@ -39,6 +39,7 @@ pub struct RegistrySummary {
     pub calibration_runs: u32,
     pub stale_records: u32,
     pub models: Vec<RegistryModelSummary>,
+    pub validation: crate::validation::ValidationSummary,
     pub warnings: Vec<String>,
 }
 
@@ -171,6 +172,7 @@ impl<'a> OnboardingRegistry<'a> {
             calibration_runs: self.store.calibration_runs.len() as u32,
             stale_records,
             models,
+            validation: self.store.validation.summary(),
             warnings,
         }
     }
@@ -253,7 +255,10 @@ impl<'a> OnboardingRegistry<'a> {
 
     /// Import another store by merging records, profiles, models and run
     /// history. Exact duplicate records are replaced; nothing is deleted.
-    pub fn merge(&self, other: &PerformanceProfileStore) -> PerformanceProfileStore {
+    pub fn merge(
+        &self,
+        other: &PerformanceProfileStore,
+    ) -> Result<PerformanceProfileStore, String> {
         let mut merged = self.store.clone();
         merged.schema_version = PROFILING_SCHEMA_VERSION;
         for record in &other.records {
@@ -270,7 +275,8 @@ impl<'a> OnboardingRegistry<'a> {
                 merged.record_calibration(run.clone());
             }
         }
-        merged
+        merged.validation.merge(&other.validation)?;
+        Ok(merged)
     }
 }
 

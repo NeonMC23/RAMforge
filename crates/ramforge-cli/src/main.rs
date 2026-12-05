@@ -197,6 +197,131 @@ impl ResidencyPolicyArg {
 
 #[allow(clippy::large_enum_variant)]
 #[derive(Subcommand)]
+enum ScenarioCommands {
+    /// List built-in and user-defined scenarios
+    List {
+        /// Persistent profile store (required to show user scenarios)
+        #[arg(long, value_name = "PATH")]
+        performance_profile: Option<PathBuf>,
+
+        /// JSON output
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show one scenario definition
+    Show {
+        /// Scenario id
+        id: String,
+
+        /// Persistent profile store
+        #[arg(long, value_name = "PATH")]
+        performance_profile: Option<PathBuf>,
+
+        /// JSON output
+        #[arg(long)]
+        json: bool,
+    },
+    /// Add a user-defined scenario from JSON or flags
+    Add {
+        /// JSON scenario file
+        #[arg(long, value_name = "PATH")]
+        file: Option<PathBuf>,
+
+        /// Stable scenario id
+        #[arg(long)]
+        id: Option<String>,
+
+        /// Scenario name
+        #[arg(long)]
+        name: Option<String>,
+
+        /// Prompt text
+        #[arg(long)]
+        prompt: Option<String>,
+
+        /// Optional expected substring
+        #[arg(long)]
+        expected: Option<String>,
+
+        /// Token budget
+        #[arg(long, default_value_t = 32)]
+        max_tokens: u32,
+
+        /// Timeout in milliseconds
+        #[arg(long, default_value_t = 60000)]
+        timeout_ms: u64,
+
+        /// Minimum output characters
+        #[arg(long, default_value_t = 0)]
+        min_chars: u32,
+
+        /// Maximum output characters
+        #[arg(long, default_value_t = 4096)]
+        max_chars: u32,
+
+        /// Repeated greedy runs
+        #[arg(long, default_value_t = 1)]
+        runs: u32,
+
+        /// Replace an existing scenario with the same id/version
+        #[arg(long)]
+        replace: bool,
+
+        /// Persistent profile store
+        #[arg(long, value_name = "PATH")]
+        performance_profile: PathBuf,
+
+        /// JSON output
+        #[arg(long)]
+        json: bool,
+    },
+    /// Add a user-defined suite from a JSON file
+    AddSuite {
+        /// JSON suite file
+        #[arg(long, value_name = "PATH")]
+        file: PathBuf,
+
+        /// Replace an existing suite with the same id/version
+        #[arg(long)]
+        replace: bool,
+
+        /// Persistent profile store
+        #[arg(long, value_name = "PATH")]
+        performance_profile: PathBuf,
+
+        /// JSON output
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show one suite definition
+    ShowSuite {
+        /// Suite id
+        id: String,
+
+        /// Persistent profile store
+        #[arg(long, value_name = "PATH")]
+        performance_profile: Option<PathBuf>,
+
+        /// JSON output
+        #[arg(long)]
+        json: bool,
+    },
+    /// Remove a user-defined scenario
+    Remove {
+        /// Scenario id
+        id: String,
+
+        /// Persistent profile store
+        #[arg(long, value_name = "PATH")]
+        performance_profile: PathBuf,
+
+        /// JSON output
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand)]
 enum Commands {
     /// Inspect a GGUF model file and report metadata
     Inspect {
@@ -575,7 +700,7 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
-    /// Inspect, calibrate and register a model for the current machine
+    /// Inspect and register a model; quality tests and calibration are opt-in
     Onboard {
         /// Path to the GGUF model file
         model: PathBuf,
@@ -603,9 +728,17 @@ enum Commands {
         #[arg(long, value_name = "PATH")]
         performance_profile: Option<PathBuf>,
 
-        /// Calibration level: structural, smoke, microbenchmark, extended
+        /// Validation mode: none (default), quality-only, calibration-only, full
+        #[arg(long, default_value = "none")]
+        mode: String,
+
+        /// Calibration level when calibration is requested: smoke, microbenchmark/quick, extended
         #[arg(long, default_value = "microbenchmark")]
         level: String,
+
+        /// Maximum contexts for extended calibration
+        #[arg(long, default_value_t = 1)]
+        max_contexts: u32,
 
         /// Maximum calibration experiments
         #[arg(long, default_value_t = 1)]
@@ -652,6 +785,107 @@ enum Commands {
         /// JSON output
         #[arg(long)]
         json: bool,
+    },
+    /// Execute a manual, automatic, named-scenario or suite quality test
+    Test {
+        /// Path to the GGUF model file
+        model: PathBuf,
+
+        /// Planning RAM budget (default: observed available memory)
+        #[arg(long)]
+        ram: Option<String>,
+
+        /// Context length for the test
+        #[arg(long, default_value_t = 256)]
+        context: u32,
+
+        #[command(flatten)]
+        context_args: ContextArgs,
+
+        /// Execution device: cpu, auto, or a discovered device id
+        #[arg(long, default_value = "cpu")]
+        device: String,
+
+        /// Requested GPU-offloaded layers
+        #[arg(long, default_value_t = 0)]
+        gpu_layers: u32,
+
+        /// Persistent profile store
+        #[arg(long, value_name = "PATH")]
+        performance_profile: Option<PathBuf>,
+
+        /// Inline manual prompt
+        #[arg(long, conflicts_with_all = ["prompt_file", "scenario", "suite"])]
+        prompt: Option<String>,
+
+        /// Prompt file
+        #[arg(long, value_name = "PATH", conflicts_with_all = ["prompt", "scenario", "suite"])]
+        prompt_file: Option<PathBuf>,
+
+        /// Named scenario id
+        #[arg(long, conflicts_with_all = ["prompt", "prompt_file", "suite"])]
+        scenario: Option<String>,
+
+        /// Named suite id
+        #[arg(long, conflicts_with_all = ["prompt", "prompt_file", "scenario"])]
+        suite: Option<String>,
+
+        /// Select a built-in scenario automatically
+        #[arg(long)]
+        automatic: bool,
+
+        /// Optional expected substring for a manual prompt
+        #[arg(long)]
+        expected: Option<String>,
+
+        /// Maximum generated tokens for a manual prompt
+        #[arg(long, default_value_t = 64)]
+        max_tokens: u32,
+
+        /// Maximum scenarios in automatic selection
+        #[arg(long, default_value_t = 2)]
+        max_scenarios: u32,
+
+        /// JSON output
+        #[arg(long)]
+        json: bool,
+    },
+    /// Report existing model, performance and quality evidence without executing
+    Evidence {
+        /// Path to the GGUF model file
+        model: PathBuf,
+
+        /// Planning RAM budget (default: observed available memory)
+        #[arg(long)]
+        ram: Option<String>,
+
+        /// Context length for the target identity
+        #[arg(long, default_value_t = 256)]
+        context: u32,
+
+        #[command(flatten)]
+        context_args: ContextArgs,
+
+        /// Execution device: cpu, auto, or a discovered device id
+        #[arg(long, default_value = "cpu")]
+        device: String,
+
+        /// Requested GPU-offloaded layers
+        #[arg(long, default_value_t = 0)]
+        gpu_layers: u32,
+
+        /// Persistent profile store
+        #[arg(long, value_name = "PATH")]
+        performance_profile: PathBuf,
+
+        /// JSON output
+        #[arg(long)]
+        json: bool,
+    },
+    /// List, inspect, add or remove test scenarios
+    Scenarios {
+        #[command(subcommand)]
+        command: ScenarioCommands,
     },
     /// Show explicit architecture, tokenizer, and quantization capabilities
     Support,
@@ -1286,6 +1520,14 @@ enum Commands {
         #[arg(long)]
         ram: String,
 
+        /// Print existing performance/quality evidence before running (never executes tests)
+        #[arg(long)]
+        evidence: bool,
+
+        /// Persistent profile store used only by --evidence
+        #[arg(long, value_name = "PATH", requires = "evidence")]
+        performance_profile: Option<PathBuf>,
+
         /// Prompt text
         #[arg(long)]
         prompt: String,
@@ -1781,7 +2023,9 @@ fn main() {
             device,
             gpu_layers,
             performance_profile,
+            mode,
             level,
+            max_contexts,
             max_experiments,
             max_minutes,
             no_calibrate,
@@ -1795,7 +2039,9 @@ fn main() {
                 device,
                 gpu_layers,
                 performance_profile,
+                mode,
                 level,
+                max_contexts,
                 max_experiments,
                 max_minutes,
                 no_calibrate,
@@ -1823,6 +2069,76 @@ fn main() {
                 export,
                 json,
             ) {
+                eprintln!("Error: {error}");
+                std::process::exit(1);
+            }
+        }
+        Commands::Test {
+            model,
+            ram,
+            context,
+            context_args,
+            device,
+            gpu_layers,
+            performance_profile,
+            prompt,
+            prompt_file,
+            scenario,
+            suite,
+            automatic,
+            expected,
+            max_tokens,
+            max_scenarios,
+            json,
+        } => {
+            if let Err(error) = run_test(
+                model,
+                ram,
+                context,
+                context_args,
+                device,
+                gpu_layers,
+                performance_profile,
+                prompt,
+                prompt_file,
+                scenario,
+                suite,
+                automatic,
+                expected,
+                max_tokens,
+                max_scenarios,
+                json,
+            ) {
+                eprintln!("Error: {error}");
+                std::process::exit(1);
+            }
+        }
+        Commands::Evidence {
+            model,
+            ram,
+            context,
+            context_args,
+            device,
+            gpu_layers,
+            performance_profile,
+            json,
+        } => {
+            if let Err(error) = run_evidence(
+                model,
+                ram,
+                context,
+                context_args,
+                device,
+                gpu_layers,
+                performance_profile,
+                json,
+            ) {
+                eprintln!("Error: {error}");
+                std::process::exit(1);
+            }
+        }
+        Commands::Scenarios { command } => {
+            if let Err(error) = run_scenarios(command) {
                 eprintln!("Error: {error}");
                 std::process::exit(1);
             }
@@ -2202,6 +2518,8 @@ fn main() {
         Commands::Run {
             model,
             ram,
+            evidence,
+            performance_profile,
             prompt,
             chat,
             system,
@@ -2261,6 +2579,25 @@ fn main() {
             profile,
             memory_report,
         } => {
+            if evidence {
+                if let Some(profile) = performance_profile.as_ref() {
+                    let evidence_context = ctx.unwrap_or(256);
+                    if let Err(error) = run_evidence(
+                        model.clone(),
+                        Some(ram.clone()),
+                        evidence_context,
+                        context_args.clone(),
+                        device.clone(),
+                        gpu_layers,
+                        profile.clone(),
+                        false,
+                    ) {
+                        eprintln!("Evidence error: {error}");
+                    }
+                } else {
+                    eprintln!("Evidence: --evidence requires --performance-profile");
+                }
+            }
             // The outer process creates the kernel limit and re-execs the same
             // command. The child sees RAMFORGE_SUPERVISED and runs normally.
             if enforce_ram && !ramforge_cli::supervisor::is_supervised() {
@@ -4887,6 +5224,7 @@ fn run_recommend(
 
 struct AdaptiveInputs {
     gguf: GgufModel,
+    shard_paths: Vec<PathBuf>,
     model: ramforge_runtime::ModelProfile,
     machine: ramforge_runtime::MachineProfile,
     hardware: ramforge_runtime::HardwareProfile,
@@ -4910,6 +5248,7 @@ fn collect_adaptive_inputs(
     draft_model: Option<&PathBuf>,
 ) -> anyhow::Result<AdaptiveInputs> {
     let model_set = discover_model_set(model_path).map_err(|error| anyhow::anyhow!(error))?;
+    let shard_paths: Vec<PathBuf> = model_set.shards.iter().map(|shard| shard.path.clone()).collect();
     let gguf = model_set.merged_model();
     let model = ramforge_runtime::model_profile(&gguf);
     let machine = collect_machine_profile(&MachineProfileConfig {
@@ -4953,6 +5292,7 @@ fn collect_adaptive_inputs(
     }
     Ok(AdaptiveInputs {
         gguf,
+        shard_paths,
         model,
         machine,
         hardware,
@@ -11483,6 +11823,304 @@ impl ramforge_runtime::onboarding::CalibrationExecutor for CliCalibrationExecuto
     }
 }
 
+
+struct CliQualityExecutor<'a> {
+    inputs: &'a AdaptiveInputs,
+    context_config: &'a ramforge_runtime::ContextConfig,
+    device: String,
+    gpu_layers: u32,
+    batch: u32,
+    threads: u32,
+    context: u32,
+}
+
+impl ramforge_runtime::validation::QualityExecutor for CliQualityExecutor<'_> {
+    fn execute(
+        &mut self,
+        scenario: &ramforge_runtime::validation::Scenario,
+        _target: &ramforge_runtime::PerformanceIdentity,
+    ) -> ramforge_runtime::validation::GenerationResult {
+        let started = std::time::Instant::now();
+        let requirements = model_requirements(
+            &self.inputs.gguf,
+            ModelRequirementConfig {
+                context_tokens: self.context,
+                batch_tokens: self.batch,
+                kv_bytes_per_element: 2,
+            },
+        );
+        let resolved = match RuntimePlan::resolve_with_context(
+            &self.inputs.machine,
+            &requirements,
+            self.inputs
+                .model
+                .path
+                .as_deref()
+                .unwrap_or_default(),
+            RuntimeProfileKind::MaximumPerformance,
+            &ramforge_runtime::CustomRuntimeRequest {
+                context_tokens: Some(self.context),
+                batch_tokens: Some(self.batch),
+                threads: Some(self.threads),
+                load_mode: Some("mmap".to_string()),
+                no_repack: Some(false),
+                device: Some(self.device.clone()),
+                gpu_layers: Some(self.gpu_layers),
+            },
+            self.context_config,
+        ) {
+            Ok(plan) => plan,
+            Err(error) => {
+                return ramforge_runtime::validation::GenerationResult::failure(
+                    ramforge_runtime::validation::GenerationOutcome::RuntimeError,
+                    format!("runtime plan failed: {error}"),
+                )
+            }
+        };
+        let config = ramforge_runtime::BenchmarkConfig {
+            runs: 1,
+            warmup_runs: 0,
+            prompt: scenario.prompt.clone(),
+            max_tokens: scenario.token_budget,
+            ..ramforge_runtime::BenchmarkConfig::default()
+        };
+        let report = match ramforge_runtime::run_benchmark(resolved, config) {
+            Ok(report) => report,
+            Err(error) => {
+                let message = error.to_string();
+                let lower = message.to_ascii_lowercase();
+                let outcome = if lower.contains("load") || lower.contains("model") {
+                    ramforge_runtime::validation::GenerationOutcome::ModelLoadError
+                } else if lower.contains("unsupported") {
+                    ramforge_runtime::validation::GenerationOutcome::UnsupportedModel
+                } else {
+                    ramforge_runtime::validation::GenerationOutcome::RuntimeError
+                };
+                return ramforge_runtime::validation::GenerationResult::failure(outcome, message);
+            }
+        };
+        let Some(run) = report.runs_detail.last() else {
+            return ramforge_runtime::validation::GenerationResult::failure(
+                ramforge_runtime::validation::GenerationOutcome::Inconclusive,
+                "benchmark produced no measured run",
+            );
+        };
+        ramforge_runtime::validation::GenerationResult::classify(
+            run.output_token_ids.clone(),
+            run.output_text.clone().unwrap_or_default(),
+            run.stop_reason.clone(),
+            started.elapsed().as_millis() as u64,
+            None,
+        )
+    }
+}
+
+fn record_quality_run(
+    store: &mut ramforge_runtime::PerformanceProfileStore,
+    run: ramforge_runtime::validation::QualityRunRecord,
+) -> anyhow::Result<()> {
+    store
+        .validation
+        .record_quality_run(run)
+        .map_err(|error| anyhow::anyhow!(error))
+}
+
+fn persist_store_if_requested(
+    store: &ramforge_runtime::PerformanceProfileStore,
+    path: Option<&PathBuf>,
+) -> anyhow::Result<()> {
+    if let Some(path) = path {
+        store.save(path).map_err(|error| anyhow::anyhow!(error))?;
+    }
+    Ok(())
+}
+
+fn print_quality_run(run: &ramforge_runtime::validation::QualityRunRecord) {
+    println!(
+        "Quality: status={} suite={} version={} scenarios={} mode={}",
+        run.status.label(),
+        run.suite_id,
+        run.suite_version,
+        run.scenarios.len(),
+        run.mode.label()
+    );
+    for scenario in &run.scenarios {
+        println!(
+            "  {:<40} status={} attempts={} prompt={:?}",
+            scenario.scenario_id,
+            scenario.status.label(),
+            scenario.attempts.len(),
+            scenario.prompt
+        );
+        for attempt in &scenario.attempts {
+            println!(
+                "    attempt {} outcome={} tokens={} stop={:?} status={} duration={} ms",
+                attempt.scenario_id,
+                attempt.outcome.label(),
+                attempt.generated_tokens,
+                attempt.stop_reason,
+                attempt.status.label(),
+                attempt.duration_ms
+            );
+            if let Some(error) = attempt.error.as_ref() {
+                println!("      error: {error}");
+            }
+            for check in &attempt.checks {
+                println!("      check: {check}");
+            }
+        }
+        for reason in &scenario.reasons {
+            println!("    reason: {reason}");
+        }
+    }
+    for limitation in &run.limitations {
+        println!("  limitation: {limitation}");
+    }
+}
+
+fn print_onboard_report(report: &ramforge_runtime::onboarding::OnboardingReport) {
+    println!(
+        "Onboard: status={} action={} level={} model={:?} quant={:?}",
+        report.status,
+        report.decision.action.label(),
+        report.decision.level.label(),
+        report.model.artifact.architecture,
+        report.model.artifact.quantization
+    );
+    println!(
+        "  tasks: {:?} modalities: {:?} shards={} verification=fast-unverified",
+        report.model.tasks, report.model.modalities, report.model.artifact.shard_count
+    );
+    println!(
+        "  hardware: cpu={:?} cores={:?} ram={} backends={:?}",
+        report.hardware.profile.cpu_model,
+        report.hardware.profile.physical_cores,
+        report
+            .hardware
+            .profile
+            .total_ram_bytes
+            .map(format_bytes)
+            .unwrap_or_else(|| "unknown".to_string()),
+        report.hardware.profile.backends
+    );
+    println!("  decision: {}", report.decision.reason);
+    println!(
+        "  evidence: exact={} compatible={} decode_confidence={} bps",
+        report.decision.evidence.exact_records,
+        report.decision.evidence.compatible_records,
+        report.decision.evidence.decode_confidence_bps
+    );
+    if let Some(calibration) = &report.calibration {
+        println!(
+            "  calibration: status={} level={} duration={} ms adapter={:?}",
+            calibration.status.label(),
+            calibration.level.label(),
+            calibration.duration_ms,
+            calibration.adapter_id
+        );
+        if let Some(error) = calibration.error.as_ref() {
+            println!("    error: {error}");
+        }
+        for note in &calibration.notes {
+            println!("    note: {note}");
+        }
+    }
+    println!(
+        "  registry: exact={} compatible={} stale={} calibration_runs={}",
+        report.registry.exact_records,
+        report.registry.compatible_records,
+        report.registry.stale_records,
+        report.registry.calibration_runs
+    );
+    println!(
+        "  quality: status={} latest_run={:?}",
+        report.quality_status.label(),
+        report.latest_quality_run_id
+    );
+    for metric in [
+        ramforge_runtime::intelligence::PredictionMetric::DecodeTokensPerSecond,
+        ramforge_runtime::intelligence::PredictionMetric::TimeToFirstTokenNs,
+        ramforge_runtime::intelligence::PredictionMetric::PeakRamBytes,
+        ramforge_runtime::intelligence::PredictionMetric::PeakVramBytes,
+    ] {
+        if let Some(prediction) = report.predictions.get(&metric) {
+            println!("  {}", prediction_line(prediction));
+        }
+    }
+    for warning in &report.decision.warnings {
+        println!("  warning: {warning}");
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_automatic_quality(
+    inputs: &AdaptiveInputs,
+    model: &ramforge_runtime::onboarding::ModelIntelligence,
+    context: u32,
+    context_config: &ramforge_runtime::ContextConfig,
+    threads: u32,
+    batch: u32,
+    device: &str,
+    gpu_layers: u32,
+    ram_bytes: Option<u64>,
+    max_scenarios: u32,
+    mode: ramforge_runtime::validation::ValidationMode,
+    store: &mut ramforge_runtime::PerformanceProfileStore,
+) -> anyhow::Result<Option<ramforge_runtime::validation::QualityRunRecord>> {
+    let policy = ramforge_runtime::validation::ScenarioSelectionPolicy {
+        max_scenarios: max_scenarios.max(1) as usize,
+        ..ramforge_runtime::validation::ScenarioSelectionPolicy::default()
+    };
+    let selection =
+        ramforge_runtime::validation::select_automatic_scenarios(model, &policy);
+    if selection.status != ramforge_runtime::validation::ScenarioSelectionStatus::Selected {
+        println!(
+            "Quality: automatic selection abstained: {}",
+            selection.reasons.join("; ")
+        );
+        return Ok(None);
+    }
+    let target = intelligence_identity(
+        inputs,
+        context,
+        context_config,
+        threads,
+        batch,
+        device,
+        gpu_layers,
+        64,
+        ram_bytes,
+    )?;
+    let request = ramforge_runtime::validation::TestSuiteRequest {
+        suite_id: format!("automatic.{}", selection.size_band.label()),
+        suite_version: 1,
+        mode,
+        scenarios: selection.scenarios,
+        fallback: selection.fallback,
+        budget: ramforge_runtime::validation::TestBudget {
+            max_scenarios,
+            ..ramforge_runtime::validation::TestBudget::default()
+        },
+    };
+    let mut executor = CliQualityExecutor {
+        inputs,
+        context_config,
+        device: device.to_string(),
+        gpu_layers,
+        batch,
+        threads,
+        context,
+    };
+    let run = ramforge_runtime::validation::run_quality_suite(
+        model.fingerprint().map(str::to_string),
+        &target,
+        &request,
+        &mut executor,
+    );
+    record_quality_run(store, run.clone())?;
+    Ok(Some(run))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_onboard(
     model_path: PathBuf,
@@ -11492,14 +12130,30 @@ fn run_onboard(
     device: String,
     gpu_layers: u32,
     performance_profile: Option<PathBuf>,
+    mode: String,
     level: String,
+    max_contexts: u32,
     max_experiments: u32,
     max_minutes: u32,
     no_calibrate: bool,
     json_output: bool,
 ) -> anyhow::Result<()> {
+    let mut mode = ramforge_runtime::validation::ValidationMode::parse(&mode)
+        .ok_or_else(|| anyhow::anyhow!("unknown validation mode {mode:?}"))?;
+    if no_calibrate {
+        mode = if mode.includes_quality() {
+            ramforge_runtime::validation::ValidationMode::QualityOnly
+        } else {
+            ramforge_runtime::validation::ValidationMode::None
+        };
+    }
     let level = ramforge_runtime::onboarding::CalibrationLevel::parse(&level)
         .ok_or_else(|| anyhow::anyhow!("unknown calibration level {level:?}"))?;
+    if mode.includes_calibration() && level == ramforge_runtime::onboarding::CalibrationLevel::Structural {
+        return Err(anyhow::anyhow!(
+            "calibration mode requires smoke, microbenchmark or extended level"
+        ));
+    }
     let ram_bytes = ram_str
         .as_deref()
         .map(parse_memory_size)
@@ -11517,19 +12171,298 @@ fn run_onboard(
         &context_config,
         None,
     )?;
-    let model = ramforge_runtime::onboarding::inspect_model(&inputs.gguf);
+    let model = ramforge_runtime::onboarding::inspect_model_set(
+        &inputs.gguf,
+        &inputs.shard_paths,
+    );
     let hardware = ramforge_runtime::onboarding::validate_hardware(
         &inputs.hardware,
         inputs.machine.collected_at_unix_ms,
         ramforge_runtime::profiling::now_unix_ms(),
     );
-    let calibration_max_tokens = if level
-        == ramforge_runtime::onboarding::CalibrationLevel::Structural
-    {
-        32
-    } else {
+    let calibration_max_tokens = if mode.includes_calibration() {
         ramforge_runtime::onboarding::CalibrationWorkload::for_level(level).2
+    } else {
+        64
     };
+    let mut contexts = vec![context];
+    if mode.includes_calibration()
+        && level == ramforge_runtime::onboarding::CalibrationLevel::Extended
+        && max_contexts > 1
+    {
+        let model_max = model.structure.context_max.unwrap_or(8_192).min(8_192) as u32;
+        let mut next = context;
+        for _ in 1..max_contexts.min(4) {
+            next = next.saturating_mul(2).min(model_max).max(1);
+            if next <= *contexts.last().unwrap_or(&0) || next > model_max {
+                break;
+            }
+            contexts.push(next);
+        }
+    }
+    let mut store = match performance_profile.as_ref() {
+        Some(path) => ramforge_runtime::PerformanceProfileStore::load(path)
+            .map_err(|error| anyhow::anyhow!(error))?,
+        None => ramforge_runtime::PerformanceProfileStore::default(),
+    };
+    let budget = ramforge_runtime::onboarding::OnboardingBudget {
+        mode,
+        max_level: if mode.includes_calibration() {
+            level
+        } else {
+            ramforge_runtime::onboarding::CalibrationLevel::Structural
+        },
+        max_experiments,
+        max_runs_per_experiment: 3,
+        max_minutes,
+        allow_calibration: mode.includes_calibration(),
+        ..ramforge_runtime::onboarding::OnboardingBudget::default()
+    };
+    budget.validate().map_err(|error| anyhow::anyhow!(error))?;
+    let mut reports = Vec::new();
+    let calibration_started = std::time::Instant::now();
+    for (index, target_context) in contexts.iter().enumerate() {
+        if index > 0
+            && calibration_started.elapsed().as_secs()
+                >= u64::from(max_minutes).saturating_mul(60)
+        {
+            eprintln!("Calibration time budget reached; remaining contexts were not run");
+            break;
+        }
+        let target = intelligence_identity(
+            &inputs,
+            *target_context,
+            &context_config,
+            threads,
+            batch,
+            &device,
+            gpu_layers,
+            calibration_max_tokens,
+            ram_bytes,
+        )?;
+        let request = ramforge_runtime::onboarding::OnboardingRequest {
+            model: model.clone(),
+            hardware: hardware.clone(),
+            target,
+            budget: budget.clone(),
+        };
+        let executed = mode.includes_calibration();
+        let report = if executed {
+            let mut executor = CliCalibrationExecutor {
+                inputs: &inputs,
+                context_config: &context_config,
+                device: device.clone(),
+                gpu_layers,
+                batch,
+                threads,
+                ram_bytes,
+            };
+            ramforge_runtime::onboarding::onboard(request, &mut store, Some(&mut executor))
+        } else {
+            ramforge_runtime::onboarding::onboard(request, &mut store, None)
+        }
+        .map_err(|error| anyhow::anyhow!(error))?;
+        report.validate().map_err(|error| anyhow::anyhow!(error))?;
+        reports.push(report);
+    }
+    let quality_run = if mode.includes_quality() {
+        run_automatic_quality(
+            &inputs,
+            &model,
+            context,
+            &context_config,
+            threads,
+            batch,
+            &device,
+            gpu_layers,
+            ram_bytes,
+            if mode == ramforge_runtime::validation::ValidationMode::Full { 3 } else { 2 },
+            mode,
+            &mut store,
+        )?
+    } else {
+        None
+    };
+    if let Some(run) = quality_run.as_ref() {
+        for report in reports.iter_mut() {
+            report.quality_status = run.status;
+            report.latest_quality_run_id = Some(run.run_id.clone());
+        }
+    }
+    persist_store_if_requested(&store, performance_profile.as_ref())?;
+    if json_output {
+        let value = serde_json::json!({
+            "mode": mode,
+            "reports": reports,
+            "quality": quality_run,
+        });
+        println!("{}", serde_json::to_string_pretty(&value)?);
+    } else {
+        for report in &reports {
+            print_onboard_report(report);
+        }
+        if let Some(run) = quality_run.as_ref() {
+            print_quality_run(run);
+        } else if mode.includes_quality() {
+            println!("Quality: no quality run was created");
+        }
+        if mode == ramforge_runtime::validation::ValidationMode::None {
+            println!(
+                "Note: validation mode none performed inspection and registry lookup only; no prompt or benchmark was executed."
+            );
+        }
+    }
+    Ok(())
+}
+
+
+fn resolve_named_scenarios(
+    store: &ramforge_runtime::PerformanceProfileStore,
+    scenario: Option<&str>,
+    suite: Option<&str>,
+) -> anyhow::Result<(
+    Vec<ramforge_runtime::validation::Scenario>,
+    Option<ramforge_runtime::validation::Scenario>,
+    String,
+    u32,
+)> {
+    if let Some(id) = scenario {
+        let found = store
+            .validation
+            .scenario(id)
+            .ok_or_else(|| anyhow::anyhow!("unknown scenario {id:?}"))?;
+        return Ok((vec![found.clone()], None, format!("scenario.{id}"), 1));
+    }
+    if let Some(id) = suite {
+        let suite = store
+            .validation
+            .suite(id)
+            .ok_or_else(|| anyhow::anyhow!("unknown suite {id:?}"))?;
+        let mut scenarios = Vec::new();
+        for scenario_id in &suite.scenario_ids {
+            let found = store
+                .validation
+                .scenario(scenario_id)
+                .ok_or_else(|| anyhow::anyhow!("suite references unknown scenario {scenario_id:?}"))?;
+            scenarios.push(found);
+        }
+        return Ok((scenarios, None, suite.id.clone(), suite.version));
+    }
+    Ok((Vec::new(), None, String::new(), 0))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_test(
+    model_path: PathBuf,
+    ram_str: Option<String>,
+    context: u32,
+    context_args: ContextArgs,
+    device: String,
+    gpu_layers: u32,
+    performance_profile: Option<PathBuf>,
+    prompt: Option<String>,
+    prompt_file: Option<PathBuf>,
+    scenario: Option<String>,
+    suite: Option<String>,
+    automatic: bool,
+    expected: Option<String>,
+    max_tokens: u32,
+    max_scenarios: u32,
+    json_output: bool,
+) -> anyhow::Result<()> {
+    let ram_bytes = ram_str
+        .as_deref()
+        .map(parse_memory_size)
+        .transpose()
+        .map_err(|error| anyhow::anyhow!("invalid --ram: {error}"))?;
+    let context_config = context_args.config()?;
+    let threads = resolve_thread_count(context_args.threads)?;
+    let batch = context_config.batch_tokens.unwrap_or(64).max(1);
+    let inputs = collect_adaptive_inputs(
+        &model_path,
+        ram_bytes,
+        context,
+        batch,
+        threads,
+        &context_config,
+        None,
+    )?;
+    let model = ramforge_runtime::onboarding::inspect_model_set(
+        &inputs.gguf,
+        &inputs.shard_paths,
+    );
+    let mut store = match performance_profile.as_ref() {
+        Some(path) => ramforge_runtime::PerformanceProfileStore::load(path)
+            .map_err(|error| anyhow::anyhow!(error))?,
+        None => ramforge_runtime::PerformanceProfileStore::default(),
+    };
+    let mut fallback = None;
+    let (scenarios, suite_id, suite_version, mode) = if let Some(text) = prompt {
+        let manual = ramforge_runtime::validation::manual_scenario(
+            text,
+            expected,
+            max_tokens,
+            60_000,
+            1,
+            4_096,
+            1,
+        )
+        .map_err(|error| anyhow::anyhow!(error))?;
+        let id = manual.id.clone();
+        let version = manual.version;
+        (vec![manual], format!("manual.{id}"), version, ramforge_runtime::validation::ValidationMode::QualityOnly)
+    } else if let Some(path) = prompt_file {
+        let text = std::fs::read_to_string(&path)
+            .map_err(|error| anyhow::anyhow!("read prompt file {}: {error}", path.display()))?;
+        if text.len() > 32 * 1024 {
+            return Err(anyhow::anyhow!("prompt file exceeds 32 KiB"));
+        }
+        let manual = ramforge_runtime::validation::manual_scenario(
+            text,
+            expected,
+            max_tokens,
+            60_000,
+            1,
+            4_096,
+            1,
+        )
+        .map_err(|error| anyhow::anyhow!(error))?;
+        let id = manual.id.clone();
+        let version = manual.version;
+        (vec![manual], format!("manual.{id}"), version, ramforge_runtime::validation::ValidationMode::QualityOnly)
+    } else if scenario.is_some() || suite.is_some() {
+        let (scenarios, _fallback, suite_id, suite_version) =
+            resolve_named_scenarios(&store, scenario.as_deref(), suite.as_deref())?;
+        (scenarios, suite_id, suite_version, ramforge_runtime::validation::ValidationMode::QualityOnly)
+    } else {
+        let _ = automatic;
+        let selection = ramforge_runtime::validation::select_automatic_scenarios(
+            &model,
+            &ramforge_runtime::validation::ScenarioSelectionPolicy {
+                max_scenarios: max_scenarios.max(1) as usize,
+                ..ramforge_runtime::validation::ScenarioSelectionPolicy::default()
+            },
+        );
+        if selection.status != ramforge_runtime::validation::ScenarioSelectionStatus::Selected {
+            println!(
+                "Quality: automatic selection abstained: {}",
+                selection.reasons.join("; ")
+            );
+            return Ok(());
+        }
+        fallback = selection.fallback;
+        (
+            selection.scenarios,
+            format!("automatic.{}", selection.size_band.label()),
+            1,
+            ramforge_runtime::validation::ValidationMode::QualityOnly,
+        )
+    };
+    let max_budget = scenarios
+        .iter()
+        .map(|scenario| scenario.token_budget)
+        .max()
+        .unwrap_or(64);
     let target = intelligence_identity(
         &inputs,
         context,
@@ -11538,120 +12471,392 @@ fn run_onboard(
         batch,
         &device,
         gpu_layers,
-        calibration_max_tokens,
+        max_budget,
         ram_bytes,
     )?;
-    let budget = ramforge_runtime::onboarding::OnboardingBudget {
-        max_level: level,
-        max_experiments,
-        max_runs_per_experiment: 3,
-        max_minutes,
-        allow_calibration: !no_calibrate,
-        ..ramforge_runtime::onboarding::OnboardingBudget::default()
+    let budget = ramforge_runtime::validation::TestBudget {
+        max_scenarios: scenarios.len().max(1) as u32,
+        ..ramforge_runtime::validation::TestBudget::default()
     };
-    budget.validate().map_err(|error| anyhow::anyhow!(error))?;
-    let request = ramforge_runtime::onboarding::OnboardingRequest {
-        model,
-        hardware,
-        target,
+    let request = ramforge_runtime::validation::TestSuiteRequest {
+        suite_id,
+        suite_version,
+        mode,
+        scenarios,
+        fallback,
         budget,
     };
-    let mut store = match performance_profile.as_ref() {
-        Some(path) => ramforge_runtime::PerformanceProfileStore::load(path)
-            .map_err(|error| anyhow::anyhow!(error))?,
-        None => ramforge_runtime::PerformanceProfileStore::default(),
+    let mut executor = CliQualityExecutor {
+        inputs: &inputs,
+        context_config: &context_config,
+        device,
+        gpu_layers,
+        batch,
+        threads,
+        context,
     };
-    let report = if no_calibrate || level == ramforge_runtime::onboarding::CalibrationLevel::Structural {
-        ramforge_runtime::onboarding::onboard(request, &mut store, None)
-    } else {
-        let mut executor = CliCalibrationExecutor {
-            inputs: &inputs,
-            context_config: &context_config,
-            device: device.clone(),
-            gpu_layers,
-            batch,
-            threads,
-            ram_bytes,
-        };
-        ramforge_runtime::onboarding::onboard(request, &mut store, Some(&mut executor))
-    }
-    .map_err(|error| anyhow::anyhow!(error))?;
-    report.validate().map_err(|error| anyhow::anyhow!(error))?;
-    if let Some(path) = performance_profile.as_ref() {
-        store.save(path).map_err(|error| anyhow::anyhow!(error))?;
-    }
+    let run = ramforge_runtime::validation::run_quality_suite(
+        model.fingerprint().map(str::to_string),
+        &target,
+        &request,
+        &mut executor,
+    );
+    record_quality_run(&mut store, run.clone())?;
+    persist_store_if_requested(&store, performance_profile.as_ref())?;
     if json_output {
-        println!("{}", serde_json::to_string_pretty(&report)?);
+        println!("{}", serde_json::to_string_pretty(&run)?);
     } else {
+        print_quality_run(&run);
         println!(
-            "Onboard: status={} action={} level={} model={:?} quant={:?}",
-            report.status,
-            report.decision.action.label(),
-            report.decision.level.label(),
-            report.model.artifact.architecture,
-            report.model.artifact.quantization
+            "Note: quality evidence is scoped to the listed scenarios and configuration; it is not a general quality certification."
         );
-        println!(
-            "  tasks: {:?} modalities: {:?}",
-            report.model.tasks, report.model.modalities
-        );
-        println!(
-            "  hardware: cpu={:?} cores={:?} ram={} backends={:?}",
-            report.hardware.profile.cpu_model,
-            report.hardware.profile.physical_cores,
-            report
-                .hardware
-                .profile
-                .total_ram_bytes
-                .map(format_bytes)
-                .unwrap_or_else(|| "unknown".to_string()),
-            report.hardware.profile.backends
-        );
-        println!("  decision: {}", report.decision.reason);
-        println!(
-            "  evidence: exact={} compatible={} decode_confidence={} bps",
-            report.decision.evidence.exact_records,
-            report.decision.evidence.compatible_records,
-            report.decision.evidence.decode_confidence_bps
-        );
-        if let Some(calibration) = &report.calibration {
-            println!(
-                "  calibration: status={} level={} duration={} ms adapter={:?}",
-                calibration.status.label(),
-                calibration.level.label(),
-                calibration.duration_ms,
-                calibration.adapter_id
-            );
-            if let Some(error) = calibration.error.as_ref() {
-                println!("    error: {error}");
-            }
-            for note in &calibration.notes {
-                println!("    note: {note}");
-            }
-        }
-        println!(
-            "  registry: exact={} compatible={} stale={} calibration_runs={}",
-            report.registry.exact_records,
-            report.registry.compatible_records,
-            report.registry.stale_records,
-            report.registry.calibration_runs
-        );
-        for metric in [
-            ramforge_runtime::intelligence::PredictionMetric::DecodeTokensPerSecond,
-            ramforge_runtime::intelligence::PredictionMetric::TimeToFirstTokenNs,
-            ramforge_runtime::intelligence::PredictionMetric::PeakRamBytes,
-            ramforge_runtime::intelligence::PredictionMetric::PeakVramBytes,
-        ] {
-            if let Some(prediction) = report.predictions.get(&metric) {
-                println!("  {}", prediction_line(prediction));
-            }
-        }
-        for warning in &report.decision.warnings {
-            println!("  warning: {warning}");
-        }
     }
     Ok(())
 }
+
+#[allow(clippy::too_many_arguments)]
+fn run_evidence(
+    model_path: PathBuf,
+    ram_str: Option<String>,
+    context: u32,
+    context_args: ContextArgs,
+    device: String,
+    gpu_layers: u32,
+    performance_profile: PathBuf,
+    json_output: bool,
+) -> anyhow::Result<()> {
+    let ram_bytes = ram_str
+        .as_deref()
+        .map(parse_memory_size)
+        .transpose()
+        .map_err(|error| anyhow::anyhow!("invalid --ram: {error}"))?;
+    let context_config = context_args.config()?;
+    let threads = resolve_thread_count(context_args.threads)?;
+    let batch = context_config.batch_tokens.unwrap_or(64).max(1);
+    let inputs = collect_adaptive_inputs(
+        &model_path,
+        ram_bytes,
+        context,
+        batch,
+        threads,
+        &context_config,
+        None,
+    )?;
+    let model = ramforge_runtime::onboarding::inspect_model_set(
+        &inputs.gguf,
+        &inputs.shard_paths,
+    );
+    let target = intelligence_identity(
+        &inputs,
+        context,
+        &context_config,
+        threads,
+        batch,
+        &device,
+        gpu_layers,
+        64,
+        ram_bytes,
+    )?;
+    let store = ramforge_runtime::PerformanceProfileStore::load(&performance_profile)
+        .map_err(|error| anyhow::anyhow!(error))?;
+    let registry = ramforge_runtime::onboarding::OnboardingRegistry::new(&store).status_for(
+        &target,
+        ramforge_runtime::profiling::now_unix_ms(),
+        30 * 24 * 60 * 60 * 1000,
+    );
+    let quality_status = store
+        .validation
+        .quality_status_for(model.fingerprint().unwrap_or(""));
+    let latest_quality = store
+        .validation
+        .latest_quality_run(model.fingerprint().unwrap_or(""));
+    let mut recommendations = Vec::new();
+    if registry.exact_records == 0 && registry.compatible_records == 0 {
+        recommendations.push("no performance evidence; run `onboard --mode calibration-only`".to_string());
+    }
+    if quality_status == ramforge_runtime::validation::QualityEvidenceStatus::NotRequested {
+        recommendations.push("no quality evidence; run `test --automatic` or a manual prompt".to_string());
+    }
+    if recommendations.is_empty() {
+        recommendations.push(
+            "evidence exists; ordinary run does not automatically test or calibrate".to_string(),
+        );
+    }
+    if json_output {
+        let value = serde_json::json!({
+            "model": {
+                "fingerprint": model.fingerprint(),
+                "tasks": model.tasks,
+                "modalities": model.modalities,
+                "shard_count": model.artifact.shard_count,
+                "verification": model.artifact.verification,
+            },
+            "hardware": {
+                "fingerprint": inputs.hardware.fingerprint,
+                "dynamic_refresh_recommended": true,
+            },
+            "performance": registry,
+            "quality_status": quality_status,
+            "latest_quality_run": latest_quality,
+            "recommendations": recommendations,
+        });
+        println!("{}", serde_json::to_string_pretty(&value)?);
+    } else {
+        println!(
+            "Evidence: model={:?} tasks={:?} modalities={:?} shards={} verification={:?}",
+            model.fingerprint(),
+            model.tasks,
+            model.modalities,
+            model.artifact.shard_count,
+            model.artifact.verification
+        );
+        println!(
+            "  performance: exact={} compatible={} stale={} calibration_runs={}",
+            registry.exact_records,
+            registry.compatible_records,
+            registry.stale_records,
+            registry.calibration_runs
+        );
+        println!("  quality: status={}", quality_status.label());
+        if let Some(run) = latest_quality {
+            println!(
+                "    latest suite={} version={} finished={:?}",
+                run.suite_id, run.suite_version, run.finished_at_unix_ms
+            );
+        }
+        for recommendation in &recommendations {
+            println!("  recommendation: {recommendation}");
+        }
+        println!("  note: this command never executes a prompt or benchmark");
+    }
+    Ok(())
+}
+
+fn run_scenarios(command: ScenarioCommands) -> anyhow::Result<()> {
+    match command {
+        ScenarioCommands::List {
+            performance_profile,
+            json,
+        } => {
+            let store = match performance_profile.as_ref() {
+                Some(path) => ramforge_runtime::PerformanceProfileStore::load(path)
+                    .map_err(|error| anyhow::anyhow!(error))?,
+                None => ramforge_runtime::PerformanceProfileStore::default(),
+            };
+            let scenarios = store.validation.all_scenarios();
+            let suites = store.validation.all_suites();
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "scenarios": scenarios,
+                        "suites": suites,
+                    }))?
+                );
+            } else {
+                for scenario in &scenarios {
+                    println!(
+                        "scenario {:<40} v{} {:?} {:?} tokens={} runs={}",
+                        scenario.id,
+                        scenario.version,
+                        scenario.source,
+                        scenario.task,
+                        scenario.token_budget,
+                        scenario.runs
+                    );
+                }
+                for suite in &suites {
+                    println!(
+                        "suite    {:<40} v{} {:?} scenarios={}",
+                        suite.id,
+                        suite.version,
+                        suite.source,
+                        suite.scenario_ids.len()
+                    );
+                }
+            }
+            Ok(())
+        }
+        ScenarioCommands::Show {
+            id,
+            performance_profile,
+            json,
+        } => {
+            let store = match performance_profile.as_ref() {
+                Some(path) => ramforge_runtime::PerformanceProfileStore::load(path)
+                    .map_err(|error| anyhow::anyhow!(error))?,
+                None => ramforge_runtime::PerformanceProfileStore::default(),
+            };
+            let scenario = store
+                .validation
+                .scenario(&id)
+                .ok_or_else(|| anyhow::anyhow!("unknown scenario {id:?}"))?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&scenario)?);
+            } else {
+                println!("id: {}", scenario.id);
+                println!("version: {}", scenario.version);
+                println!("name: {}", scenario.name);
+                println!("source: {:?}", scenario.source);
+                println!("task: {:?}", scenario.task);
+                println!("prompt: {:?}", scenario.prompt);
+                println!("expected: {:?}", scenario.expected);
+                println!("token_budget: {}", scenario.token_budget);
+                println!("timeout_ms: {}", scenario.timeout_ms);
+                println!("runs: {}", scenario.runs);
+                println!("tags: {:?}", scenario.tags);
+                for limitation in &scenario.limitations {
+                    println!("limitation: {limitation}");
+                }
+            }
+            Ok(())
+        }
+        ScenarioCommands::Add {
+            file,
+            id,
+            name,
+            prompt,
+            expected,
+            max_tokens,
+            timeout_ms,
+            min_chars,
+            max_chars,
+            runs,
+            replace,
+            performance_profile,
+            json,
+        } => {
+            let mut scenario = if let Some(path) = file {
+                let text = std::fs::read_to_string(&path)
+                    .map_err(|error| anyhow::anyhow!("read scenario file {}: {error}", path.display()))?;
+                let scenario: ramforge_runtime::validation::Scenario =
+                    serde_json::from_str(&text)
+                        .map_err(|error| anyhow::anyhow!("parse scenario JSON: {error}"))?;
+                scenario
+            } else {
+                let id = id.ok_or_else(|| anyhow::anyhow!("--id is required without --file"))?;
+                let name = name.unwrap_or_else(|| id.clone());
+                let prompt = prompt.ok_or_else(|| anyhow::anyhow!("--prompt is required without --file"))?;
+                ramforge_runtime::validation::Scenario {
+                    schema_version: ramforge_runtime::validation::SCENARIO_SCHEMA_VERSION,
+                    id,
+                    version: 1,
+                    name,
+                    description: "user-defined scenario".to_string(),
+                    task: ramforge_runtime::onboarding::TaskKind::TextGeneration,
+                    modalities: vec![ramforge_runtime::onboarding::Modality::Text],
+                    prompt,
+                    expected: expected
+                        .map(ramforge_runtime::validation::ExpectedCheck::Contains)
+                        .unwrap_or(ramforge_runtime::validation::ExpectedCheck::None),
+                    min_output_chars: min_chars,
+                    max_output_chars: max_chars,
+                    token_budget: max_tokens,
+                    timeout_ms,
+                    runs,
+                    temperature: 0,
+                    difficulty: ramforge_runtime::validation::Difficulty::Smoke,
+                    purpose: "user-defined test".to_string(),
+                    limitations: vec![
+                        "user scenario; scope is the listed prompt".to_string(),
+                        "non-empty output is not proof of semantic correctness".to_string(),
+                    ],
+                    tags: vec!["user".to_string()],
+                    source: ramforge_runtime::validation::ScenarioSource::User,
+                    created_at_unix_ms: ramforge_runtime::profiling::now_unix_ms(),
+                    updated_at_unix_ms: None,
+                }
+            };
+            scenario.source = ramforge_runtime::validation::ScenarioSource::User;
+            scenario.updated_at_unix_ms = ramforge_runtime::profiling::now_unix_ms();
+            scenario.validate().map_err(|error| anyhow::anyhow!(error))?;
+            let mut store = ramforge_runtime::PerformanceProfileStore::load(&performance_profile)
+                .map_err(|error| anyhow::anyhow!(error))?;
+            store
+                .validation
+                .upsert_scenario(scenario.clone(), replace)
+                .map_err(|error| anyhow::anyhow!(error))?;
+            store.save(&performance_profile).map_err(|error| anyhow::anyhow!(error))?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&scenario)?);
+            } else {
+                println!("Scenario stored: {} v{}", scenario.id, scenario.version);
+            }
+            Ok(())
+        }
+        ScenarioCommands::AddSuite {
+            file,
+            replace,
+            performance_profile,
+            json,
+        } => {
+            let text = std::fs::read_to_string(&file)
+                .map_err(|error| anyhow::anyhow!("read suite file {}: {error}", file.display()))?;
+            let mut suite: ramforge_runtime::validation::ScenarioSuite = serde_json::from_str(&text)
+                .map_err(|error| anyhow::anyhow!("parse suite JSON: {error}"))?;
+            suite.source = ramforge_runtime::validation::ScenarioSource::User;
+            suite.updated_at_unix_ms = ramforge_runtime::profiling::now_unix_ms();
+            suite.validate().map_err(|error| anyhow::anyhow!(error))?;
+            let mut store = ramforge_runtime::PerformanceProfileStore::load(&performance_profile)
+                .map_err(|error| anyhow::anyhow!(error))?;
+            store
+                .validation
+                .upsert_suite(suite.clone(), replace)
+                .map_err(|error| anyhow::anyhow!(error))?;
+            store.save(&performance_profile).map_err(|error| anyhow::anyhow!(error))?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&suite)?);
+            } else {
+                println!("Suite stored: {} v{}", suite.id, suite.version);
+            }
+            Ok(())
+        }
+        ScenarioCommands::ShowSuite {
+            id,
+            performance_profile,
+            json,
+        } => {
+            let store = match performance_profile.as_ref() {
+                Some(path) => ramforge_runtime::PerformanceProfileStore::load(path)
+                    .map_err(|error| anyhow::anyhow!(error))?,
+                None => ramforge_runtime::PerformanceProfileStore::default(),
+            };
+            let suite = store
+                .validation
+                .suite(&id)
+                .ok_or_else(|| anyhow::anyhow!("unknown suite {id:?}"))?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&suite)?);
+            } else {
+                println!("id: {}", suite.id);
+                println!("version: {}", suite.version);
+                println!("name: {}", suite.name);
+                println!("source: {:?}", suite.source);
+                println!("scenarios: {:?}", suite.scenario_ids);
+            }
+            Ok(())
+        }
+        ScenarioCommands::Remove {
+            id,
+            performance_profile,
+            json,
+        } => {
+            let mut store = ramforge_runtime::PerformanceProfileStore::load(&performance_profile)
+                .map_err(|error| anyhow::anyhow!(error))?;
+            if !store.validation.remove_scenario(&id) {
+                return Err(anyhow::anyhow!("user scenario {id:?} was not found"));
+            }
+            store.save(&performance_profile).map_err(|error| anyhow::anyhow!(error))?;
+            if json {
+                println!("{}", serde_json::json!({"removed": id}));
+            } else {
+                println!("Removed scenario {id}");
+            }
+            Ok(())
+        }
+    }
+}
+
 
 fn run_profiles(
     performance_profile: PathBuf,
@@ -11667,7 +12872,9 @@ fn run_profiles(
     if let Some(import_path) = import.as_ref() {
         let other = ramforge_runtime::PerformanceProfileStore::load(import_path)
             .map_err(|error| anyhow::anyhow!(error))?;
-        store = ramforge_runtime::onboarding::OnboardingRegistry::new(&store).merge(&other);
+        store = ramforge_runtime::onboarding::OnboardingRegistry::new(&store)
+            .merge(&other)
+            .map_err(|error| anyhow::anyhow!(error))?;
         store.save(&performance_profile).map_err(|error| anyhow::anyhow!(error))?;
     }
     if prune {
@@ -11677,8 +12884,9 @@ fn run_profiles(
             now,
             max_records,
         );
+        let removed_quality = store.validation.prune_quality_runs(max_records);
         store.save(&performance_profile).map_err(|error| anyhow::anyhow!(error))?;
-        eprintln!("Pruned {removed} record(s)");
+        eprintln!("Pruned {removed} record(s) and {removed_quality} quality run(s)");
     }
     let summary = ramforge_runtime::onboarding::OnboardingRegistry::new(&store).summarize(
         ramforge_runtime::profiling::now_unix_ms(),
@@ -11692,12 +12900,15 @@ fn run_profiles(
         println!("{}", serde_json::to_string_pretty(&summary)?);
     } else {
         println!(
-            "Registry: records={} models={} hardware={} calibrations={} stale={}",
+            "Registry: records={} models={} hardware={} calibrations={} stale={} scenarios={} quality_runs={} latest_quality={}",
             summary.records,
             summary.stored_models,
             summary.hardware_profiles,
             summary.calibration_runs,
-            summary.stale_records
+            summary.stale_records,
+            summary.validation.user_scenarios,
+            summary.validation.quality_runs,
+            summary.validation.latest_status.label()
         );
         for model in &summary.models {
             println!(

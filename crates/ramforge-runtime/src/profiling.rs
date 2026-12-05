@@ -864,6 +864,10 @@ pub struct PerformanceProfileStore {
     /// Calibration attempts, including explicit skips and failures.
     #[serde(default)]
     pub calibration_runs: Vec<CalibrationRunRecord>,
+    /// Scenario definitions, suites and quality-test evidence. This is a
+    /// distinct domain stored in the same versioned file.
+    #[serde(default)]
+    pub validation: crate::validation::ValidationRegistry,
 }
 
 impl Default for PerformanceProfileStore {
@@ -874,6 +878,7 @@ impl Default for PerformanceProfileStore {
             hardware_profiles: Vec::new(),
             model_profiles: Vec::new(),
             calibration_runs: Vec::new(),
+            validation: crate::validation::ValidationRegistry::default(),
         }
     }
 }
@@ -992,6 +997,7 @@ impl PerformanceProfileStore {
         for run in &self.calibration_runs {
             run.validate()?;
         }
+        self.validation.validate()?;
         Ok(())
     }
 

@@ -1,5 +1,11 @@
 # R3 — Adaptive Hardware and Model Onboarding
 
+> **R3.1 update:** default onboarding no longer calibrates. Validation modes
+> (`none`, `quality-only`, `calibration-only`, `full`) and independent quality
+> testing are documented in `docs/research/R3_1_USER_CONTROLLED_VALIDATION/`.
+> The R3 material remains useful for inspection, registration and evidence
+> reuse; its automatic-calibration examples require an explicit mode now.
+
 ## Mission
 
 R3 turns RAMforge from a system that can measure one benchmark model into a

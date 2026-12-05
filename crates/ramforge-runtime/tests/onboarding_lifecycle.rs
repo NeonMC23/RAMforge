@@ -220,6 +220,7 @@ fn request(
         hardware: hardware(),
         target,
         budget: OnboardingBudget {
+            mode: ramforge_runtime::validation::ValidationMode::CalibrationOnly,
             max_level: CalibrationLevel::Microbenchmark,
             ..OnboardingBudget::default()
         },
@@ -407,4 +408,74 @@ fn structural_budget_never_executes() {
     assert_eq!(executor.calls, 0);
     assert_eq!(report.status, "skipped");
     assert!(store.records.is_empty());
+}
+#[test]
+fn default_mode_none_never_calibrates() {
+    let directory = tempfile::tempdir().unwrap();
+    let model = inspect_model(&model("qwen2", "default-none", directory.path()));
+    let fingerprint = model.fingerprint().unwrap().to_string();
+    let mut store = PerformanceProfileStore::default();
+    let mut executor = MockExecutor {
+        calls: 0,
+        fail: false,
+        tps: 1.0,
+    };
+    let mut request = request(model, target(&fingerprint));
+    request.budget.mode = ramforge_runtime::validation::ValidationMode::None;
+    let report = onboard(request, &mut store, Some(&mut executor)).unwrap();
+    assert_eq!(executor.calls, 0);
+    assert_eq!(report.status, "skipped");
+    assert!(store.records.is_empty());
+    assert_eq!(
+        report.validation_mode,
+        ramforge_runtime::validation::ValidationMode::None
+    );
+    assert_eq!(
+        report.quality_status,
+        ramforge_runtime::validation::QualityEvidenceStatus::NotRequested
+    );
+}
+
+#[test]
+fn quality_only_mode_never_calibrates() {
+    let directory = tempfile::tempdir().unwrap();
+    let model = inspect_model(&model("qwen2", "quality-only", directory.path()));
+    let fingerprint = model.fingerprint().unwrap().to_string();
+    let mut store = PerformanceProfileStore::default();
+    let mut executor = MockExecutor {
+        calls: 0,
+        fail: false,
+        tps: 1.0,
+    };
+    let mut request = request(model, target(&fingerprint));
+    request.budget.mode = ramforge_runtime::validation::ValidationMode::QualityOnly;
+    let report = onboard(request, &mut store, Some(&mut executor)).unwrap();
+    assert_eq!(executor.calls, 0);
+    assert!(store.records.is_empty());
+    assert_eq!(
+        report.validation_mode,
+        ramforge_runtime::validation::ValidationMode::QualityOnly
+    );
+}
+
+#[test]
+fn calibration_only_mode_executes_calibration() {
+    let directory = tempfile::tempdir().unwrap();
+    let model = inspect_model(&model("qwen2", "calibration-only", directory.path()));
+    let fingerprint = model.fingerprint().unwrap().to_string();
+    let mut store = PerformanceProfileStore::default();
+    let mut executor = MockExecutor {
+        calls: 0,
+        fail: false,
+        tps: 7.0,
+    };
+    let mut request = request(model, target(&fingerprint));
+    request.budget.mode = ramforge_runtime::validation::ValidationMode::CalibrationOnly;
+    let report = onboard(request, &mut store, Some(&mut executor)).unwrap();
+    assert_eq!(executor.calls, 1);
+    assert_eq!(store.records.len(), 1);
+    assert_eq!(
+        report.validation_mode,
+        ramforge_runtime::validation::ValidationMode::CalibrationOnly
+    );
 }

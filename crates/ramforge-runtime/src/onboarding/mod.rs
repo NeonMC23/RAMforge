@@ -24,8 +24,8 @@ pub use lifecycle::{
     OnboardingReport, OnboardingRequest, ONBOARDING_SCHEMA_VERSION,
 };
 pub use model::{
-    inspect_model, ArtifactIdentity, Modality, ModelIntelligence, StructureSummary, TaskKind,
-    MODEL_INTELLIGENCE_SCHEMA_VERSION,
+    inspect_model, inspect_model_set, ArtifactIdentity, ArtifactVerification, ModelIntelligence,
+    Modality, StructureSummary, TaskKind, MODEL_INTELLIGENCE_SCHEMA_VERSION,
 };
 pub use policy::{
     decide_onboarding, ExistingEvidence, OnboardingAction, OnboardingBudget, OnboardingDecision,

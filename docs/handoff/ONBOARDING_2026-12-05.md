@@ -1,5 +1,10 @@
 # Adaptive hardware and model onboarding (R3)
 
+> **R3.1:** `onboard` defaults to `--mode none` and does not execute a prompt or
+> calibration. Use `--mode quality-only`, `--mode calibration-only` or
+> `--mode full` explicitly. Use `ramforge test` for manual/automatic quality
+> tests and `ramforge evidence` to inspect existing evidence without execution.
+
 `ramforge onboard` is the operational entry point for a new model:
 
 ```sh
