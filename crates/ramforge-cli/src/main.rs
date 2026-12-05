@@ -197,6 +197,91 @@ impl ResidencyPolicyArg {
 
 #[allow(clippy::large_enum_variant)]
 #[derive(Subcommand)]
+enum ExecutionCommands {
+    /// Compile an executable configuration from model/hardware/memory evidence
+    Plan {
+        model: PathBuf,
+        #[arg(long)]
+        ram: Option<String>,
+        #[arg(long, default_value_t = 256)]
+        context: u32,
+        #[command(flatten)]
+        context_args: ContextArgs,
+        #[arg(long, default_value = "cpu")]
+        device: String,
+        #[arg(long, default_value_t = 0)]
+        gpu_layers: u32,
+        #[arg(long, value_name = "PATH")]
+        performance_profile: Option<PathBuf>,
+        #[arg(long, default_value = "balanced")]
+        objective: String,
+        #[arg(long)]
+        max_ram: Option<String>,
+        #[arg(long)]
+        max_vram: Option<String>,
+        #[arg(long, default_value_t = 32)]
+        max_tokens: u32,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Preflight, authorize, load, execute, reconcile and promote a plan
+    Apply {
+        plan_id: String,
+        #[arg(long, value_name = "PATH")]
+        performance_profile: PathBuf,
+        #[arg(long)]
+        confirm: bool,
+        #[arg(long, default_value = "strict")]
+        policy: String,
+        #[arg(long, default_value = "The capital of France is")]
+        prompt: String,
+        #[arg(long, default_value_t = 16)]
+        max_tokens: u32,
+        #[arg(long, default_value_t = 2)]
+        runs: u32,
+        #[arg(long, default_value_t = 1)]
+        warmup: u32,
+        /// Optional expected substring used for a quality check on the execution output
+        #[arg(long)]
+        quality_expected: Option<String>,
+        /// Reject evidence promotion unless the quality check passed
+        #[arg(long)]
+        require_quality: bool,
+        /// Allow a bounded lower-GPU-layer fallback when best-effort preflight fails
+        #[arg(long)]
+        allow_fallback: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Inspect a persisted execution session
+    Inspect {
+        session_id: String,
+        #[arg(long, value_name = "PATH")]
+        performance_profile: PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
+    /// List persisted execution sessions
+    History {
+        #[arg(long, value_name = "PATH")]
+        performance_profile: PathBuf,
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Compare two execution sessions
+    Compare {
+        a: String,
+        b: String,
+        #[arg(long, value_name = "PATH")]
+        performance_profile: PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand)]
 enum MemoryCommands {
     /// Load the model/context and record a measured memory snapshot
     Inspect {
@@ -1027,6 +1112,11 @@ enum Commands {
     Scenarios {
         #[command(subcommand)]
         command: ScenarioCommands,
+    },
+    /// Compile and apply adaptive execution configurations
+    Execution {
+        #[command(subcommand)]
+        command: ExecutionCommands,
     },
     /// Unified memory estimation, snapshots, plans and transfer primitives
     Memory {
@@ -2290,6 +2380,12 @@ fn main() {
         }
         Commands::Scenarios { command } => {
             if let Err(error) = run_scenarios(command) {
+                eprintln!("Error: {error}");
+                std::process::exit(1);
+            }
+        }
+        Commands::Execution { command } => {
+            if let Err(error) = run_execution(command) {
                 eprintln!("Error: {error}");
                 std::process::exit(1);
             }
@@ -13210,6 +13306,875 @@ fn print_plan(plan: &ramforge_runtime::memory_intel::MemoryPlan) {
 }
 
 #[allow(clippy::too_many_arguments)]
+fn execution_context_config(
+    config: &ramforge_runtime::execution_intel::ExecutableConfiguration,
+) -> anyhow::Result<ramforge_runtime::ContextConfig> {
+    Ok(ramforge_runtime::ContextConfig {
+        kv_type_k: Some(
+            ramforge_runtime::KvCacheType::parse(&config.kv_type_k)
+                .map_err(|error| anyhow::anyhow!(error))?,
+        ),
+        kv_type_v: Some(
+            ramforge_runtime::KvCacheType::parse(&config.kv_type_v)
+                .map_err(|error| anyhow::anyhow!(error))?,
+        ),
+        flash_attn: Some(
+            ramforge_runtime::FlashAttentionMode::parse(&config.flash_attn)
+                .map_err(|error| anyhow::anyhow!(error))?,
+        ),
+        batch_tokens: Some(config.batch_tokens),
+        ubatch_tokens: Some(config.ubatch_tokens),
+        sequence_max: Some(config.sequence_max),
+        threads_batch: Some(config.threads_batch),
+        offload_kqv: Some(config.offload_kqv),
+        op_offload: Some(config.op_offload),
+    })
+}
+
+fn estimate_for_execution_config(
+    inputs: &AdaptiveInputs,
+    config: &ramforge_runtime::execution_intel::ExecutableConfiguration,
+) -> anyhow::Result<ramforge_runtime::memory_intel::MemoryEstimate> {
+    let context_config = execution_context_config(config)?;
+    let requirements = memory_requirements(
+        inputs,
+        config.context_tokens,
+        config.batch_tokens,
+        &context_config,
+    )?;
+    Ok(ramforge_runtime::memory_intel::estimate_memory_named(
+        &inputs.model,
+        &requirements,
+        config.gpu_layers,
+        config.offload_kqv && config.gpu_layers > 0,
+        config.sequence_max,
+        &config.kv_type_k,
+        &config.kv_type_v,
+    ))
+}
+
+fn execution_score(
+    objective: ramforge_runtime::memory_intel::MemoryObjective,
+    decode: Option<f64>,
+    ttft: Option<f64>,
+    memory: u64,
+    context: u32,
+) -> f64 {
+    match objective {
+        ramforge_runtime::memory_intel::MemoryObjective::MaxThroughput => {
+            decode.unwrap_or(-1.0e18)
+        }
+        ramforge_runtime::memory_intel::MemoryObjective::MinTtft => {
+            ttft.map(|value| -value).unwrap_or(-1.0e18)
+        }
+        ramforge_runtime::memory_intel::MemoryObjective::MinMemory => -(memory as f64),
+        ramforge_runtime::memory_intel::MemoryObjective::MaxContext => context as f64,
+        ramforge_runtime::memory_intel::MemoryObjective::Balanced => {
+            let memory_penalty = memory as f64 / 1.0e10;
+            decode.map(|tps| tps / 100.0 - memory_penalty).unwrap_or(-memory_penalty)
+        }
+        ramforge_runtime::memory_intel::MemoryObjective::UserConstrained => {
+            decode.unwrap_or(-(memory as f64))
+        }
+    }
+}
+
+fn print_execution_plan(plan: &ramforge_runtime::execution_intel::CompiledExecutionPlan) {
+    println!(
+        "Execution plan: id={} config={} model={:?} quality={}",
+        plan.plan_id,
+        plan.config.config_id,
+        plan.model_fingerprint,
+        plan.quality_status.label()
+    );
+    println!(
+        "  backend={} device={} threads={} gpu_layers={} context={} batch={} ubatch={} kv={}/{}",
+        plan.config.backend,
+        plan.config.device_id,
+        plan.config.threads,
+        plan.config.gpu_layers,
+        plan.config.context_tokens,
+        plan.config.batch_tokens,
+        plan.config.ubatch_tokens,
+        plan.config.kv_type_k,
+        plan.config.kv_type_v
+    );
+    println!(
+        "  estimate: host={} vram={} confidence={} bps",
+        plan.estimate.host_required_bytes,
+        plan.estimate.vram_required_bytes,
+        plan.estimate.confidence_bps
+    );
+    for explanation in &plan.explanations {
+        println!("  {explanation}");
+    }
+    for unsupported in &plan.unsupported_operations {
+        println!("  unsupported: {unsupported}");
+    }
+    for limitation in &plan.limitations {
+        println!("  limitation: {limitation}");
+    }
+}
+
+fn print_execution_session(session: &ramforge_runtime::execution_intel::ExecutionSession) {
+    println!(
+        "Execution session: id={} plan={} state={} quality={}",
+        session.session_id,
+        session.plan_id,
+        session.state.label(),
+        session.quality.label()
+    );
+    if let Some(auth) = session.authorization.as_ref() {
+        println!(
+            "  authorization: policy={} confirmed={} approved={} reason={}",
+            auth.policy.label(),
+            auth.confirmed,
+            auth.approved,
+            auth.reason
+        );
+    }
+    if let Some(preflight) = session.preflight.as_ref() {
+        println!(
+            "  preflight: overall={} strict_ok={} permissive_ok={}",
+            preflight.overall.label(),
+            preflight.strict_ok,
+            preflight.permissive_ok
+        );
+        for check in &preflight.checks {
+            println!(
+                "    {:<18} {:<10} {}",
+                check.name,
+                check.status.label(),
+                check.detail
+            );
+        }
+    }
+    if let Some(obs) = session.observation.as_ref() {
+        println!(
+            "  observation: load={} ns context={} ns ttft={:?} decode={:?} gen={:.3} pss={:?}",
+            obs.load_ns,
+            obs.context_create_ns,
+            obs.time_to_first_token_ns,
+            obs.decode_tokens_per_second,
+            obs.generation_tokens_per_second,
+            obs.process_pss_bytes
+        );
+    }
+    if let Some(reconciliation) = session.reconciliation.as_ref() {
+        println!(
+            "  reconciliation: overall={:?} warnings={}",
+            reconciliation.overall,
+            reconciliation.warnings.len()
+        );
+        for field in &reconciliation.fields {
+            println!(
+                "    {:<16} requested={:?} effective={:?} status={:?}",
+                field.name, field.requested, field.effective, field.status
+            );
+        }
+    }
+    if let Some(comparison) = session.prediction_comparison.as_ref() {
+        for metric in &comparison.metrics {
+            println!(
+                "  prediction {:<28} predicted={:?} actual={:?} rel_error_bps={:?} inside={:?} status={:?}",
+                metric.metric.label(),
+                metric.predicted,
+                metric.actual,
+                metric.relative_error_bps,
+                metric.inside_interval,
+                metric.status
+            );
+        }
+    }
+    if let Some(promotion) = session.promotion.as_ref() {
+        println!("  promotion: {:?} {:?}", promotion.decision, promotion.reasons);
+    }
+    if let Some(reason) = session.fallback_reason.as_ref() {
+        println!("  fallback: {reason}");
+    }
+    if let Some(error) = session.error.as_ref() {
+        println!("  error: {error}");
+    }
+    for transition in &session.transitions {
+        println!(
+            "  transition: {} -> {} ({})",
+            transition.from.label(),
+            transition.to.label(),
+            transition.reason
+        );
+    }
+}
+
+fn run_execution(command: ExecutionCommands) -> anyhow::Result<()> {
+    match command {
+        ExecutionCommands::Plan {
+            model,
+            ram,
+            context,
+            context_args,
+            device,
+            gpu_layers,
+            performance_profile,
+            objective,
+            max_ram,
+            max_vram,
+            max_tokens,
+            json,
+        } => {
+            let objective = ramforge_runtime::memory_intel::MemoryObjective::parse(&objective)
+                .ok_or_else(|| anyhow::anyhow!("unknown objective {objective:?}"))?;
+            let ram_bytes = ram
+                .as_deref()
+                .map(parse_memory_size)
+                .transpose()
+                .map_err(|error| anyhow::anyhow!("invalid --ram: {error}"))?;
+            let context_config = context_args.config()?;
+            let threads = resolve_thread_count(context_args.threads)?;
+            let batch = context_config.batch_tokens.unwrap_or(64).max(1);
+            let inputs = collect_adaptive_inputs(
+                &model,
+                ram_bytes,
+                context,
+                batch,
+                threads,
+                &context_config,
+                None,
+            )?;
+            let store = match performance_profile.as_ref() {
+                Some(path) => ramforge_runtime::PerformanceProfileStore::load(path)
+                    .map_err(|error| anyhow::anyhow!(error))?,
+                None => ramforge_runtime::PerformanceProfileStore::default(),
+            };
+            let predictor = ramforge_runtime::intelligence::Predictor::with_context(
+                &store,
+                &inputs.model,
+                &inputs.hardware,
+            );
+            let total_layers = inputs.model.layer_count.unwrap_or(1) as u32;
+            let mut layer_options = vec![0u32];
+            if gpu_layers > 0 || !device.eq_ignore_ascii_case("cpu") {
+                layer_options.push(gpu_layers.max(1).min(total_layers + 1));
+                if gpu_layers > 2 {
+                    layer_options.push((gpu_layers / 2).max(1).min(total_layers + 1));
+                }
+                layer_options.push(total_layers + 1);
+            }
+            layer_options.sort_unstable();
+            layer_options.dedup();
+            let requirements = memory_requirements(&inputs, context, batch, &context_config)?;
+            let mut candidates: Vec<(
+                ramforge_runtime::execution_intel::ExecutableConfiguration,
+                ramforge_runtime::memory_intel::MemoryEstimate,
+                std::collections::BTreeMap<
+                    ramforge_runtime::intelligence::PredictionMetric,
+                    ramforge_runtime::intelligence::Prediction,
+                >,
+                f64,
+                Vec<String>,
+            )> = Vec::new();
+            for layers in layer_options {
+                let target_device = if layers == 0 { "cpu" } else { device.as_str() };
+                let resolved = match RuntimePlan::resolve_with_context(
+                    &inputs.machine,
+                    &requirements,
+                    inputs.model.path.as_deref().unwrap_or_default(),
+                    RuntimeProfileKind::MaximumPerformance,
+                    &ramforge_runtime::CustomRuntimeRequest {
+                        context_tokens: Some(context),
+                        batch_tokens: Some(batch),
+                        threads: Some(threads),
+                        load_mode: Some("mmap".to_string()),
+                        no_repack: Some(false),
+                        device: Some(target_device.to_string()),
+                        gpu_layers: Some(layers),
+                    },
+                    &context_config,
+                ) {
+                    Ok(plan) => plan,
+                    Err(error) => {
+                        eprintln!("Skipping {layers} GPU layers: {error}");
+                        continue;
+                    }
+                };
+                let config = ramforge_runtime::execution_intel::ExecutableConfiguration::from_runtime_plan(
+                    &resolved,
+                    &inputs.model,
+                    &inputs.hardware,
+                    max_tokens,
+                );
+                let estimate = estimate_for_execution_config(&inputs, &config)?;
+                let identity = ramforge_runtime::performance_identity_with_plan(
+                    &inputs.model,
+                    &inputs.hardware,
+                    &ramforge_runtime::workload_from_plan(
+                        &resolved,
+                        "off",
+                        None,
+                        Some(max_tokens),
+                        ram_bytes,
+                    ),
+                    &resolved,
+                );
+                let mut predictions = std::collections::BTreeMap::new();
+                let mut decode = None;
+                let mut ttft = None;
+                for metric in [
+                    ramforge_runtime::intelligence::PredictionMetric::DecodeTokensPerSecond,
+                    ramforge_runtime::intelligence::PredictionMetric::PrefillTokensPerSecond,
+                    ramforge_runtime::intelligence::PredictionMetric::GenerationTokensPerSecond,
+                    ramforge_runtime::intelligence::PredictionMetric::TimeToFirstTokenNs,
+                    ramforge_runtime::intelligence::PredictionMetric::PeakRamBytes,
+                    ramforge_runtime::intelligence::PredictionMetric::PeakVramBytes,
+                    ramforge_runtime::intelligence::PredictionMetric::GenerationLatencyNs,
+                ] {
+                    let prediction = predictor.predict(&identity, metric);
+                    if metric
+                        == ramforge_runtime::intelligence::PredictionMetric::DecodeTokensPerSecond
+                    {
+                        decode = prediction.estimate;
+                    }
+                    if metric
+                        == ramforge_runtime::intelligence::PredictionMetric::TimeToFirstTokenNs
+                    {
+                        ttft = prediction.estimate;
+                    }
+                    predictions.insert(metric, prediction);
+                }
+                let score = execution_score(
+                    objective,
+                    decode,
+                    ttft,
+                    estimate.host_required_bytes.saturating_add(estimate.vram_required_bytes),
+                    context,
+                );
+                let mut reasons = Vec::new();
+                if let Some(max) = max_ram.as_deref().map(parse_memory_size).transpose().map_err(|error| anyhow::anyhow!("invalid --max-ram: {error}"))? {
+                    if estimate.host_required_bytes > max {
+                        reasons.push(format!("host estimate exceeds {max} bytes"));
+                    }
+                }
+                if let Some(max) = max_vram.as_deref().map(parse_memory_size).transpose().map_err(|error| anyhow::anyhow!("invalid --max-vram: {error}"))? {
+                    if estimate.vram_required_bytes > max {
+                        reasons.push(format!("VRAM estimate exceeds {max} bytes"));
+                    }
+                }
+                candidates.push((config, estimate, predictions, score, reasons));
+            }
+            if candidates.is_empty() {
+                return Err(anyhow::anyhow!("no executable candidate could be resolved"));
+            }
+            candidates.sort_by(|left, right| right.3.total_cmp(&left.3));
+            let eligible: Vec<_> = candidates
+                .iter()
+                .filter(|candidate| candidate.4.is_empty())
+                .cloned()
+                .collect::<Vec<_>>();
+            if eligible.is_empty() {
+                return Err(anyhow::anyhow!(
+                    "no candidate satisfies the requested memory constraints"
+                ));
+            }
+            let mut pool = eligible;
+            pool.sort_by(|left, right| right.3.total_cmp(&left.3));
+            let (selected_config, selected_estimate, selected_predictions, _, selected_reasons) =
+                pool.remove(0);
+            let alternatives = pool
+                .into_iter()
+                .map(|(config, _, _, _, _)| config)
+                .collect::<Vec<_>>();
+            let plan_id = ramforge_runtime::execution_intel::lifecycle::plan_id(
+                inputs.model.fingerprint.as_deref(),
+                &inputs.hardware.fingerprint,
+                &selected_config,
+            );
+            let mut explanations = vec![format!(
+                "selected {} by {}: host={} vram={}",
+                selected_config.config_id,
+                objective.label(),
+                selected_estimate.host_required_bytes,
+                selected_estimate.vram_required_bytes
+            )];
+            if selected_predictions
+                .get(&ramforge_runtime::intelligence::PredictionMetric::DecodeTokensPerSecond)
+                .map(|prediction| prediction.abstained)
+                .unwrap_or(true)
+            {
+                explanations.push(
+                    "no compatible measured decode prediction; selection is memory/feasibility based"
+                        .to_string(),
+                );
+            }
+            for reason in selected_reasons {
+                explanations.push(format!("constraint warning: {reason}"));
+            }
+            for (candidate_config, _, _, _, reasons) in &candidates {
+                if !reasons.is_empty() {
+                    explanations.push(format!(
+                        "{} rejected: {}",
+                        candidate_config.config_id,
+                        reasons.join("; ")
+                    ));
+                }
+            }
+            let plan = ramforge_runtime::execution_intel::CompiledExecutionPlan {
+                schema_version: ramforge_runtime::execution_intel::EXECUTION_PLAN_SCHEMA_VERSION,
+                plan_id,
+                model_path: inputs.model.path.clone().unwrap_or_default(),
+                model_fingerprint: inputs.model.fingerprint.clone(),
+                hardware_fingerprint: inputs.hardware.fingerprint.clone(),
+                config: selected_config,
+                alternatives,
+                estimate: selected_estimate,
+                predictions: selected_predictions,
+                quality_status: store
+                    .validation
+                    .quality_status_for(inputs.model.fingerprint.as_deref().unwrap_or("")),
+                memory_plan: None,
+                preflight: None,
+                explanations,
+                unsupported_operations: ramforge_runtime::memory_intel::residency_capabilities()
+                    .iter()
+                    .filter(|capability| {
+                        capability.capability
+                            == ramforge_runtime::memory_intel::Capability::Unsupported
+                    })
+                    .map(|capability| capability.operation.label().to_string())
+                    .collect(),
+                created_at_unix_ms: ramforge_runtime::profiling::now_unix_ms(),
+                limitations: vec![
+                    "plan is not applied by this command".to_string(),
+                    "estimates are not guarantees".to_string(),
+                    "unobservable fields remain unverified after application".to_string(),
+                ],
+            };
+            plan.validate().map_err(|error| anyhow::anyhow!(error))?;
+            if let Some(path) = performance_profile.as_ref() {
+                let mut store = ramforge_runtime::PerformanceProfileStore::load(path)
+                    .map_err(|error| anyhow::anyhow!(error))?;
+                store.register_hardware(&inputs.hardware);
+                store.register_model(&inputs.model);
+                store
+                    .execution
+                    .record_plan(plan.clone())
+                    .map_err(|error| anyhow::anyhow!(error))?;
+                store.save(path).map_err(|error| anyhow::anyhow!(error))?;
+            }
+            if json {
+                println!("{}", serde_json::to_string_pretty(&plan)?);
+            } else {
+                print_execution_plan(&plan);
+            }
+            Ok(())
+        }
+        ExecutionCommands::Apply {
+            plan_id,
+            performance_profile,
+            confirm,
+            policy,
+            prompt,
+            max_tokens,
+            runs,
+            warmup,
+            quality_expected,
+            require_quality,
+            allow_fallback,
+            json,
+        } => {
+            let policy = ramforge_runtime::execution_intel::ApplicationPolicy::parse(&policy)
+                .ok_or_else(|| anyhow::anyhow!("unknown application policy {policy:?}"))?;
+            let mut store = ramforge_runtime::PerformanceProfileStore::load(&performance_profile)
+                .map_err(|error| anyhow::anyhow!(error))?;
+            let plan = store
+                .execution
+                .plan(&plan_id)
+                .cloned()
+                .ok_or_else(|| anyhow::anyhow!("execution plan {plan_id:?} was not found"))?;
+            let model_path = PathBuf::from(&plan.model_path);
+            let context_config = execution_context_config(&plan.config)?;
+            let inputs = collect_adaptive_inputs(
+                &model_path,
+                None,
+                plan.config.context_tokens,
+                plan.config.batch_tokens,
+                plan.config.threads,
+                &context_config,
+                None,
+            )?;
+            if plan.config.max_tokens != max_tokens {
+                return Err(anyhow::anyhow!(
+                    "apply output budget {} differs from compiled plan budget {}; recompile the plan with --max-tokens {} to keep predictions and measurements comparable",
+                    max_tokens,
+                    plan.config.max_tokens,
+                    max_tokens
+                ));
+            }
+            let mut config = plan.config.clone();
+            let estimate = estimate_for_execution_config(&inputs, &config)?;
+            let pressure = ramforge_runtime::memory_intel::classify_pressure(
+                inputs.hardware.total_ram_bytes,
+                inputs.hardware.available_ram_bytes,
+                inputs.hardware.best_executable_gpu().and_then(|gpu| gpu.total_bytes),
+                inputs.hardware.best_executable_gpu().and_then(|gpu| gpu.free_bytes),
+                None,
+            );
+            let preflight_policy = ramforge_runtime::execution_intel::PreflightPolicy {
+                strict: policy == ramforge_runtime::execution_intel::ApplicationPolicy::Strict,
+                allow_unknown: policy == ramforge_runtime::execution_intel::ApplicationPolicy::BestEffort,
+                require_quality,
+                ..ramforge_runtime::execution_intel::PreflightPolicy::default()
+            };
+            let mut preflight = ramforge_runtime::execution_intel::preflight(
+                &config,
+                &estimate,
+                &inputs.hardware,
+                &inputs.model,
+                Some(&pressure),
+                plan.quality_status,
+                &preflight_policy,
+            );
+            let mut fallback_reason = None;
+            if !preflight.permissive_ok
+                && allow_fallback
+                && policy == ramforge_runtime::execution_intel::ApplicationPolicy::BestEffort
+            {
+                for alternative in plan.alternatives.iter().take(2) {
+                    let alternative_estimate = estimate_for_execution_config(&inputs, alternative)?;
+                    let alternative_preflight = ramforge_runtime::execution_intel::preflight(
+                        alternative,
+                        &alternative_estimate,
+                        &inputs.hardware,
+                        &inputs.model,
+                        Some(&pressure),
+                        plan.quality_status,
+                        &preflight_policy,
+                    );
+                    if alternative_preflight.permissive_ok {
+                        fallback_reason = Some(format!(
+                            "primary configuration failed preflight; fallback to {} GPU layers",
+                            alternative.gpu_layers
+                        ));
+                        config = alternative.clone();
+                        preflight = alternative_preflight;
+                        break;
+                    }
+                }
+            }
+            let mut session = ramforge_runtime::execution_intel::ExecutionSession::new(&plan);
+            session.config_id = config.config_id.clone();
+            session.fallback_reason = fallback_reason.clone();
+            if let Some(reason) = fallback_reason.as_ref() {
+                session.notes.push(reason.clone());
+            }
+            session.preflight = Some(preflight.clone());
+            if preflight.permissive_ok {
+                session.transition(
+                    ramforge_runtime::execution_intel::ApplicationState::PreflightPassed,
+                    "preflight passed",
+                );
+            } else {
+                session.transition(
+                    ramforge_runtime::execution_intel::ApplicationState::PreflightFailed,
+                    "preflight failed",
+                );
+            }
+            session.transition(
+                ramforge_runtime::execution_intel::ApplicationState::AwaitingConfirmation,
+                "awaiting explicit authorization",
+            );
+            if !session.authorize(policy, confirm, &preflight) {
+                store.execution.record_session(session);
+                store.save(&performance_profile).map_err(|error| anyhow::anyhow!(error))?;
+                return Err(anyhow::anyhow!(
+                    "execution was not authorized; inspect the persisted session"
+                ));
+            }
+            session.transition(
+                ramforge_runtime::execution_intel::ApplicationState::Applying,
+                "authorization granted",
+            );
+            let resolved = RuntimePlan::resolve_with_context(
+                &inputs.machine,
+                &memory_requirements(
+                    &inputs,
+                    config.context_tokens,
+                    config.batch_tokens,
+                    &context_config,
+                )?,
+                &plan.model_path,
+                RuntimeProfileKind::MaximumPerformance,
+                &ramforge_runtime::CustomRuntimeRequest {
+                    context_tokens: Some(config.context_tokens),
+                    batch_tokens: Some(config.batch_tokens),
+                    threads: Some(config.threads),
+                    load_mode: Some(config.load_mode.clone()),
+                    no_repack: Some(config.no_repack),
+                    device: Some(if config.gpu_layers == 0 {
+                        "cpu".to_string()
+                    } else {
+                        config.device_id.clone()
+                    }),
+                    gpu_layers: Some(config.gpu_layers),
+                },
+                &context_config,
+            )
+            .map_err(|error| anyhow::anyhow!(error))?;
+            let identity = ramforge_runtime::performance_identity_with_plan(
+                &inputs.model,
+                &inputs.hardware,
+                &ramforge_runtime::workload_from_plan(
+                    &resolved,
+                    "off",
+                    None,
+                    Some(max_tokens),
+                    None,
+                ),
+                &resolved,
+            );
+            let mut execution_predictions = plan.predictions.clone();
+            if config.config_id != plan.config.config_id {
+                execution_predictions.clear();
+                let predictor = ramforge_runtime::intelligence::Predictor::with_context(
+                    &store,
+                    &inputs.model,
+                    &inputs.hardware,
+                );
+                for metric in [
+                    ramforge_runtime::intelligence::PredictionMetric::DecodeTokensPerSecond,
+                    ramforge_runtime::intelligence::PredictionMetric::PrefillTokensPerSecond,
+                    ramforge_runtime::intelligence::PredictionMetric::GenerationTokensPerSecond,
+                    ramforge_runtime::intelligence::PredictionMetric::TimeToFirstTokenNs,
+                    ramforge_runtime::intelligence::PredictionMetric::PeakRamBytes,
+                    ramforge_runtime::intelligence::PredictionMetric::PeakVramBytes,
+                    ramforge_runtime::intelligence::PredictionMetric::GenerationLatencyNs,
+                ] {
+                    execution_predictions.insert(metric, predictor.predict(&identity, metric));
+                }
+            }
+            session.transition(
+                ramforge_runtime::execution_intel::ApplicationState::LoadStarted,
+                "benchmark load started",
+            );
+            let benchmark = ramforge_runtime::BenchmarkConfig {
+                runs,
+                warmup_runs: warmup,
+                prompt: prompt.clone(),
+                max_tokens,
+                ..ramforge_runtime::BenchmarkConfig::default()
+            };
+            let report = ramforge_runtime::run_benchmark(resolved.clone(), benchmark)
+                .map_err(|error| anyhow::anyhow!(error))?;
+            session.transition(
+                ramforge_runtime::execution_intel::ApplicationState::LoadSucceeded,
+                "benchmark load and context creation succeeded",
+            );
+            session.transition(
+                ramforge_runtime::execution_intel::ApplicationState::Applied,
+                "native context accepted the configuration",
+            );
+            session.transition(
+                ramforge_runtime::execution_intel::ApplicationState::ExecutionStarted,
+                "generation started",
+            );
+            let snapshot = report.memory_observation.as_ref().map(|observation| {
+                ramforge_runtime::memory_intel::build_snapshot(
+                    observation,
+                    &identity,
+                    &inputs.model,
+                    &inputs.hardware,
+                )
+            });
+            let reconciliation = ramforge_runtime::execution_intel::reconcile(
+                &mut config,
+                &report,
+            );
+            let observation = ramforge_runtime::execution_intel::ExecutionObservation::from_report(
+                &report,
+                snapshot.as_ref(),
+            );
+            let comparison = ramforge_runtime::execution_intel::compare_predictions(
+                &execution_predictions,
+                &report,
+                snapshot.as_ref(),
+            );
+            let mut quality = plan.quality_status;
+            if let Some(expected) = quality_expected.as_ref() {
+                let scenario = ramforge_runtime::validation::manual_scenario(
+                    prompt.clone(),
+                    Some(expected.clone()),
+                    max_tokens,
+                    60_000,
+                    1,
+                    4_096,
+                    1,
+                )
+                .map_err(|error| anyhow::anyhow!(error))?;
+                let last = report.runs_detail.last();
+                let generation = last.map(|run| {
+                    ramforge_runtime::validation::GenerationResult::classify(
+                        run.output_token_ids.clone(),
+                        run.output_text.clone().unwrap_or_default(),
+                        run.stop_reason.clone(),
+                        run.generation_ns / 1_000_000,
+                        None,
+                    )
+                });
+                if let Some(generation) = generation {
+                    let attempt =
+                        ramforge_runtime::validation::quality_run::evaluate_attempt(
+                            &scenario,
+                            &[generation],
+                        );
+                    quality = attempt.status;
+                }
+            }
+            let promotion = ramforge_runtime::execution_intel::promotion_decision(
+                &config,
+                &reconciliation,
+                &report,
+                quality,
+                require_quality,
+            );
+            if promotion.decision
+                == ramforge_runtime::execution_intel::PromotionDecision::Promoted
+            {
+                let mut record = ramforge_runtime::PerformanceRecord::from_benchmark(
+                    identity,
+                    &report,
+                );
+                if quality != ramforge_runtime::validation::QualityEvidenceStatus::NotRequested {
+                    record.quality = Some(ramforge_runtime::QualityEvidence {
+                        status: quality.label().to_string(),
+                        prompts: 1,
+                        exact_matches: 0,
+                        detail: vec!["execution apply quality check".to_string()],
+                    });
+                }
+                if let Err(error) = record.validate() {
+                    session.error = Some(format!("evidence record invalid: {error}"));
+                } else {
+                    store.register_hardware(&inputs.hardware);
+                    store.register_model(&inputs.model);
+                    store.insert(record);
+                }
+            }
+            session.reconciliation = Some(reconciliation);
+            session.observation = Some(observation);
+            session.prediction_comparison = Some(comparison);
+            session.quality = quality;
+            session.promotion = Some(promotion);
+            session.transition(
+                ramforge_runtime::execution_intel::ApplicationState::ExecutionCompleted,
+                "execution and reconciliation completed",
+            );
+            store.execution.record_session(session.clone());
+            store.save(&performance_profile).map_err(|error| anyhow::anyhow!(error))?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&session)?);
+            } else {
+                print_execution_session(&session);
+            }
+            Ok(())
+        }
+        ExecutionCommands::Inspect {
+            session_id,
+            performance_profile,
+            json,
+        } => {
+            let store = ramforge_runtime::PerformanceProfileStore::load(&performance_profile)
+                .map_err(|error| anyhow::anyhow!(error))?;
+            let session = store
+                .execution
+                .session(&session_id)
+                .ok_or_else(|| anyhow::anyhow!("execution session {session_id:?} was not found"))?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(session)?);
+            } else {
+                print_execution_session(session);
+            }
+            Ok(())
+        }
+        ExecutionCommands::History {
+            performance_profile,
+            limit,
+            json,
+        } => {
+            let store = ramforge_runtime::PerformanceProfileStore::load(&performance_profile)
+                .map_err(|error| anyhow::anyhow!(error))?;
+            let sessions = store
+                .execution
+                .sessions
+                .iter()
+                .rev()
+                .take(limit)
+                .collect::<Vec<_>>();
+            if json {
+                println!("{}", serde_json::to_string_pretty(&sessions)?);
+            } else {
+                for session in sessions {
+                    println!(
+                        "{} plan={} state={} quality={} started={:?}",
+                        session.session_id,
+                        session.plan_id,
+                        session.state.label(),
+                        session.quality.label(),
+                        session.started_at_unix_ms
+                    );
+                    if let Some(obs) = session.observation.as_ref() {
+                        println!(
+                            "  decode={:?} gen={:.3} pss={:?}",
+                            obs.decode_tokens_per_second,
+                            obs.generation_tokens_per_second,
+                            obs.process_pss_bytes
+                        );
+                    }
+                }
+            }
+            Ok(())
+        }
+        ExecutionCommands::Compare {
+            a,
+            b,
+            performance_profile,
+            json,
+        } => {
+            let store = ramforge_runtime::PerformanceProfileStore::load(&performance_profile)
+                .map_err(|error| anyhow::anyhow!(error))?;
+            let left = store
+                .execution
+                .session(&a)
+                .ok_or_else(|| anyhow::anyhow!("execution session {a:?} was not found"))?;
+            let right = store
+                .execution
+                .session(&b)
+                .ok_or_else(|| anyhow::anyhow!("execution session {b:?} was not found"))?;
+            let summary = serde_json::json!({
+                "a": {"session_id": left.session_id, "state": left.state, "quality": left.quality, "observation": left.observation, "prediction_comparison": left.prediction_comparison},
+                "b": {"session_id": right.session_id, "state": right.state, "quality": right.quality, "observation": right.observation, "prediction_comparison": right.prediction_comparison},
+            });
+            if json {
+                println!("{}", serde_json::to_string_pretty(&summary)?);
+            } else {
+                println!("A: {}", left.session_id);
+                if let Some(obs) = left.observation.as_ref() {
+                    println!(
+                        "  decode={:?} ttft={:?} pss={:?}",
+                        obs.decode_tokens_per_second, obs.time_to_first_token_ns, obs.process_pss_bytes
+                    );
+                }
+                println!("B: {}", right.session_id);
+                if let Some(obs) = right.observation.as_ref() {
+                    println!(
+                        "  decode={:?} ttft={:?} pss={:?}",
+                        obs.decode_tokens_per_second, obs.time_to_first_token_ns, obs.process_pss_bytes
+                    );
+                }
+            }
+            Ok(())
+        }
+    }
+}
+
+
 fn run_memory(command: MemoryCommands) -> anyhow::Result<()> {
     match command {
         MemoryCommands::Inspect {
@@ -13941,9 +14906,10 @@ fn run_profiles(
         );
         let removed_quality = store.validation.prune_quality_runs(max_records);
         let removed_memory = store.memory.prune(max_records, 2_000);
+        let removed_sessions = store.execution.prune_sessions(max_records);
         store.save(&performance_profile).map_err(|error| anyhow::anyhow!(error))?;
         eprintln!(
-            "Pruned {removed} record(s), {removed_quality} quality run(s) and {removed_memory} memory snapshot(s)"
+            "Pruned {removed} record(s), {removed_quality} quality run(s), {removed_memory} memory snapshot(s) and {removed_sessions} execution session(s)"
         );
     }
     let summary = ramforge_runtime::onboarding::OnboardingRegistry::new(&store).summarize(
@@ -13958,7 +14924,7 @@ fn run_profiles(
         println!("{}", serde_json::to_string_pretty(&summary)?);
     } else {
         println!(
-            "Registry: records={} models={} hardware={} calibrations={} stale={} scenarios={} quality_runs={} latest_quality={} memory_snapshots={} memory_plans={} moe_profiles={} transfers={}",
+            "Registry: records={} models={} hardware={} calibrations={} stale={} scenarios={} quality_runs={} latest_quality={} memory_snapshots={} memory_plans={} moe_profiles={} transfers={} exec_plans={} exec_sessions={}",
             summary.records,
             summary.stored_models,
             summary.hardware_profiles,
@@ -13970,7 +14936,9 @@ fn run_profiles(
             summary.memory_snapshots,
             summary.memory_plans,
             summary.moe_profiles,
-            summary.transfer_measurements
+            summary.transfer_measurements,
+            summary.execution_plans,
+            summary.execution_sessions
         );
         for model in &summary.models {
             println!(

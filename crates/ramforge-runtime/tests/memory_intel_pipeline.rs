@@ -224,6 +224,10 @@ fn legacy_store_without_memory_domain_loads() {
     .unwrap();
     let store = PerformanceProfileStore::load(&path).unwrap();
     assert_eq!(store.memory, MemoryRegistry::default());
+    assert_eq!(
+        store.execution,
+        ramforge_runtime::execution_intel::ExecutionRegistry::default()
+    );
 }
 
 #[test]

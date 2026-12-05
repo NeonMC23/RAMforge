@@ -44,6 +44,8 @@ pub struct RegistrySummary {
     pub memory_plans: u32,
     pub moe_profiles: u32,
     pub transfer_measurements: u32,
+    pub execution_plans: u32,
+    pub execution_sessions: u32,
     pub warnings: Vec<String>,
 }
 
@@ -181,6 +183,8 @@ impl<'a> OnboardingRegistry<'a> {
             memory_plans: self.store.memory.plans.len() as u32,
             moe_profiles: self.store.memory.moe_profiles.len() as u32,
             transfer_measurements: self.store.memory.transfers.len() as u32,
+            execution_plans: self.store.execution.plans.len() as u32,
+            execution_sessions: self.store.execution.sessions.len() as u32,
             warnings,
         }
     }
@@ -285,6 +289,7 @@ impl<'a> OnboardingRegistry<'a> {
         }
         merged.validation.merge(&other.validation)?;
         merged.memory.merge(&other.memory)?;
+        merged.execution.merge(&other.execution)?;
         Ok(merged)
     }
 }

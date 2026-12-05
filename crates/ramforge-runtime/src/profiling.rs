@@ -872,6 +872,9 @@ pub struct PerformanceProfileStore {
     /// measurements. Distinct from performance and quality evidence.
     #[serde(default)]
     pub memory: crate::memory_intel::MemoryRegistry,
+    /// Compiled adaptive execution plans and application/session history.
+    #[serde(default)]
+    pub execution: crate::execution_intel::ExecutionRegistry,
 }
 
 impl Default for PerformanceProfileStore {
@@ -884,6 +887,7 @@ impl Default for PerformanceProfileStore {
             calibration_runs: Vec::new(),
             validation: crate::validation::ValidationRegistry::default(),
             memory: crate::memory_intel::MemoryRegistry::default(),
+            execution: crate::execution_intel::ExecutionRegistry::default(),
         }
     }
 }
@@ -1004,6 +1008,7 @@ impl PerformanceProfileStore {
         }
         self.validation.validate()?;
         self.memory.validate()?;
+        self.execution.validate()?;
         Ok(())
     }
 

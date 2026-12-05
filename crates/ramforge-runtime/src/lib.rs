@@ -31,6 +31,7 @@ pub(crate) mod compute_dispatch;
 pub mod discovery;
 pub mod execution;
 pub mod execution_candidate;
+pub mod execution_intel;
 pub mod execution_profile;
 pub mod forgecore;
 pub mod gpu_observability;

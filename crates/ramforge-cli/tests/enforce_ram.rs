@@ -2179,3 +2179,22 @@ fn r4_memory_help_surfaces_inspection_and_capability_boundaries() {
     assert!(text.contains("inspect"));
     assert!(text.contains("profile"));
 }
+
+#[test]
+fn r5_execution_help_surfaces_plan_and_apply_boundary() {
+    let root = ramforge().arg("--help").output().unwrap();
+    assert!(root.status.success());
+    assert!(String::from_utf8_lossy(&root.stdout).contains("execution"));
+    let execution = ramforge().args(["execution", "--help"]).output().unwrap();
+    assert!(execution.status.success());
+    let text = String::from_utf8_lossy(&execution.stdout);
+    for command in ["plan", "apply", "inspect", "history", "compare"] {
+        assert!(text.contains(command), "execution help must list {command}");
+    }
+    let apply = ramforge().args(["execution", "apply", "--help"]).output().unwrap();
+    assert!(apply.status.success());
+    let text = String::from_utf8_lossy(&apply.stdout);
+    assert!(text.contains("--confirm"));
+    assert!(text.contains("--policy"));
+    assert!(text.contains("--quality-expected"));
+}

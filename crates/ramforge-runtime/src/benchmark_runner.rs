@@ -19,7 +19,7 @@ use crate::page_residency::model_mapping_residency;
 use crate::residency_engine::process_faults;
 use crate::runtime_plan::RuntimePlan;
 
-pub const BENCHMARK_SCHEMA_VERSION: u32 = 22;
+pub const BENCHMARK_SCHEMA_VERSION: u32 = 23;
 
 /// Whole-machine CPU utilization over one measured generation. This is not
 /// RAMforge-only CPU time and not per-core utilization.
@@ -177,6 +177,10 @@ pub struct BenchmarkReport {
     pub median_cpu_busy_bps: Option<u32>,
     pub condition: String,
     pub limitations: Vec<String>,
+    /// Native memory observation captured before unload. Present only when the
+    /// service could produce it; never inferred from requested settings.
+    #[serde(default)]
+    pub memory_observation: Option<crate::memory_intel::RuntimeMemoryObservation>,
 }
 
 impl BenchmarkReport {
@@ -484,6 +488,7 @@ pub fn run_benchmark(
         });
     }
     let memory_after_generation = Some(service.memory_observability()?);
+    let memory_observation = service.memory_observation().ok();
     let mapping_after_generation = model_mapping_residency(&model_path_for_mapping);
     let status_after_generation = service.status();
     let staged_layers = status_after_generation.staged_layers;
@@ -613,6 +618,7 @@ pub fn run_benchmark(
                 .to_string(),
             "No GPU or synthetic throughput is claimed.".to_string(),
         ],
+        memory_observation,
     };
     report.validate().map_err(ServiceError::Configuration)?;
     Ok(report)
