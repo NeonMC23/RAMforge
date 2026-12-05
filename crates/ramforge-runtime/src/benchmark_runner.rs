@@ -19,7 +19,7 @@ use crate::page_residency::model_mapping_residency;
 use crate::residency_engine::process_faults;
 use crate::runtime_plan::RuntimePlan;
 
-pub const BENCHMARK_SCHEMA_VERSION: u32 = 21;
+pub const BENCHMARK_SCHEMA_VERSION: u32 = 22;
 
 /// Whole-machine CPU utilization over one measured generation. This is not
 /// RAMforge-only CPU time and not per-core utilization.
@@ -62,6 +62,10 @@ pub struct BenchmarkRun {
     pub token_io: Vec<TokenIo>,
     pub speculative: Option<crate::SpeculativeStats>,
     pub output_token_ids: Vec<u32>,
+    /// Generated text for free-output quality evaluation. `None` for reports
+    /// produced before this field existed.
+    #[serde(default)]
+    pub output_text: Option<String>,
     /// Whole-machine CPU utilization during this run, when `/proc/stat` is
     /// available.
     #[serde(default)]
@@ -470,6 +474,7 @@ pub fn run_benchmark(
             token_io: report.stats.token_io,
             speculative: report.speculative,
             output_token_ids: report.token_ids,
+            output_text: Some(report.text),
             cpu: match (cpu_before, cpu_after) {
                 (Some(before), Some(after)) => cpu_utilization(before, after),
                 _ => None,

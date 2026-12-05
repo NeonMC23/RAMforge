@@ -412,6 +412,169 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
+    /// Predict performance and resources for one configuration from measured evidence
+    Forecast {
+        /// Path to the GGUF model file
+        model: PathBuf,
+
+        /// Planning RAM budget (default: observed available memory)
+        #[arg(long)]
+        ram: Option<String>,
+
+        /// Context length for the prediction
+        #[arg(long, default_value_t = 256)]
+        context: u32,
+
+        /// Generated tokens used for latency prediction
+        #[arg(long, default_value_t = 32)]
+        max_tokens: u32,
+
+        #[command(flatten)]
+        context_args: ContextArgs,
+
+        /// Execution device: cpu, auto, or a discovered device id
+        #[arg(long, default_value = "cpu")]
+        device: String,
+
+        /// Requested GPU-offloaded layers (0 = CPU)
+        #[arg(long, default_value_t = 0)]
+        gpu_layers: u32,
+
+        /// Measured performance profile store
+        #[arg(long, value_name = "PATH")]
+        performance_profile: Option<PathBuf>,
+
+        /// JSON output
+        #[arg(long)]
+        json: bool,
+    },
+    /// Compare free-running outputs from two benchmark reports
+    #[command(name = "quality-compare")]
+    QualityCompare {
+        /// Baseline benchmark JSON produced by `benchmark --json`
+        baseline: PathBuf,
+
+        /// Candidate benchmark JSON produced by `benchmark --json`
+        candidate: PathBuf,
+
+        /// Require exact greedy token identity
+        #[arg(long)]
+        strict: bool,
+
+        /// Accept a top-level plan only if the similarity gate passed
+        #[arg(long)]
+        allow_similar: bool,
+
+        /// JSON output
+        #[arg(long)]
+        json: bool,
+    },
+    /// Build an objective-aware plan from predictions, constraints, and quality
+    #[command(name = "intelligence-plan")]
+    IntelligencePlan {
+        /// Path to the GGUF model file
+        model: PathBuf,
+
+        /// Planning RAM budget (default: observed available memory)
+        #[arg(long)]
+        ram: Option<String>,
+
+        /// Context length for every candidate
+        #[arg(long, default_value_t = 256)]
+        context: u32,
+
+        #[command(flatten)]
+        context_args: ContextArgs,
+
+        /// Requested execution device for the primary candidate
+        #[arg(long, default_value = "cpu")]
+        device: String,
+
+        /// Requested GPU-offloaded layers for the primary candidate
+        #[arg(long, default_value_t = 0)]
+        gpu_layers: u32,
+
+        /// Measured performance profile store
+        #[arg(long, value_name = "PATH")]
+        performance_profile: Option<PathBuf>,
+
+        /// Objective: throughput, ttft, latency, memory, max-model, balanced, quality
+        #[arg(long, default_value = "balanced")]
+        objective: String,
+
+        /// Quality requirement: none, exact, similar
+        #[arg(long, default_value = "none")]
+        quality: String,
+
+        /// JSON map of candidate id to a QualityReport produced by quality-compare
+        #[arg(long, value_name = "PATH")]
+        quality_report: Option<PathBuf>,
+
+        /// Hard RAM constraint for predicted peak RAM
+        #[arg(long)]
+        max_ram: Option<String>,
+
+        /// Hard VRAM constraint for predicted peak VRAM
+        #[arg(long)]
+        max_vram: Option<String>,
+
+        /// Hard TTFT constraint in milliseconds
+        #[arg(long)]
+        max_ttft_ms: Option<u64>,
+
+        /// Minimum predicted decode throughput
+        #[arg(long)]
+        min_decode: Option<f64>,
+
+        /// JSON output
+        #[arg(long)]
+        json: bool,
+    },
+    /// Propose the most informative bounded calibration experiments
+    #[command(name = "calibration-advise")]
+    CalibrationAdvise {
+        /// Path to the GGUF model file
+        model: PathBuf,
+
+        /// Planning RAM budget (default: observed available memory)
+        #[arg(long)]
+        ram: Option<String>,
+
+        /// Context length for every candidate
+        #[arg(long, default_value_t = 256)]
+        context: u32,
+
+        #[command(flatten)]
+        context_args: ContextArgs,
+
+        /// Requested execution device for the primary candidate
+        #[arg(long, default_value = "cpu")]
+        device: String,
+
+        /// Requested GPU-offloaded layers for the primary candidate
+        #[arg(long, default_value_t = 0)]
+        gpu_layers: u32,
+
+        /// Measured performance profile store
+        #[arg(long, value_name = "PATH")]
+        performance_profile: Option<PathBuf>,
+
+        /// Objective: throughput, ttft, latency, memory, max-model, balanced, quality
+        #[arg(long, default_value = "balanced")]
+        objective: String,
+
+        /// Maximum experiments
+        #[arg(long, default_value_t = 3)]
+        max_experiments: u32,
+
+        /// Maximum planning minutes
+        #[arg(long, default_value_t = 20)]
+        max_minutes: u32,
+
+        /// JSON output
+        #[arg(long)]
+        json: bool,
+    },
     /// Show explicit architecture, tokenizer, and quantization capabilities
     Support,
     /// Run a controlled lifecycle calibration and compare estimates to observations
@@ -1421,6 +1584,113 @@ fn main() {
             if let Err(error) =
                 run_adaptive_apply(plan, confirm, performance_profile, output, json)
             {
+                eprintln!("Error: {error}");
+                std::process::exit(1);
+            }
+        }
+        Commands::Forecast {
+            model,
+            ram,
+            context,
+            max_tokens,
+            context_args,
+            device,
+            gpu_layers,
+            performance_profile,
+            json,
+        } => {
+            if let Err(error) = run_forecast(
+                model,
+                ram,
+                context,
+                max_tokens,
+                context_args,
+                device,
+                gpu_layers,
+                performance_profile,
+                json,
+            ) {
+                eprintln!("Error: {error}");
+                std::process::exit(1);
+            }
+        }
+        Commands::QualityCompare {
+            baseline,
+            candidate,
+            strict,
+            allow_similar,
+            json,
+        } => {
+            if let Err(error) = run_quality_compare(baseline, candidate, strict, allow_similar, json)
+            {
+                eprintln!("Error: {error}");
+                std::process::exit(1);
+            }
+        }
+        Commands::IntelligencePlan {
+            model,
+            ram,
+            context,
+            context_args,
+            device,
+            gpu_layers,
+            performance_profile,
+            objective,
+            quality,
+            quality_report,
+            max_ram,
+            max_vram,
+            max_ttft_ms,
+            min_decode,
+            json,
+        } => {
+            if let Err(error) = run_intelligence_plan(
+                model,
+                ram,
+                context,
+                context_args,
+                device,
+                gpu_layers,
+                performance_profile,
+                objective,
+                quality,
+                quality_report,
+                max_ram,
+                max_vram,
+                max_ttft_ms,
+                min_decode,
+                json,
+            ) {
+                eprintln!("Error: {error}");
+                std::process::exit(1);
+            }
+        }
+        Commands::CalibrationAdvise {
+            model,
+            ram,
+            context,
+            context_args,
+            device,
+            gpu_layers,
+            performance_profile,
+            objective,
+            max_experiments,
+            max_minutes,
+            json,
+        } => {
+            if let Err(error) = run_calibration_advise(
+                model,
+                ram,
+                context,
+                context_args,
+                device,
+                gpu_layers,
+                performance_profile,
+                objective,
+                max_experiments,
+                max_minutes,
+                json,
+            ) {
                 eprintln!("Error: {error}");
                 std::process::exit(1);
             }
@@ -3197,6 +3467,7 @@ fn run_throughput_benchmark(
         let record = ramforge_runtime::PerformanceRecord::from_benchmark(identity, &report);
         let mut store = ramforge_runtime::PerformanceProfileStore::load(path)
             .map_err(|error| anyhow::anyhow!(error))?;
+        store.register_hardware(&hardware);
         store.insert(record);
         store.save(path).map_err(|error| anyhow::anyhow!(error))?;
         eprintln!("Performance profile updated: {}", path.display());
@@ -4690,6 +4961,7 @@ fn persist_adaptive_measurement(
     inputs: &AdaptiveInputs,
     strategy: &ramforge_runtime::AdaptiveStrategy,
     report: &ramforge_runtime::BenchmarkReport,
+    quality: Option<&ramforge_runtime::intelligence::QualityReport>,
 ) -> anyhow::Result<()> {
     let mut workload = ramforge_runtime::workload_from_plan(
         &report.plan,
@@ -4705,9 +4977,18 @@ fn persist_adaptive_measurement(
         &workload,
         &report.plan,
     );
-    let record = ramforge_runtime::PerformanceRecord::from_benchmark(identity, report);
+    let mut record = ramforge_runtime::PerformanceRecord::from_benchmark(identity, report);
+    if let Some(quality) = quality {
+        record.quality = Some(ramforge_runtime::QualityEvidence {
+            status: quality.status.label().to_string(),
+            prompts: quality.prompts,
+            exact_matches: quality.exact_matches,
+            detail: quality.reasons.clone(),
+        });
+    }
     let mut store = ramforge_runtime::PerformanceProfileStore::load(path)
         .map_err(|error| anyhow::anyhow!(error))?;
+    store.register_hardware(&inputs.hardware);
     store.insert(record);
     store.save(path).map_err(|error| anyhow::anyhow!(error))?;
     Ok(())
@@ -5166,6 +5447,9 @@ fn run_adaptive_calibrate(
     let mut experiments = Vec::new();
     let mut executed = 0usize;
     let mut persistence_notes = Vec::new();
+    let mut baseline_quality_samples: Option<
+        Vec<ramforge_runtime::intelligence::OutputSample>,
+    > = None;
     for candidate in &candidate_set.candidates {
         let status = match &candidate.status {
             ramforge_runtime::CandidateStatus::Eligible => None,
@@ -5221,10 +5505,30 @@ fn run_adaptive_calibrate(
             warmup,
         ) {
             Ok((report, notes)) => {
+                let samples = report
+                    .runs_detail
+                    .iter()
+                    .map(ramforge_runtime::intelligence::OutputSample::from_run)
+                    .collect::<Vec<_>>();
+                let mut quality = None;
+                if candidate.strategy.id == candidate_set.baseline_id {
+                    baseline_quality_samples = Some(samples);
+                } else if let Some(baseline_samples) = baseline_quality_samples.as_ref() {
+                    let report_quality = ramforge_runtime::intelligence::evaluate_quality(
+                        baseline_samples,
+                        &samples,
+                        &ramforge_runtime::intelligence::QualityGateConfig::default(),
+                    );
+                    quality = Some(report_quality);
+                }
                 if let Some(path) = performance_profile.as_ref() {
-                    if let Err(error) =
-                        persist_adaptive_measurement(path, &inputs, &candidate.strategy, &report)
-                    {
+                    if let Err(error) = persist_adaptive_measurement(
+                        path,
+                        &inputs,
+                        &candidate.strategy,
+                        &report,
+                        quality.as_ref(),
+                    ) {
                         persistence_notes.push(format!(
                             "performance record for {} was not persisted: {error}",
                             candidate.strategy.label
@@ -5236,6 +5540,24 @@ fn run_adaptive_calibrate(
                     &report,
                 );
                 experiment.notes.extend(notes);
+                if let Some(quality) = quality.as_ref() {
+                    experiment.notes.push(format!(
+                        "free-output quality: {} (agreement={} bps, edit={} bps, exact={}/{})",
+                        quality.status.label(),
+                        quality.mean_token_agreement_bps,
+                        quality.mean_token_edit_similarity_bps,
+                        quality.exact_matches,
+                        quality.prompts
+                    ));
+                    if quality.status
+                        == ramforge_runtime::intelligence::QualityStatus::RegressionDetected
+                    {
+                        experiment.status = ramforge_runtime::ExperimentStatus::Rejected;
+                        experiment
+                            .notes
+                            .push("quality gate rejected this candidate".to_string());
+                    }
+                }
                 experiments.push(experiment);
             }
             Err(error) => {
@@ -5424,7 +5746,9 @@ fn run_adaptive_apply(
         .clone()
         .or_else(|| plan.performance_profile.as_ref().map(PathBuf::from));
     if let Some(path) = store_path.as_ref() {
-        if let Err(error) = persist_adaptive_measurement(path, &inputs, &plan.strategy, &report) {
+        if let Err(error) =
+            persist_adaptive_measurement(path, &inputs, &plan.strategy, &report, None)
+        {
             eprintln!("Warning: measured record was not persisted: {error}");
         }
     }
@@ -10347,6 +10671,569 @@ fn metadata_value_to_json(v: &ramforge_core::MetadataValue) -> serde_json::Value
             serde_json::json!(vals)
         }
     }
+}
+
+
+#[allow(clippy::too_many_arguments)]
+fn intelligence_identity(
+    inputs: &AdaptiveInputs,
+    context: u32,
+    context_config: &ramforge_runtime::ContextConfig,
+    threads: u32,
+    batch: u32,
+    device: &str,
+    gpu_layers: u32,
+    max_tokens: u32,
+    ram_bytes: Option<u64>,
+) -> anyhow::Result<ramforge_runtime::PerformanceIdentity> {
+    let requirements = model_requirements(
+        &inputs.gguf,
+        ModelRequirementConfig {
+            context_tokens: context,
+            batch_tokens: batch,
+            kv_bytes_per_element: 2,
+        },
+    );
+    let resolved = RuntimePlan::resolve_with_context(
+        &inputs.machine,
+        &requirements,
+        inputs
+            .model
+            .path
+            .as_deref()
+            .unwrap_or_default(),
+        RuntimeProfileKind::MaximumPerformance,
+        &ramforge_runtime::CustomRuntimeRequest {
+            context_tokens: Some(context),
+            batch_tokens: Some(batch),
+            threads: Some(threads),
+            load_mode: Some("mmap".to_string()),
+            no_repack: Some(false),
+            device: Some(device.to_string()),
+            gpu_layers: Some(gpu_layers),
+        },
+        context_config,
+    )
+    .map_err(|error| anyhow::anyhow!(error))?;
+    let mut workload = ramforge_runtime::workload_from_plan(
+        &resolved,
+        "off",
+        inputs.draft_path.as_ref().map(|_| 8),
+        Some(max_tokens),
+        ram_bytes,
+    );
+    workload.draft_model_fingerprint = inputs.draft_fingerprint.clone();
+    Ok(ramforge_runtime::performance_identity_with_plan(
+        &inputs.model,
+        &inputs.hardware,
+        &workload,
+        &resolved,
+    ))
+}
+
+fn load_intelligence_store(
+    path: Option<&PathBuf>,
+) -> anyhow::Result<ramforge_runtime::PerformanceProfileStore> {
+    match path {
+        Some(path) => ramforge_runtime::PerformanceProfileStore::load(path)
+            .map_err(|error| anyhow::anyhow!(error)),
+        None => Ok(ramforge_runtime::PerformanceProfileStore::default()),
+    }
+}
+
+fn prediction_line(prediction: &ramforge_runtime::intelligence::Prediction) -> String {
+    if prediction.abstained {
+        format!(
+            "{:<28} abstained ({})",
+            prediction.metric.label(),
+            prediction
+                .abstention
+                .map(|reason| reason.label().to_string())
+                .unwrap_or_else(|| "unknown".to_string())
+        )
+    } else {
+        let estimate = prediction.estimate.unwrap_or(0.0);
+        let lower = prediction.lower.unwrap_or(estimate);
+        let upper = prediction.upper.unwrap_or(estimate);
+        format!(
+            "{:<28} {:.4} {} interval {:.4}..{:.4} confidence={} evidence={} extrapolation={}",
+            prediction.metric.label(),
+            estimate,
+            prediction.unit,
+            lower,
+            upper,
+            prediction.confidence.label(),
+            prediction.evidence_count,
+            prediction.extrapolation.label()
+        )
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_forecast(
+    model_path: PathBuf,
+    ram_str: Option<String>,
+    context: u32,
+    max_tokens: u32,
+    context_args: ContextArgs,
+    device: String,
+    gpu_layers: u32,
+    performance_profile: Option<PathBuf>,
+    json_output: bool,
+) -> anyhow::Result<()> {
+    let ram_bytes = ram_str
+        .as_deref()
+        .map(parse_memory_size)
+        .transpose()
+        .map_err(|error| anyhow::anyhow!("invalid --ram: {error}"))?;
+    let context_config = context_args.config()?;
+    let threads = resolve_thread_count(context_args.threads)?;
+    let batch = context_config.batch_tokens.unwrap_or(64).max(1);
+    let inputs = collect_adaptive_inputs(
+        &model_path,
+        ram_bytes,
+        context,
+        batch,
+        threads,
+        &context_config,
+        None,
+    )?;
+    let identity = intelligence_identity(
+        &inputs,
+        context,
+        &context_config,
+        threads,
+        batch,
+        &device,
+        gpu_layers,
+        max_tokens,
+        ram_bytes,
+    )?;
+    let store = load_intelligence_store(performance_profile.as_ref())?;
+    let predictor = ramforge_runtime::intelligence::Predictor::with_context(
+        &store,
+        &inputs.model,
+        &inputs.hardware,
+    );
+    let metrics = [
+        ramforge_runtime::intelligence::PredictionMetric::Feasibility,
+        ramforge_runtime::intelligence::PredictionMetric::PeakRamBytes,
+        ramforge_runtime::intelligence::PredictionMetric::PeakVramBytes,
+        ramforge_runtime::intelligence::PredictionMetric::PrefillTokensPerSecond,
+        ramforge_runtime::intelligence::PredictionMetric::DecodeTokensPerSecond,
+        ramforge_runtime::intelligence::PredictionMetric::GenerationTokensPerSecond,
+        ramforge_runtime::intelligence::PredictionMetric::TimeToFirstTokenNs,
+        ramforge_runtime::intelligence::PredictionMetric::GenerationLatencyNs,
+    ];
+    let predictions = metrics
+        .iter()
+        .map(|metric| predictor.predict(&identity, *metric))
+        .collect::<Vec<_>>();
+    let validation = predictor.validate(
+        ramforge_runtime::intelligence::PredictionMetric::DecodeTokensPerSecond,
+    );
+    if json_output {
+        let value = serde_json::json!({
+            "schema_version": ramforge_runtime::intelligence::PREDICTION_SCHEMA_VERSION,
+            "identity": identity,
+            "predictions": predictions,
+            "validation": validation,
+        });
+        println!("{}", serde_json::to_string_pretty(&value)?);
+    } else {
+        println!(
+            "Forecast: model={:?} backend={} device={} context={} gpu_layers={} profile_records={}",
+            inputs.model.fingerprint,
+            identity.backend,
+            identity.device_id,
+            context,
+            gpu_layers,
+            store.records.len()
+        );
+        for prediction in &predictions {
+            println!("  {}", prediction_line(prediction));
+            for source in &prediction.uncertainty_sources {
+                println!("    uncertainty: {source}");
+            }
+        }
+        println!(
+            "  validation(decode): points={} abstained={} mae={:.4} mape={} bps coverage={} bps baseline_mae={:.4} better={}",
+            validation.evaluated,
+            validation.abstained,
+            validation.mae,
+            validation.mape_bps,
+            validation.coverage_bps,
+            validation.baseline_mae,
+            validation.better_than_baseline
+        );
+        println!(
+            "  note: predictions are estimates, not measurements; abstention means calibrate, not zero"
+        );
+    }
+    Ok(())
+}
+
+fn run_quality_compare(
+    baseline_path: PathBuf,
+    candidate_path: PathBuf,
+    strict: bool,
+    allow_similar: bool,
+    json_output: bool,
+) -> anyhow::Result<()> {
+    let baseline_text = std::fs::read_to_string(&baseline_path)
+        .map_err(|error| anyhow::anyhow!("read baseline report: {error}"))?;
+    let candidate_text = std::fs::read_to_string(&candidate_path)
+        .map_err(|error| anyhow::anyhow!("read candidate report: {error}"))?;
+    let baseline: ramforge_runtime::BenchmarkReport = serde_json::from_str(&baseline_text)
+        .map_err(|error| anyhow::anyhow!("parse baseline report: {error}"))?;
+    let candidate: ramforge_runtime::BenchmarkReport = serde_json::from_str(&candidate_text)
+        .map_err(|error| anyhow::anyhow!("parse candidate report: {error}"))?;
+    baseline.validate().map_err(|error| anyhow::anyhow!(error))?;
+    candidate.validate().map_err(|error| anyhow::anyhow!(error))?;
+    let baseline_samples = baseline
+        .runs_detail
+        .iter()
+        .map(ramforge_runtime::intelligence::OutputSample::from_run)
+        .collect::<Vec<_>>();
+    let candidate_samples = candidate
+        .runs_detail
+        .iter()
+        .map(ramforge_runtime::intelligence::OutputSample::from_run)
+        .collect::<Vec<_>>();
+    let config = if strict {
+        ramforge_runtime::intelligence::QualityGateConfig::strict()
+    } else {
+        ramforge_runtime::intelligence::QualityGateConfig::default()
+    };
+    let report = ramforge_runtime::intelligence::evaluate_quality(
+        &baseline_samples,
+        &candidate_samples,
+        &config,
+    );
+    if json_output {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    } else {
+        println!(
+            "Quality: status={} prompts={} exact={} token_agreement={} bps edit_similarity={} bps text_similarity={:?} deterministic={}/{}",
+            report.status.label(),
+            report.prompts,
+            report.exact_matches,
+            report.mean_token_agreement_bps,
+            report.mean_token_edit_similarity_bps,
+            report.mean_text_similarity_bps,
+            report.baseline_deterministic,
+            report.candidate_deterministic
+        );
+        for reason in &report.reasons {
+            println!("  reason: {reason}");
+        }
+        for limitation in &report.limitations {
+            println!("  limitation: {limitation}");
+        }
+    }
+    if !report.is_acceptable(allow_similar) {
+        return Err(anyhow::anyhow!(
+            "quality gate rejected the candidate (status={})",
+            report.status.label()
+        ));
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn intelligence_candidates(
+    inputs: &AdaptiveInputs,
+    context: u32,
+    context_config: &ramforge_runtime::ContextConfig,
+    threads: u32,
+    batch: u32,
+    device: &str,
+    gpu_layers: u32,
+    max_tokens: u32,
+    ram_bytes: Option<u64>,
+) -> anyhow::Result<Vec<ramforge_runtime::intelligence::PlanCandidateRequest>> {
+    let model_bytes = inputs
+        .model
+        .tensor_payload_bytes
+        .unwrap_or(inputs.model.file_bytes);
+    let mut requests = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    let mut push = |id: &str, device: &str, layers: u32| -> anyhow::Result<()> {
+        let identity = intelligence_identity(
+            inputs,
+            context,
+            context_config,
+            threads,
+            batch,
+            device,
+            layers,
+            max_tokens,
+            ram_bytes,
+        )?;
+        if seen.insert(identity.key()) {
+            requests.push(ramforge_runtime::intelligence::PlanCandidateRequest {
+                id: id.to_string(),
+                identity,
+                model_bytes,
+                quality: None,
+            });
+        }
+        Ok(())
+    };
+    push("cpu", "cpu", 0)?;
+    if gpu_layers > 0 || !device.eq_ignore_ascii_case("cpu") {
+        push("requested", device, gpu_layers)?;
+        if gpu_layers > 1 {
+            push("half-layers", device, gpu_layers / 2)?;
+        }
+    }
+    Ok(requests)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_intelligence_plan(
+    model_path: PathBuf,
+    ram_str: Option<String>,
+    context: u32,
+    context_args: ContextArgs,
+    device: String,
+    gpu_layers: u32,
+    performance_profile: Option<PathBuf>,
+    objective: String,
+    quality: String,
+    quality_report: Option<PathBuf>,
+    max_ram: Option<String>,
+    max_vram: Option<String>,
+    max_ttft_ms: Option<u64>,
+    min_decode: Option<f64>,
+    json_output: bool,
+) -> anyhow::Result<()> {
+    let objective = ramforge_runtime::intelligence::PlanObjective::parse(&objective)
+        .ok_or_else(|| anyhow::anyhow!("unknown objective {objective:?}"))?;
+    let quality = ramforge_runtime::intelligence::QualityRequirement::parse(&quality)
+        .ok_or_else(|| anyhow::anyhow!("unknown quality requirement {quality:?}"))?;
+    let ram_bytes = ram_str
+        .as_deref()
+        .map(parse_memory_size)
+        .transpose()
+        .map_err(|error| anyhow::anyhow!("invalid --ram: {error}"))?;
+    let context_config = context_args.config()?;
+    let threads = resolve_thread_count(context_args.threads)?;
+    let batch = context_config.batch_tokens.unwrap_or(64).max(1);
+    let inputs = collect_adaptive_inputs(
+        &model_path,
+        ram_bytes,
+        context,
+        batch,
+        threads,
+        &context_config,
+        None,
+    )?;
+    let mut candidates = intelligence_candidates(
+        &inputs,
+        context,
+        &context_config,
+        threads,
+        batch,
+        &device,
+        gpu_layers,
+        32,
+        ram_bytes,
+    )?;
+    if let Some(path) = quality_report.as_ref() {
+        let text = std::fs::read_to_string(path)
+            .map_err(|error| anyhow::anyhow!("read quality report map: {error}"))?;
+        let map: std::collections::BTreeMap<
+            String,
+            ramforge_runtime::intelligence::QualityReport,
+        > = serde_json::from_str(&text)
+            .map_err(|error| anyhow::anyhow!("parse quality report map: {error}"))?;
+        for candidate in &mut candidates {
+            if let Some(report) = map.get(&candidate.id) {
+                candidate.quality = Some(report.clone());
+            }
+        }
+    }
+    let store = load_intelligence_store(performance_profile.as_ref())?;
+    let predictor = ramforge_runtime::intelligence::Predictor::with_context(
+        &store,
+        &inputs.model,
+        &inputs.hardware,
+    );
+    let constraints = ramforge_runtime::intelligence::PlanConstraints {
+        max_ram_bytes: max_ram
+            .as_deref()
+            .map(parse_memory_size)
+            .transpose()
+            .map_err(|error| anyhow::anyhow!("invalid --max-ram: {error}"))?,
+        max_vram_bytes: max_vram
+            .as_deref()
+            .map(parse_memory_size)
+            .transpose()
+            .map_err(|error| anyhow::anyhow!("invalid --max-vram: {error}"))?,
+        max_context_tokens: Some(context),
+        max_ttft_ns: max_ttft_ms.map(|value| value.saturating_mul(1_000_000)),
+        min_decode_tokens_per_second: min_decode,
+        quality,
+        ..ramforge_runtime::intelligence::PlanConstraints::default()
+    };
+    constraints.validate().map_err(|error| anyhow::anyhow!(error))?;
+    let plan = ramforge_runtime::intelligence::plan_execution(
+        &predictor,
+        &candidates,
+        objective,
+        &constraints,
+    );
+    plan.validate().map_err(|error| anyhow::anyhow!(error))?;
+    if json_output {
+        println!("{}", serde_json::to_string_pretty(&plan)?);
+    } else {
+        println!(
+            "Intelligence plan: objective={} quality={:?} candidates={}",
+            plan.objective.label(),
+            constraints.quality,
+            plan.candidates.len()
+        );
+        for candidate in &plan.candidates {
+            let decode = candidate
+                .predictions
+                .get(&ramforge_runtime::intelligence::PredictionMetric::DecodeTokensPerSecond)
+                .and_then(|prediction| prediction.estimate)
+                .map(|value| format!("{value:.2} tok/s"))
+                .unwrap_or_else(|| "decode unknown".to_string());
+            println!(
+                "  {:<14} eligible={} score={:?} quality={} confidence={}",
+                candidate.id,
+                candidate.eligible,
+                candidate.score,
+                candidate.quality_status.label(),
+                candidate
+                    .predictions
+                    .get(&ramforge_runtime::intelligence::PredictionMetric::DecodeTokensPerSecond)
+                    .map(|prediction| prediction.confidence.label())
+                    .unwrap_or("none")
+            );
+            println!("    {decode}");
+            for reason in &candidate.rejection_reasons {
+                println!("    rejected: {reason}");
+            }
+            for tradeoff in &candidate.tradeoffs {
+                println!("    tradeoff: {tradeoff}");
+            }
+        }
+        match &plan.selected {
+            Some(selected) => println!("Selected: {selected}"),
+            None => println!("Selected: none"),
+        }
+        if let Some(calibration) = &plan.calibration {
+            println!(
+                "Calibration recommended: {} (metrics={:?}, max_experiments={})",
+                calibration.reason, calibration.metrics, calibration.max_experiments
+            );
+        }
+        for explanation in &plan.explanations {
+            println!("  {explanation}");
+        }
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_calibration_advise(
+    model_path: PathBuf,
+    ram_str: Option<String>,
+    context: u32,
+    context_args: ContextArgs,
+    device: String,
+    gpu_layers: u32,
+    performance_profile: Option<PathBuf>,
+    objective: String,
+    max_experiments: u32,
+    max_minutes: u32,
+    json_output: bool,
+) -> anyhow::Result<()> {
+    let objective = ramforge_runtime::intelligence::PlanObjective::parse(&objective)
+        .ok_or_else(|| anyhow::anyhow!("unknown objective {objective:?}"))?;
+    let ram_bytes = ram_str
+        .as_deref()
+        .map(parse_memory_size)
+        .transpose()
+        .map_err(|error| anyhow::anyhow!("invalid --ram: {error}"))?;
+    let context_config = context_args.config()?;
+    let threads = resolve_thread_count(context_args.threads)?;
+    let batch = context_config.batch_tokens.unwrap_or(64).max(1);
+    let inputs = collect_adaptive_inputs(
+        &model_path,
+        ram_bytes,
+        context,
+        batch,
+        threads,
+        &context_config,
+        None,
+    )?;
+    let candidates = intelligence_candidates(
+        &inputs,
+        context,
+        &context_config,
+        threads,
+        batch,
+        &device,
+        gpu_layers,
+        32,
+        ram_bytes,
+    )?;
+    let store = load_intelligence_store(performance_profile.as_ref())?;
+    let predictor = ramforge_runtime::intelligence::Predictor::with_context(
+        &store,
+        &inputs.model,
+        &inputs.hardware,
+    );
+    let budget = ramforge_runtime::intelligence::CalibrationBudget {
+        max_experiments,
+        max_total_minutes: max_minutes,
+        ..ramforge_runtime::intelligence::CalibrationBudget::default()
+    };
+    budget.validate().map_err(|error| anyhow::anyhow!(error))?;
+    let identities = candidates
+        .iter()
+        .map(|candidate| candidate.identity.clone())
+        .collect::<Vec<_>>();
+    let selection = ramforge_runtime::intelligence::propose_experiments(
+        &predictor,
+        &identities,
+        objective,
+        &budget,
+    );
+    if json_output {
+        println!("{}", serde_json::to_string_pretty(&selection)?);
+    } else {
+        println!(
+            "Calibration advice: objective={} budget={} experiments",
+            selection.objective.label(),
+            selection.budget.max_experiments
+        );
+        for proposal in &selection.proposals {
+            println!(
+                "  {:<28} priority={} bps confidence={} bps minutes={} context={} threads={}",
+                proposal.id,
+                proposal.priority_bps,
+                proposal.predicted_confidence_bps,
+                proposal.estimated_minutes,
+                proposal.identity.workload.context_tokens,
+                proposal.identity.workload.threads
+            );
+            for reason in &proposal.reasons {
+                println!("    {reason}");
+            }
+        }
+        if selection.proposals.is_empty() {
+            println!("  no experiment cleared the priority threshold");
+        }
+        for note in &selection.notes {
+            println!("  note: {note}");
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

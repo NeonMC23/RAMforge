@@ -666,6 +666,9 @@ mod tests {
             staged_vram_bytes: None,
             condition: "warm".to_string(),
             limitations: Vec::new(),
+            provenance: crate::profiling::MeasurementProvenance::Measured,
+            conditions: crate::profiling::MeasurementConditions::default(),
+            quality: None,
         };
         let report = resolve_compatibility_with_evidence(
             &model,

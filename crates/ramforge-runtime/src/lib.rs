@@ -37,6 +37,7 @@ pub mod gpu_observability;
 pub mod graph_manifest;
 pub mod inference;
 pub mod inference_service;
+pub mod intelligence;
 pub mod kv_cache;
 pub mod layer;
 pub(crate) mod layer_cache;
@@ -86,9 +87,10 @@ pub mod profiling;
 pub use profiling::{
     hardware_profile, model_profile, performance_identity, performance_identity_with_devices, performance_identity_with_plan,
     recommend, workload_from_plan,
-    AdaptiveRecommendation, HardwareProfile, MeasuredSummary, ModelProfile, PerformanceIdentity,
-    PerformanceProfileStore, PerformanceRecord, PlacementAdvice, QuantizationBucket,
-    ResidencyAdvice, SpeculativeAdvice, WorkloadProfile, PROFILING_SCHEMA_VERSION,
+    AdaptiveRecommendation, HardwareProfile, MeasuredSummary, MeasurementConditions,
+    MeasurementProvenance, ModelProfile, PerformanceIdentity, PerformanceProfileStore,
+    PerformanceRecord, PlacementAdvice, QualityEvidence, QuantizationBucket, ResidencyAdvice,
+    SpeculativeAdvice, WorkloadProfile, PROFILING_SCHEMA_VERSION,
 };
 pub mod profile;
 pub mod residency;

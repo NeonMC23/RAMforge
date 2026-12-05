@@ -364,6 +364,9 @@ mod tests {
             staged_vram_bytes: None,
             condition: "warm".to_string(),
             limitations: Vec::new(),
+            provenance: crate::profiling::MeasurementProvenance::Measured,
+            conditions: crate::profiling::MeasurementConditions::default(),
+            quality: None,
         };
         let invalidation = record_invalidation(&record, Some("model"), "hw");
         assert!(!invalidation.reusable);

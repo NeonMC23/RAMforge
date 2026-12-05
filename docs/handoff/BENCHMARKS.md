@@ -745,3 +745,26 @@ test was performed.
 - GPU execution/residency is not validated.
 - Do not report a speedup from one run; use `REPEATS` and inspect variability.
 - Keep large models opt-in; the harness never downloads anything.
+
+## R2 performance intelligence
+
+R2 adds a persistent performance-intelligence layer and four CLI commands:
+
+```sh
+ramforge forecast MODEL.gguf --context 512 --threads 4 \
+  --performance-profile profiles.json
+ramforge quality-compare baseline.json candidate.json --allow-similar
+ramforge intelligence-plan MODEL.gguf --context 256 --threads 4 \
+  --performance-profile profiles.json --objective throughput
+ramforge calibration-advise MODEL.gguf --context 512 --threads 4 \
+  --performance-profile profiles.json --objective throughput
+```
+
+`benchmark --json` now includes `output_text` per run (schema 22) so free-output
+quality can be compared without regenerating. `--performance-profile` stores
+measurement provenance, dynamic conditions, the hardware profile and optional
+quality evidence. Predictions are estimates and may abstain; see
+`docs/research/R2_PERFORMANCE_INTELLIGENCE/` for the full method and measured
+results.
+
+The native pin, forgeCORE boundary and benchmark safety rules are unchanged.

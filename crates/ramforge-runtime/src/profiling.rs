@@ -25,6 +25,10 @@ use crate::support::model_execution_support;
 /// current schema are reusable through exact identity matching.
 pub const PROFILING_SCHEMA_VERSION: u32 = 4;
 const LEGACY_PROFILING_SCHEMA_VERSIONS: [u32; 3] = [1, 2, 3];
+/// Hard bound on a performance store read into memory. A profile store is
+/// small metadata; a multi-megabyte file is either corrupt or misuse.
+pub const MAX_PROFILE_STORE_BYTES: u64 = 64 * 1024 * 1024;
+pub const MAX_PROFILE_RECORDS: usize = 20_000;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QuantizationBucket {
@@ -407,7 +411,9 @@ pub struct PerformanceIdentity {
 
 impl PerformanceIdentity {
     pub fn is_reusable(&self) -> bool {
-        self.model_fingerprint.is_some() && !self.hardware_fingerprint.is_empty()
+        self.model_fingerprint.is_some()
+            && !self.hardware_fingerprint.is_empty()
+            && self.runtime_schema == PROFILING_SCHEMA_VERSION
     }
 
     pub fn key(&self) -> String {
@@ -437,10 +443,12 @@ impl PerformanceIdentity {
                 .unwrap_or(""),
         );
         text.push_str(&format!(
-            "|{}|{}|{}",
+            "|{}|{}|{}|{}|{}",
             self.context_key,
             self.multi_device_ids.join(","),
-            self.runtime_schema
+            self.runtime_schema,
+            self.workload.max_tokens.unwrap_or(0),
+            self.workload.ram_budget_bytes.unwrap_or(0)
         ));
         fnv_hex(text.as_bytes())
     }
@@ -505,6 +513,75 @@ pub fn performance_identity_with_devices(
     identity
 }
 
+/// How a performance record was obtained. Predictions are never Measurements.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum MeasurementProvenance {
+    #[default]
+    Measured,
+    Imported,
+    Estimated,
+    Simulated,
+}
+
+/// Dynamic operating conditions captured with a measurement. Stable hardware
+/// identity lives in [`HardwareProfile`]; these values must not participate in
+/// exact-identity matching.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct MeasurementConditions {
+    #[serde(default)]
+    pub warmup_runs: u32,
+    #[serde(default)]
+    pub measured_runs: u32,
+    #[serde(default)]
+    pub prompt_tokens: u64,
+    #[serde(default)]
+    pub generated_tokens: u64,
+    #[serde(default)]
+    pub peak_ram_bytes: Option<u64>,
+    #[serde(default)]
+    pub peak_vram_bytes: Option<u64>,
+    #[serde(default)]
+    pub cpu_busy_bps: Option<u32>,
+    #[serde(default)]
+    pub gpu_utilization_bps: Option<u32>,
+    #[serde(default)]
+    pub storage_read_bytes: Option<u64>,
+    #[serde(default)]
+    pub storage_read_bytes_per_second: Option<u64>,
+    #[serde(default)]
+    pub temperature_celsius: Option<i32>,
+    #[serde(default)]
+    pub power_milliwatts: Option<u64>,
+    #[serde(default)]
+    pub memory_pressure_full_bps: Option<u32>,
+    #[serde(default)]
+    pub interrupted: bool,
+    /// How the observation was produced (for example `benchmark`).
+    #[serde(default)]
+    pub measurement_method: String,
+    /// Aggregation used for the point stored in the record.
+    #[serde(default)]
+    pub aggregation: String,
+    /// Raw per-run observations. Bounded by the benchmark run limit.
+    #[serde(default)]
+    pub raw_generation_tokens_per_second: Vec<f64>,
+    #[serde(default)]
+    pub raw_decode_tokens_per_second: Vec<f64>,
+    #[serde(default)]
+    pub raw_time_to_first_token_ns: Vec<u64>,
+}
+
+/// Quality evidence attached to a performance record. The absence of this
+/// field means "not evaluated", never "quality validated".
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QualityEvidence {
+    pub status: String,
+    pub prompts: u32,
+    pub exact_matches: u32,
+    pub detail: Vec<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PerformanceRecord {
     pub identity: PerformanceIdentity,
@@ -535,6 +612,13 @@ pub struct PerformanceRecord {
     pub staged_vram_bytes: Option<u64>,
     pub condition: String,
     pub limitations: Vec<String>,
+    #[serde(default)]
+    pub provenance: MeasurementProvenance,
+    #[serde(default)]
+    pub conditions: MeasurementConditions,
+    /// `None` means quality was not evaluated for this record.
+    #[serde(default)]
+    pub quality: Option<QualityEvidence>,
 }
 
 impl PerformanceRecord {
@@ -542,6 +626,16 @@ impl PerformanceRecord {
         let last = report.runs_detail.last();
         let speculative = last.and_then(|run| run.speculative.as_ref());
         let total_generation_ns = last.map(|run| run.generation_ns).unwrap_or(0);
+        // Whole-machine telemetry is sampled even for a CPU-only run because
+        // the GPU may be busy elsewhere. Device energy/VRAM fields are only
+        // attributed to this measurement when the run actually offloaded.
+        let uses_gpu = identity.workload.gpu_layers > 0
+            || !identity.device_id.eq_ignore_ascii_case("cpu");
+        let gpu_telemetry = if uses_gpu {
+            last.and_then(|run| run.telemetry.as_ref())
+        } else {
+            None
+        };
         Self {
             identity,
             captured_at_unix_ms: now_unix_ms(),
@@ -566,7 +660,110 @@ impl PerformanceRecord {
                 .map(|lifecycle| lifecycle.resident_bytes),
             condition: report.condition.clone(),
             limitations: report.limitations.clone(),
+            provenance: MeasurementProvenance::Measured,
+            conditions: MeasurementConditions {
+                warmup_runs: report.warmup_runs,
+                measured_runs: report.runs,
+                prompt_tokens: last.map(|run| run.prompt_tokens).unwrap_or(0),
+                generated_tokens: last.map(|run| run.generated_tokens).unwrap_or(0),
+                peak_ram_bytes: last.and_then(|run| run.pss_bytes),
+                peak_vram_bytes: gpu_telemetry
+                    .and_then(|telemetry| telemetry.gpus.iter().filter_map(|gpu| gpu.memory_used_max_bytes).max()),
+                cpu_busy_bps: last.and_then(|run| run.cpu.as_ref().map(|cpu| cpu.busy_bps)),
+                gpu_utilization_bps: gpu_telemetry
+                    .and_then(|telemetry| telemetry.gpus.iter().filter_map(|gpu| gpu.utilization_mean_bps).max()),
+                storage_read_bytes: last.and_then(|run| run.storage_read_bytes),
+                storage_read_bytes_per_second: last
+                    .and_then(|run| run.telemetry.as_ref())
+                    .and_then(|telemetry| {
+                        telemetry
+                            .storage
+                            .iter()
+                            .filter_map(|device| device.read_bytes_per_second_max)
+                            .max()
+                    }),
+                temperature_celsius: gpu_telemetry
+                    .and_then(|telemetry| {
+                        telemetry
+                            .gpus
+                            .iter()
+                            .filter_map(|gpu| gpu.temperature_max_celsius)
+                            .max()
+                    }),
+                power_milliwatts: gpu_telemetry
+                    .and_then(|telemetry| {
+                        telemetry
+                            .gpus
+                            .iter()
+                            .filter_map(|gpu| gpu.power_mean_milliwatts)
+                            .max()
+                    }),
+                memory_pressure_full_bps: last
+                    .and_then(|run| run.telemetry.as_ref())
+                    .and_then(|telemetry| telemetry.memory_pressure_full_max_bps),
+                interrupted: last.is_some_and(|run| run.stop_reason == "cancelled"),
+                measurement_method: "benchmark".to_string(),
+                aggregation: "median".to_string(),
+                raw_generation_tokens_per_second: report
+                    .runs_detail
+                    .iter()
+                    .map(|run| run.generation_tokens_per_second)
+                    .collect(),
+                raw_decode_tokens_per_second: report
+                    .runs_detail
+                    .iter()
+                    .filter_map(|run| run.decode_tokens_per_second)
+                    .collect(),
+                raw_time_to_first_token_ns: report
+                    .runs_detail
+                    .iter()
+                    .filter_map(|run| run.time_to_first_token_ns)
+                    .collect(),
+            },
+            quality: None,
         }
+    }
+
+    /// Coarse measurement-quality score in basis points. This is not a
+    /// statistical confidence interval; it penalises incomplete runs, high
+    /// variability and memory pressure so such records do not dominate
+    /// prediction.
+    pub fn measurement_quality_bps(&self) -> u16 {
+        let mut quality = 10_000u16;
+        if self.conditions.interrupted {
+            return 0;
+        }
+        quality = quality.saturating_sub(match self.conditions.measured_runs {
+            0 => 5_000,
+            1 => 3_000,
+            2 => 1_500,
+            _ => 0,
+        });
+        let mut raw = self.conditions.raw_generation_tokens_per_second.clone();
+        raw.retain(|value| value.is_finite() && *value >= 0.0);
+        if raw.len() >= 2 {
+            raw.sort_by(|left, right| left.total_cmp(right));
+            let median = raw[raw.len() / 2];
+            if median > 0.0 {
+                let spread = (raw[raw.len() - 1] - raw[0]) / median;
+                let penalty = ((spread * 10_000.0) / 2.0).clamp(0.0, 3_000.0) as u16;
+                quality = quality.saturating_sub(penalty);
+            }
+        }
+        if self
+            .conditions
+            .memory_pressure_full_bps
+            .is_some_and(|pressure| pressure > 500)
+        {
+            quality = quality.saturating_sub(1_500);
+        }
+        if self.conditions.measured_runs == 0
+            && self.conditions.prompt_tokens == 0
+            && self.conditions.generated_tokens == 0
+        {
+            quality = quality.saturating_sub(1_000);
+        }
+        quality
     }
 
     pub fn validate(&self) -> Result<(), String> {
@@ -580,6 +777,32 @@ impl PerformanceRecord {
         if self.condition.is_empty() {
             return Err("performance record condition is empty".to_string());
         }
+        if self.total_generation_ns == 0 {
+            return Err("performance record has no generation duration".to_string());
+        }
+        if let Some(decode) = self.decode_tokens_per_second {
+            if !decode.is_finite() || decode < 0.0 {
+                return Err("decode throughput must be finite and non-negative".to_string());
+            }
+        }
+        if let Some(ttft) = self.time_to_first_token_ns {
+            if self.total_generation_ns > 0 && ttft > self.total_generation_ns.saturating_mul(2) {
+                return Err("time to first token is inconsistent with total duration".to_string());
+            }
+        }
+        if self.provenance == MeasurementProvenance::Measured {
+            if self.conditions.interrupted {
+                return Err("interrupted measurement must not be recorded as measured".to_string());
+            }
+            if self.generation_tokens_per_second <= 0.0 {
+                return Err("measured throughput must be greater than zero".to_string());
+            }
+            // 100k tokens/s is far beyond any supported local inference path;
+            // treating it as invalid catches unit errors and corrupt joins.
+            if self.generation_tokens_per_second > 100_000.0 {
+                return Err("measured throughput is implausibly large".to_string());
+            }
+        }
         Ok(())
     }
 }
@@ -588,6 +811,12 @@ impl PerformanceRecord {
 pub struct PerformanceProfileStore {
     pub schema_version: u32,
     pub records: Vec<PerformanceRecord>,
+    /// Hardware profiles referenced by stored records. Keeping the profile
+    /// allows partial compatibility assessment when a machine is similar but
+    /// not byte-identical (for example a driver or RAM upgrade). The identity
+    /// fingerprint remains authoritative for exact matches.
+    #[serde(default)]
+    pub hardware_profiles: Vec<HardwareProfile>,
 }
 
 impl Default for PerformanceProfileStore {
@@ -595,6 +824,7 @@ impl Default for PerformanceProfileStore {
         Self {
             schema_version: PROFILING_SCHEMA_VERSION,
             records: Vec::new(),
+            hardware_profiles: Vec::new(),
         }
     }
 }
@@ -604,10 +834,51 @@ impl PerformanceProfileStore {
         if !path.exists() {
             return Ok(Self::default());
         }
+        let metadata = std::fs::metadata(path).map_err(|error| error.to_string())?;
+        if metadata.len() > MAX_PROFILE_STORE_BYTES {
+            return Err(format!(
+                "performance profile store is {} bytes; limit is {}",
+                metadata.len(),
+                MAX_PROFILE_STORE_BYTES
+            ));
+        }
         let text = std::fs::read_to_string(path).map_err(|error| error.to_string())?;
-        let store: Self = serde_json::from_str(&text).map_err(|error| error.to_string())?;
+        let mut store: Self = serde_json::from_str(&text).map_err(|error| error.to_string())?;
+        // Legacy stores are readable and migrate to the current schema on the
+        // next save. Records themselves keep their own runtime schema, so a
+        // legacy record never satisfies an exact current-identity lookup.
+        if LEGACY_PROFILING_SCHEMA_VERSIONS.contains(&store.schema_version) {
+            store.schema_version = PROFILING_SCHEMA_VERSION;
+        }
         store.validate()?;
         Ok(store)
+    }
+
+    /// Load a store, quarantining a corrupt file instead of silently replacing
+    /// it. Returns the empty store plus an explicit warning.
+    pub fn load_recovering(path: &Path) -> (Self, Vec<String>) {
+        match Self::load(path) {
+            Ok(store) => (store, Vec::new()),
+            Err(error) => {
+                let mut warnings = Vec::new();
+                if path.exists() {
+                    let quarantine = path.with_extension(format!(
+                        "corrupt-{}",
+                        now_unix_ms().unwrap_or(0)
+                    ));
+                    match std::fs::rename(path, &quarantine) {
+                        Ok(()) => warnings.push(format!(
+                            "performance profile store was corrupt ({error}); moved to {}",
+                            quarantine.display()
+                        )),
+                        Err(rename_error) => warnings.push(format!(
+                            "performance profile store was corrupt ({error}); quarantine failed: {rename_error}"
+                        )),
+                    }
+                }
+                (Self::default(), warnings)
+            }
+        }
     }
 
     pub fn save(&self, path: &Path) -> Result<(), String> {
@@ -615,11 +886,23 @@ impl PerformanceProfileStore {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
         }
-        let temp = path.with_extension("tmp");
         let mut snapshot = self.clone();
         snapshot.schema_version = PROFILING_SCHEMA_VERSION;
         let text = serde_json::to_string_pretty(&snapshot).map_err(|error| error.to_string())?;
+        if text.len() as u64 > MAX_PROFILE_STORE_BYTES {
+            return Err(format!(
+                "performance profile store would be {} bytes; limit is {}",
+                text.len(),
+                MAX_PROFILE_STORE_BYTES
+            ));
+        }
+        let temp = path.with_extension(format!("tmp-{}", std::process::id()));
         std::fs::write(&temp, text).map_err(|error| error.to_string())?;
+        // Flush before replacing the destination so a crash cannot leave a
+        // zero-length store in place.
+        if let Ok(file) = std::fs::File::open(&temp) {
+            let _ = file.sync_all();
+        }
         std::fs::rename(&temp, path).map_err(|error| error.to_string())?;
         Ok(())
     }
@@ -633,10 +916,46 @@ impl PerformanceProfileStore {
                 self.schema_version
             ));
         }
+        if self.records.len() > MAX_PROFILE_RECORDS {
+            return Err(format!(
+                "performance profile store has {} records; limit is {}",
+                self.records.len(),
+                MAX_PROFILE_RECORDS
+            ));
+        }
         for record in &self.records {
             record.validate()?;
         }
         Ok(())
+    }
+
+    /// Remove stale or surplus records. The newest record per exact identity is
+    /// always retained within the age window; older observations are dropped
+    /// only when the store exceeds its cap.
+    pub fn prune(&mut self, max_age_ms: u64, now_unix_ms: u64, max_records: usize) -> usize {
+        let before = self.records.len();
+        let mut retained: Vec<PerformanceRecord> = self
+            .records
+            .iter()
+            .filter(|record| {
+                record
+                    .captured_at_unix_ms
+                    .map(|captured| now_unix_ms.saturating_sub(captured) <= max_age_ms)
+                    .unwrap_or(true)
+            })
+            .cloned()
+            .collect();
+        if retained.len() > max_records {
+            retained.sort_by(|left, right| {
+                right
+                    .captured_at_unix_ms
+                    .unwrap_or(0)
+                    .cmp(&left.captured_at_unix_ms.unwrap_or(0))
+            });
+            retained.truncate(max_records);
+        }
+        self.records = retained;
+        before.saturating_sub(self.records.len())
     }
 
     /// Insert or replace the exact identity. Never overwrite a different model,
@@ -651,6 +970,28 @@ impl PerformanceProfileStore {
         } else {
             self.records.push(record);
         }
+    }
+
+    /// Register or refresh the hardware profile referenced by measurements.
+    pub fn register_hardware(&mut self, hardware: &HardwareProfile) {
+        if let Some(existing) = self
+            .hardware_profiles
+            .iter_mut()
+            .find(|existing| existing.fingerprint == hardware.fingerprint)
+        {
+            *existing = hardware.clone();
+        } else {
+            self.hardware_profiles.push(hardware.clone());
+        }
+        if self.hardware_profiles.len() > 64 {
+            self.hardware_profiles.remove(0);
+        }
+    }
+
+    pub fn hardware_for(&self, fingerprint: &str) -> Option<&HardwareProfile> {
+        self.hardware_profiles
+            .iter()
+            .find(|hardware| hardware.fingerprint == fingerprint)
     }
 
     pub fn exact(&self, identity: &PerformanceIdentity) -> Option<&PerformanceRecord> {
@@ -1132,6 +1473,9 @@ mod tests {
             staged_vram_bytes: None,
             condition: "warm".to_string(),
             limitations: Vec::new(),
+            provenance: MeasurementProvenance::Measured,
+            conditions: MeasurementConditions::default(),
+            quality: None,
         });
         assert!(store.exact(&identity).is_some());
         let mut other = identity.clone();
@@ -1240,6 +1584,9 @@ mod tests {
             staged_vram_bytes: None,
             condition: "warm".to_string(),
             limitations: vec!["short-run".to_string()],
+            provenance: MeasurementProvenance::Measured,
+            conditions: MeasurementConditions::default(),
+            quality: None,
         };
         store.insert(record.clone());
         store.save(&path).unwrap();
