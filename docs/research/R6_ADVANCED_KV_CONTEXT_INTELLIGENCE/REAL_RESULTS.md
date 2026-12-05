@@ -1,5 +1,11 @@
 # R6 Real Results
 
+> **R6.1 correction (2026-12-06).** These results were not wrong for their
+> exact prompts, but they were over-generalized. Multi-prompt suites found CPU
+> BF16/Q8_0 and CUDA Q8_0 regressions on different prompts, and R6 evidence
+> lacked device, batch, flash-attention and generation-budget scope. See the
+> R6.1 dossier for corrected tables and gates.
+
 Environment:
 
 - CPU: 11th Gen Intel Core i5-11400H, 6 cores / 12 threads.

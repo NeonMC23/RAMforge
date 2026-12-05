@@ -1,0 +1,260 @@
+{
+  "alternate_mode": {
+    "batched": false,
+    "effective_batch_tokens": 256,
+    "effective_sequence_max": 4,
+    "generation_ns": 743356768,
+    "max_tokens": 8,
+    "notes": [
+      "greedy generation only; temperature and sampling are not varied",
+      "batched mode decodes one token per sequence in a single native batch",
+      "sequential mode keeps all sequences in one context but runs them one at a time"
+    ],
+    "outputs": [
+      {
+        "prompt_digest": "len=24:fnv=b77756c4521a1d74",
+        "prompt_index": 0,
+        "prompt_tokens": 5,
+        "sequence": 0,
+        "text": " Paris, and the capital of France is",
+        "tokens": [
+          12095,
+          11,
+          323,
+          279,
+          6722,
+          315,
+          9625,
+          374
+        ]
+      },
+      {
+        "prompt_digest": "len=26:fnv=f45c888e99ccd4ca",
+        "prompt_index": 1,
+        "prompt_tokens": 5,
+        "sequence": 1,
+        "text": " red, blue, and yellow. These",
+        "tokens": [
+          2518,
+          11,
+          6303,
+          11,
+          323,
+          13753,
+          13,
+          4220
+        ]
+      },
+      {
+        "prompt_digest": "len=7:fnv=d1267b5336ea6ca1",
+        "prompt_index": 2,
+        "prompt_tokens": 5,
+        "sequence": 2,
+        "text": " 4\n\\]\n\nSo, the",
+        "tokens": [
+          220,
+          19,
+          198,
+          59,
+          2533,
+          4416,
+          11,
+          279
+        ]
+      },
+      {
+        "prompt_digest": "len=31:fnv=41f5e8c5f569c6cd",
+        "prompt_index": 3,
+        "prompt_tokens": 8,
+        "sequence": 3,
+        "text": " apple. Sure, I can do that",
+        "tokens": [
+          23268,
+          13,
+          22555,
+          11,
+          358,
+          646,
+          653,
+          429
+        ]
+      }
+    ],
+    "prefill_ns": 161253719,
+    "requested_sequences": 4,
+    "schema_version": 1
+  },
+  "concurrent": true,
+  "forward": {
+    "batched": true,
+    "effective_batch_tokens": 256,
+    "effective_sequence_max": 4,
+    "generation_ns": 267276956,
+    "max_tokens": 8,
+    "notes": [
+      "greedy generation only; temperature and sampling are not varied",
+      "batched mode decodes one token per sequence in a single native batch",
+      "sequential mode keeps all sequences in one context but runs them one at a time"
+    ],
+    "outputs": [
+      {
+        "prompt_digest": "len=24:fnv=b77756c4521a1d74",
+        "prompt_index": 0,
+        "prompt_tokens": 5,
+        "sequence": 0,
+        "text": " Paris, and the capital of France is",
+        "tokens": [
+          12095,
+          11,
+          323,
+          279,
+          6722,
+          315,
+          9625,
+          374
+        ]
+      },
+      {
+        "prompt_digest": "len=26:fnv=f45c888e99ccd4ca",
+        "prompt_index": 1,
+        "prompt_tokens": 5,
+        "sequence": 1,
+        "text": " red, blue, and yellow. These",
+        "tokens": [
+          2518,
+          11,
+          6303,
+          11,
+          323,
+          13753,
+          13,
+          4220
+        ]
+      },
+      {
+        "prompt_digest": "len=7:fnv=d1267b5336ea6ca1",
+        "prompt_index": 2,
+        "prompt_tokens": 5,
+        "sequence": 2,
+        "text": " 4\n\\]\n\nSo, the",
+        "tokens": [
+          220,
+          19,
+          198,
+          59,
+          2533,
+          4416,
+          11,
+          279
+        ]
+      },
+      {
+        "prompt_digest": "len=31:fnv=41f5e8c5f569c6cd",
+        "prompt_index": 3,
+        "prompt_tokens": 8,
+        "sequence": 3,
+        "text": " apple. Sure, I can do that",
+        "tokens": [
+          23268,
+          13,
+          22555,
+          11,
+          358,
+          646,
+          653,
+          429
+        ]
+      }
+    ],
+    "prefill_ns": 140554356,
+    "requested_sequences": 4,
+    "schema_version": 1
+  },
+  "isolation_and_mode_agreement": true,
+  "mismatched_prompts": [],
+  "reverse": {
+    "batched": true,
+    "effective_batch_tokens": 256,
+    "effective_sequence_max": 4,
+    "generation_ns": 250644095,
+    "max_tokens": 8,
+    "notes": [
+      "greedy generation only; temperature and sampling are not varied",
+      "batched mode decodes one token per sequence in a single native batch",
+      "sequential mode keeps all sequences in one context but runs them one at a time"
+    ],
+    "outputs": [
+      {
+        "prompt_digest": "len=31:fnv=41f5e8c5f569c6cd",
+        "prompt_index": 0,
+        "prompt_tokens": 8,
+        "sequence": 0,
+        "text": " apple. Sure, I can do that",
+        "tokens": [
+          23268,
+          13,
+          22555,
+          11,
+          358,
+          646,
+          653,
+          429
+        ]
+      },
+      {
+        "prompt_digest": "len=7:fnv=d1267b5336ea6ca1",
+        "prompt_index": 1,
+        "prompt_tokens": 5,
+        "sequence": 1,
+        "text": " 4\n\\]\n\nSo, the",
+        "tokens": [
+          220,
+          19,
+          198,
+          59,
+          2533,
+          4416,
+          11,
+          279
+        ]
+      },
+      {
+        "prompt_digest": "len=26:fnv=f45c888e99ccd4ca",
+        "prompt_index": 2,
+        "prompt_tokens": 5,
+        "sequence": 2,
+        "text": " red, blue, and yellow. These",
+        "tokens": [
+          2518,
+          11,
+          6303,
+          11,
+          323,
+          13753,
+          13,
+          4220
+        ]
+      },
+      {
+        "prompt_digest": "len=24:fnv=b77756c4521a1d74",
+        "prompt_index": 3,
+        "prompt_tokens": 5,
+        "sequence": 3,
+        "text": " Paris, and the capital of France is",
+        "tokens": [
+          12095,
+          11,
+          323,
+          279,
+          6722,
+          315,
+          9625,
+          374
+        ]
+      }
+    ],
+    "prefill_ns": 123880220,
+    "requested_sequences": 4,
+    "schema_version": 1
+  }
+}

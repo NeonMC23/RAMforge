@@ -1,0 +1,58 @@
+[
+  {
+    "backend": "gpu",
+    "device_id": "forgecore/gpu/0/cuda0",
+    "offload_kqv": true,
+    "context_tokens": 256,
+    "sequences": 1,
+    "estimated_bytes": 7340032,
+    "native_context_bytes": 7340032,
+    "host_context_bytes": 0,
+    "device_context_bytes": 7340032,
+    "relative_error_bps": 0,
+    "gpu_layers": 99,
+    "offload_label": "on"
+  },
+  {
+    "backend": "gpu",
+    "device_id": "forgecore/gpu/0/cuda0",
+    "offload_kqv": false,
+    "context_tokens": 256,
+    "sequences": 1,
+    "estimated_bytes": 7340032,
+    "native_context_bytes": 7340032,
+    "host_context_bytes": 7340032,
+    "device_context_bytes": 0,
+    "relative_error_bps": 0,
+    "gpu_layers": 99,
+    "offload_label": "off"
+  },
+  {
+    "backend": "hybrid",
+    "device_id": "forgecore/gpu/0/cuda0",
+    "offload_kqv": true,
+    "context_tokens": 256,
+    "sequences": 1,
+    "estimated_bytes": 7340032,
+    "native_context_bytes": 7340032,
+    "host_context_bytes": 4980736,
+    "device_context_bytes": 2359296,
+    "relative_error_bps": 0,
+    "gpu_layers": 10,
+    "offload_label": "on"
+  },
+  {
+    "backend": "hybrid",
+    "device_id": "forgecore/gpu/0/cuda0",
+    "offload_kqv": false,
+    "context_tokens": 256,
+    "sequences": 1,
+    "estimated_bytes": 7340032,
+    "native_context_bytes": 7340032,
+    "host_context_bytes": 7340032,
+    "device_context_bytes": 0,
+    "relative_error_bps": 0,
+    "gpu_layers": 10,
+    "offload_label": "off"
+  }
+]

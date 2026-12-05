@@ -1,0 +1,98 @@
+[
+  {
+    "format_k": "f32",
+    "format_v": "f32",
+    "context_tokens": 256,
+    "sequences": 1,
+    "sequence_mode": "per_sequence",
+    "estimated_bytes": 14680064,
+    "native_context_bytes": 14680064,
+    "host_context_bytes": 14680064,
+    "device_context_bytes": 0,
+    "relative_error_bps": 0
+  },
+  {
+    "format_k": "f16",
+    "format_v": "f16",
+    "context_tokens": 256,
+    "sequences": 1,
+    "sequence_mode": "per_sequence",
+    "estimated_bytes": 7340032,
+    "native_context_bytes": 7340032,
+    "host_context_bytes": 7340032,
+    "device_context_bytes": 0,
+    "relative_error_bps": 0
+  },
+  {
+    "format_k": "bf16",
+    "format_v": "bf16",
+    "context_tokens": 256,
+    "sequences": 1,
+    "sequence_mode": "per_sequence",
+    "estimated_bytes": 7340032,
+    "native_context_bytes": 7340032,
+    "host_context_bytes": 7340032,
+    "device_context_bytes": 0,
+    "relative_error_bps": 0
+  },
+  {
+    "format_k": "q8_0",
+    "format_v": "q8_0",
+    "context_tokens": 256,
+    "sequences": 1,
+    "sequence_mode": "per_sequence",
+    "estimated_bytes": 3899392,
+    "native_context_bytes": 3899392,
+    "host_context_bytes": 3899392,
+    "device_context_bytes": 0,
+    "relative_error_bps": 0
+  },
+  {
+    "format_k": "q5_1",
+    "format_v": "q5_1",
+    "context_tokens": 256,
+    "sequences": 1,
+    "sequence_mode": "per_sequence",
+    "estimated_bytes": 2752512,
+    "native_context_bytes": 2752512,
+    "host_context_bytes": 2752512,
+    "device_context_bytes": 0,
+    "relative_error_bps": 0
+  },
+  {
+    "format_k": "q5_0",
+    "format_v": "q5_0",
+    "context_tokens": 256,
+    "sequences": 1,
+    "sequence_mode": "per_sequence",
+    "estimated_bytes": 2523136,
+    "native_context_bytes": 2523136,
+    "host_context_bytes": 2523136,
+    "device_context_bytes": 0,
+    "relative_error_bps": 0
+  },
+  {
+    "format_k": "q4_1",
+    "format_v": "q4_1",
+    "context_tokens": 256,
+    "sequences": 1,
+    "sequence_mode": "per_sequence",
+    "estimated_bytes": 2293760,
+    "native_context_bytes": 2293760,
+    "host_context_bytes": 2293760,
+    "device_context_bytes": 0,
+    "relative_error_bps": 0
+  },
+  {
+    "format_k": "q4_0",
+    "format_v": "q4_0",
+    "context_tokens": 256,
+    "sequences": 1,
+    "sequence_mode": "per_sequence",
+    "estimated_bytes": 2064384,
+    "native_context_bytes": 2064384,
+    "host_context_bytes": 2064384,
+    "device_context_bytes": 0,
+    "relative_error_bps": 0
+  }
+]

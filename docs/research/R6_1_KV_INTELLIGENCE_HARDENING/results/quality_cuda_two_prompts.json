@@ -1,0 +1,62 @@
+{
+  "backend": "gpu",
+  "device_id": "forgecore/gpu/0/cuda0",
+  "reference_format": "f16/f16",
+  "candidate_format": "q8_0/q8_0",
+  "context_tokens": 256,
+  "sequences": 1,
+  "batch_tokens": 64,
+  "ubatch_tokens": 64,
+  "flash_attn": "auto",
+  "max_tokens": 32,
+  "status": "regression_detected",
+  "exact_matches": 2,
+  "prompts": 4,
+  "token_agreement_bps": 6250,
+  "comparisons": [
+    {
+      "baseline_tokens": 32,
+      "candidate_tokens": 32,
+      "exact_match": false,
+      "common_prefix_tokens": 8,
+      "token_agreement_bps": 2500,
+      "token_edit_similarity_bps": 3125,
+      "text_similarity_bps": 4527,
+      "same_stop_reason": true,
+      "length_delta": 0
+    },
+    {
+      "baseline_tokens": 32,
+      "candidate_tokens": 32,
+      "exact_match": false,
+      "common_prefix_tokens": 8,
+      "token_agreement_bps": 2500,
+      "token_edit_similarity_bps": 3125,
+      "text_similarity_bps": 4527,
+      "same_stop_reason": true,
+      "length_delta": 0
+    },
+    {
+      "baseline_tokens": 32,
+      "candidate_tokens": 32,
+      "exact_match": true,
+      "common_prefix_tokens": 32,
+      "token_agreement_bps": 10000,
+      "token_edit_similarity_bps": 10000,
+      "text_similarity_bps": 10000,
+      "same_stop_reason": true,
+      "length_delta": 0
+    },
+    {
+      "baseline_tokens": 32,
+      "candidate_tokens": 32,
+      "exact_match": true,
+      "common_prefix_tokens": 32,
+      "token_agreement_bps": 10000,
+      "token_edit_similarity_bps": 10000,
+      "text_similarity_bps": 10000,
+      "same_stop_reason": true,
+      "length_delta": 0
+    }
+  ]
+}

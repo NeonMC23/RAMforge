@@ -35,6 +35,12 @@ the metadata exposes all required dimensions.
 > `n_seq_max` partitions the padded KV cell budget; it does not multiply total
 > KV bytes. R6 also models the native 256-token padding. See
 > `docs/research/R6_ADVANCED_KV_CONTEXT_INTELLIGENCE/ALLOCATION_AND_CONTEXT.md`.
+>
+> **R6.1 correction (2026-12-06).** With KQV offload enabled, KV follows the
+> offloaded layer share; a hybrid layer split places only that fraction in
+> VRAM. The estimate now splits KV proportionally instead of charging all KV
+> to the device. Unified KV storage is also modelled and measured. See
+> `docs/research/R6_1_KV_INTELLIGENCE_HARDENING/`.
 
 Measured comparisons:
 

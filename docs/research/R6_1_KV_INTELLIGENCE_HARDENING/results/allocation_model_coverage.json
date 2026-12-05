@@ -1,0 +1,52 @@
+[
+  {
+    "label": "qwen7b f16",
+    "format_k": "f16",
+    "format_v": "f16",
+    "context_tokens": 512,
+    "sequences": 1,
+    "estimated_bytes": 29360128,
+    "native_context_bytes": 29360128,
+    "relative_error_bps": 0
+  },
+  {
+    "label": "qwen7b q8",
+    "format_k": "q8_0",
+    "format_v": "q8_0",
+    "context_tokens": 512,
+    "sequences": 1,
+    "estimated_bytes": 15597568,
+    "native_context_bytes": 15597568,
+    "relative_error_bps": 0
+  },
+  {
+    "label": "deepseek mla f16",
+    "format_k": "f16",
+    "format_v": "f16",
+    "context_tokens": 256,
+    "sequences": 1,
+    "estimated_bytes": 70778880,
+    "native_context_bytes": 70778880,
+    "relative_error_bps": 0
+  },
+  {
+    "label": "deepseek mla q8",
+    "format_k": "q8_0",
+    "format_v": "q8_0",
+    "context_tokens": 256,
+    "sequences": 1,
+    "estimated_bytes": 37601280,
+    "native_context_bytes": 37601280,
+    "relative_error_bps": 0
+  },
+  {
+    "label": "smollm2 q8",
+    "format_k": "q8_0",
+    "format_v": "q8_0",
+    "context_tokens": 1024,
+    "sequences": 1,
+    "estimated_bytes": 12533760,
+    "native_context_bytes": 12533760,
+    "relative_error_bps": 0
+  }
+]

@@ -1,5 +1,11 @@
 # Quality Gating for KV Formats
 
+> **R6.1 correction (2026-12-06).** The tables below are single-prompt R6
+> observations. Multi-prompt R6.1 runs found BF16/Q8_0 divergence on other
+> prompts, added exact device/batch/flash/generation scope, and stopped
+> accepting R6 version-1 evidence. See
+> `docs/research/R6_1_KV_INTELLIGENCE_HARDENING/QUALITY_AND_GATING.md`.
+
 ## Why a KV-specific gate is necessary
 
 A KV dtype changes the numbers attention reads. A format can allocate

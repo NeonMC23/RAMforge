@@ -1,0 +1,134 @@
+{
+  "alternate_mode": {
+    "batched": false,
+    "effective_batch_tokens": 256,
+    "effective_sequence_max": 2,
+    "generation_ns": 53554476,
+    "max_tokens": 4,
+    "notes": [
+      "greedy generation only; temperature and sampling are not varied",
+      "batched mode decodes one token per sequence in a single native batch",
+      "sequential mode keeps all sequences in one context but runs them one at a time"
+    ],
+    "outputs": [
+      {
+        "prompt_digest": "len=24:fnv=b77756c4521a1d74",
+        "prompt_index": 0,
+        "prompt_tokens": 5,
+        "sequence": 0,
+        "text": " Paris, and the",
+        "tokens": [
+          12095,
+          11,
+          323,
+          279
+        ]
+      },
+      {
+        "prompt_digest": "len=26:fnv=f45c888e99ccd4ca",
+        "prompt_index": 1,
+        "prompt_tokens": 5,
+        "sequence": 1,
+        "text": " red, blue,",
+        "tokens": [
+          2518,
+          11,
+          6303,
+          11
+        ]
+      }
+    ],
+    "prefill_ns": 20000656,
+    "requested_sequences": 2,
+    "schema_version": 1
+  },
+  "concurrent": true,
+  "forward": {
+    "batched": true,
+    "effective_batch_tokens": 256,
+    "effective_sequence_max": 2,
+    "generation_ns": 40772543,
+    "max_tokens": 4,
+    "notes": [
+      "greedy generation only; temperature and sampling are not varied",
+      "batched mode decodes one token per sequence in a single native batch",
+      "sequential mode keeps all sequences in one context but runs them one at a time"
+    ],
+    "outputs": [
+      {
+        "prompt_digest": "len=24:fnv=b77756c4521a1d74",
+        "prompt_index": 0,
+        "prompt_tokens": 5,
+        "sequence": 0,
+        "text": " Paris, and the",
+        "tokens": [
+          12095,
+          11,
+          323,
+          279
+        ]
+      },
+      {
+        "prompt_digest": "len=26:fnv=f45c888e99ccd4ca",
+        "prompt_index": 1,
+        "prompt_tokens": 5,
+        "sequence": 1,
+        "text": " red, blue,",
+        "tokens": [
+          2518,
+          11,
+          6303,
+          11
+        ]
+      }
+    ],
+    "prefill_ns": 44862437,
+    "requested_sequences": 2,
+    "schema_version": 1
+  },
+  "isolation_and_mode_agreement": true,
+  "mismatched_prompts": [],
+  "reverse": {
+    "batched": true,
+    "effective_batch_tokens": 256,
+    "effective_sequence_max": 2,
+    "generation_ns": 32436582,
+    "max_tokens": 4,
+    "notes": [
+      "greedy generation only; temperature and sampling are not varied",
+      "batched mode decodes one token per sequence in a single native batch",
+      "sequential mode keeps all sequences in one context but runs them one at a time"
+    ],
+    "outputs": [
+      {
+        "prompt_digest": "len=26:fnv=f45c888e99ccd4ca",
+        "prompt_index": 0,
+        "prompt_tokens": 5,
+        "sequence": 0,
+        "text": " red, blue,",
+        "tokens": [
+          2518,
+          11,
+          6303,
+          11
+        ]
+      },
+      {
+        "prompt_digest": "len=24:fnv=b77756c4521a1d74",
+        "prompt_index": 1,
+        "prompt_tokens": 5,
+        "sequence": 1,
+        "text": " Paris, and the",
+        "tokens": [
+          12095,
+          11,
+          323,
+          279
+        ]
+      }
+    ],
+    "prefill_ns": 11698351,
+    "requested_sequences": 2,
+    "schema_version": 1
+  }
+}

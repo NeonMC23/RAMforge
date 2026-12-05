@@ -1,5 +1,12 @@
 # R6 — Advanced KV Cache and Context Intelligence
 
+> **R6.1 correction (2026-12-06).** R6's quality conclusions were measured on
+> one short prompt. R6.1 reproduced them with multi-prompt suites and found
+> that CPU BF16, CPU Q8_0 and CUDA Q8_0 can diverge on other prompts even when
+> the original prompt matched exactly. R6 evidence lacked batch/device/generation
+> scope and is no longer accepted by the hardened gate. See
+> `docs/research/R6_1_KV_INTELLIGENCE_HARDENING/`.
+
 R6 turns RAMforge's KV/context handling from a set of forwarded options into an
 evidence-driven subsystem. It adds:
 

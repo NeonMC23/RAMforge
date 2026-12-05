@@ -1,0 +1,218 @@
+[
+  {
+    "reference_format": "f16/f16",
+    "candidate_format": "bf16/bf16",
+    "context_tokens": 256,
+    "sequences": 1,
+    "batch_tokens": 64,
+    "ubatch_tokens": 64,
+    "flash_attn": "auto",
+    "max_tokens": 32,
+    "prompt": "4 prompts; first: The capital of France is",
+    "status": "regression_detected",
+    "exact_matches": 2,
+    "prompts": 8,
+    "token_agreement_bps": 6328,
+    "token_edit_similarity_bps": 6562,
+    "reference_expected_matches": null,
+    "candidate_expected_matches": null,
+    "comparisons": [
+      {
+        "baseline_tokens": 32,
+        "candidate_tokens": 32,
+        "exact_match": true,
+        "common_prefix_tokens": 32,
+        "token_agreement_bps": 10000,
+        "token_edit_similarity_bps": 10000,
+        "text_similarity_bps": 10000,
+        "same_stop_reason": true,
+        "length_delta": 0
+      },
+      {
+        "baseline_tokens": 32,
+        "candidate_tokens": 32,
+        "exact_match": true,
+        "common_prefix_tokens": 32,
+        "token_agreement_bps": 10000,
+        "token_edit_similarity_bps": 10000,
+        "text_similarity_bps": 10000,
+        "same_stop_reason": true,
+        "length_delta": 0
+      },
+      {
+        "baseline_tokens": 32,
+        "candidate_tokens": 32,
+        "exact_match": false,
+        "common_prefix_tokens": 25,
+        "token_agreement_bps": 7813,
+        "token_edit_similarity_bps": 7813,
+        "text_similarity_bps": 8418,
+        "same_stop_reason": true,
+        "length_delta": 0
+      },
+      {
+        "baseline_tokens": 32,
+        "candidate_tokens": 32,
+        "exact_match": false,
+        "common_prefix_tokens": 25,
+        "token_agreement_bps": 7813,
+        "token_edit_similarity_bps": 7813,
+        "text_similarity_bps": 8418,
+        "same_stop_reason": true,
+        "length_delta": 0
+      },
+      {
+        "baseline_tokens": 32,
+        "candidate_tokens": 32,
+        "exact_match": false,
+        "common_prefix_tokens": 11,
+        "token_agreement_bps": 6875,
+        "token_edit_similarity_bps": 6875,
+        "text_similarity_bps": 7105,
+        "same_stop_reason": true,
+        "length_delta": 0
+      },
+      {
+        "baseline_tokens": 32,
+        "candidate_tokens": 32,
+        "exact_match": false,
+        "common_prefix_tokens": 11,
+        "token_agreement_bps": 6875,
+        "token_edit_similarity_bps": 6875,
+        "text_similarity_bps": 7105,
+        "same_stop_reason": true,
+        "length_delta": 0
+      },
+      {
+        "baseline_tokens": 32,
+        "candidate_tokens": 32,
+        "exact_match": false,
+        "common_prefix_tokens": 2,
+        "token_agreement_bps": 625,
+        "token_edit_similarity_bps": 1563,
+        "text_similarity_bps": 3692,
+        "same_stop_reason": true,
+        "length_delta": 0
+      },
+      {
+        "baseline_tokens": 32,
+        "candidate_tokens": 32,
+        "exact_match": false,
+        "common_prefix_tokens": 2,
+        "token_agreement_bps": 625,
+        "token_edit_similarity_bps": 1563,
+        "text_similarity_bps": 3692,
+        "same_stop_reason": true,
+        "length_delta": 0
+      }
+    ]
+  },
+  {
+    "reference_format": "f16/f16",
+    "candidate_format": "q8_0/q8_0",
+    "context_tokens": 256,
+    "sequences": 1,
+    "batch_tokens": 64,
+    "ubatch_tokens": 64,
+    "flash_attn": "auto",
+    "max_tokens": 32,
+    "prompt": "4 prompts; first: The capital of France is",
+    "status": "regression_detected",
+    "exact_matches": 2,
+    "prompts": 8,
+    "token_agreement_bps": 6562,
+    "token_edit_similarity_bps": 7187,
+    "reference_expected_matches": null,
+    "candidate_expected_matches": null,
+    "comparisons": [
+      {
+        "baseline_tokens": 32,
+        "candidate_tokens": 32,
+        "exact_match": true,
+        "common_prefix_tokens": 32,
+        "token_agreement_bps": 10000,
+        "token_edit_similarity_bps": 10000,
+        "text_similarity_bps": 10000,
+        "same_stop_reason": true,
+        "length_delta": 0
+      },
+      {
+        "baseline_tokens": 32,
+        "candidate_tokens": 32,
+        "exact_match": true,
+        "common_prefix_tokens": 32,
+        "token_agreement_bps": 10000,
+        "token_edit_similarity_bps": 10000,
+        "text_similarity_bps": 10000,
+        "same_stop_reason": true,
+        "length_delta": 0
+      },
+      {
+        "baseline_tokens": 32,
+        "candidate_tokens": 32,
+        "exact_match": false,
+        "common_prefix_tokens": 15,
+        "token_agreement_bps": 5000,
+        "token_edit_similarity_bps": 5938,
+        "text_similarity_bps": 6710,
+        "same_stop_reason": true,
+        "length_delta": 0
+      },
+      {
+        "baseline_tokens": 32,
+        "candidate_tokens": 32,
+        "exact_match": false,
+        "common_prefix_tokens": 15,
+        "token_agreement_bps": 5000,
+        "token_edit_similarity_bps": 5938,
+        "text_similarity_bps": 6710,
+        "same_stop_reason": true,
+        "length_delta": 0
+      },
+      {
+        "baseline_tokens": 32,
+        "candidate_tokens": 32,
+        "exact_match": false,
+        "common_prefix_tokens": 8,
+        "token_agreement_bps": 2813,
+        "token_edit_similarity_bps": 4375,
+        "text_similarity_bps": 5747,
+        "same_stop_reason": true,
+        "length_delta": 0
+      },
+      {
+        "baseline_tokens": 32,
+        "candidate_tokens": 32,
+        "exact_match": false,
+        "common_prefix_tokens": 8,
+        "token_agreement_bps": 2813,
+        "token_edit_similarity_bps": 4375,
+        "text_similarity_bps": 5747,
+        "same_stop_reason": true,
+        "length_delta": 0
+      },
+      {
+        "baseline_tokens": 32,
+        "candidate_tokens": 32,
+        "exact_match": false,
+        "common_prefix_tokens": 27,
+        "token_agreement_bps": 8438,
+        "token_edit_similarity_bps": 8438,
+        "text_similarity_bps": 7734,
+        "same_stop_reason": true,
+        "length_delta": 0
+      },
+      {
+        "baseline_tokens": 32,
+        "candidate_tokens": 32,
+        "exact_match": false,
+        "common_prefix_tokens": 27,
+        "token_agreement_bps": 8438,
+        "token_edit_similarity_bps": 8438,
+        "text_similarity_bps": 7734,
+        "same_stop_reason": true,
+        "length_delta": 0
+      }
+    ]
+  }
+]

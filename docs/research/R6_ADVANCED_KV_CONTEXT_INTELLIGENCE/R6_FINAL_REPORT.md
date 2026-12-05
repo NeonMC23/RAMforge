@@ -1,5 +1,11 @@
 # R6 Final Report
 
+> **R6.1 correction (2026-12-06).** R6's exact BF16/Q8_0 quality claims were
+> prompt-specific. R6.1 multi-prompt validation found regressions, corrected
+> hybrid KV accounting and added unified/multi-sequence support. Treat this
+> report as the historical R6 baseline and use the R6.1 dossier for current
+> safety semantics.
+
 ## Scope delivered
 
 R6 adds an integrated KV cache and context intelligence subsystem to RAMforge:

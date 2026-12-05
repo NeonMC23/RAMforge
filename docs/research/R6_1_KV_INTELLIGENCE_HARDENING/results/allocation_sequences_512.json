@@ -1,0 +1,102 @@
+[
+  {
+    "sequence_mode": "per_sequence",
+    "context_tokens": 512,
+    "sequences": 1,
+    "estimated_bytes": 14680064,
+    "native_context_bytes": 14680064,
+    "relative_error_bps": 0,
+    "host_context_bytes": 14680064,
+    "device_context_bytes": 0
+  },
+  {
+    "sequence_mode": "per_sequence",
+    "context_tokens": 512,
+    "sequences": 2,
+    "estimated_bytes": 14680064,
+    "native_context_bytes": 14680064,
+    "relative_error_bps": 0,
+    "host_context_bytes": 14680064,
+    "device_context_bytes": 0
+  },
+  {
+    "sequence_mode": "per_sequence",
+    "context_tokens": 512,
+    "sequences": 3,
+    "estimated_bytes": 22020096,
+    "native_context_bytes": 22020096,
+    "relative_error_bps": 0,
+    "host_context_bytes": 22020096,
+    "device_context_bytes": 0
+  },
+  {
+    "sequence_mode": "per_sequence",
+    "context_tokens": 512,
+    "sequences": 4,
+    "estimated_bytes": 29360128,
+    "native_context_bytes": 29360128,
+    "relative_error_bps": 0,
+    "host_context_bytes": 29360128,
+    "device_context_bytes": 0
+  },
+  {
+    "sequence_mode": "per_sequence",
+    "context_tokens": 512,
+    "sequences": 8,
+    "estimated_bytes": 58720256,
+    "native_context_bytes": 58720256,
+    "relative_error_bps": 0,
+    "host_context_bytes": 58720256,
+    "device_context_bytes": 0
+  },
+  {
+    "sequence_mode": "unified",
+    "context_tokens": 512,
+    "sequences": 1,
+    "estimated_bytes": 14680064,
+    "native_context_bytes": 14680064,
+    "relative_error_bps": 0,
+    "host_context_bytes": 14680064,
+    "device_context_bytes": 0
+  },
+  {
+    "sequence_mode": "unified",
+    "context_tokens": 512,
+    "sequences": 2,
+    "estimated_bytes": 14680064,
+    "native_context_bytes": 14680064,
+    "relative_error_bps": 0,
+    "host_context_bytes": 14680064,
+    "device_context_bytes": 0
+  },
+  {
+    "sequence_mode": "unified",
+    "context_tokens": 512,
+    "sequences": 3,
+    "estimated_bytes": 14680064,
+    "native_context_bytes": 14680064,
+    "relative_error_bps": 0,
+    "host_context_bytes": 14680064,
+    "device_context_bytes": 0
+  },
+  {
+    "sequence_mode": "unified",
+    "context_tokens": 512,
+    "sequences": 4,
+    "estimated_bytes": 14680064,
+    "native_context_bytes": 14680064,
+    "relative_error_bps": 0,
+    "host_context_bytes": 14680064,
+    "device_context_bytes": 0
+  },
+  {
+    "sequence_mode": "unified",
+    "context_tokens": 512,
+    "sequences": 8,
+    "estimated_bytes": 14680064,
+    "native_context_bytes": 14680064,
+    "relative_error_bps": 0,
+    "host_context_bytes": 14680064,
+    "device_context_bytes": 0
+  }
+]

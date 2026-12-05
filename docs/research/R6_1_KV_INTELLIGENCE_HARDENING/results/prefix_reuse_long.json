@@ -1,0 +1,40 @@
+{
+  "device_context_bytes": 0,
+  "host_context_bytes": 14680064,
+  "observation": {
+    "backend": "cpu",
+    "batch_tokens": 64,
+    "captured_at_unix_ms": 1796513819055,
+    "context_tokens": 512,
+    "device_id": "cpu",
+    "flash_attn": "auto",
+    "hardware_fingerprint": "54d7cffd5b4bc53a",
+    "kv_type_k": "f16",
+    "kv_type_v": "f16",
+    "limitations": [
+      "repeated-prompt measurement; not a general cache-hit rate",
+      "TTFT difference includes run-order and cache-warmth effects",
+      "host/device bytes are context buffer observations, not retained totals"
+    ],
+    "memory_bytes": 14680064,
+    "model_fingerprint": "fnv1a64:7246896f9f9147c3:size=1066227232",
+    "prefill_tokens_per_second_with": 41.783680121861266,
+    "prefill_tokens_per_second_without": 238.73108697725502,
+    "prompt_digest": "fnv1a64:95f8c3f6ff4e7a0d:len=508",
+    "prompt_text": "The history of computing is a long story about abstraction, machines, and the people who built them. Early mechanical calculators gave way to programmable machines, then to electronic computers, and eventually to networks that connected nearly every device on earth. In this chapter we discuss how software systems accumulate state, why caches matter, and what happens when memory is scarce. We begin with the simplest possible model and add detail only when measurements require it. The capital of France is",
+    "prompt_tokens": 92,
+    "reused_tokens": 91,
+    "runs": 3,
+    "schema_version": 1,
+    "sequence_mode": "per_sequence",
+    "sequences": 1,
+    "source": "benchmark-prefix-reuse",
+    "ttft_ns": 25295322,
+    "ttft_with_ns": 25295322,
+    "ttft_without_ns": 386775132,
+    "ubatch_tokens": 64,
+    "warmup_runs": 1
+  },
+  "reused_fraction_bps": 9891,
+  "saved_ttft_ns": 361479810
+}
