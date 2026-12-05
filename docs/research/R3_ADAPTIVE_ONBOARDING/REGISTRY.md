@@ -114,19 +114,19 @@ At the end of the validation campaign:
 - 4 measurement records;
 - 6 stored model profiles;
 - 2 hardware profiles (CPU and CUDA execution environments);
-- 15 calibration runs;
+- 17 calibration runs;
 - 0 stale records.
 
 Per model:
 
 | Model | Records | Calibration runs | Outcomes |
 |---|---:|---:|---|
-| Qwen2.5-1.5B Q4_0 | 3 | 7 | all completed |
+| Qwen2.5-1.5B Q4_0 | 3 | 8 | all completed |
 | Qwen2.5-7B Q4_K_M | 1 | 2 | completed |
 | Whisper Large v3 Q4_K_M | 0 | 1 | unsupported-runtime |
 | Idol Q8_0 | 0 | 1 | skipped (structural) |
 | SmolLM2-135M Q4_K_M | 0 | 3 | 2 failed, 1 skipped |
-| phonon-40m-en | 0 | 1 | skipped/unknown |
+| phonon-40m-en | 0 | 2 | skipped/unknown |
 
 The failed SmolLM2 attempts remain in history as failures; they did not create
 records or corrupt the Qwen records.
