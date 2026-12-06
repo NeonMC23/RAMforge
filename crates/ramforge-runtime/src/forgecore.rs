@@ -957,6 +957,11 @@ impl ForgeCoreSession {
         self.context.n_ctx()
     }
 
+    /// Effective per-sequence context length reported by the native context.
+    pub fn context_length_per_sequence(&self) -> u32 {
+        self.context.n_ctx_seq()
+    }
+
     /// Allocate independent CUDA storage for one layer (before first graph).
     pub fn stage_layer_cuda(&self, layer: u32) -> Result<(), ForgeCoreAdapterError> {
         self.context

@@ -878,6 +878,9 @@ pub struct PerformanceProfileStore {
     /// KV architecture, allocation and quality evidence.
     #[serde(default)]
     pub kv: crate::kv_intel::KvRegistry,
+    /// R7-R9 scheduler, residency and I/O evidence.
+    #[serde(default)]
+    pub runtime: crate::runtime_intel::RuntimeRegistry,
 }
 
 impl Default for PerformanceProfileStore {
@@ -892,6 +895,7 @@ impl Default for PerformanceProfileStore {
             memory: crate::memory_intel::MemoryRegistry::default(),
             execution: crate::execution_intel::ExecutionRegistry::default(),
             kv: crate::kv_intel::KvRegistry::default(),
+            runtime: crate::runtime_intel::RuntimeRegistry::default(),
         }
     }
 }
@@ -1014,6 +1018,7 @@ impl PerformanceProfileStore {
         self.memory.validate()?;
         self.execution.validate()?;
         self.kv.validate()?;
+        self.runtime.validate()?;
         Ok(())
     }
 

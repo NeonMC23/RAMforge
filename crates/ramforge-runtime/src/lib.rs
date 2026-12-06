@@ -107,6 +107,7 @@ pub mod runtime_config;
 pub mod runtime_measurement;
 pub mod residency_prediction;
 pub mod runtime_plan;
+pub mod runtime_intel;
 pub mod scheduler_policy;
 pub mod sampling;
 pub mod service_server;
@@ -235,6 +236,7 @@ pub use runtime_measurement::{
     RuntimeSnapshot, SystemMemorySnapshot, MAX_RUNTIME_SNAPSHOTS,
 };
 pub use inference_service::{
+    BatchedGenerationOutput, BatchedGenerationReport, BatchedGenerationRequest,
     GenerationOptions, GenerationReport, GenerationStats, InferenceService,
     PipelineCommitReport, SequenceGenerationOutput, SequenceGenerationReport,
     SequenceProbeOutput, SequenceProbeReport, ServiceCapabilities, ServiceError, ServiceState,

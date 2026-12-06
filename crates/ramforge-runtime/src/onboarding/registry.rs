@@ -291,6 +291,7 @@ impl<'a> OnboardingRegistry<'a> {
         merged.memory.merge(&other.memory)?;
         merged.execution.merge(&other.execution)?;
         merged.kv.merge(&other.kv)?;
+        merged.runtime.merge(&other.runtime)?;
         Ok(merged)
     }
 }

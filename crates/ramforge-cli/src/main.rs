@@ -438,6 +438,184 @@ enum KvCommands {
 }
 
 #[derive(Subcommand)]
+enum ScheduleCommands {
+    /// Schedule and execute independent requests through one context
+    Run {
+        model: PathBuf,
+        #[arg(long, default_value_t = 512)]
+        context: u32,
+        #[arg(long, default_value_t = 4096)]
+        batch: u32,
+        #[arg(long, default_value_t = 4096)]
+        ubatch: u32,
+        #[arg(long, default_value = "cpu")]
+        device: String,
+        #[arg(long, default_value_t = 0)]
+        gpu_layers: u32,
+        #[arg(long, default_value = "f16")]
+        kv_type_k: String,
+        #[arg(long, default_value = "f16")]
+        kv_type_v: String,
+        #[arg(long, default_value = "auto")]
+        flash_attn: String,
+        #[arg(long, default_value = "balanced")]
+        policy: String,
+        /// Comma-separated GPU layers to stage after load
+        #[arg(long, default_value = "")]
+        staged_layers: String,
+        /// Device budget for staged layers
+        #[arg(long)]
+        staged_budget: Option<String>,
+        /// Let the existing staging planner choose layers within the budget
+        #[arg(long)]
+        staged_auto: bool,
+        #[arg(long, default_value_t = 4)]
+        max_batch_requests: usize,
+        #[arg(long, default_value_t = 64)]
+        max_queue: usize,
+        #[arg(long, default_value_t = 16)]
+        max_tokens: u32,
+        #[arg(long, default_value_t = 0)]
+        priority: u8,
+        #[arg(long, default_value_t = 0.0)]
+        temperature: f32,
+        #[arg(long)]
+        top_k: Option<u32>,
+        #[arg(long)]
+        top_p: Option<f32>,
+        #[arg(long, default_value_t = 42)]
+        seed: u64,
+        /// Simple prompt; repeat for multiple requests
+        #[arg(long)]
+        request: Vec<String>,
+        /// JSON array with prompt/max_tokens/priority/temperature/top_k/top_p/seed/stop_tokens/deadline_ms
+        #[arg(long, value_name = "PATH")]
+        requests_json: Option<PathBuf>,
+        #[arg(long)]
+        host_budget: Option<String>,
+        #[arg(long)]
+        vram_budget: Option<String>,
+        #[arg(long, default_value = "256MiB")]
+        headroom: String,
+        #[arg(long, value_name = "PATH")]
+        performance_profile: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum ResidencyCommands {
+    /// Print the native residency capability contracts
+    Capabilities {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Plan residency actions for a model and dual memory budget
+    Plan {
+        model: PathBuf,
+        #[arg(long)]
+        ram: Option<String>,
+        #[arg(long)]
+        vram: Option<String>,
+        #[arg(long, default_value_t = 0)]
+        gpu_layers: u32,
+        #[arg(long, default_value_t = 512)]
+        context: u32,
+        #[arg(long, default_value = "f16")]
+        kv_type_k: String,
+        #[arg(long, default_value = "f16")]
+        kv_type_v: String,
+        #[arg(long, default_value = "balanced")]
+        objective: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Report MoE expert residency advice from metadata
+    Moe {
+        model: PathBuf,
+        #[arg(long, default_value_t = 16)]
+        capacity_slots: u32,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Measure a real pinned/device transfer through forge-staging
+    Transfer {
+        #[arg(long, default_value = "64MiB")]
+        bytes: String,
+        #[arg(long, default_value_t = 5)]
+        iterations: u32,
+        #[arg(long, default_value = "pinned")]
+        memory: String,
+        #[arg(long, default_value = "both")]
+        direction: String,
+        #[arg(long, default_value_t = 0)]
+        device_index: u32,
+        #[arg(long, value_name = "PATH")]
+        performance_profile: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum IoCommands {
+    /// Run a bounded concurrent read pipeline on a local file
+    Bench {
+        model: PathBuf,
+        #[arg(long, default_value = "64MiB")]
+        bytes: String,
+        #[arg(long, default_value = "0")]
+        offset: String,
+        #[arg(long, default_value = "4MiB")]
+        chunk: String,
+        #[arg(long, default_value_t = 4)]
+        queue: u32,
+        #[arg(long, default_value_t = 2)]
+        iterations: u32,
+        #[arg(long, value_name = "PATH")]
+        performance_profile: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Plan working-set placement and a bounded I/O pipeline
+    Plan {
+        model: PathBuf,
+        #[arg(long)]
+        ram: Option<String>,
+        #[arg(long)]
+        vram: Option<String>,
+        #[arg(long, default_value_t = 0)]
+        gpu_layers: u32,
+        #[arg(long, default_value_t = 512)]
+        context: u32,
+        #[arg(long, default_value = "f16")]
+        kv_type_k: String,
+        #[arg(long, default_value = "f16")]
+        kv_type_v: String,
+        #[arg(long, default_value = "4MiB")]
+        chunk: String,
+        #[arg(long, default_value_t = 4)]
+        queue: u32,
+        #[arg(long)]
+        read_bytes_per_second: Option<u64>,
+        #[arg(long, default_value = "balanced")]
+        objective: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show persisted R7-R9 scheduler, residency and I/O evidence
+    History {
+        #[arg(long, value_name = "PATH")]
+        performance_profile: PathBuf,
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand)]
 enum ExecutionCommands {
     /// Compile an executable configuration from model/hardware/memory evidence
     Plan {
@@ -1364,6 +1542,21 @@ enum Commands {
     Kv {
         #[command(subcommand)]
         command: KvCommands,
+    },
+    /// R7 multi-request scheduling and admission
+    Schedule {
+        #[command(subcommand)]
+        command: ScheduleCommands,
+    },
+    /// R8 residency capability, planning and real transfer diagnostics
+    Residency {
+        #[command(subcommand)]
+        command: ResidencyCommands,
+    },
+    /// R9 storage, working-set and bounded I/O diagnostics
+    Io {
+        #[command(subcommand)]
+        command: IoCommands,
     },
     /// Compile and apply adaptive execution configurations
     Execution {
@@ -2638,6 +2831,24 @@ fn main() {
         }
         Commands::Kv { command } => {
             if let Err(error) = run_kv(command) {
+                eprintln!("Error: {error}");
+                std::process::exit(1);
+            }
+        }
+        Commands::Schedule { command } => {
+            if let Err(error) = run_schedule(command) {
+                eprintln!("Error: {error}");
+                std::process::exit(1);
+            }
+        }
+        Commands::Residency { command } => {
+            if let Err(error) = run_residency(command) {
+                eprintln!("Error: {error}");
+                std::process::exit(1);
+            }
+        }
+        Commands::Io { command } => {
+            if let Err(error) = run_io(command) {
                 eprintln!("Error: {error}");
                 std::process::exit(1);
             }
@@ -15553,6 +15764,1447 @@ fn print_execution_session(session: &ramforge_runtime::execution_intel::Executio
     }
 }
 
+
+
+struct ScheduleRequestInput {
+    prompt: String,
+    max_tokens: u32,
+    priority: u8,
+    temperature: f32,
+    top_k: Option<u32>,
+    top_p: Option<f32>,
+    seed: u64,
+    stop_tokens: Vec<u32>,
+    deadline_ms: Option<u64>,
+}
+
+fn runtime_working_set(
+    model_path: &std::path::Path,
+    context: u32,
+    sequences: u32,
+    format_k: ramforge_runtime::KvCacheType,
+    format_v: ramforge_runtime::KvCacheType,
+) -> anyhow::Result<(
+    ramforge_runtime::runtime_intel::ModelWorkingSet,
+    ramforge_runtime::kv_intel::KvArchitecture,
+    ramforge_runtime::ModelProfile,
+    GgufModel,
+)> {
+    let model_set = discover_model_set(model_path).map_err(|error| anyhow::anyhow!(error))?;
+    let gguf = model_set.merged_model();
+    let profile = ramforge_runtime::model_profile(&gguf);
+    let architecture = kv_architecture_for(&gguf, &profile)?;
+    let mut layers = std::collections::BTreeMap::<u32, (u64, u64)>::new();
+    let mut total = 0u64;
+    for tensor in &gguf.tensors {
+        let bytes = tensor.byte_length.unwrap_or(0);
+        total = total.saturating_add(bytes);
+        let layer = tensor
+            .name
+            .strip_prefix("blk.")
+            .or_else(|| tensor.name.strip_prefix("model.layers."))
+            .and_then(|rest| rest.split('.').next())
+            .and_then(|value| value.parse::<u32>().ok());
+        if let Some(layer) = layer {
+            let entry = layers.entry(layer).or_insert((0, 0));
+            entry.0 = entry.0.saturating_add(bytes);
+            entry.1 = entry.1.saturating_add(1);
+        }
+    }
+    let layer_bytes = layers
+        .values()
+        .map(|(bytes, _)| *bytes)
+        .fold(0u64, u64::saturating_add);
+    let persistent = total.saturating_sub(layer_bytes);
+    let kv = architecture
+        .estimate_with_mode(
+            format_k,
+            format_v,
+            u64::from(context),
+            u64::from(sequences),
+            ramforge_runtime::kv_intel::KvSequenceMode::PerSequence,
+        )
+        .map_err(|error| anyhow::anyhow!(error))?;
+    let scratch = 256 * 1024 * 1024;
+    let working_set = ramforge_runtime::runtime_intel::ModelWorkingSet {
+        model_path: model_path.to_string_lossy().to_string(),
+        model_bytes: gguf.file_size,
+        tensor_payload_bytes: total,
+        persistent_bytes: persistent,
+        layers: layers
+            .into_iter()
+            .map(|(layer, (tensor_bytes, tensor_count))| {
+                ramforge_runtime::runtime_intel::LayerWorkingSet {
+                    layer,
+                    tensor_bytes,
+                    tensor_count,
+                }
+            })
+            .collect(),
+        kv_bytes: kv.total_bytes,
+        scratch_bytes: scratch,
+        total_required_bytes: total
+            .saturating_add(kv.total_bytes)
+            .saturating_add(scratch),
+        notes: vec![
+            "tensor bytes come from GGUF descriptors".to_string(),
+            "scratch is a 256 MiB analytical allowance".to_string(),
+        ],
+    };
+    Ok((working_set, architecture, profile, gguf))
+}
+
+fn runtime_tiers(
+    host_bytes: u64,
+    vram_bytes: u64,
+    host_pressure_bps: Option<u32>,
+    vram_pressure_bps: Option<u32>,
+) -> Vec<ramforge_runtime::runtime_intel::TierState> {
+    vec![
+        ramforge_runtime::runtime_intel::TierState {
+            tier: ramforge_runtime::runtime_intel::MemoryTier::HostRam,
+            capacity_bytes: Some(host_bytes),
+            free_bytes: Some(host_bytes),
+            reserved_bytes: 0,
+            pressure_bps: host_pressure_bps,
+            measured_read_bytes_per_second: None,
+            measured_write_bytes_per_second: None,
+        },
+        ramforge_runtime::runtime_intel::TierState {
+            tier: ramforge_runtime::runtime_intel::MemoryTier::Vram,
+            capacity_bytes: Some(vram_bytes),
+            free_bytes: Some(vram_bytes),
+            reserved_bytes: 0,
+            pressure_bps: vram_pressure_bps,
+            measured_read_bytes_per_second: None,
+            measured_write_bytes_per_second: None,
+        },
+    ]
+}
+
+fn runtime_resources(
+    working_set: &ramforge_runtime::runtime_intel::ModelWorkingSet,
+    active_kv: u32,
+    gpu_layers: u32,
+) -> Vec<ramforge_runtime::runtime_intel::ResourceDescriptor> {
+    let mut resources = vec![ramforge_runtime::runtime_intel::ResourceDescriptor {
+        id: "weights:persistent".to_string(),
+        kind: ramforge_runtime::runtime_intel::ResourceKind::Weights,
+        model_fingerprint: None,
+        bytes: working_set.persistent_bytes,
+        current_tier: ramforge_runtime::runtime_intel::MemoryTier::HostRam,
+        allowed_tiers: vec![ramforge_runtime::runtime_intel::MemoryTier::HostRam],
+        state: ramforge_runtime::runtime_intel::ResidencyState::Resident,
+        priority: 220,
+        access_count: 16,
+        last_access_ms: None,
+        estimated_transfer_ns: None,
+        estimated_reload_ns: None,
+        immutable: true,
+        pinned: false,
+        active_requests: 0,
+        reconstructable: false,
+        dependencies: Vec::new(),
+        provenance: "GGUF persistent tensors".to_string(),
+    }];
+    for layer in &working_set.layers {
+        let offload_candidate = layer.layer < gpu_layers;
+        resources.push(ramforge_runtime::runtime_intel::ResourceDescriptor {
+            id: format!("layer:{}", layer.layer),
+            kind: ramforge_runtime::runtime_intel::ResourceKind::Layer,
+            model_fingerprint: None,
+            bytes: layer.tensor_bytes,
+            current_tier: ramforge_runtime::runtime_intel::MemoryTier::HostRam,
+            allowed_tiers: vec![
+                ramforge_runtime::runtime_intel::MemoryTier::HostRam,
+                ramforge_runtime::runtime_intel::MemoryTier::Vram,
+            ],
+            state: ramforge_runtime::runtime_intel::ResidencyState::Resident,
+            priority: if offload_candidate { 180 } else { 50 },
+            access_count: if offload_candidate { 2 } else { 1 },
+            last_access_ms: None,
+            estimated_transfer_ns: None,
+            estimated_reload_ns: None,
+            immutable: false,
+            pinned: false,
+            active_requests: 0,
+            reconstructable: true,
+            dependencies: Vec::new(),
+            provenance: "GGUF layer tensors".to_string(),
+        });
+    }
+    resources.push(ramforge_runtime::runtime_intel::ResourceDescriptor {
+        id: "kv:active".to_string(),
+        kind: ramforge_runtime::runtime_intel::ResourceKind::KvSequence,
+        model_fingerprint: None,
+        bytes: working_set.kv_bytes,
+        current_tier: ramforge_runtime::runtime_intel::MemoryTier::HostRam,
+        allowed_tiers: vec![ramforge_runtime::runtime_intel::MemoryTier::HostRam],
+        state: ramforge_runtime::runtime_intel::ResidencyState::Resident,
+        priority: 255,
+        access_count: 1,
+        last_access_ms: None,
+        estimated_transfer_ns: None,
+        estimated_reload_ns: None,
+        immutable: false,
+        pinned: false,
+        active_requests: active_kv,
+        reconstructable: false,
+        dependencies: Vec::new(),
+        provenance: "R6.1 KV allocation model".to_string(),
+    });
+    resources
+}
+
+fn runtime_storage(path: &std::path::Path, read_bps: Option<u64>) -> ramforge_runtime::runtime_intel::StorageDescriptor {
+    ramforge_runtime::runtime_intel::StorageDescriptor {
+        path: path.to_string_lossy().to_string(),
+        filesystem: None,
+        class: ramforge_runtime::runtime_intel::StorageClass::Unknown,
+        capacity_bytes: None,
+        available_bytes: None,
+        measured_read_bytes_per_second: read_bps,
+        measured_write_bytes_per_second: None,
+        measured_latency_ns: None,
+        queue_depth: None,
+        confidence_bps: if read_bps.is_some() { 6_000 } else { 2_000 },
+    }
+}
+
+fn schedule_requests_from_json(
+    path: &std::path::Path,
+    defaults: &ScheduleRequestInput,
+) -> anyhow::Result<Vec<ScheduleRequestInput>> {
+    let text = std::fs::read_to_string(path)
+        .map_err(|error| anyhow::anyhow!("read requests JSON: {error}"))?;
+    let value: serde_json::Value =
+        serde_json::from_str(&text).map_err(|error| anyhow::anyhow!("parse requests JSON: {error}"))?;
+    let array = value
+        .as_array()
+        .ok_or_else(|| anyhow::anyhow!("requests JSON must be an array"))?;
+    let mut requests = Vec::new();
+    for (index, entry) in array.iter().enumerate() {
+        let prompt = entry
+            .get("prompt")
+            .and_then(|value| value.as_str())
+            .ok_or_else(|| anyhow::anyhow!("request {index} has no string prompt"))?
+            .to_string();
+        requests.push(ScheduleRequestInput {
+            prompt,
+            max_tokens: entry
+                .get("max_tokens")
+                .and_then(|value| value.as_u64())
+                .map(|value| value as u32)
+                .unwrap_or(defaults.max_tokens),
+            priority: entry
+                .get("priority")
+                .and_then(|value| value.as_u64())
+                .map(|value| value as u8)
+                .unwrap_or(defaults.priority),
+            temperature: entry
+                .get("temperature")
+                .and_then(|value| value.as_f64())
+                .map(|value| value as f32)
+                .unwrap_or(defaults.temperature),
+            top_k: entry
+                .get("top_k")
+                .and_then(|value| value.as_u64())
+                .map(|value| value as u32)
+                .or(defaults.top_k),
+            top_p: entry
+                .get("top_p")
+                .and_then(|value| value.as_f64())
+                .map(|value| value as f32)
+                .or(defaults.top_p),
+            seed: entry
+                .get("seed")
+                .and_then(|value| value.as_u64())
+                .unwrap_or(defaults.seed),
+            stop_tokens: entry
+                .get("stop_tokens")
+                .and_then(|value| value.as_array())
+                .map(|values| {
+                    values
+                        .iter()
+                        .filter_map(|value| value.as_u64())
+                        .filter_map(|value| u32::try_from(value).ok())
+                        .collect()
+                })
+                .unwrap_or_default(),
+            deadline_ms: entry
+                .get("deadline_ms")
+                .and_then(|value| value.as_u64()),
+        });
+    }
+    Ok(requests)
+}
+
+fn run_schedule(command: ScheduleCommands) -> anyhow::Result<()> {
+    let ScheduleCommands::Run {
+        model,
+        context,
+        batch,
+        ubatch,
+        device,
+        gpu_layers,
+        kv_type_k,
+        kv_type_v,
+        flash_attn,
+        policy,
+        staged_layers,
+        staged_budget,
+        staged_auto,
+        max_batch_requests,
+        max_queue,
+        max_tokens,
+        priority,
+        temperature,
+        top_k,
+        top_p,
+        seed,
+        request,
+        requests_json,
+        host_budget,
+        vram_budget,
+        headroom,
+        performance_profile,
+        json,
+    } = command;
+    if request.is_empty() && requests_json.is_none() {
+        return Err(anyhow::anyhow!(
+            "provide at least one --request or --requests-json"
+        ));
+    }
+    let policy = ramforge_runtime::runtime_intel::SchedulerPolicy::parse(&policy)
+        .ok_or_else(|| anyhow::anyhow!("unknown scheduler policy {policy:?}"))?;
+    let headroom_bytes = parse_memory_size(&headroom)
+        .map_err(|error| anyhow::anyhow!("invalid --headroom: {error}"))?;
+    let defaults = ScheduleRequestInput {
+        prompt: String::new(),
+        max_tokens,
+        priority,
+        temperature,
+        top_k,
+        top_p,
+        seed,
+        stop_tokens: Vec::new(),
+        deadline_ms: None,
+    };
+    let mut request_inputs = Vec::new();
+    if let Some(path) = requests_json.as_ref() {
+        request_inputs.extend(schedule_requests_from_json(path, &defaults)?);
+    }
+    for (index, prompt) in request.iter().enumerate() {
+        request_inputs.push(ScheduleRequestInput {
+            prompt: prompt.clone(),
+            max_tokens,
+            priority,
+            temperature,
+            top_k,
+            top_p,
+            seed: seed.wrapping_add(index as u64),
+            stop_tokens: Vec::new(),
+            deadline_ms: None,
+        });
+    }
+    if request_inputs.is_empty() {
+        return Err(anyhow::anyhow!("no scheduler requests were parsed"));
+    }
+    if request_inputs.len() > 256 {
+        return Err(anyhow::anyhow!("scheduler supports at most 256 requests"));
+    }
+    if request_inputs.len() > max_queue {
+        return Err(anyhow::anyhow!(
+            "{} requests exceed --max-queue {max_queue}",
+            request_inputs.len()
+        ));
+    }
+    let sequences = u32::try_from(request_inputs.len()).unwrap_or(u32::MAX);
+    let format_k = ramforge_runtime::KvCacheType::parse(&kv_type_k)
+        .map_err(|error| anyhow::anyhow!(error))?;
+    let format_v = ramforge_runtime::KvCacheType::parse(&kv_type_v)
+        .map_err(|error| anyhow::anyhow!(error))?;
+    let flash = ramforge_runtime::FlashAttentionMode::parse(&flash_attn)
+        .map_err(|error| anyhow::anyhow!(error))?;
+    let context_config = ramforge_runtime::ContextConfig {
+        kv_type_k: Some(format_k),
+        kv_type_v: Some(format_v),
+        flash_attn: Some(flash),
+        batch_tokens: Some(batch),
+        ubatch_tokens: Some(ubatch),
+        sequence_max: Some(sequences),
+        ..ramforge_runtime::ContextConfig::default()
+    };
+    context_config.validate().map_err(|error| anyhow::anyhow!(error))?;
+    let threads = resolve_thread_count(0)?;
+    let inputs = collect_adaptive_inputs(
+        &model,
+        None,
+        context,
+        batch,
+        threads,
+        &context_config,
+        None,
+    )?;
+    let architecture = kv_architecture_for(&inputs.gguf, &inputs.model)?;
+    let requirements = memory_requirements(&inputs, context, batch, &context_config)?;
+    let target_device = if gpu_layers == 0 {
+        "cpu".to_string()
+    } else {
+        device.clone()
+    };
+    let plan = RuntimePlan::resolve_with_context(
+        &inputs.machine,
+        &requirements,
+        inputs.model.path.as_deref().unwrap_or_default(),
+        RuntimeProfileKind::MaximumPerformance,
+        &ramforge_runtime::CustomRuntimeRequest {
+            context_tokens: Some(context),
+            batch_tokens: Some(batch),
+            threads: Some(threads),
+            load_mode: Some("mmap".to_string()),
+            no_repack: Some(false),
+            device: Some(target_device),
+            gpu_layers: Some(gpu_layers),
+        },
+        &context_config,
+    )
+    .map_err(|error| anyhow::anyhow!(error))?;
+    let max_request_tokens = request_inputs
+        .iter()
+        .map(|request| request.max_tokens)
+        .max()
+        .unwrap_or(1);
+    let executable = ramforge_runtime::execution_intel::ExecutableConfiguration::from_runtime_plan(
+        &plan,
+        &inputs.model,
+        &inputs.hardware,
+        max_request_tokens,
+    );
+    let mut store = match performance_profile.as_ref() {
+        Some(path) => ramforge_runtime::PerformanceProfileStore::load(path)
+            .map_err(|error| anyhow::anyhow!(error))?,
+        None => ramforge_runtime::PerformanceProfileStore::default(),
+    };
+    let quality_ready = execution_kv_quality_allows(&store, &inputs, &executable).is_ok();
+    if !quality_ready {
+        return Err(anyhow::anyhow!(
+            "scheduler quality gate is not satisfied: {}",
+            execution_kv_quality_allows(&store, &inputs, &executable).unwrap_err()
+        ));
+    }
+    let estimate = estimate_for_execution_config(&inputs, &executable)?;
+    let (working_set, _, _, _) = runtime_working_set(
+        &model,
+        context,
+        sequences,
+        format_k,
+        format_v,
+    )?;
+    let host_total = inputs
+        .hardware
+        .available_ram_bytes
+        .or(inputs.hardware.total_ram_bytes)
+        .ok_or_else(|| anyhow::anyhow!("host memory is unobservable"))?;
+    let vram_total = if gpu_layers > 0 {
+        inputs
+            .hardware
+            .best_executable_gpu()
+            .and_then(|gpu| gpu.free_bytes)
+            .ok_or_else(|| anyhow::anyhow!("VRAM free memory is unobservable"))?
+    } else {
+        0
+    };
+    let host_limit = match host_budget.as_deref() {
+        Some(value) => parse_memory_size(value)
+            .map_err(|error| anyhow::anyhow!("invalid --host-budget: {error}"))?,
+        None => host_total.saturating_sub(estimate.host_required_bytes),
+    };
+    let vram_limit = match vram_budget.as_deref() {
+        Some(value) => parse_memory_size(value)
+            .map_err(|error| anyhow::anyhow!("invalid --vram-budget: {error}"))?,
+        None => vram_total.saturating_sub(estimate.vram_required_bytes),
+    };
+    let limits = ramforge_runtime::runtime_intel::DualBudgetLimits::new(
+        Some(host_limit),
+        Some(vram_limit),
+    )
+    .with_headroom(headroom_bytes, if gpu_layers > 0 { headroom_bytes } else { 0 });
+    let mut admission = ramforge_runtime::runtime_intel::DualAdmission::new(limits);
+    let kv_total = architecture
+        .estimate(format_k, format_v, u64::from(context), u64::from(sequences))
+        .map_err(|error| anyhow::anyhow!(error))?
+        .total_bytes;
+    let per_request_kv = kv_total / u64::from(sequences.max(1));
+    let per_sequence_context = architecture
+        .estimate(format_k, format_v, u64::from(context), u64::from(sequences))
+        .map_err(|error| anyhow::anyhow!(error))?
+        .allocated_context_tokens_per_sequence;
+    let vram_share = if gpu_layers > 0 {
+        per_request_kv.saturating_mul(u64::from(gpu_layers))
+            / u64::from(inputs.model.layer_count.unwrap_or(1).max(1) as u32)
+    } else {
+        0
+    };
+    let tokenizer_set =
+        discover_model_set(&model).map_err(|error| anyhow::anyhow!(error))?;
+    let tokenizer_gguf = tokenizer_set.merged_model();
+    let tokenizer = Tokenizer::from_gguf(&tokenizer_gguf)
+        .map_err(|error| anyhow::anyhow!(error))?;
+    let mut scheduler = ramforge_runtime::runtime_intel::Scheduler::new(
+        ramforge_runtime::runtime_intel::SchedulerConfig {
+            policy,
+            max_queue,
+            max_batch_requests,
+            max_batch_tokens: batch,
+            ..ramforge_runtime::runtime_intel::SchedulerConfig::default()
+        },
+    )
+    .map_err(|error| anyhow::anyhow!(error))?;
+    for (index, request) in request_inputs.iter().enumerate() {
+        let prompt_tokens = tokenizer.encode(&request.prompt, true);
+        if prompt_tokens.is_empty() {
+            return Err(anyhow::anyhow!(
+                "request {} tokenized to zero tokens",
+                index + 1
+            ));
+        }
+        let spec = ramforge_runtime::runtime_intel::RequestSpec {
+            request_id: index as u64 + 1,
+            prompt: request.prompt.clone(),
+            prompt_tokens: u32::try_from(prompt_tokens.len()).unwrap_or(u32::MAX),
+            max_tokens: request.max_tokens,
+            priority: request.priority,
+            deadline_ms: request.deadline_ms,
+            sampling: ramforge_runtime::runtime_intel::scheduler::SamplingSpec {
+                temperature: request.temperature,
+                top_k: request.top_k,
+                top_p: request.top_p,
+                seed: request.seed,
+            },
+            stop_tokens: request.stop_tokens.clone(),
+            estimated_host_bytes: per_request_kv.saturating_sub(vram_share),
+            estimated_vram_bytes: vram_share,
+        };
+        let now_ms = ramforge_runtime::profiling::now_unix_ms().unwrap_or(0);
+        if u64::from(spec.prompt_tokens) >= per_sequence_context {
+            scheduler
+                .reject(
+                    spec,
+                    now_ms,
+                    &format!(
+                        "prompt {} tokens fills per-sequence context {}",
+                        prompt_tokens.len(),
+                        per_sequence_context
+                    ),
+                )
+                .map_err(|error| anyhow::anyhow!(error))?;
+        } else {
+            scheduler
+                .submit(spec, now_ms)
+                .map_err(|error| anyhow::anyhow!(error))?;
+        }
+    }
+    let staged_layer_list = if staged_layers.trim().is_empty() {
+        Vec::new()
+    } else {
+        staged_layers
+            .split(',')
+            .map(|value| {
+                value
+                    .trim()
+                    .parse::<u32>()
+                    .map_err(|error| anyhow::anyhow!("invalid --staged-layers: {error}"))
+            })
+            .collect::<anyhow::Result<Vec<_>>>()?
+    };
+    let staged_budget_bytes = staged_budget
+        .as_deref()
+        .map(parse_memory_size)
+        .transpose()
+        .map_err(|error| anyhow::anyhow!("invalid --staged-budget: {error}"))?;
+    let mut service = ramforge_runtime::InferenceService::new(plan)
+        .map_err(|error| anyhow::anyhow!(error))?;
+    if staged_auto || !staged_layer_list.is_empty() || staged_budget_bytes.is_some() {
+        service = service.with_staging_request(ramforge_runtime::staging_plan::StagingRequest {
+            layers: staged_layer_list,
+            budget_bytes: staged_budget_bytes,
+            auto: staged_auto,
+            safety_margin_bytes:
+                ramforge_runtime::staging_plan::DEFAULT_STAGING_SAFETY_MARGIN_BYTES,
+        });
+    }
+    service.load().map_err(|error| anyhow::anyhow!(error))?;
+    service
+        .ensure_session()
+        .map_err(|error| anyhow::anyhow!(error))?;
+    let resources = runtime_resources(&working_set, sequences, gpu_layers);
+    let tiers = runtime_tiers(
+        host_total,
+        vram_total.max(1),
+        Some(0),
+        Some(0),
+    );
+    let oversized = ramforge_runtime::runtime_intel::plan_oversized(
+        &ramforge_runtime::runtime_intel::OversizedPlanInput {
+            working_set: &working_set,
+            host_budget_bytes: host_total,
+            vram_budget_bytes: vram_total,
+            headroom_bytes,
+            gpu_layers,
+            controlled_layer_streaming_supported: false,
+        },
+    );
+    let unified = ramforge_runtime::runtime_intel::UnifiedPlanner::new(
+        ramforge_runtime::runtime_intel::CapabilityMatrix::pinned(),
+    );
+    let storage = runtime_storage(&model, None);
+    let mut batch_reports = Vec::new();
+    let mut batch_membership = Vec::<Vec<u64>>::new();
+    let mut batches = 0u32;
+    let start_ms = ramforge_runtime::profiling::now_unix_ms().unwrap_or(0);
+    loop {
+        let unified_plan = unified
+            .plan(
+                &mut scheduler,
+                &mut admission,
+                &resources,
+                &tiers,
+                &working_set,
+                Some(&storage),
+                ramforge_runtime::runtime_intel::ResidencyObjective::MinLatency,
+                ramforge_runtime::runtime_intel::IoObjective::Balanced,
+                oversized.selected,
+                batch as u64 * 1024,
+                2,
+                ramforge_runtime::profiling::now_unix_ms().unwrap_or(start_ms),
+                true,
+            )
+            .map_err(|error| anyhow::anyhow!(error))?;
+        let Some(batch_plan) = unified_plan.batch else {
+            scheduler.fail_pending(
+                ramforge_runtime::profiling::now_unix_ms().unwrap_or(start_ms),
+                "no batch could be admitted; queue, policy or memory constraints blocked progress",
+            );
+            break;
+        };
+        batches = batches.saturating_add(1);
+        batch_membership.push(
+            batch_plan
+                .requests
+                .iter()
+                .map(|spec| spec.request_id)
+                .collect(),
+        );
+        let requests = batch_plan
+            .requests
+            .iter()
+            .map(|spec| ramforge_runtime::BatchedGenerationRequest {
+                prompt: spec.prompt.clone(),
+                max_tokens: spec.max_tokens,
+                temperature: spec.sampling.temperature,
+                top_k: spec.sampling.top_k,
+                top_p: spec.sampling.top_p,
+                seed: spec.sampling.seed,
+                stop_tokens: spec.stop_tokens.clone(),
+            })
+            .collect::<Vec<_>>();
+        let outcome = match service.batched_generate(&requests) {
+            Ok(report) => {
+                batch_reports.push(report.clone());
+                batch_plan
+                    .requests
+                    .iter()
+                    .enumerate()
+                    .map(|(batch_index, spec)| {
+                        let output = report
+                            .outputs
+                            .iter()
+                            .find(|output| output.request_index == batch_index);
+                        ramforge_runtime::runtime_intel::BatchOutcome {
+                            request_id: spec.request_id,
+                            tokens: output.map(|output| output.tokens.clone()).unwrap_or_default(),
+                            text: output.and_then(|output| output.text.clone()),
+                            stop_reason: output.map(|output| output.stop_reason.clone()),
+                            error: output
+                                .is_none()
+                                .then_some("batched output missing".to_string()),
+                            first_token_ms: output
+                                .and_then(|output| output.first_token_ns)
+                                .map(|ns| ns / 1_000_000),
+                        }
+                    })
+                    .collect::<Vec<_>>()
+            }
+            Err(error) => batch_plan
+                .requests
+                .iter()
+                .map(|spec| ramforge_runtime::runtime_intel::BatchOutcome {
+                    request_id: spec.request_id,
+                    tokens: Vec::new(),
+                    text: None,
+                    stop_reason: None,
+                    error: Some(error.to_string()),
+                    first_token_ms: None,
+                })
+                .collect(),
+        };
+        scheduler.complete_batch(
+            &batch_plan,
+            &outcome,
+            ramforge_runtime::profiling::now_unix_ms().unwrap_or(start_ms),
+            &mut admission,
+        );
+        if batches >= 64 {
+            break;
+        }
+    }
+    let staged_layers = service.staged_layers().to_vec();
+    let staging_status = service.staging_lifecycle();
+    let records = scheduler.records().cloned().collect::<Vec<_>>();
+    let completed = records
+        .iter()
+        .filter(|record| record.state == ramforge_runtime::runtime_intel::RequestState::Completed)
+        .count() as u32;
+    let failed = records
+        .iter()
+        .filter(|record| record.state == ramforge_runtime::runtime_intel::RequestState::Failed)
+        .count() as u32;
+    let cancelled = records
+        .iter()
+        .filter(|record| record.state == ramforge_runtime::runtime_intel::RequestState::Cancelled)
+        .count() as u32;
+    let expired = records
+        .iter()
+        .filter(|record| record.state == ramforge_runtime::runtime_intel::RequestState::Expired)
+        .count() as u32;
+    let total_generated_tokens = records
+        .iter()
+        .map(|record| record.output_tokens.len() as u64)
+        .sum::<u64>();
+    let prefill_ns = batch_reports.iter().map(|report| report.prefill_ns).sum::<u64>();
+    let decode_ns = batch_reports.iter().map(|report| report.decode_ns).sum::<u64>();
+    let snapshot = admission.snapshot();
+    let summaries = records
+        .iter()
+        .map(|record| ramforge_runtime::runtime_intel::RequestRunSummary {
+            request_id: record.spec.request_id,
+            priority: record.spec.priority,
+            prompt_tokens: record.spec.prompt_tokens,
+            max_tokens: record.spec.max_tokens,
+            state: format!("{:?}", record.state).to_ascii_lowercase(),
+            generated_tokens: record.output_tokens.len() as u32,
+            stop_reason: record.stop_reason.clone(),
+            queue_wait_ms: record.selected_at_ms.map(|selected| selected.saturating_sub(record.submitted_at_ms)),
+            first_token_ms: record.first_token_latency_ms(),
+            completion_ms: record.completion_latency_ms(),
+            error: record.error.clone(),
+        })
+        .collect::<Vec<_>>();
+    let run = ramforge_runtime::runtime_intel::SchedulerRunRecord {
+        schema_version: ramforge_runtime::runtime_intel::RUNTIME_REGISTRY_SCHEMA_VERSION,
+        model_fingerprint: inputs.model.fingerprint.clone(),
+        hardware_fingerprint: inputs.hardware.fingerprint.clone(),
+        backend: executable.backend.clone(),
+        device_id: executable.device_id.clone(),
+        policy,
+        requests: records.len() as u32,
+        batches,
+        batch_request_ids: batch_membership.clone(),
+        staged_layers: staged_layers.clone(),
+        completed,
+        failed,
+        cancelled,
+        expired,
+        admitted: snapshot.admitted,
+        rejected: snapshot.rejected,
+        host_reserved_peak_bytes: snapshot.host_peak_bytes,
+        vram_reserved_peak_bytes: snapshot.vram_peak_bytes,
+        total_generated_tokens,
+        prefill_ns,
+        decode_ns,
+        summaries: summaries.clone(),
+        captured_at_unix_ms: ramforge_runtime::profiling::now_unix_ms(),
+        limitations: vec![
+            "scheduler admission uses analytical per-request KV estimates".to_string(),
+            "batched generation is benchmark-oriented, not a production daemon".to_string(),
+            "no pause/resume or dynamic KV relocation is claimed".to_string(),
+        ],
+    };
+    if let Some(path) = performance_profile.as_ref() {
+        store
+            .runtime
+            .record_scheduler(run.clone())
+            .map_err(|error| anyhow::anyhow!(error))?;
+        store.save(path).map_err(|error| anyhow::anyhow!(error))?;
+    }
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "run": run,
+                "batches": batch_reports,
+                "batch_request_ids": batch_membership,
+                "staged_layers": staged_layers,
+                "staging_status": staging_status,
+                "unified_explanations": batch_reports.iter().map(|report| &report.notes).collect::<Vec<_>>(),
+                "admission": snapshot,
+                "quality_ready": quality_ready,
+            }))?
+        );
+    } else {
+        println!(
+            "Schedule: policy={} requests={} batches={} completed={} failed={} admitted={} rejected={} tokens={} prefill_ms={:.3} decode_ms={:.3}",
+            policy.label(),
+            records.len(),
+            batches,
+            completed,
+            failed,
+            snapshot.admitted,
+            snapshot.rejected,
+            total_generated_tokens,
+            prefill_ns as f64 / 1_000_000.0,
+            decode_ns as f64 / 1_000_000.0
+        );
+        for summary in &summaries {
+            println!(
+                "  request={} state={} tokens={} queue_ms={:?} first_ms={:?} completion_ms={:?} stop={:?} error={:?}",
+                summary.request_id,
+                summary.state,
+                summary.generated_tokens,
+                summary.queue_wait_ms,
+                summary.first_token_ms,
+                summary.completion_ms,
+                summary.stop_reason,
+                summary.error
+            );
+        }
+    }
+    Ok(())
+}
+
+fn residency_objective(value: &str) -> Option<ramforge_runtime::runtime_intel::ResidencyObjective> {
+    Some(match value.trim().to_ascii_lowercase().as_str() {
+        "min-latency" | "latency" => ramforge_runtime::runtime_intel::ResidencyObjective::MinLatency,
+        "max-throughput" | "throughput" => ramforge_runtime::runtime_intel::ResidencyObjective::MaxThroughput,
+        "min-memory" | "memory" => ramforge_runtime::runtime_intel::ResidencyObjective::MinMemoryPressure,
+        "min-transfer" | "transfer" => ramforge_runtime::runtime_intel::ResidencyObjective::MinTransfer,
+        "max-feasibility" | "feasibility" => ramforge_runtime::runtime_intel::ResidencyObjective::MaxFeasibility,
+        "balanced" => ramforge_runtime::runtime_intel::ResidencyObjective::Balanced,
+        _ => return None,
+    })
+}
+
+fn io_objective(value: &str) -> Option<ramforge_runtime::runtime_intel::IoObjective> {
+    Some(match value.trim().to_ascii_lowercase().as_str() {
+        "min-latency" | "latency" => ramforge_runtime::runtime_intel::IoObjective::MinLatency,
+        "max-throughput" | "throughput" => ramforge_runtime::runtime_intel::IoObjective::MaxThroughput,
+        "min-memory" | "memory" => ramforge_runtime::runtime_intel::IoObjective::MinMemory,
+        "balanced" => ramforge_runtime::runtime_intel::IoObjective::Balanced,
+        _ => return None,
+    })
+}
+
+fn run_residency(command: ResidencyCommands) -> anyhow::Result<()> {
+    match command {
+        ResidencyCommands::Capabilities { json } => {
+            let matrix = ramforge_runtime::runtime_intel::CapabilityMatrix::pinned();
+            if json {
+                println!("{}", serde_json::to_string_pretty(&matrix)?);
+            } else {
+                println!("Native pin: {}", matrix.native_pin);
+                for contract in &matrix.contracts {
+                    println!(
+                        "  {:?}: {:?} observable={} preconditions={}",
+                        contract.operation,
+                        contract.status,
+                        contract.observable,
+                        contract.preconditions.join(", ")
+                    );
+                }
+                for limitation in &matrix.limitations {
+                    println!("  limitation: {limitation}");
+                }
+            }
+            Ok(())
+        }
+        ResidencyCommands::Plan {
+            model,
+            ram,
+            vram,
+            gpu_layers,
+            context,
+            kv_type_k,
+            kv_type_v,
+            objective,
+            json,
+        } => {
+            let objective = residency_objective(&objective)
+                .ok_or_else(|| anyhow::anyhow!("unknown residency objective {objective:?}"))?;
+            let ram_bytes = ram
+                .as_deref()
+                .map(parse_memory_size)
+                .transpose()
+                .map_err(|error| anyhow::anyhow!("invalid --ram: {error}"))?;
+            let vram_bytes = vram
+                .as_deref()
+                .map(parse_memory_size)
+                .transpose()
+                .map_err(|error| anyhow::anyhow!("invalid --vram: {error}"))?;
+            let format_k = ramforge_runtime::KvCacheType::parse(&kv_type_k)
+                .map_err(|error| anyhow::anyhow!(error))?;
+            let format_v = ramforge_runtime::KvCacheType::parse(&kv_type_v)
+                .map_err(|error| anyhow::anyhow!(error))?;
+            let machine = collect_machine_profile(&MachineProfileConfig {
+                model_path: Some(model.clone()),
+                ..MachineProfileConfig::default()
+            });
+            let hardware = ramforge_runtime::hardware_profile(&machine);
+            let host_available = machine.memory.os_available_bytes.as_ref().copied();
+            let host = ram_bytes
+                .or(host_available)
+                .unwrap_or(0);
+            let host_total = hardware
+                .total_ram_bytes
+                .unwrap_or(host)
+                .max(host);
+            let host_pressure = hardware
+                .total_ram_bytes
+                .zip(host_available)
+                .and_then(|(total, available)| {
+                    (total > 0)
+                        .then_some(((total.saturating_sub(available)) * 10_000 / total) as u32)
+                });
+            let gpu_free = hardware.gpus.first().and_then(|gpu| gpu.free_bytes);
+            let gpu_total = hardware.gpus.first().and_then(|gpu| gpu.total_bytes);
+            let vram_total = vram_bytes.or(gpu_free).unwrap_or(0);
+            let vram_capacity = gpu_total.unwrap_or(vram_total).max(vram_total);
+            let vram_pressure = gpu_total.zip(gpu_free).and_then(|(total, free)| {
+                (total > 0).then_some(((total.saturating_sub(free)) * 10_000 / total) as u32)
+            });
+            let (working_set, _, _, _) = runtime_working_set(
+                &model,
+                context,
+                1,
+                format_k,
+                format_v,
+            )?;
+            let resources = runtime_resources(&working_set, 0, gpu_layers);
+            let tiers = runtime_tiers(host_total, vram_capacity.max(1), host_pressure, vram_pressure);
+            let planner = ramforge_runtime::runtime_intel::ResidencyPlanner::new(
+                ramforge_runtime::runtime_intel::CapabilityMatrix::pinned(),
+            );
+            let plan = planner.plan(&resources, &tiers, objective);
+            if json {
+                println!("{}", serde_json::to_string_pretty(&plan)?);
+            } else {
+                println!(
+                    "Residency plan: objective={:?} decisions={}",
+                    plan.objective,
+                    plan.decisions.len()
+                );
+                for decision in &plan.decisions {
+                    println!(
+                        "  {} {:?} -> {:?}: {}",
+                        decision.resource_id, decision.current_tier, decision.action, decision.reason
+                    );
+                }
+                for limitation in &plan.limitations {
+                    println!("  limitation: {limitation}");
+                }
+            }
+            let _ = gpu_layers;
+            Ok(())
+        }
+        ResidencyCommands::Moe {
+            model,
+            capacity_slots,
+            json,
+        } => {
+            let model_set = discover_model_set(&model).map_err(|error| anyhow::anyhow!(error))?;
+            let gguf = model_set.merged_model();
+            let working_set =
+                ramforge_runtime::memory_intel::analyze_moe(&gguf, None, capacity_slots);
+            let advice = ramforge_runtime::runtime_intel::moe_residency_advice(
+                &working_set,
+                &ramforge_runtime::runtime_intel::CapabilityMatrix::pinned(),
+            );
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "working_set": working_set,
+                        "advice": advice,
+                    }))?
+                );
+            } else {
+                println!(
+                    "MoE residency: executable={} blocker={} experts={:?} used={:?} capacity_slots={} working_set={:?}",
+                    advice.executable,
+                    advice.blocker,
+                    working_set.expert_count,
+                    working_set.expert_used_count,
+                    advice.capacity_slots,
+                    advice.working_set_bytes
+                );
+                for note in &advice.notes {
+                    println!("  note: {note}");
+                }
+                for limitation in &advice.limitations {
+                    println!("  limitation: {limitation}");
+                }
+            }
+            Ok(())
+        }
+        ResidencyCommands::Transfer {
+            bytes,
+            iterations,
+            memory,
+            direction,
+            device_index,
+            performance_profile,
+            json,
+        } => {
+            let bytes = parse_memory_size(&bytes)
+                .map_err(|error| anyhow::anyhow!("invalid --bytes: {error}"))?;
+            if bytes == 0 || bytes > 512 * 1024 * 1024 {
+                return Err(anyhow::anyhow!(
+                    "transfer bytes must be in 1..=512MiB"
+                ));
+            }
+            if iterations == 0 || iterations > 50 {
+                return Err(anyhow::anyhow!(
+                    "transfer iterations must be in 1..=50"
+                ));
+            }
+            let memory_type = match memory.trim().to_ascii_lowercase().as_str() {
+                "pinned" => ramforge_runtime::staging::MemoryType::PinnedHost,
+                "pageable" => ramforge_runtime::staging::MemoryType::PageableHost,
+                other => return Err(anyhow::anyhow!("unknown --memory {other:?}")),
+            };
+            let direction = match direction.trim().to_ascii_lowercase().as_str() {
+                "both" => "both",
+                "h2d" | "host-to-device" => "h2d",
+                "d2h" | "device-to-host" => "d2h",
+                other => return Err(anyhow::anyhow!("unknown --direction {other:?}")),
+            };
+            let engine = ramforge_runtime::staging::Engine::new(device_index)
+                .map_err(|error| anyhow::anyhow!("staging engine unavailable: {error}"))?;
+            let info = engine
+                .info()
+                .map_err(|error| anyhow::anyhow!("staging engine info: {error}"))?;
+            let mut host_source = engine
+                .allocate(memory_type, bytes)
+                .map_err(|error| anyhow::anyhow!("allocate host source: {error}"))?;
+            let mut host_destination = engine
+                .allocate(memory_type, bytes)
+                .map_err(|error| anyhow::anyhow!("allocate host destination: {error}"))?;
+            let mut device = engine
+                .allocate(ramforge_runtime::staging::MemoryType::Device, bytes)
+                .map_err(|error| anyhow::anyhow!("allocate device: {error}"))?;
+            let mut pattern = vec![0u8; bytes as usize];
+            for (index, value) in pattern.iter_mut().enumerate() {
+                *value = (index % 251) as u8;
+            }
+            host_source
+                .write_host(0, &pattern)
+                .map_err(|error| anyhow::anyhow!("write host source: {error}"))?;
+            let transition_started = ramforge_runtime::profiling::now_unix_ms().unwrap_or(0);
+            let mut ledger = ramforge_runtime::runtime_intel::TransitionLedger::default();
+            let staging_resource = ramforge_runtime::runtime_intel::ResourceDescriptor {
+                id: format!("staging:{bytes}"),
+                kind: ramforge_runtime::runtime_intel::ResourceKind::Staging,
+                model_fingerprint: None,
+                bytes,
+                current_tier: ramforge_runtime::runtime_intel::MemoryTier::HostRam,
+                allowed_tiers: vec![
+                    ramforge_runtime::runtime_intel::MemoryTier::HostRam,
+                    ramforge_runtime::runtime_intel::MemoryTier::Vram,
+                ],
+                state: ramforge_runtime::runtime_intel::ResidencyState::Resident,
+                priority: 128,
+                access_count: 1,
+                last_access_ms: Some(transition_started),
+                estimated_transfer_ns: None,
+                estimated_reload_ns: None,
+                immutable: false,
+                pinned: false,
+                active_requests: 0,
+                reconstructable: true,
+                dependencies: Vec::new(),
+                provenance: "residency transfer benchmark".to_string(),
+            };
+            let transition_index = ledger
+                .begin(
+                    &staging_resource,
+                    ramforge_runtime::runtime_intel::MemoryTier::Vram,
+                    transition_started,
+                )
+                .ok();
+            let mut h2d_ns = Vec::new();
+            let mut d2h_ns = Vec::new();
+            for _ in 0..iterations {
+                if direction != "d2h" {
+                    let started = Instant::now();
+                    engine
+                        .submit(
+                            &host_source,
+                            0,
+                            &device,
+                            0,
+                            bytes,
+                            ramforge_runtime::staging::Direction::HostToDevice,
+                        )
+                        .map_err(|error| anyhow::anyhow!("submit h2d: {error}"))?;
+                    engine.wait().map_err(|error| anyhow::anyhow!("wait h2d: {error}"))?;
+                    h2d_ns.push(started.elapsed().as_nanos() as u64);
+                } else if h2d_ns.is_empty() {
+                    engine
+                        .submit(
+                            &host_source,
+                            0,
+                            &device,
+                            0,
+                            bytes,
+                            ramforge_runtime::staging::Direction::HostToDevice,
+                        )
+                        .map_err(|error| anyhow::anyhow!("prime h2d: {error}"))?;
+                    engine.wait().map_err(|error| anyhow::anyhow!("wait prime h2d: {error}"))?;
+                }
+                if direction != "h2d" {
+                    let started = Instant::now();
+                    engine
+                        .submit(
+                            &device,
+                            0,
+                            &host_destination,
+                            0,
+                            bytes,
+                            ramforge_runtime::staging::Direction::DeviceToHost,
+                        )
+                        .map_err(|error| anyhow::anyhow!("submit d2h: {error}"))?;
+                    engine.wait().map_err(|error| anyhow::anyhow!("wait d2h: {error}"))?;
+                    d2h_ns.push(started.elapsed().as_nanos() as u64);
+                }
+            }
+            let mut verify = vec![0u8; bytes as usize];
+            host_destination
+                .read_host(0, &mut verify)
+                .map_err(|error| anyhow::anyhow!("read host destination: {error}"))?;
+            let verified = direction == "h2d" || verify == pattern;
+            if let Some(index) = transition_index {
+                let completed_at = ramforge_runtime::profiling::now_unix_ms()
+                    .unwrap_or(transition_started);
+                if verified {
+                    let _ = ledger.complete(index, completed_at);
+                } else {
+                    let _ = ledger.fail(index, completed_at, "transfer verification failed");
+                }
+            }
+            let total_ns = h2d_ns.iter().chain(d2h_ns.iter()).copied().sum::<u64>();
+            let total_bytes = (h2d_ns.len() + d2h_ns.len()) as u64 * bytes;
+            let report = serde_json::json!({
+                "engine": {
+                    "device_index": info.device_index,
+                    "device_name": info.device_name(),
+                    "driver_version": info.driver_version,
+                    "runtime_version": info.runtime_version,
+                },
+                "memory_type": format!("{:?}", memory_type),
+                "direction": direction,
+                "bytes": bytes,
+                "iterations": iterations,
+                "verified": verified,
+                "h2d_ns": h2d_ns,
+                "d2h_ns": d2h_ns,
+                "total_ns": total_ns,
+                "total_bytes": total_bytes,
+                "effective_bytes_per_second": if total_ns == 0 { serde_json::Value::Null } else { serde_json::json!(total_bytes as f64 / (total_ns as f64 / 1e9)) },
+                "transition": ledger.records(),
+                "stats": engine.stats().ok().map(|stats| serde_json::json!({
+                    "allocation_requests": stats.allocation_requests,
+                    "allocation_successes": stats.allocation_successes,
+                    "allocation_failures": stats.allocation_failures,
+                    "released": stats.released,
+                    "current_bytes": stats.current_bytes,
+                    "high_water_bytes": stats.high_water_bytes,
+                    "transfer_requests": stats.transfer_requests,
+                    "transfer_completed": stats.transfer_completed,
+                    "transfer_failed": stats.transfer_failed,
+                    "transfer_bytes": stats.transfer_bytes,
+                    "last_duration_ns": stats.last_duration_ns,
+                    "total_duration_ns": stats.total_duration_ns,
+                })),
+            });
+            if let Some(path) = performance_profile.as_ref() {
+                let mut store = ramforge_runtime::PerformanceProfileStore::load(path)
+                    .map_err(|error| anyhow::anyhow!(error))?;
+                store
+                    .runtime
+                    .record_residency(ramforge_runtime::runtime_intel::ResidencyRunRecord {
+                        schema_version: ramforge_runtime::runtime_intel::RUNTIME_REGISTRY_SCHEMA_VERSION,
+                        operation: format!("{direction}:{memory_type:?}"),
+                        backend: "gpu".to_string(),
+                        device_id: info.device_name(),
+                        source_tier: "host".to_string(),
+                        destination_tier: "vram".to_string(),
+                        bytes,
+                        iterations,
+                        duration_ns: Some(total_ns),
+                        effective_bytes_per_second: if total_ns == 0 { None } else { Some(total_bytes as f64 / (total_ns as f64 / 1e9)) },
+                        verified,
+                        error: None,
+                        captured_at_unix_ms: ramforge_runtime::profiling::now_unix_ms(),
+                        limitations: vec![
+                            "microbenchmark only; not end-to-end inference throughput".to_string(),
+                            "source and destination buffers are explicit staging buffers".to_string(),
+                        ],
+                    })
+                    .map_err(|error| anyhow::anyhow!(error))?;
+                store.save(path).map_err(|error| anyhow::anyhow!(error))?;
+            }
+            let _ = (&mut host_source, &mut host_destination, &mut device);
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                println!(
+                    "Residency transfer: {} {} bytes x{} verified={} total={:.3}ms effective={:.2} GB/s",
+                    direction,
+                    bytes,
+                    iterations,
+                    verified,
+                    total_ns as f64 / 1e6,
+                    total_bytes as f64 / (total_ns as f64 / 1e9) / 1e9
+                );
+            }
+            Ok(())
+        }
+    }
+}
+
+fn run_io(command: IoCommands) -> anyhow::Result<()> {
+    match command {
+        IoCommands::Bench {
+            model,
+            bytes,
+            offset,
+            chunk,
+            queue,
+            iterations,
+            performance_profile,
+            json,
+        } => {
+            let offset_bytes = if offset.trim() == "0" {
+                0
+            } else {
+                parse_memory_size(&offset)
+                    .map_err(|error| anyhow::anyhow!("invalid --offset: {error}"))?
+            };
+            let bytes = parse_memory_size(&bytes)
+                .map_err(|error| anyhow::anyhow!("invalid --bytes: {error}"))?;
+            let chunk_bytes = parse_memory_size(&chunk)
+                .map_err(|error| anyhow::anyhow!("invalid --chunk: {error}"))?;
+            let report = ramforge_runtime::runtime_intel::run_read_pipeline(
+                &model,
+                ramforge_runtime::runtime_intel::ReadPipelineConfig {
+                    offset_bytes,
+                    bytes,
+                    chunk_bytes,
+                    queue_depth: queue,
+                    iterations,
+                },
+            )
+            .map_err(|error| anyhow::anyhow!(error))?;
+            if let Some(path) = performance_profile.as_ref() {
+                let mut store = ramforge_runtime::PerformanceProfileStore::load(path)
+                    .map_err(|error| anyhow::anyhow!(error))?;
+                store
+                    .runtime
+                    .record_io(ramforge_runtime::runtime_intel::IoRunRecord {
+                        schema_version: ramforge_runtime::runtime_intel::RUNTIME_REGISTRY_SCHEMA_VERSION,
+                        report: report.clone(),
+                        captured_at_unix_ms: ramforge_runtime::profiling::now_unix_ms(),
+                        limitations: vec![
+                            "logical reads may be cached; physical read_bytes is process-wide"
+                                .to_string(),
+                        ],
+                    })
+                    .map_err(|error| anyhow::anyhow!(error))?;
+                store.save(path).map_err(|error| anyhow::anyhow!(error))?;
+            }
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                println!(
+                    "I/O pipeline: bytes={} chunks={} queue={} duration={:.3}ms throughput={:.2} MiB/s cache={} short_reads={}",
+                    report.logical_bytes,
+                    report.chunks,
+                    report.queue_depth,
+                    report.duration_ns as f64 / 1e6,
+                    report.bytes_per_second / 1024.0 / 1024.0,
+                    report.cache_state,
+                    report.short_reads
+                );
+            }
+            Ok(())
+        }
+        IoCommands::Plan {
+            model,
+            ram,
+            vram,
+            gpu_layers,
+            context,
+            kv_type_k,
+            kv_type_v,
+            chunk,
+            queue,
+            read_bytes_per_second,
+            objective,
+            json,
+        } => {
+            let objective = io_objective(&objective)
+                .ok_or_else(|| anyhow::anyhow!("unknown I/O objective {objective:?}"))?;
+            let chunk_bytes = parse_memory_size(&chunk)
+                .map_err(|error| anyhow::anyhow!("invalid --chunk: {error}"))?;
+            let format_k = ramforge_runtime::KvCacheType::parse(&kv_type_k)
+                .map_err(|error| anyhow::anyhow!(error))?;
+            let format_v = ramforge_runtime::KvCacheType::parse(&kv_type_v)
+                .map_err(|error| anyhow::anyhow!(error))?;
+            let machine = collect_machine_profile(&MachineProfileConfig {
+                model_path: Some(model.clone()),
+                ..MachineProfileConfig::default()
+            });
+            let host = ram
+                .as_deref()
+                .map(parse_memory_size)
+                .transpose()
+                .map_err(|error| anyhow::anyhow!("invalid --ram: {error}"))?
+                .or(machine.memory.os_available_bytes.as_ref().copied())
+                .unwrap_or(0);
+            let gpu_free = ramforge_runtime::hardware_profile(&machine)
+                .gpus
+                .first()
+                .and_then(|gpu| gpu.free_bytes);
+            let vram = vram
+                .as_deref()
+                .map(parse_memory_size)
+                .transpose()
+                .map_err(|error| anyhow::anyhow!("invalid --vram: {error}"))?
+                .or(gpu_free)
+                .unwrap_or(0);
+            let (working_set, _, _, _) = runtime_working_set(
+                &model,
+                context,
+                1,
+                format_k,
+                format_v,
+            )?;
+            let plan = ramforge_runtime::runtime_intel::plan_oversized(
+                &ramforge_runtime::runtime_intel::OversizedPlanInput {
+                    working_set: &working_set,
+                    host_budget_bytes: host,
+                    vram_budget_bytes: vram,
+                    headroom_bytes: 0,
+                    gpu_layers,
+                    controlled_layer_streaming_supported: false,
+                },
+            );
+            let pipeline = ramforge_runtime::runtime_intel::plan_io_pipeline(
+                plan.selected,
+                objective,
+                runtime_storage(&model, read_bytes_per_second),
+                &working_set,
+                chunk_bytes,
+                queue,
+            )
+            .map_err(|error| anyhow::anyhow!(error))?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "oversized": plan,
+                        "pipeline": pipeline,
+                    }))?
+                );
+            } else {
+                println!(
+                    "Oversized plan: selected={:?} host={} vram={} working_set={}",
+                    plan.selected, host, vram, working_set.total_required_bytes
+                );
+                for candidate in &plan.candidates {
+                    println!(
+                        "  {:?}: feasible={} {}",
+                        candidate.strategy, candidate.feasible, candidate.reason
+                    );
+                }
+                println!(
+                    "I/O pipeline: chunk={} queue={} buffers={} overlap={}",
+                    pipeline.chunk_bytes,
+                    pipeline.queue_depth,
+                    pipeline.buffer_bytes,
+                    pipeline.overlap_supported
+                );
+            }
+            Ok(())
+        }
+        IoCommands::History {
+            performance_profile,
+            limit,
+            json,
+        } => {
+            let store = ramforge_runtime::PerformanceProfileStore::load(&performance_profile)
+                .map_err(|error| anyhow::anyhow!(error))?;
+            let scheduler = store.runtime.scheduler_runs.iter().rev().take(limit).cloned().collect::<Vec<_>>();
+            let residency = store.runtime.residency_runs.iter().rev().take(limit).cloned().collect::<Vec<_>>();
+            let io = store.runtime.io_runs.iter().rev().take(limit).cloned().collect::<Vec<_>>();
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "scheduler": scheduler,
+                        "residency": residency,
+                        "io": io,
+                    }))?
+                );
+            } else {
+                println!(
+                    "Runtime evidence: scheduler={} residency={} io={}",
+                    store.runtime.scheduler_runs.len(),
+                    store.runtime.residency_runs.len(),
+                    store.runtime.io_runs.len()
+                );
+                for run in scheduler {
+                    println!(
+                        "  scheduler policy={} requests={} batches={} completed={} failed={} tokens={}",
+                        run.policy.label(),
+                        run.requests,
+                        run.batches,
+                        run.completed,
+                        run.failed,
+                        run.total_generated_tokens
+                    );
+                }
+                for run in residency {
+                    println!(
+                        "  residency {} {} bytes x{} bandwidth={:?} verified={}",
+                        run.operation, run.bytes, run.iterations, run.effective_bytes_per_second, run.verified
+                    );
+                }
+                for run in io {
+                    println!(
+                        "  io {} bytes={} queue={} throughput={:.2} MiB/s cache={}",
+                        run.report.path,
+                        run.report.logical_bytes,
+                        run.report.queue_depth,
+                        run.report.bytes_per_second / 1024.0 / 1024.0,
+                        run.report.cache_state
+                    );
+                }
+            }
+            Ok(())
+        }
+    }
+}
 
 fn run_execution(command: ExecutionCommands) -> anyhow::Result<()> {
     match command {

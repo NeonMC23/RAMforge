@@ -38,6 +38,17 @@ impl Sampler {
     /// caller is responsible for keeping its `tmp:sampling` charge live for the
     /// duration of this operation.
     pub fn sample_checked(&self, logits: &[f32]) -> Result<u32, String> {
+        let mut rng = rand::thread_rng();
+        self.sample_checked_with_rng(logits, &mut rng)
+    }
+
+    /// Sample a token using a caller-owned RNG. This lets independent requests
+    /// keep independent, reproducible sampling state.
+    pub fn sample_checked_with_rng<R: Rng + ?Sized>(
+        &self,
+        logits: &[f32],
+        rng: &mut R,
+    ) -> Result<u32, String> {
         if logits.is_empty() {
             return Ok(0);
         }
@@ -149,7 +160,6 @@ impl Sampler {
         }
 
         // Sample
-        let mut rng = rand::thread_rng();
         let r: f32 = rng.gen();
         let mut cumsum = 0.0;
         for (i, &prob) in scaled.iter().enumerate() {
@@ -191,6 +201,19 @@ mod tests {
         // We test deterministic by sampling many times and checking that 1 is most common, but for unit test just check it doesn't panic and returns valid id
         let id = sampler.sample(&logits);
         assert!(id < 3);
+    }
+
+    #[test]
+    fn seeded_sampling_is_reproducible() {
+        use rand::SeedableRng;
+        let sampler = Sampler::new(1.0, None, None);
+        let logits = vec![0.2, 0.3, 0.5];
+        let mut first = rand::rngs::StdRng::seed_from_u64(42);
+        let mut second = rand::rngs::StdRng::seed_from_u64(42);
+        assert_eq!(
+            sampler.sample_checked_with_rng(&logits, &mut first).unwrap(),
+            sampler.sample_checked_with_rng(&logits, &mut second).unwrap()
+        );
     }
 
     #[test]

@@ -6,6 +6,9 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+
+use rand::rngs::StdRng;
+use rand::SeedableRng;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -362,6 +365,44 @@ pub struct SequenceGenerationReport {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BatchedGenerationRequest {
+    pub prompt: String,
+    pub max_tokens: u32,
+    pub temperature: f32,
+    pub top_k: Option<u32>,
+    pub top_p: Option<f32>,
+    /// Independent seed for this request's sampling stream.
+    pub seed: u64,
+    /// Additional stop token ids. The EOS token is always honored.
+    pub stop_tokens: Vec<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BatchedGenerationOutput {
+    pub request_index: usize,
+    pub prompt_tokens: u64,
+    pub tokens: Vec<u32>,
+    pub text: Option<String>,
+    pub stop_reason: String,
+    pub context_limited: bool,
+    pub first_token_ns: Option<u64>,
+    pub completion_ns: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BatchedGenerationReport {
+    pub schema_version: u32,
+    pub batched_prefill: bool,
+    pub effective_sequence_max: u32,
+    pub effective_batch_tokens: u32,
+    pub context_length_per_sequence: u32,
+    pub prefill_ns: u64,
+    pub decode_ns: u64,
+    pub outputs: Vec<BatchedGenerationOutput>,
+    pub notes: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GenerationReport {
     pub text: String,
     pub token_ids: Vec<u32>,
@@ -507,6 +548,10 @@ fn sequence_probe_output(
         first_token_id: u32::try_from(best).unwrap_or(u32::MAX),
         logits_checksum_bps: checksum,
     }
+}
+
+fn tokens_len(prompt: &[u32], generated: &[u32]) -> usize {
+    prompt.len().saturating_add(generated.len()).saturating_sub(1)
 }
 
 fn argmax(values: &[f32]) -> u32 {
@@ -1067,6 +1112,269 @@ impl InferenceService {
                     .to_string(),
                 "sequential mode keeps all sequences in one context but runs them one at a time"
                     .to_string(),
+            ],
+        })
+    }
+
+    /// Generate several independent requests in one context. Prefill is
+    /// batched when the tokenized prompts fit `n_batch`; otherwise each
+    /// sequence is prefetched sequentially through the same context and decode
+    /// remains batched. Sampling state and stop conditions are per request.
+    pub fn batched_generate(
+        &mut self,
+        requests: &[BatchedGenerationRequest],
+    ) -> Result<BatchedGenerationReport, ServiceError> {
+        if requests.is_empty() {
+            return Err(ServiceError::Configuration(
+                "batched generation requires at least one request".to_string(),
+            ));
+        }
+        if requests.len() > 256 {
+            return Err(ServiceError::Configuration(
+                "batched generation supports at most 256 requests".to_string(),
+            ));
+        }
+        for request in requests {
+            if request.max_tokens == 0 {
+                return Err(ServiceError::Configuration(
+                    "batched generation max_tokens must be greater than zero".to_string(),
+                ));
+            }
+            if !request.temperature.is_finite() || request.temperature < 0.0 {
+                return Err(ServiceError::Configuration(
+                    "batched generation temperature must be finite and non-negative".to_string(),
+                ));
+            }
+            if let Some(top_p) = request.top_p {
+                if !top_p.is_finite() || !(0.0..=1.0).contains(&top_p) {
+                    return Err(ServiceError::Configuration(
+                        "batched generation top_p must be in 0..=1".to_string(),
+                    ));
+                }
+            }
+        }
+        self.ensure_session()?;
+        let tokenizer = self.tokenizer.as_ref().ok_or_else(|| {
+            ServiceError::Configuration(
+                "batched generation requires a loaded tokenizer".to_string(),
+            )
+        })?;
+        let eos = tokenizer.eos_id;
+        let tokenized = requests
+            .iter()
+            .map(|request| tokenizer.encode(&request.prompt, true))
+            .collect::<Vec<_>>();
+        if tokenized.iter().any(|tokens| tokens.is_empty()) {
+            return Err(ServiceError::Configuration(
+                "batched generation prompt tokenized to zero tokens".to_string(),
+            ));
+        }
+        let session = self.session.as_mut().ok_or_else(|| {
+            ServiceError::Configuration(
+                "batched generation requires a created session".to_string(),
+            )
+        })?;
+        let context_per_sequence = session.context_length_per_sequence();
+        let requested = u32::try_from(requests.len()).unwrap_or(u32::MAX);
+        if requested > session.effective_sequence_max() {
+            return Err(ServiceError::Configuration(format!(
+                "batched generation has {requested} requests but context n_seq_max is {}",
+                session.effective_sequence_max()
+            )));
+        }
+        let effective_batch = session.effective_batch_tokens();
+        let batch_limit = usize::try_from(effective_batch).unwrap_or(1).max(1);
+        let start = Instant::now();
+        session.clear_kv();
+        let total_prompt_tokens = tokenized.iter().map(Vec::len).sum::<usize>();
+        let mut logits = Vec::with_capacity(tokenized.len());
+        let mut prefill_ns = 0u64;
+        let batched_prefill = total_prompt_tokens <= batch_limit;
+        if batched_prefill {
+            let sequences = tokenized
+                .iter()
+                .enumerate()
+                .map(|(index, tokens)| {
+                    (
+                        u32::try_from(index).unwrap_or(u32::MAX),
+                        tokens.as_slice(),
+                        0u32,
+                    )
+                })
+                .collect::<Vec<_>>();
+            let prefill_started = Instant::now();
+            let outputs = session
+                .decode_multi_sequence(&sequences)
+                .map_err(|error| ServiceError::Execution(error.to_string()))?;
+            prefill_ns = duration_ns(prefill_started.elapsed());
+            logits.extend(outputs);
+        } else {
+            for (index, tokens) in tokenized.iter().enumerate() {
+                let prefill_started = Instant::now();
+                let output = session
+                    .decode_sequence_tokens(
+                        tokens,
+                        0,
+                        u32::try_from(index).unwrap_or(u32::MAX),
+                    )
+                    .map_err(|error| ServiceError::Execution(error.to_string()))?;
+                prefill_ns = prefill_ns.saturating_add(duration_ns(prefill_started.elapsed()));
+                logits.push(output);
+            }
+        }
+        let mut generated = vec![Vec::<u32>::new(); tokenized.len()];
+        let mut stop_reasons = vec!["length".to_string(); tokenized.len()];
+        let mut first_token_ns = vec![None::<u64>; tokenized.len()];
+        let mut completion_ns = vec![0u64; tokenized.len()];
+        let mut context_limited = vec![false; tokenized.len()];
+        let mut effective_limits = Vec::with_capacity(tokenized.len());
+        for (index, tokens) in tokenized.iter().enumerate() {
+            if tokens.len() >= context_per_sequence as usize {
+                return Err(ServiceError::Configuration(format!(
+                    "request {index} prompt {} tokens fills per-sequence context {}",
+                    tokens.len(),
+                    context_per_sequence
+                )));
+            }
+            let available = context_per_sequence as usize - tokens.len();
+            let limit = usize::try_from(requests[index].max_tokens)
+                .unwrap_or(usize::MAX)
+                .min(available);
+            if limit < requests[index].max_tokens as usize {
+                context_limited[index] = true;
+            }
+            effective_limits.push(limit);
+        }
+        let samplers = requests
+            .iter()
+            .map(|request| {
+                Sampler::new(
+                    request.temperature,
+                    request.top_k.map(|value| value as usize),
+                    request.top_p,
+                )
+            })
+            .collect::<Vec<_>>();
+        let mut rngs = requests
+            .iter()
+            .map(|request| StdRng::seed_from_u64(request.seed))
+            .collect::<Vec<_>>();
+        let decode_started = Instant::now();
+        let max_steps = effective_limits.iter().copied().max().unwrap_or(0);
+        for step in 0..max_steps {
+            let mut step_tokens = Vec::new();
+            let mut step_sequences = Vec::new();
+            for index in 0..requests.len() {
+                if step >= effective_limits[index] {
+                    continue;
+                }
+                let token = samplers[index]
+                    .sample_checked_with_rng(logits[index].values(), &mut rngs[index])
+                    .map_err(ServiceError::Configuration)?;
+                generated[index].push(token);
+                if first_token_ns[index].is_none() {
+                    first_token_ns[index] = Some(duration_ns(start.elapsed()));
+                }
+                let stop = eos == Some(token)
+                    || requests[index].stop_tokens.contains(&token)
+                    || generated[index].len() >= effective_limits[index];
+                if stop {
+                    stop_reasons[index] = if eos == Some(token) {
+                        "eos".to_string()
+                    } else if requests[index].stop_tokens.contains(&token) {
+                        "stop".to_string()
+                    } else {
+                        "length".to_string()
+                    };
+                    completion_ns[index] = duration_ns(start.elapsed());
+                    continue;
+                }
+                let position = u32::try_from(tokens_len(&tokenized[index], &generated[index]))
+                    .map_err(|_| {
+                        ServiceError::Configuration(
+                            "batched generation position exceeds u32".to_string(),
+                        )
+                    })?;
+                step_tokens.push(token);
+                step_sequences.push((
+                    u32::try_from(index).unwrap_or(u32::MAX),
+                    position,
+                ));
+            }
+            if step_sequences.is_empty() {
+                break;
+            }
+            let sequences = step_sequences
+                .iter()
+                .enumerate()
+                .map(|(index, (sequence, position))| {
+                    (
+                        *sequence,
+                        std::slice::from_ref(&step_tokens[index]),
+                        *position,
+                    )
+                })
+                .collect::<Vec<_>>();
+            let outputs = session
+                .decode_multi_sequence(&sequences)
+                .map_err(|error| ServiceError::Execution(error.to_string()))?;
+            for (index, (sequence, _)) in step_sequences.iter().enumerate() {
+                logits[usize::try_from(*sequence).unwrap_or(0)] = outputs
+                    .get(index)
+                    .cloned()
+                    .ok_or_else(|| {
+                        ServiceError::Execution("batched decode returned too few logits".to_string())
+                    })?;
+            }
+        }
+        let decode_ns = duration_ns(decode_started.elapsed());
+        for index in 0..requests.len() {
+            if completion_ns[index] == 0 {
+                completion_ns[index] = duration_ns(start.elapsed());
+            }
+            if stop_reasons[index] == "length" && context_limited[index] {
+                stop_reasons[index] = "context".to_string();
+            }
+        }
+        let outputs = generated
+            .into_iter()
+            .enumerate()
+            .map(|(index, tokens)| {
+                let mut decoder = tokenizer.decoder();
+                let text = tokens
+                    .iter()
+                    .map(|token| decoder.push(*token))
+                    .collect::<String>();
+                BatchedGenerationOutput {
+                    request_index: index,
+                    prompt_tokens: tokenized[index].len() as u64,
+                    tokens,
+                    text: Some(text),
+                    stop_reason: stop_reasons[index].clone(),
+                    context_limited: context_limited[index],
+                    first_token_ns: first_token_ns[index],
+                    completion_ns: completion_ns[index],
+                }
+            })
+            .collect();
+        Ok(BatchedGenerationReport {
+            schema_version: 1,
+            batched_prefill,
+            effective_sequence_max: session.effective_sequence_max(),
+            effective_batch_tokens: effective_batch,
+            context_length_per_sequence: context_per_sequence,
+            prefill_ns,
+            decode_ns,
+            outputs,
+            notes: vec![
+                "each request samples with an independent seeded RNG".to_string(),
+                "EOS and per-request stop tokens are honored independently".to_string(),
+                if batched_prefill {
+                    "prefill was one native multi-sequence batch".to_string()
+                } else {
+                    "prompt tokens exceeded n_batch; prefill was sequential and decode remained batched"
+                        .to_string()
+                },
             ],
         })
     }
