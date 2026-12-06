@@ -45,6 +45,7 @@ use ramforge_runtime::{
     StorageBenchmarkConfig, KV_TYPE_SOURCE_ADAPTER_DEFAULT,
 };
 use std::io::{self, Write};
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
@@ -16193,7 +16194,10 @@ fn run_schedule(command: ScheduleCommands) -> anyhow::Result<()> {
             execution_kv_quality_allows(&store, &inputs, &executable).unwrap_err()
         ));
     }
-    let estimate = estimate_for_execution_config(&inputs, &executable)?;
+    let mut base_config = executable.clone();
+    base_config.sequence_max = 1;
+    base_config.kv_unified = executable.kv_unified;
+    let base_estimate = estimate_for_execution_config(&inputs, &base_config)?;
     let (working_set, _, _, _) = runtime_working_set(
         &model,
         context,
@@ -16215,15 +16219,28 @@ fn run_schedule(command: ScheduleCommands) -> anyhow::Result<()> {
     } else {
         0
     };
+    let total_layers = inputs.model.layer_count.unwrap_or(1).max(1) as u32;
+    let layer_share_bps = if gpu_layers > 0 {
+        u64::from(gpu_layers.min(total_layers)) * 10_000 / u64::from(total_layers)
+    } else {
+        0
+    };
+    let base_kv_device = base_estimate
+        .kv_cache_bytes
+        .saturating_mul(layer_share_bps)
+        / 10_000;
+    let base_kv_host = base_estimate.kv_cache_bytes.saturating_sub(base_kv_device);
+    let base_non_kv_host = base_estimate.host_required_bytes.saturating_sub(base_kv_host);
+    let base_non_kv_vram = base_estimate.vram_required_bytes.saturating_sub(base_kv_device);
     let host_limit = match host_budget.as_deref() {
         Some(value) => parse_memory_size(value)
             .map_err(|error| anyhow::anyhow!("invalid --host-budget: {error}"))?,
-        None => host_total.saturating_sub(estimate.host_required_bytes),
+        None => host_total.saturating_sub(base_non_kv_host),
     };
     let vram_limit = match vram_budget.as_deref() {
         Some(value) => parse_memory_size(value)
             .map_err(|error| anyhow::anyhow!("invalid --vram-budget: {error}"))?,
-        None => vram_total.saturating_sub(estimate.vram_required_bytes),
+        None => vram_total.saturating_sub(base_non_kv_vram),
     };
     let limits = ramforge_runtime::runtime_intel::DualBudgetLimits::new(
         Some(host_limit),
@@ -16240,12 +16257,7 @@ fn run_schedule(command: ScheduleCommands) -> anyhow::Result<()> {
         .estimate(format_k, format_v, u64::from(context), u64::from(sequences))
         .map_err(|error| anyhow::anyhow!(error))?
         .allocated_context_tokens_per_sequence;
-    let vram_share = if gpu_layers > 0 {
-        per_request_kv.saturating_mul(u64::from(gpu_layers))
-            / u64::from(inputs.model.layer_count.unwrap_or(1).max(1) as u32)
-    } else {
-        0
-    };
+    let vram_share = per_request_kv.saturating_mul(layer_share_bps) / 10_000;
     let tokenizer_set =
         discover_model_set(&model).map_err(|error| anyhow::anyhow!(error))?;
     let tokenizer_gguf = tokenizer_set.merged_model();
@@ -16263,12 +16275,6 @@ fn run_schedule(command: ScheduleCommands) -> anyhow::Result<()> {
     .map_err(|error| anyhow::anyhow!(error))?;
     for (index, request) in request_inputs.iter().enumerate() {
         let prompt_tokens = tokenizer.encode(&request.prompt, true);
-        if prompt_tokens.is_empty() {
-            return Err(anyhow::anyhow!(
-                "request {} tokenized to zero tokens",
-                index + 1
-            ));
-        }
         let spec = ramforge_runtime::runtime_intel::RequestSpec {
             request_id: index as u64 + 1,
             prompt: request.prompt.clone(),
@@ -16286,6 +16292,12 @@ fn run_schedule(command: ScheduleCommands) -> anyhow::Result<()> {
             estimated_host_bytes: per_request_kv.saturating_sub(vram_share),
             estimated_vram_bytes: vram_share,
         };
+        if let Err(reason) = spec.validate() {
+            scheduler
+                .reject_unvalidated(spec, ramforge_runtime::profiling::now_unix_ms().unwrap_or(0), &reason)
+                .map_err(|error| anyhow::anyhow!(error))?;
+            continue;
+        }
         let now_ms = ramforge_runtime::profiling::now_unix_ms().unwrap_or(0);
         if u64::from(spec.prompt_tokens) >= per_sequence_context {
             scheduler
@@ -16362,6 +16374,8 @@ fn run_schedule(command: ScheduleCommands) -> anyhow::Result<()> {
     let mut batch_reports = Vec::new();
     let mut batch_membership = Vec::<Vec<u64>>::new();
     let mut batches = 0u32;
+    let mut panic_seen = false;
+    let mut batch_cap_reached = false;
     let start_ms = ramforge_runtime::profiling::now_unix_ms().unwrap_or(0);
     loop {
         let unified_plan = unified
@@ -16388,6 +16402,18 @@ fn run_schedule(command: ScheduleCommands) -> anyhow::Result<()> {
             );
             break;
         };
+        scheduler
+            .start_batch(
+                &batch_plan,
+                ramforge_runtime::profiling::now_unix_ms().unwrap_or(start_ms),
+            )
+            .map_err(|error| anyhow::anyhow!(error))?;
+        for spec in &batch_plan.requests {
+            scheduler.mark_decoding(
+                spec.request_id,
+                ramforge_runtime::profiling::now_unix_ms().unwrap_or(start_ms),
+            );
+        }
         batches = batches.saturating_add(1);
         batch_membership.push(
             batch_plan
@@ -16409,8 +16435,9 @@ fn run_schedule(command: ScheduleCommands) -> anyhow::Result<()> {
                 stop_tokens: spec.stop_tokens.clone(),
             })
             .collect::<Vec<_>>();
-        let outcome = match service.batched_generate(&requests) {
-            Ok(report) => {
+        let generation = catch_unwind(AssertUnwindSafe(|| service.batched_generate(&requests)));
+        let outcome = match generation {
+            Ok(Ok(report)) => {
                 batch_reports.push(report.clone());
                 batch_plan
                     .requests
@@ -16436,7 +16463,7 @@ fn run_schedule(command: ScheduleCommands) -> anyhow::Result<()> {
                     })
                     .collect::<Vec<_>>()
             }
-            Err(error) => batch_plan
+            Ok(Err(error)) => batch_plan
                 .requests
                 .iter()
                 .map(|spec| ramforge_runtime::runtime_intel::BatchOutcome {
@@ -16448,6 +16475,21 @@ fn run_schedule(command: ScheduleCommands) -> anyhow::Result<()> {
                     first_token_ms: None,
                 })
                 .collect(),
+            Err(_) => {
+                panic_seen = true;
+                batch_plan
+                    .requests
+                    .iter()
+                    .map(|spec| ramforge_runtime::runtime_intel::BatchOutcome {
+                        request_id: spec.request_id,
+                        tokens: Vec::new(),
+                        text: None,
+                        stop_reason: None,
+                        error: Some("native generation panicked".to_string()),
+                        first_token_ms: None,
+                    })
+                    .collect()
+            }
         };
         scheduler.complete_batch(
             &batch_plan,
@@ -16456,8 +16498,21 @@ fn run_schedule(command: ScheduleCommands) -> anyhow::Result<()> {
             &mut admission,
         );
         if batches >= 64 {
+            batch_cap_reached = true;
             break;
         }
+    }
+    if panic_seen {
+        scheduler.fail_pending(
+            ramforge_runtime::profiling::now_unix_ms().unwrap_or(start_ms),
+            "native execution panicked; remaining requests were not started",
+        );
+    }
+    if batch_cap_reached {
+        scheduler.fail_pending(
+            ramforge_runtime::profiling::now_unix_ms().unwrap_or(start_ms),
+            "scheduler batch cap reached before request could run",
+        );
     }
     let staged_layers = service.staged_layers().to_vec();
     let staging_status = service.staging_lifecycle();
@@ -16498,6 +16553,13 @@ fn run_schedule(command: ScheduleCommands) -> anyhow::Result<()> {
             queue_wait_ms: record.selected_at_ms.map(|selected| selected.saturating_sub(record.submitted_at_ms)),
             first_token_ms: record.first_token_latency_ms(),
             completion_ms: record.completion_latency_ms(),
+            deadline_ms: record
+                .deadline_at_ms
+                .map(|deadline| deadline.saturating_sub(record.submitted_at_ms)),
+            deadline_missed: record
+                .deadline_at_ms
+                .zip(record.completed_at_ms)
+                .is_some_and(|(deadline, completed)| completed > deadline),
             error: record.error.clone(),
         })
         .collect::<Vec<_>>();
@@ -16568,17 +16630,29 @@ fn run_schedule(command: ScheduleCommands) -> anyhow::Result<()> {
         );
         for summary in &summaries {
             println!(
-                "  request={} state={} tokens={} queue_ms={:?} first_ms={:?} completion_ms={:?} stop={:?} error={:?}",
+                "  request={} state={} tokens={} queue_ms={:?} first_ms={:?} completion_ms={:?} deadline_ms={:?} missed={} stop={:?} error={:?}",
                 summary.request_id,
                 summary.state,
                 summary.generated_tokens,
                 summary.queue_wait_ms,
                 summary.first_token_ms,
                 summary.completion_ms,
+                summary.deadline_ms,
+                summary.deadline_missed,
                 summary.stop_reason,
                 summary.error
             );
         }
+    }
+    if panic_seen {
+        return Err(anyhow::anyhow!(
+            "native generation panicked; affected batch was marked failed and reservations were released"
+        ));
+    }
+    if failed > 0 || expired > 0 {
+        return Err(anyhow::anyhow!(
+            "scheduler completed with {failed} failed and {expired} expired request(s); inspect the report"
+        ));
     }
     Ok(())
 }

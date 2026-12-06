@@ -22,6 +22,8 @@ pub struct RequestRunSummary {
     pub queue_wait_ms: Option<u64>,
     pub first_token_ms: Option<u64>,
     pub completion_ms: Option<u64>,
+    pub deadline_ms: Option<u64>,
+    pub deadline_missed: bool,
     pub error: Option<String>,
 }
 

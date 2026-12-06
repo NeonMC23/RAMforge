@@ -56,6 +56,7 @@ impl RequestState {
                 | (Selected, Cancelled)
                 | (Selected, Failed)
                 | (Preparing, Prefilling)
+                | (Preparing, Completed)
                 | (Preparing, Cancelled)
                 | (Preparing, Failed)
                 | (Prefilling, Decoding)
@@ -151,6 +152,8 @@ pub struct RequestRecord {
     pub first_token_ms: Option<u64>,
     pub completed_at_ms: Option<u64>,
     pub batch_id: Option<u64>,
+    /// True while this request's admission reservation is held.
+    pub reserved: bool,
     pub output_tokens: Vec<u32>,
     pub output_text: Option<String>,
     pub stop_reason: Option<String>,
@@ -535,6 +538,7 @@ impl Scheduler {
             first_token_ms: None,
             completed_at_ms: None,
             batch_id: None,
+            reserved: false,
             output_tokens: Vec::new(),
             output_text: None,
             stop_reason: None,
@@ -547,6 +551,52 @@ impl Scheduler {
         };
         transition(&mut record, RequestState::Validated, now_ms, None)?;
         transition(&mut record, RequestState::Queued, now_ms, None)?;
+        self.records.insert(id, record);
+        Ok(id)
+    }
+
+    /// Record a request that failed validation. It is visible as a failed
+    /// request but never admitted or reserved.
+    pub fn reject_unvalidated(
+        &mut self,
+        spec: RequestSpec,
+        now_ms: u64,
+        reason: &str,
+    ) -> Result<u64, String> {
+        if spec.request_id == 0 {
+            return Err("request id must be greater than zero".to_string());
+        }
+        if self.records.contains_key(&spec.request_id) {
+            return Err(format!("request {} already exists", spec.request_id));
+        }
+        let id = spec.request_id;
+        let mut record = RequestRecord {
+            spec,
+            state: RequestState::Created,
+            submitted_at_ms: now_ms,
+            deadline_at_ms: None,
+            selected_at_ms: None,
+            prefill_started_ms: None,
+            first_token_ms: None,
+            completed_at_ms: Some(now_ms),
+            batch_id: None,
+            reserved: false,
+            output_tokens: Vec::new(),
+            output_text: None,
+            stop_reason: None,
+            error: Some(reason.to_string()),
+            history: vec![StateChange {
+                state: RequestState::Created,
+                at_ms: now_ms,
+                reason: None,
+            }],
+        };
+        let _ = transition(
+            &mut record,
+            RequestState::Failed,
+            now_ms,
+            Some(reason.to_string()),
+        );
         self.records.insert(id, record);
         Ok(id)
     }
@@ -569,6 +619,7 @@ impl Scheduler {
             first_token_ms: None,
             completed_at_ms: Some(now_ms),
             batch_id: None,
+            reserved: false,
             output_tokens: Vec::new(),
             output_text: None,
             stop_reason: None,
@@ -618,13 +669,48 @@ impl Scheduler {
         failed
     }
 
+    /// Cancel a request only while it holds no admission reservation. For an
+    /// admitted request use [`Self::cancel_with_admission`].
     pub fn cancel(&mut self, id: u64, now_ms: u64, reason: &str) -> bool {
+        self.cancel_internal(id, now_ms, reason, None)
+    }
+
+    /// Cancel a request and release its admission reservation atomically.
+    /// Safe at scheduler boundaries; it never interrupts native decode.
+    pub fn cancel_with_admission(
+        &mut self,
+        id: u64,
+        now_ms: u64,
+        reason: &str,
+        admission: &mut DualAdmission,
+    ) -> bool {
+        self.cancel_internal(id, now_ms, reason, Some(admission))
+    }
+
+    fn cancel_internal(
+        &mut self,
+        id: u64,
+        now_ms: u64,
+        reason: &str,
+        mut admission: Option<&mut DualAdmission>,
+    ) -> bool {
         let Some(record) = self.records.get_mut(&id) else {
             return false;
         };
-        if record.state.terminal() {
+        if record.state.terminal()
+            || matches!(
+                record.state,
+                RequestState::Prefilling | RequestState::Decoding
+            )
+        {
             return false;
         }
+        if record.reserved && admission.is_none() {
+            return false;
+        }
+        let reserved = record.reserved;
+        let host = record.spec.estimated_host_bytes;
+        let vram = record.spec.estimated_vram_bytes;
         if transition(
             record,
             RequestState::Cancelled,
@@ -635,6 +721,12 @@ impl Scheduler {
         {
             record.completed_at_ms = Some(now_ms);
             record.error = Some(reason.to_string());
+            record.reserved = false;
+            if reserved {
+                if let Some(admission) = admission.as_mut() {
+                    admission.release(host, vram, 1);
+                }
+            }
             true
         } else {
             false
@@ -757,8 +849,26 @@ impl Scheduler {
                 deferred.push(format!("batch request limit reached before request {id}"));
                 break;
             }
+            let prompt = self.records[&id].spec.prompt_tokens;
+            if prompt > self.config.max_batch_tokens {
+                if let Some(record) = self.records.get_mut(&id) {
+                    let reason = format!(
+                        "prompt {} tokens exceeds scheduler batch limit {}",
+                        prompt, self.config.max_batch_tokens
+                    );
+                    let _ = transition(
+                        record,
+                        RequestState::Failed,
+                        now_ms,
+                        Some(reason.clone()),
+                    );
+                    record.error = Some(reason.clone());
+                    record.completed_at_ms = Some(now_ms);
+                    deferred.push(reason);
+                }
+                continue;
+            }
             let record = &self.records[&id];
-            let prompt = record.spec.prompt_tokens;
             if !selected.is_empty()
                 && prompt_tokens.saturating_add(prompt) > self.config.max_batch_tokens
             {
@@ -811,9 +921,8 @@ impl Scheduler {
             );
             record.selected_at_ms = Some(now_ms);
             record.batch_id = Some(batch_id);
+            record.reserved = true;
             let _ = transition(record, RequestState::Preparing, now_ms, None);
-            let _ = transition(record, RequestState::Prefilling, now_ms, None);
-            record.prefill_started_ms = Some(now_ms);
             *self
                 .served_by_priority
                 .entry(record.spec.priority)
@@ -841,6 +950,26 @@ impl Scheduler {
         })
     }
 
+    /// Commit a formed batch to native execution. Cancellation is safe before
+    /// this call; after it, the synchronous executor cannot be interrupted.
+    pub fn start_batch(&mut self, plan: &BatchPlan, now_ms: u64) -> Result<(), String> {
+        for spec in &plan.requests {
+            let record = self
+                .records
+                .get_mut(&spec.request_id)
+                .ok_or_else(|| format!("batch request {} disappeared", spec.request_id))?;
+            if record.state != RequestState::Preparing {
+                return Err(format!(
+                    "request {} is not preparing ({:?})",
+                    spec.request_id, record.state
+                ));
+            }
+            transition(record, RequestState::Prefilling, now_ms, None)?;
+            record.prefill_started_ms = Some(now_ms);
+        }
+        Ok(())
+    }
+
     pub fn mark_decoding(&mut self, request_id: u64, now_ms: u64) {
         if let Some(record) = self.records.get_mut(&request_id) {
             let _ = transition(record, RequestState::Decoding, now_ms, None);
@@ -859,7 +988,9 @@ impl Scheduler {
                 .iter()
                 .find(|outcome| outcome.request_id == spec.request_id);
             if let Some(record) = self.records.get_mut(&spec.request_id) {
-                if let Some(outcome) = outcome {
+                if record.state.terminal() {
+                    // A duplicate completion must not overwrite a terminal outcome.
+                } else if let Some(outcome) = outcome {
                     if let Some(error) = &outcome.error {
                         let _ =
                             transition(record, RequestState::Failed, now_ms, Some(error.clone()));
@@ -890,7 +1021,17 @@ impl Scheduler {
                     record.completed_at_ms = Some(now_ms);
                 }
             }
-            admission.release(spec.estimated_host_bytes, spec.estimated_vram_bytes, 1);
+            if self
+                .records
+                .get(&spec.request_id)
+                .map(|record| record.reserved)
+                .unwrap_or(false)
+            {
+                if let Some(record) = self.records.get_mut(&spec.request_id) {
+                    record.reserved = false;
+                }
+                admission.release(spec.estimated_host_bytes, spec.estimated_vram_bytes, 1);
+            }
         }
     }
 }
@@ -1039,6 +1180,21 @@ mod tests {
     }
 
     #[test]
+    fn admission_overflow_is_rejected() {
+        let mut admission = DualAdmission::new(
+            DualBudgetLimits::new(Some(u64::MAX), Some(u64::MAX)).with_headroom(0, 0),
+        );
+        let decision = admission.try_admit(u64::MAX, u64::MAX, 1);
+        assert!(decision.admitted);
+        let overflow = admission.try_admit(1, 0, 1);
+        assert!(!overflow.admitted);
+        assert!(overflow
+            .reasons
+            .iter()
+            .any(|reason| reason.contains("overflow")));
+    }
+
+    #[test]
     fn expiration_and_cancellation_are_isolated() {
         let mut scheduler = Scheduler::new(SchedulerConfig::default()).unwrap();
         let mut one = spec(1, 10, 4, 0);
@@ -1048,6 +1204,46 @@ mod tests {
         assert_eq!(scheduler.expire(10), vec![1]);
         assert!(scheduler.cancel(2, 11, "user cancelled"));
         assert_eq!(scheduler.record(2).unwrap().state, RequestState::Cancelled);
+    }
+
+    #[test]
+    fn cancellation_after_selection_releases_reservation() {
+        let mut scheduler = Scheduler::new(SchedulerConfig::default()).unwrap();
+        scheduler.submit(spec(1, 10, 4, 0), 0).unwrap();
+        let mut admission = budget();
+        let _plan = scheduler.form_batch(0, &mut admission).unwrap();
+        assert_eq!(admission.snapshot().active_sequences, 1);
+        assert!(!scheduler.cancel(1, 1, "queued-only cancel"));
+        assert!(scheduler.cancel_with_admission(1, 1, "cancel admitted", &mut admission));
+        assert_eq!(scheduler.record(1).unwrap().state, RequestState::Cancelled);
+        assert_eq!(admission.snapshot().active_sequences, 0);
+        assert_eq!(admission.snapshot().host_reserved_bytes, 0);
+    }
+
+    #[test]
+    fn cancellation_is_refused_after_native_execution_starts() {
+        let mut scheduler = Scheduler::new(SchedulerConfig::default()).unwrap();
+        scheduler.submit(spec(1, 10, 4, 0), 0).unwrap();
+        let mut admission = budget();
+        let plan = scheduler.form_batch(0, &mut admission).unwrap();
+        scheduler.start_batch(&plan, 1).unwrap();
+        assert_eq!(scheduler.record(1).unwrap().state, RequestState::Prefilling);
+        assert!(!scheduler.cancel_with_admission(1, 2, "too late", &mut admission));
+        scheduler.complete_batch(
+            &plan,
+            &[BatchOutcome {
+                request_id: 1,
+                tokens: vec![1],
+                text: None,
+                stop_reason: Some("length".to_string()),
+                error: None,
+                first_token_ms: Some(1),
+            }],
+            3,
+            &mut admission,
+        );
+        assert_eq!(scheduler.record(1).unwrap().state, RequestState::Completed);
+        assert_eq!(admission.snapshot().active_sequences, 0);
     }
 
     #[test]
@@ -1099,6 +1295,142 @@ mod tests {
             .unwrap();
         assert_eq!(scheduler.record(1).unwrap().state, RequestState::Failed);
         assert!(scheduler.form_batch(0, &mut admission).is_none());
+        assert_eq!(admission.snapshot().active_sequences, 0);
+    }
+
+    #[test]
+    fn oversized_prompt_fails_explicitly_instead_of_blocking_queue() {
+        let mut scheduler = Scheduler::new(SchedulerConfig {
+            max_batch_tokens: 8,
+            ..SchedulerConfig::default()
+        })
+        .unwrap();
+        scheduler.submit(spec(1, 9, 4, 0), 0).unwrap();
+        let plan = scheduler.form_batch(0, &mut budget());
+        assert!(plan.is_none());
+        let record = scheduler.record(1).unwrap();
+        assert_eq!(record.state, RequestState::Failed);
+        assert!(record.error.as_deref().unwrap().contains("batch limit"));
+    }
+
+    #[test]
+    fn fair_share_alternates_priority_classes() {
+        let mut scheduler = Scheduler::new(SchedulerConfig {
+            policy: SchedulerPolicy::FairShare,
+            max_batch_requests: 1,
+            ..SchedulerConfig::default()
+        })
+        .unwrap();
+        for id in 1..=3 {
+            scheduler.submit(spec(id, 10, 4, 10), 0).unwrap();
+        }
+        for id in 4..=6 {
+            scheduler.submit(spec(id, 10, 4, 0), 0).unwrap();
+        }
+        let mut order = Vec::new();
+        for tick in 0..6 {
+            let mut admission = budget();
+            let plan = scheduler.form_batch(tick, &mut admission).unwrap();
+            let id = plan.requests[0].request_id;
+            order.push(id);
+            scheduler.complete_batch(
+                &plan,
+                &[BatchOutcome {
+                    request_id: id,
+                    tokens: vec![1],
+                    text: None,
+                    stop_reason: Some("length".to_string()),
+                    error: None,
+                    first_token_ms: Some(1),
+                }],
+                tick,
+                &mut admission,
+            );
+        }
+        let high = order.iter().filter(|id| **id <= 3).count();
+        let low = order.iter().filter(|id| **id >= 4).count();
+        assert_eq!(high, 3);
+        assert_eq!(low, 3);
+        assert_eq!(order, vec![1, 4, 2, 5, 3, 6]);
+    }
+
+    #[test]
+    fn deadline_policy_orders_earliest_deadline_first() {
+        let mut scheduler = Scheduler::new(SchedulerConfig {
+            policy: SchedulerPolicy::Deadline,
+            max_batch_requests: 1,
+            ..SchedulerConfig::default()
+        })
+        .unwrap();
+        let mut late = spec(1, 10, 4, 0);
+        late.deadline_ms = Some(100);
+        let mut early = spec(2, 10, 4, 0);
+        early.deadline_ms = Some(10);
+        scheduler.submit(late, 0).unwrap();
+        scheduler.submit(early, 0).unwrap();
+        let plan = scheduler.form_batch(0, &mut budget()).unwrap();
+        assert_eq!(plan.requests[0].request_id, 2);
+    }
+
+    #[test]
+    fn throughput_and_latency_order_short_work_first() {
+        for policy in [SchedulerPolicy::Throughput, SchedulerPolicy::Latency] {
+            let mut scheduler = Scheduler::new(SchedulerConfig {
+                policy,
+                max_batch_requests: 1,
+                ..SchedulerConfig::default()
+            })
+            .unwrap();
+            scheduler.submit(spec(1, 100, 8, 0), 0).unwrap();
+            scheduler.submit(spec(2, 10, 2, 0), 0).unwrap();
+            let plan = scheduler.form_batch(0, &mut budget()).unwrap();
+            assert_eq!(plan.requests[0].request_id, 2);
+        }
+    }
+
+    #[test]
+    fn invalid_request_does_not_block_valid_requests() {
+        let mut scheduler = Scheduler::new(SchedulerConfig::default()).unwrap();
+        let mut invalid = spec(1, 10, 4, 0);
+        invalid.prompt.clear();
+        scheduler
+            .reject_unvalidated(invalid, 0, "prompt must not be empty")
+            .unwrap();
+        scheduler.submit(spec(2, 10, 4, 0), 0).unwrap();
+        let plan = scheduler.form_batch(0, &mut budget()).unwrap();
+        assert_eq!(plan.requests[0].request_id, 2);
+        assert_eq!(scheduler.record(1).unwrap().state, RequestState::Failed);
+    }
+
+    #[test]
+    fn duplicate_completion_does_not_overwrite_terminal_state() {
+        let mut scheduler = Scheduler::new(SchedulerConfig::default()).unwrap();
+        scheduler.submit(spec(1, 10, 4, 0), 0).unwrap();
+        let mut admission = budget();
+        let plan = scheduler.form_batch(0, &mut admission).unwrap();
+        scheduler.start_batch(&plan, 1).unwrap();
+        let first = [BatchOutcome {
+            request_id: 1,
+            tokens: vec![1, 2],
+            text: Some("first".to_string()),
+            stop_reason: Some("length".to_string()),
+            error: None,
+            first_token_ms: Some(1),
+        }];
+        scheduler.complete_batch(&plan, &first, 2, &mut admission);
+        let second = [BatchOutcome {
+            request_id: 1,
+            tokens: vec![9, 9, 9],
+            text: Some("second".to_string()),
+            stop_reason: Some("eos".to_string()),
+            error: None,
+            first_token_ms: Some(1),
+        }];
+        scheduler.complete_batch(&plan, &second, 3, &mut admission);
+        let record = scheduler.record(1).unwrap();
+        assert_eq!(record.output_tokens, vec![1, 2]);
+        assert_eq!(record.output_text.as_deref(), Some("first"));
+        assert_eq!(record.completed_at_ms, Some(2));
         assert_eq!(admission.snapshot().active_sequences, 0);
     }
 

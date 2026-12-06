@@ -1223,6 +1223,7 @@ impl InferenceService {
             }
         }
         let mut generated = vec![Vec::<u32>::new(); tokenized.len()];
+        let mut active = vec![true; tokenized.len()];
         let mut stop_reasons = vec!["length".to_string(); tokenized.len()];
         let mut first_token_ns = vec![None::<u64>; tokenized.len()];
         let mut completion_ns = vec![0u64; tokenized.len()];
@@ -1265,7 +1266,7 @@ impl InferenceService {
             let mut step_tokens = Vec::new();
             let mut step_sequences = Vec::new();
             for index in 0..requests.len() {
-                if step >= effective_limits[index] {
+                if !active[index] || step >= effective_limits[index] {
                     continue;
                 }
                 let token = samplers[index]
@@ -1279,6 +1280,7 @@ impl InferenceService {
                     || requests[index].stop_tokens.contains(&token)
                     || generated[index].len() >= effective_limits[index];
                 if stop {
+                    active[index] = false;
                     stop_reasons[index] = if eos == Some(token) {
                         "eos".to_string()
                     } else if requests[index].stop_tokens.contains(&token) {
@@ -1302,6 +1304,9 @@ impl InferenceService {
                 ));
             }
             if step_sequences.is_empty() {
+                break;
+            }
+            if !active.iter().any(|value| *value) {
                 break;
             }
             let sequences = step_sequences

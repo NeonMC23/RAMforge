@@ -69,3 +69,36 @@ fn scheduler_policy_parser_is_stable() {
     }
     assert_eq!(SchedulerPolicy::parse("unknown"), None);
 }
+
+
+#[test]
+fn corrupt_runtime_registry_is_quarantined_on_load_recovering() {
+    let path = std::env::temp_dir().join(format!(
+        "ramforge-r7-store-{}.json",
+        std::process::id()
+    ));
+    let store = PerformanceProfileStore::default();
+    let mut value = serde_json::to_value(&store).unwrap();
+    value["runtime"]["schema_version"] = serde_json::json!(999);
+    std::fs::write(&path, serde_json::to_vec_pretty(&value).unwrap()).unwrap();
+    assert!(PerformanceProfileStore::load(&path).is_err());
+    let (recovered, warnings) = PerformanceProfileStore::load_recovering(&path);
+    assert!(!warnings.is_empty());
+    assert!(recovered.runtime.scheduler_runs.is_empty());
+    assert!(!path.exists());
+    let _ = std::fs::remove_file(path.with_extension(
+        path.extension()
+            .and_then(|value| value.to_str())
+            .map(|extension| format!("corrupt-{}", extension))
+            .unwrap_or_else(|| "corrupt".to_string()),
+    ));
+    for entry in std::fs::read_dir(std::env::temp_dir()).unwrap().flatten() {
+        if entry
+            .file_name()
+            .to_string_lossy()
+            .starts_with(&format!("ramforge-r7-store-{}.corrupt", std::process::id()))
+        {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
