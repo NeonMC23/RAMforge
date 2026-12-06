@@ -2,7 +2,7 @@
 
 Status: canonical roadmap and persistent TODO
 Last consolidated: 2026-12-06
-Consolidated at RAMforge `dc35c91`
+Last R9 update: 2026-12-07
 Native pin: `7fe450e19305b828c199d602c23a8337aaa1f03b`
 forgeCORE: `a58f8d7`
 Root forge: `1ff9cda`
@@ -81,7 +81,7 @@ direction is not merely "run a model", but:
 | R6 / R6.1 — KV and context intelligence | validated | Formats, allocation, quality gates, unified/split KV, multi-prompt |
 | R7 — Core scheduler stabilization | validated | Lifecycle, bounded batching, admission, independent stopping |
 | R8 — Residency correction/stabilization | partially implemented | Supported/advisory scope corrected; native reclaim/migration absent |
-| R9 — Oversized I/O | partially implemented | Working-set/I/O primitives and staged-layer evidence; no controlled out-of-core inference |
+| R9 — Oversized I/O | partially implemented | Legacy CPU out-of-core execution and evidence; ForgeCore streaming and VRAM paths blocked |
 | R10 — Future runtime | deferred | Not started |
 
 ## 2.2 Current test and evidence baseline
@@ -93,9 +93,17 @@ cargo test --workspace
 952 passed; 0 failed; 56 ignored
 ```
 
+At R9 implementation:
+
+```text
+cargo test --workspace
+963 passed; 0 failed; 59 ignored
+```
+
 R7-relevant ignored tests were executed and passed. R8 real transfers were
-executed on the local RTX 3050. R9 primitives have real I/O and staged-layer
-measurements but are not stabilized as an out-of-core runtime.
+executed on the local RTX 3050. R9 access/movement models, bounded coordination
+and genuine legacy CPU out-of-core runs are validated; ForgeCore controlled
+weight streaming and VRAM out-of-core execution remain blocked.
 
 Current local evidence references:
 
@@ -139,8 +147,10 @@ Current local evidence references:
 
 # 3. Active Development Sequence
 
-1. **R9 — Controlled Streaming and Genuine Out-of-Core Execution** is the next
-   active milestone, after this roadmap consolidation.
+1. **R9 — Controlled Streaming and Genuine Out-of-Core Execution** is the
+   active milestone. The supported legacy CPU path and its evidence are
+   implemented; ForgeCore streaming, VRAM out-of-core execution and dynamic
+   movement remain blocked.
 2. R9 must be followed by an R9 correction/stabilization campaign.
 3. R10 remains deferred until R8 and R9 correction campaigns have reconciled
    their gaps.
@@ -746,8 +756,9 @@ The sequence is dependency-driven, not merely numerical.
 
 # 6. R9 — Controlled Streaming and Genuine Out-of-Core Execution
 
-R9 is the next active milestone. Existing R9 code provides primitives but no
-controlled out-of-core inference proof.
+R9 is the active milestone. The legacy CPU engine has genuine out-of-core
+evidence; ForgeCore still provides mmap/demand-paged loading rather than
+controlled weight streaming, so no ForgeCore out-of-core claim is made.
 
 ## R9-A — Controlled Model Streaming
 
@@ -761,12 +772,18 @@ controlled out-of-core inference proof.
 - **Acceptance:** know what/when/how much is read; measured bandwidth/read
   amplification/page faults where possible; cancellation/errors handled.
 - **Evidence required:** controlled cold/warm I/O traces and stream execution.
-- **Blockers/limits:** no controlled CPU streaming through ForgeCore.
+- **Evidence:** R9 access-mechanism taxonomy, movement matrix, legacy CPU
+  layer-streaming plan and evidence records, bounded read/consume pipeline with
+  cancellation and injected failure, warm/cold read traces in
+  `docs/research/R9_OVERSIZED_MODEL_IO`.
+- **Blockers/limits:** no controlled CPU/GPU weight streaming through
+  ForgeCore; the legacy CPU engine is the only validated controlled path;
+  model reads are profiled but cannot be cancelled mid-layer.
 - **References:** R9 README, I/O primitives.
 
 ## R9-B — Out-of-Core Inference
 
-- **Status:** planned
+- **Status:** partially_implemented
 - **Priority:** P1
 - **Phase:** R9
 - **Description:** Run real inference when working set exceeds RAM/VRAM.
@@ -775,7 +792,13 @@ controlled out-of-core inference proof.
 - **Acceptance:** real model execution, resource accounting, failure handling,
   baseline comparison and quality validation.
 - **Evidence required:** end-to-end oversized-model run.
-- **Blockers/limits:** no safe streaming path; 32B model not loaded.
+- **Evidence:** Qwen2.5-7B Q4_K_M (4,677,120,000 bytes) executed under a 2 GiB
+  managed budget with 1.99 GiB managed peak, and produced output identical to
+  the 6 GiB resident run. A 1.5B model executed under 512 MiB. Raw records in
+  `docs/research/R9_OVERSIZED_MODEL_IO/results`.
+- **Blockers/limits:** valid only in the legacy CPU engine and only beyond host
+  RAM; no VRAM out-of-core execution; repeated per-token layer reads make it
+  slow; 32B model planned but not executed.
 - **References:** R9-002.
 
 ## R9-C — I/O and Execution Coordination
@@ -790,7 +813,12 @@ controlled out-of-core inference proof.
 - **Acceptance:** measured overlap, buffer ownership, backpressure and failure
   recovery.
 - **Evidence required:** serial vs pipelined comparison.
-- **Blockers/limits:** staged layers report no transfer/compute overlap.
+- **Evidence:** `ramforge io overlap` measures serial and bounded pipelined
+  read/consume runs with recycled buffers, peak in-flight bytes, cancellation
+  and injected failure tests. Staged-layer reports still show no
+  transfer/compute overlap.
+- **Blockers/limits:** no model-compute/read overlap; the coordination consumer
+  is synthetic work; staged layers report no transfer/compute overlap.
 - **References:** R9 staged-layer evidence.
 
 ## R9-D — Dynamic Residency Foundations
@@ -804,12 +832,15 @@ controlled out-of-core inference proof.
 - **Acceptance:** per-resource native operation, synchronization, rollback and
   measured benefit.
 - **Evidence required:** native capability proof.
+- **Evidence:** per-resource movement matrix records which directions are
+  validated, static-only, advisory, unsupported or require context
+  reconstruction at the pin.
 - **Blockers/limits:** no safe weight/KV/expert migration at pin.
 - **References:** R8-011.
 
 ## R9-E — End-to-End Validation
 
-- **Status:** planned
+- **Status:** partially_implemented
 - **Priority:** P1
 - **Phase:** R9
 - **Description:** Validate storage→RAM→VRAM→execution with throughput, latency,
@@ -819,7 +850,12 @@ controlled out-of-core inference proof.
 - **Acceptance:** full pipeline evidence and comparison against best existing
   baseline.
 - **Evidence required:** raw end-to-end results.
-- **Blockers/limits:** R9-B/C/D.
+- **Evidence:** storage→RAM→CPU execution validated for 7B under 2 GiB with
+  quality equality against a resident baseline, managed/RSS peaks and
+  logical/physical read counts. Failure and cancellation are tested in the
+  coordination pipeline, not in mid-model execution.
+- **Blockers/limits:** no storage→VRAM→execution pipeline; R9-C model overlap
+  absent; R9-D dynamic movement blocked.
 - **References:** R9 final report.
 
 ## R9 Legacy Work-Item Registry
@@ -841,7 +877,7 @@ These IDs are retained for continuity and are subordinate to R9-A..E.
 
 ### R9-002 — Full oversized model execution
 
-- **Status:** planned
+- **Status:** partially_implemented
 - **Priority:** P1
 - **Phase:** R9 legacy
 - **Description:** Real inference beyond RAM/VRAM.
@@ -849,12 +885,14 @@ These IDs are retained for continuity and are subordinate to R9-A..E.
 - **Dependencies:** R9-A/B/C/D.
 - **Acceptance:** end-to-end oversized run.
 - **Evidence required:** real measurement.
-- **Blockers/limits:** R9-B.
+- **Evidence:** legacy CPU 7B execution under a 2 GiB managed budget; 1.5B
+  execution under 512 MiB.
+- **Blockers/limits:** host-RAM overcommit only; no VRAM out-of-core run.
 - **References:** R9-B.
 
 ### R9-003 — Read/compute overlap validation
 
-- **Status:** planned
+- **Status:** partially_implemented
 - **Priority:** P1
 - **Phase:** R9 legacy
 - **Description:** Prove actual I/O/compute overlap.
@@ -862,7 +900,9 @@ These IDs are retained for continuity and are subordinate to R9-A..E.
 - **Dependencies:** R9-C.
 - **Acceptance:** serial vs pipelined comparison.
 - **Evidence required:** pipeline trace.
-- **Blockers/limits:** R9-C.
+- **Evidence:** serial vs bounded pipelined read/consume runs with buffer
+  counts, in-flight peaks, cancellation and injected failure.
+- **Blockers/limits:** consumer is synthetic; no model-compute overlap.
 - **References:** R9-C.
 
 ### R9-004 — Dual host+VRAM I/O planning
@@ -2202,9 +2242,10 @@ Current verification baseline:
 
 ```text
 cargo test --workspace
-952 passed; 0 failed; 56 ignored
+963 passed; 0 failed; 59 ignored
 ```
 
 R7/R8 real hardware tests and transfer measurements are recorded in their
-correction handoffs. R9 remains primitive-only, not stabilized out-of-core
-execution.
+correction handoffs. R9 has genuine legacy CPU out-of-core evidence; ForgeCore
+streaming, VRAM out-of-core execution and dynamic movement remain blocked. See
+`docs/handoff/R9_2026-12-07.md`.

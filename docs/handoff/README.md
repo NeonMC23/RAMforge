@@ -24,6 +24,8 @@ This directory is the transfer package for a new developer or agent arriving wit
 
 > **Speculative decoding milestone (2026-11-25):** [SPECULATIVE_DECODING_2026-11-25.md](SPECULATIVE_DECODING_2026-11-25.md) proves multi-token target verification, validates 1.5B/7B Qwen draft vocabulary compatibility, implements greedy speculative decoding with exact KV rollback, and reports 1.69-1.97x on 8 tokens and 2.94x on a controlled 16-token run, with byte-identical output.
 
+> **R9 controlled streaming handoff (2026-12-07):** [R9_2026-12-07.md](R9_2026-12-07.md) records the access/movement taxonomy, bounded read/consume coordination with cancellation and injected failure, and the first genuine out-of-core runs: Qwen2.5-7B (4.68 GB) under a 2 GiB managed budget with baseline-equal output, plus 1.5B under 512 MiB. ForgeCore weights/KV remain static and no VRAM or dynamic-movement claim is made.
+
 ## Reading order
 
 1. [PROJECT_STATE.md](PROJECT_STATE.md) — what exists, what is supported, and the current conclusion.

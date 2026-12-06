@@ -618,6 +618,45 @@ enum IoCommands {
         #[arg(long)]
         json: bool,
     },
+    /// Describe access mechanisms, movement capabilities and a controlled streaming plan
+    Streaming {
+        model: PathBuf,
+        #[arg(long)]
+        ram: Option<String>,
+        #[arg(long)]
+        vram: Option<String>,
+        #[arg(long, default_value_t = 0)]
+        gpu_layers: u32,
+        #[arg(long, default_value_t = 512)]
+        context: u32,
+        #[arg(long, default_value = "f16")]
+        kv_type_k: String,
+        #[arg(long, default_value = "f16")]
+        kv_type_v: String,
+        #[arg(long, default_value = "4MiB")]
+        chunk: String,
+        #[arg(long, default_value_t = 4)]
+        queue: u32,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Measure serial versus bounded pipelined read/consume coordination
+    Overlap {
+        /// File to read; any regular local file is valid
+        file: PathBuf,
+        #[arg(long, default_value = "64MiB")]
+        bytes: String,
+        #[arg(long, default_value = "0")]
+        offset: String,
+        #[arg(long, default_value = "4MiB")]
+        chunk: String,
+        #[arg(long, default_value_t = 4)]
+        queue: u32,
+        #[arg(long, default_value_t = 4)]
+        consumer_passes: u32,
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -2455,6 +2494,14 @@ enum Commands {
         /// Report RAMforge-managed, process RSS, and system memory separately
         #[arg(long)]
         memory_report: bool,
+
+        /// Write R9 controlled-streaming evidence JSON for this legacy run
+        #[arg(long, value_name = "PATH")]
+        streaming_evidence: Option<PathBuf>,
+
+        /// Earlier evidence JSON used to check generated-text equality
+        #[arg(long, value_name = "PATH", requires = "streaming_evidence")]
+        streaming_baseline: Option<PathBuf>,
     },
 }
 
@@ -3311,6 +3358,8 @@ fn main() {
             verbose,
             profile,
             memory_report,
+            streaming_evidence,
+            streaming_baseline,
         } => {
             if evidence {
                 if let Some(profile) = performance_profile.as_ref() {
@@ -3418,6 +3467,8 @@ fn main() {
                 verbose,
                 profile,
                 memory_report,
+                streaming_evidence,
+                streaming_baseline,
             ) {
                 eprintln!("Error: {}", e);
                 std::process::exit(1);
@@ -7314,6 +7365,8 @@ fn run_inference(
     verbose: bool,
     profile: bool,
     memory_report: bool,
+    streaming_evidence: Option<PathBuf>,
+    streaming_baseline: Option<PathBuf>,
 ) -> anyhow::Result<()> {
     let ram_bytes = parse_memory_size(&ram_str)
         .map_err(|e| anyhow::anyhow!("invalid --ram '{}': {}", ram_str, e))?;
@@ -7469,6 +7522,11 @@ fn run_inference(
     if node_dispatch_observe && !matches!(backend, InferenceBackend::ForgeCore) {
         return Err(anyhow::anyhow!(
             "--node-dispatch-observe is only supported with --backend forgecore"
+        ));
+    }
+    if streaming_evidence.is_some() && matches!(backend, InferenceBackend::ForgeCore) {
+        return Err(anyhow::anyhow!(
+            "--streaming-evidence is only supported with --backend legacy; ForgeCore has no controlled weight streaming"
         ));
     }
     if matches!(backend, InferenceBackend::ForgeCore) {
@@ -7642,7 +7700,7 @@ fn run_inference(
     )
     .map_err(|e| anyhow::anyhow!(e))?;
     let model_load_elapsed = model_load_started.elapsed();
-    engine.set_profiling(profile);
+    engine.set_profiling(profile || streaming_evidence.is_some());
     let raw_prompt = prompt;
     let prompt = prepare_prompt(engine.data_source.model(), raw_prompt.clone(), chat, system)?;
     eprintln!("Prompt: {:?}", raw_prompt);
@@ -7798,8 +7856,106 @@ fn run_inference(
         output_memory_report(&engine.memory_report());
     }
 
+    if let Some(path) = streaming_evidence.as_ref() {
+        let memory = engine.memory_report();
+        let generation = engine.generation_profile();
+        let model_bytes = engine.model.total_weight_bytes;
+        let baseline = match streaming_baseline.as_ref() {
+            Some(baseline_path) => {
+                let text = std::fs::read_to_string(baseline_path).map_err(|error| {
+                    anyhow::anyhow!(
+                        "read streaming baseline {}: {error}",
+                        baseline_path.display()
+                    )
+                })?;
+                Some(
+                    serde_json::from_str::<ramforge_runtime::runtime_intel::OutOfCoreEvidence>(
+                        &text,
+                    )
+                    .map_err(|error| {
+                        anyhow::anyhow!(
+                            "parse streaming baseline {}: {error}",
+                            baseline_path.display()
+                        )
+                    })?,
+                )
+            }
+            None => None,
+        };
+        let (baseline_output_text, output_match) = match baseline {
+            Some(baseline) => {
+                let matches =
+                    baseline.output_text.as_deref() == Some(outcome.generated_text.as_str());
+                (baseline.output_text, Some(matches))
+            }
+            None => (None, None),
+        };
+        let evidence = ramforge_runtime::runtime_intel::OutOfCoreEvidence {
+            schema_version: ramforge_runtime::runtime_intel::STREAMING_SCHEMA_VERSION,
+            model_fingerprint: Some(model_path.to_string_lossy().to_string()),
+            model_bytes,
+            backend: "legacy-cpu".to_string(),
+            ram_budget_bytes: ram_bytes,
+            managed_peak_bytes: Some(memory.ramforge_peak_bytes),
+            process_rss_bytes: memory.process_rss_bytes,
+            logical_bytes_read: Some(generation.io.logical_tensor_bytes),
+            physical_bytes_read: Some(generation.io.bytes_read),
+            generation_total_ns: Some(generation.runtime.total.as_nanos() as u64),
+            output_text: Some(outcome.generated_text.clone()),
+            baseline_output_text,
+            output_match,
+            captured_at_unix_ms: ramforge_runtime::profiling::now_unix_ms(),
+            out_of_core: model_bytes > ram_bytes,
+            limitations: vec![
+                "legacy CPU layer streaming; ForgeCore has no controlled weight streaming path"
+                    .to_string(),
+                "managed peak excludes OS page cache and total process RSS".to_string(),
+                "physical bytes are process-wide reads attributed to the generation window"
+                    .to_string(),
+            ],
+        };
+        if evidence.model_bytes <= evidence.ram_budget_bytes {
+            eprintln!(
+                "Streaming evidence: model {} fits within the {} managed budget (resident, not out-of-core)",
+                format_bytes(evidence.model_bytes),
+                format_bytes(evidence.ram_budget_bytes)
+            );
+        }
+        evidence
+            .validate()
+            .map_err(|error| anyhow::anyhow!("invalid streaming evidence: {error}"))?;
+        write_streaming_evidence(path, &evidence)?;
+        eprintln!(
+            "Streaming evidence: out_of_core={} model={} budget={} managed_peak={} logical={} physical={} output_match={:?}",
+            evidence.out_of_core,
+            format_bytes(evidence.model_bytes),
+            format_bytes(evidence.ram_budget_bytes),
+            format_bytes(evidence.managed_peak_bytes.unwrap_or(0)),
+            format_bytes(evidence.logical_bytes_read.unwrap_or(0)),
+            format_bytes(evidence.physical_bytes_read.unwrap_or(0)),
+            evidence.output_match
+        );
+    }
+
     eprintln!();
 
+    Ok(())
+}
+
+fn write_streaming_evidence(
+    path: &std::path::Path,
+    evidence: &ramforge_runtime::runtime_intel::OutOfCoreEvidence,
+) -> anyhow::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|error| anyhow::anyhow!("create {}: {error}", parent.display()))?;
+    }
+    let text = serde_json::to_string_pretty(evidence)?;
+    let temporary = path.with_extension("json.tmp");
+    std::fs::write(&temporary, text)
+        .map_err(|error| anyhow::anyhow!("write {}: {error}", temporary.display()))?;
+    std::fs::rename(&temporary, path)
+        .map_err(|error| anyhow::anyhow!("publish {}: {error}", path.display()))?;
     Ok(())
 }
 
@@ -17395,6 +17551,238 @@ fn run_io(command: IoCommands) -> anyhow::Result<()> {
                     pipeline.queue_depth,
                     pipeline.buffer_bytes,
                     pipeline.overlap_supported
+                );
+            }
+            Ok(())
+        }
+        IoCommands::Streaming {
+            model,
+            ram,
+            vram,
+            gpu_layers,
+            context,
+            kv_type_k,
+            kv_type_v,
+            chunk,
+            queue,
+            json,
+        } => {
+            let format_k = ramforge_runtime::KvCacheType::parse(&kv_type_k)
+                .map_err(|error| anyhow::anyhow!(error))?;
+            let format_v = ramforge_runtime::KvCacheType::parse(&kv_type_v)
+                .map_err(|error| anyhow::anyhow!(error))?;
+            let chunk_bytes = parse_memory_size(&chunk)
+                .map_err(|error| anyhow::anyhow!("invalid --chunk: {error}"))?;
+            let machine = collect_machine_profile(&MachineProfileConfig {
+                model_path: Some(model.clone()),
+                ..MachineProfileConfig::default()
+            });
+            let host = ram
+                .as_deref()
+                .map(parse_memory_size)
+                .transpose()
+                .map_err(|error| anyhow::anyhow!("invalid --ram: {error}"))?
+                .or(machine.memory.os_available_bytes.as_ref().copied())
+                .unwrap_or(0);
+            let gpu_free = ramforge_runtime::hardware_profile(&machine)
+                .gpus
+                .first()
+                .and_then(|gpu| gpu.free_bytes);
+            let vram = vram
+                .as_deref()
+                .map(parse_memory_size)
+                .transpose()
+                .map_err(|error| anyhow::anyhow!("invalid --vram: {error}"))?
+                .or(gpu_free)
+                .unwrap_or(0);
+            let (working_set, _, _, _) =
+                runtime_working_set(&model, context, 1, format_k, format_v)?;
+            let scratch = 32 * 1024 * 1024u64;
+            let layers = working_set
+                .layers
+                .iter()
+                .map(|layer| ramforge_runtime::runtime_intel::LayerStreamRange {
+                    layer: layer.layer,
+                    tensor_bytes: layer.tensor_bytes,
+                    tensor_count: layer.tensor_count,
+                })
+                .collect::<Vec<_>>();
+            let plan = ramforge_runtime::runtime_intel::plan_legacy_layer_streaming(
+                working_set.model_bytes,
+                working_set.persistent_bytes,
+                working_set.tensor_payload_bytes,
+                layers,
+                working_set.kv_bytes,
+                scratch,
+                host,
+                vram,
+                chunk_bytes,
+                queue,
+            )
+            .map_err(|error| anyhow::anyhow!(error))?;
+            let mechanisms = ramforge_runtime::runtime_intel::access_mechanisms();
+            let movement = ramforge_runtime::runtime_intel::movement_matrix();
+            let policies = ramforge_runtime::runtime_intel::streaming_policies();
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "access_mechanisms": mechanisms,
+                        "movement": movement,
+                        "policies": policies,
+                        "plan": plan,
+                        "gpu_layers_requested": gpu_layers,
+                        "notes": [
+                            "the validated out-of-core path is the legacy CPU layer-streaming engine",
+                            "ForgeCore mmap/demand paging is not controlled streaming",
+                            "dynamic layer movement into VRAM is not supported at this pin"
+                        ]
+                    }))?
+                );
+            } else {
+                println!(
+                    "Controlled streaming plan: mechanism={} policy={} feasible={}",
+                    plan.access_mechanism.label(),
+                    plan.policy,
+                    plan.feasible
+                );
+                println!(
+                    "  model={} persistent={} payload={} kv={} scratch={} chunk={} queue={}",
+                    format_bytes(plan.model_bytes),
+                    format_bytes(plan.persistent_bytes),
+                    format_bytes(plan.tensor_payload_bytes),
+                    format_bytes(plan.kv_bytes),
+                    format_bytes(plan.scratch_bytes),
+                    format_bytes(plan.chunk_bytes),
+                    plan.queue_depth
+                );
+                println!(
+                    "  host peak estimate={} / budget={} vram peak estimate={} / budget={}",
+                    format_bytes(plan.estimated_host_peak_bytes),
+                    format_bytes(plan.host_budget_bytes),
+                    format_bytes(plan.estimated_vram_peak_bytes),
+                    format_bytes(plan.vram_budget_bytes)
+                );
+                for reason in &plan.infeasible_reasons {
+                    println!("  infeasible: {reason}");
+                }
+                for explanation in &plan.explanations {
+                    println!("  {explanation}");
+                }
+                for limitation in &plan.limitations {
+                    println!("  limitation: {limitation}");
+                }
+                println!("Access mechanisms:");
+                for mechanism in &mechanisms {
+                    println!(
+                        "  {}: controlled={} observable={} ({})",
+                        mechanism.mechanism.label(),
+                        mechanism.controlled,
+                        mechanism.observable,
+                        mechanism.description
+                    );
+                }
+                println!("Resource movement:");
+                for row in &movement {
+                    println!(
+                        "  {}: storage→RAM={} RAM→VRAM={} during-execution={} release={}",
+                        row.resource,
+                        row.storage_to_ram.label(),
+                        row.ram_to_vram.label(),
+                        row.during_execution.label(),
+                        row.verified_release.label()
+                    );
+                }
+            }
+            Ok(())
+        }
+        IoCommands::Overlap {
+            file,
+            bytes,
+            offset,
+            chunk,
+            queue,
+            consumer_passes,
+            json,
+        } => {
+            let offset_bytes = if offset.trim() == "0" {
+                0
+            } else {
+                parse_memory_size(&offset)
+                    .map_err(|error| anyhow::anyhow!("invalid --offset: {error}"))?
+            };
+            let bytes = parse_memory_size(&bytes)
+                .map_err(|error| anyhow::anyhow!("invalid --bytes: {error}"))?;
+            let chunk_bytes = parse_memory_size(&chunk)
+                .map_err(|error| anyhow::anyhow!("invalid --chunk: {error}"))?;
+            let config = ramforge_runtime::runtime_intel::OverlapConfig {
+                offset_bytes,
+                bytes,
+                chunk_bytes,
+                queue_depth: queue,
+                consumer_passes,
+            };
+            let serial_first = ramforge_runtime::runtime_intel::run_overlap_pipeline(
+                &file,
+                ramforge_runtime::runtime_intel::OverlapMode::Serial,
+                config,
+            )
+            .map_err(|error| anyhow::anyhow!(error))?;
+            let pipelined = ramforge_runtime::runtime_intel::run_overlap_pipeline(
+                &file,
+                ramforge_runtime::runtime_intel::OverlapMode::Pipelined,
+                config,
+            )
+            .map_err(|error| anyhow::anyhow!(error))?;
+            let serial_warm = ramforge_runtime::runtime_intel::run_overlap_pipeline(
+                &file,
+                ramforge_runtime::runtime_intel::OverlapMode::Serial,
+                config,
+            )
+            .map_err(|error| anyhow::anyhow!(error))?;
+            let baseline_ns = serial_warm.wall_ns.min(serial_first.wall_ns).max(1);
+            let speedup_bps = ((baseline_ns.saturating_mul(10_000)) / pipelined.wall_ns.max(1)) as u32;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "serial_first": serial_first,
+                        "pipelined": pipelined,
+                        "serial_warm": serial_warm,
+                        "speedup_bps": speedup_bps,
+                        "notes": [
+                            "consumer work is synthetic hashing, not model inference",
+                            "page cache is not dropped; serial_first may be colder than later runs",
+                            "speedup uses the faster of the two serial runs as the baseline"
+                        ]
+                    }))?
+                );
+            } else {
+                println!(
+                    "Overlap coordination: bytes={} chunk={} queue={} consumer_passes={} consumer=synthetic-hash",
+                    pipelined.requested_bytes,
+                    pipelined.chunk_bytes,
+                    pipelined.queue_depth,
+                    pipelined.consumer_passes
+                );
+                for report in [&serial_first, &pipelined, &serial_warm] {
+                    println!(
+                        "  {}: wall={:.3}ms read_busy={:.3}ms consume_busy={:.3}ms throughput={:.2} MiB/s overlap={}bps buffers={} reuses={} inflight={} cancelled={}",
+                        report.mode.label(),
+                        report.wall_ns as f64 / 1e6,
+                        report.read_busy_ns as f64 / 1e6,
+                        report.consume_busy_ns as f64 / 1e6,
+                        report.bytes_per_second / 1024.0 / 1024.0,
+                        report.overlap_bps(),
+                        report.buffers_allocated,
+                        report.buffer_reuses,
+                        report.peak_inflight_bytes,
+                        report.cancelled
+                    );
+                }
+                println!(
+                    "  pipelined/serial speedup={:.3}x; this measures read/consume overlap, not inference",
+                    speedup_bps as f64 / 10_000.0
                 );
             }
             Ok(())

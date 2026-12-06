@@ -83,3 +83,61 @@ weight migration.
 R9 does not add native FFI. It uses forgeCORE/forge-staging and RAMforge file
 APIs. It does not claim controlled out-of-core execution where only mmap or
 static staged layers exist.
+
+## Access and movement model (R9-A/R9-D)
+
+`runtime_intel::streaming` records what each access mechanism can and cannot
+guarantee:
+
+- ordinary positional reads and buffered reads are application-controlled;
+- explicit prefetch and pinned staging are controlled but bounded by budget;
+- mmap, page cache, kernel readahead and demand paging are not controlled;
+- controlled layer streaming is the only validated out-of-core execution
+  mechanism, and only in the legacy CPU engine.
+
+The movement matrix is per resource (weights, layers, tensors, KV blocks,
+experts, staging buffers, prefix state) and per direction (storage→RAM,
+RAM→VRAM, VRAM→RAM, RAM→storage, during execution, verified release). Unknown
+or missing native operations are reported as `unsupported`, `advisory-only`,
+`static-placement-only` or `requires-context-reconstruction`, never as
+validated movement.
+
+## Out-of-core evidence (R9-B/R9-E)
+
+`ramforge run --backend legacy --streaming-evidence PATH` writes a versioned
+record containing:
+
+- model bytes and managed RAM budget;
+- managed peak and process RSS;
+- logical tensor bytes and physical GGUF bytes;
+- generation wall time and output text;
+- an `out_of_core` flag that must agree with `model_bytes > ram_budget_bytes`;
+- an optional baseline output and equality result.
+
+The record is rejected if the managed peak exceeds the declared budget or if
+the out-of-core flag disagrees with the byte comparison. A run whose model fits
+in RAM is still recorded, but as resident, never as out-of-core.
+
+## Coordinated read/consume pipeline (R9-C)
+
+`run_overlap_pipeline` implements two modes over the same byte range:
+
+- `Serial`: one buffer, read then consume;
+- `Pipelined`: one reader thread, a bounded sync channel of `queue_depth`,
+  recycled chunk buffers and a consuming thread.
+
+The report records wall time, read-busy time, consume-busy time, throughput,
+allocated/reused buffers, peak in-flight bytes, short reads and cancellation.
+The consumer is synthetic hashing, so the result is coordination evidence, not
+model inference. Controlled entry points accept a cancellation token and an
+injected failure chunk; both are covered by tests.
+
+## ForgeCore boundary
+
+The pinned forgeCORE/native path exposes model load, context creation, batch
+decode and staging of complete layers. It does not expose per-layer weight
+replacement, KV migration or expert paging during execution. R9 therefore
+reports ForgeCore weights/tensors/KV as static or unsupported, and does not
+route the legacy layer-streaming engine through forgeCORE merely to claim
+uniformity.
+

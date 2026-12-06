@@ -1,0 +1,451 @@
+{
+  "access_mechanisms": [
+    {
+      "controlled": true,
+      "description": "buffered/positional reads issued by RAMforge",
+      "limitations": [
+        "may be served by page cache"
+      ],
+      "mechanism": "ordinary_file_read",
+      "observable": true
+    },
+    {
+      "controlled": false,
+      "description": "file mapping; the OS controls residency",
+      "limitations": [
+        "mapping is not controlled streaming",
+        "page residency is not application-owned"
+      ],
+      "mechanism": "memory_mapped_file",
+      "observable": false
+    },
+    {
+      "controlled": false,
+      "description": "kernel cache of file pages",
+      "limitations": [
+        "cache state is not controlled by RAMforge"
+      ],
+      "mechanism": "page_cache",
+      "observable": false
+    },
+    {
+      "controlled": false,
+      "description": "page faults load mapped model data on demand",
+      "limitations": [
+        "no bounded prefetch or per-layer ownership"
+      ],
+      "mechanism": "demand_paging",
+      "observable": true
+    },
+    {
+      "controlled": true,
+      "description": "bounded read-ahead requested by the runtime",
+      "limitations": [
+        "must not exceed reserved memory"
+      ],
+      "mechanism": "explicit_prefetch",
+      "observable": true
+    },
+    {
+      "controlled": false,
+      "description": "kernel readahead",
+      "limitations": [
+        "heuristic and not request-specific"
+      ],
+      "mechanism": "readahead",
+      "observable": false
+    },
+    {
+      "controlled": true,
+      "description": "application-owned chunk buffer",
+      "limitations": [
+        "copy cost into the buffer"
+      ],
+      "mechanism": "buffered_read",
+      "observable": true
+    },
+    {
+      "controlled": true,
+      "description": "explicit pinned host staging buffer",
+      "limitations": [
+        "pinned memory is scarce"
+      ],
+      "mechanism": "pinned_host_staging",
+      "observable": true
+    },
+    {
+      "controlled": true,
+      "description": "explicit H2D transfer through forge-staging",
+      "limitations": [
+        "requires explicit wait and verification"
+      ],
+      "mechanism": "host_to_device_transfer",
+      "observable": true
+    },
+    {
+      "controlled": true,
+      "description": "load one layer under a managed RAM budget, compute, release",
+      "limitations": [
+        "validated in the legacy CPU engine, not in the ForgeCore path",
+        "reads the model repeatedly per generated token"
+      ],
+      "mechanism": "controlled_layer_streaming",
+      "observable": true
+    }
+  ],
+  "gpu_layers_requested": 0,
+  "movement": [
+    {
+      "during_execution": "unsupported",
+      "evidence": "ForgeCore loads mapped/static weights; no dynamic replacement",
+      "ram_to_storage": "advisory_only",
+      "ram_to_vram": "static_placement_only",
+      "resource": "weights",
+      "storage_to_ram": "static_placement_only",
+      "verified_release": "unsupported",
+      "vram_to_ram": "unsupported"
+    },
+    {
+      "during_execution": "supported_validated",
+      "evidence": "legacy CPU layer-wise streaming validated; ForgeCore layer placement is static",
+      "ram_to_storage": "supported_validated",
+      "ram_to_vram": "static_placement_only",
+      "resource": "layers",
+      "storage_to_ram": "supported_validated",
+      "verified_release": "supported_validated",
+      "vram_to_ram": "unsupported"
+    },
+    {
+      "during_execution": "unsupported",
+      "evidence": "no safe per-tensor replacement in ForgeCore context",
+      "ram_to_storage": "unsupported",
+      "ram_to_vram": "static_placement_only",
+      "resource": "tensors",
+      "storage_to_ram": "static_placement_only",
+      "verified_release": "unsupported",
+      "vram_to_ram": "unsupported"
+    },
+    {
+      "during_execution": "unsupported",
+      "evidence": "KV placement is creation-time only",
+      "ram_to_storage": "unsupported",
+      "ram_to_vram": "static_placement_only",
+      "resource": "kv-blocks",
+      "storage_to_ram": "unsupported",
+      "verified_release": "unsupported",
+      "vram_to_ram": "unsupported"
+    },
+    {
+      "during_execution": "unsupported",
+      "evidence": "no native expert load/unload API",
+      "ram_to_storage": "unsupported",
+      "ram_to_vram": "advisory_only",
+      "resource": "experts",
+      "storage_to_ram": "advisory_only",
+      "verified_release": "unsupported",
+      "vram_to_ram": "unsupported"
+    },
+    {
+      "during_execution": "supported_validated",
+      "evidence": "forge-staging pinned/pageable transfers with waits and verification",
+      "ram_to_storage": "unsupported",
+      "ram_to_vram": "supported_validated",
+      "resource": "staging-buffers",
+      "storage_to_ram": "supported_validated",
+      "verified_release": "supported_validated",
+      "vram_to_ram": "supported_validated"
+    },
+    {
+      "during_execution": "unsupported",
+      "evidence": "state export/import exists; no retention manager",
+      "ram_to_storage": "requires_context_reconstruction",
+      "ram_to_vram": "requires_context_reconstruction",
+      "resource": "prefix-state",
+      "storage_to_ram": "requires_context_reconstruction",
+      "verified_release": "unknown",
+      "vram_to_ram": "unsupported"
+    }
+  ],
+  "notes": [
+    "the validated out-of-core path is the legacy CPU layer-streaming engine",
+    "ForgeCore mmap/demand paging is not controlled streaming",
+    "dynamic layer movement into VRAM is not supported at this pin"
+  ],
+  "plan": {
+    "access_mechanism": "controlled_layer_streaming",
+    "chunk_bytes": 4194304,
+    "estimated_host_peak_bytes": 414071296,
+    "estimated_vram_peak_bytes": 0,
+    "explanations": [
+      "legacy CPU engine loads one layer, computes, and releases it",
+      "managed budget excludes OS page cache and process RSS"
+    ],
+    "feasible": true,
+    "host_budget_bytes": 536870912,
+    "infeasible_reasons": [],
+    "kv_bytes": 14680064,
+    "layers": [
+      {
+        "layer": 0,
+        "tensor_bytes": 26341376,
+        "tensor_count": 12
+      },
+      {
+        "layer": 1,
+        "tensor_bytes": 26341376,
+        "tensor_count": 12
+      },
+      {
+        "layer": 2,
+        "tensor_bytes": 26341376,
+        "tensor_count": 12
+      },
+      {
+        "layer": 3,
+        "tensor_bytes": 26341376,
+        "tensor_count": 12
+      },
+      {
+        "layer": 4,
+        "tensor_bytes": 26341376,
+        "tensor_count": 12
+      },
+      {
+        "layer": 5,
+        "tensor_bytes": 26341376,
+        "tensor_count": 12
+      },
+      {
+        "layer": 6,
+        "tensor_bytes": 26341376,
+        "tensor_count": 12
+      },
+      {
+        "layer": 7,
+        "tensor_bytes": 26341376,
+        "tensor_count": 12
+      },
+      {
+        "layer": 8,
+        "tensor_bytes": 26341376,
+        "tensor_count": 12
+      },
+      {
+        "layer": 9,
+        "tensor_bytes": 26341376,
+        "tensor_count": 12
+      },
+      {
+        "layer": 10,
+        "tensor_bytes": 26341376,
+        "tensor_count": 12
+      },
+      {
+        "layer": 11,
+        "tensor_bytes": 26341376,
+        "tensor_count": 12
+      },
+      {
+        "layer": 12,
+        "tensor_bytes": 26341376,
+        "tensor_count": 12
+      },
+      {
+        "layer": 13,
+        "tensor_bytes": 26341376,
+        "tensor_count": 12
+      },
+      {
+        "layer": 14,
+        "tensor_bytes": 26341376,
+        "tensor_count": 12
+      },
+      {
+        "layer": 15,
+        "tensor_bytes": 26341376,
+        "tensor_count": 12
+      },
+      {
+        "layer": 16,
+        "tensor_bytes": 26341376,
+        "tensor_count": 12
+      },
+      {
+        "layer": 17,
+        "tensor_bytes": 26341376,
+        "tensor_count": 12
+      },
+      {
+        "layer": 18,
+        "tensor_bytes": 26341376,
+        "tensor_count": 12
+      },
+      {
+        "layer": 19,
+        "tensor_bytes": 26341376,
+        "tensor_count": 12
+      },
+      {
+        "layer": 20,
+        "tensor_bytes": 26341376,
+        "tensor_count": 12
+      },
+      {
+        "layer": 21,
+        "tensor_bytes": 26341376,
+        "tensor_count": 12
+      },
+      {
+        "layer": 22,
+        "tensor_bytes": 26341376,
+        "tensor_count": 12
+      },
+      {
+        "layer": 23,
+        "tensor_bytes": 26341376,
+        "tensor_count": 12
+      },
+      {
+        "layer": 24,
+        "tensor_bytes": 26341376,
+        "tensor_count": 12
+      },
+      {
+        "layer": 25,
+        "tensor_bytes": 26341376,
+        "tensor_count": 12
+      },
+      {
+        "layer": 26,
+        "tensor_bytes": 26341376,
+        "tensor_count": 12
+      },
+      {
+        "layer": 27,
+        "tensor_bytes": 26341376,
+        "tensor_count": 12
+      }
+    ],
+    "limitations": [
+      "validated only in the legacy CPU engine",
+      "ForgeCore has no controlled weight streaming path",
+      "host peak is analytical; observed managed peak must be recorded separately"
+    ],
+    "model_bytes": 1066227232,
+    "persistent_bytes": 322718208,
+    "policy": "sequential-layer",
+    "prefetch_window": 1,
+    "queue_depth": 4,
+    "schema_version": 1,
+    "scratch_bytes": 33554432,
+    "tensor_payload_bytes": 1060276736,
+    "vram_budget_bytes": 4294967296
+  },
+  "policies": [
+    {
+      "assumptions": [
+        "one layer can fit with persistent weights"
+      ],
+      "expected_benefit": "executes models larger than the managed RAM budget",
+      "inputs": [
+        "model layer order",
+        "RAM budget"
+      ],
+      "limitations": [
+        "legacy CPU engine only",
+        "repeated reads per token"
+      ],
+      "policy": "sequential-layer",
+      "status": "validated"
+    },
+    {
+      "assumptions": [
+        "layer execution order is monotonic"
+      ],
+      "expected_benefit": "hide layer read latency behind compute",
+      "inputs": [
+        "next-layer dependency",
+        "free buffers"
+      ],
+      "limitations": [
+        "requires safe overlap and buffer ownership"
+      ],
+      "policy": "layer-prefetch",
+      "status": "planned"
+    },
+    {
+      "assumptions": [
+        "storage can sustain the window"
+      ],
+      "expected_benefit": "bounded read-ahead",
+      "inputs": [
+        "window size",
+        "storage latency"
+      ],
+      "limitations": [
+        "extra host memory"
+      ],
+      "policy": "fixed-window",
+      "status": "planned"
+    },
+    {
+      "assumptions": [
+        "feedback is stable"
+      ],
+      "expected_benefit": "adjust prefetch to pressure and storage",
+      "inputs": [
+        "measured latency",
+        "memory pressure"
+      ],
+      "limitations": [
+        "not implemented"
+      ],
+      "policy": "adaptive-window",
+      "status": "planned"
+    },
+    {
+      "assumptions": [
+        "consumer can wait for reads"
+      ],
+      "expected_benefit": "minimum memory",
+      "inputs": [
+        "consumer request"
+      ],
+      "limitations": [
+        "no latency hiding"
+      ],
+      "policy": "demand",
+      "status": "planned"
+    },
+    {
+      "assumptions": [
+        "pressure observations are timely"
+      ],
+      "expected_benefit": "avoid OOM while streaming",
+      "inputs": [
+        "R8 pressure",
+        "buffer availability"
+      ],
+      "limitations": [
+        "requires admission integration"
+      ],
+      "policy": "pressure-aware",
+      "status": "planned"
+    },
+    {
+      "assumptions": [
+        "storage identity is reliable"
+      ],
+      "expected_benefit": "choose chunk/queue per device",
+      "inputs": [
+        "device class",
+        "measured throughput"
+      ],
+      "limitations": [
+        "shared USB/HDD contention"
+      ],
+      "policy": "storage-aware",
+      "status": "planned"
+    }
+  ]
+}

@@ -1,0 +1,86 @@
+{
+  "notes": [
+    "consumer work is synthetic hashing, not model inference",
+    "page cache is not dropped; serial_first may be colder than later runs",
+    "speedup uses the faster of the two serial runs as the baseline"
+  ],
+  "pipelined": {
+    "buffer_reuses": 10,
+    "buffers_allocated": 6,
+    "bytes_per_second": 1758096175.17358,
+    "cancelled": false,
+    "chunk_bytes": 4194304,
+    "chunks_completed": 16,
+    "consume_busy_ns": 36328570,
+    "consumer": "synthetic-hash",
+    "consumer_passes": 4,
+    "logical_bytes": 67108864,
+    "mode": "pipelined",
+    "notes": [
+      "the consumer is synthetic hashing, not model inference",
+      "timings are wall-clock observations in this process"
+    ],
+    "offset_bytes": 0,
+    "path": "/home/neon/Documents/CODE LOCAL/forge/models/qwen2.5-7b-instruct-q4_k_m/qwen2.5-7b-instruct-q4_k_m-00002-of-00002.gguf",
+    "peak_inflight_bytes": 20971520,
+    "queue_depth": 4,
+    "read_busy_ns": 12732140,
+    "requested_bytes": 67108864,
+    "schema_version": 1,
+    "short_reads": 0,
+    "wall_ns": 38171327
+  },
+  "serial_first": {
+    "buffer_reuses": 15,
+    "buffers_allocated": 1,
+    "bytes_per_second": 1454013735.1699355,
+    "cancelled": false,
+    "chunk_bytes": 4194304,
+    "chunks_completed": 16,
+    "consume_busy_ns": 35428696,
+    "consumer": "synthetic-hash",
+    "consumer_passes": 4,
+    "logical_bytes": 67108864,
+    "mode": "serial",
+    "notes": [
+      "the consumer is synthetic hashing, not model inference",
+      "timings are wall-clock observations in this process"
+    ],
+    "offset_bytes": 0,
+    "path": "/home/neon/Documents/CODE LOCAL/forge/models/qwen2.5-7b-instruct-q4_k_m/qwen2.5-7b-instruct-q4_k_m-00002-of-00002.gguf",
+    "peak_inflight_bytes": 4194304,
+    "queue_depth": 4,
+    "read_busy_ns": 10596434,
+    "requested_bytes": 67108864,
+    "schema_version": 1,
+    "short_reads": 0,
+    "wall_ns": 46154216
+  },
+  "serial_warm": {
+    "buffer_reuses": 15,
+    "buffers_allocated": 1,
+    "bytes_per_second": 1527353148.0052786,
+    "cancelled": false,
+    "chunk_bytes": 4194304,
+    "chunks_completed": 16,
+    "consume_busy_ns": 34515284,
+    "consumer": "synthetic-hash",
+    "consumer_passes": 4,
+    "logical_bytes": 67108864,
+    "mode": "serial",
+    "notes": [
+      "the consumer is synthetic hashing, not model inference",
+      "timings are wall-clock observations in this process"
+    ],
+    "offset_bytes": 0,
+    "path": "/home/neon/Documents/CODE LOCAL/forge/models/qwen2.5-7b-instruct-q4_k_m/qwen2.5-7b-instruct-q4_k_m-00002-of-00002.gguf",
+    "peak_inflight_bytes": 4194304,
+    "queue_depth": 4,
+    "read_busy_ns": 9376548,
+    "requested_bytes": 67108864,
+    "schema_version": 1,
+    "short_reads": 0,
+    "wall_ns": 43938014
+  },
+  "speedup_bps": 11510
+}

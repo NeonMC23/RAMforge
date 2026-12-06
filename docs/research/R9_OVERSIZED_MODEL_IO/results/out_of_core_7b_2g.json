@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "model_fingerprint": "/home/neon/Documents/CODE LOCAL/forge/models/qwen2.5-7b-instruct-q4_k_m",
+  "model_bytes": 4677120000,
+  "backend": "legacy-cpu",
+  "ram_budget_bytes": 2147483648,
+  "managed_peak_bytes": 2138904544,
+  "process_rss_bytes": 987697152,
+  "logical_bytes_read": 23540858880,
+  "physical_bytes_read": 23540858880,
+  "generation_total_ns": 51840961518,
+  "output_text": " beğen beğen",
+  "baseline_output_text": " beğen beğen",
+  "output_match": true,
+  "captured_at_unix_ms": 1796599241801,
+  "out_of_core": true,
+  "limitations": [
+    "legacy CPU layer streaming; ForgeCore has no controlled weight streaming path",
+    "managed peak excludes OS page cache and total process RSS",
+    "physical bytes are process-wide reads attributed to the generation window"
+  ]
+}

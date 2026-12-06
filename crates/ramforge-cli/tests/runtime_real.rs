@@ -84,6 +84,138 @@ fn bounded_io_pipeline_reads_requested_bytes() {
     assert_eq!(report["short_reads"], 0);
 }
 
+#[test]
+#[ignore = "requires FORGE_TEST_MODEL and native llama.cpp libraries"]
+fn streaming_plan_distinguishes_controlled_and_os_paths() {
+    let output = Command::new(env!("CARGO_BIN_EXE_ramforge"))
+        .args([
+            "io",
+            "streaming",
+            &model(),
+            "--ram",
+            "8GiB",
+            "--vram",
+            "4GiB",
+            "--context",
+            "512",
+            "--chunk",
+            "1MiB",
+            "--queue",
+            "2",
+            "--json",
+        ])
+        .output()
+        .expect("run io streaming");
+    assert!(
+        output.status.success(),
+        "io streaming failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        report["plan"]["access_mechanism"],
+        "controlled_layer_streaming"
+    );
+    assert_eq!(report["plan"]["policy"], "sequential-layer");
+    let mechanisms = report["access_mechanisms"].as_array().unwrap();
+    let mmap = mechanisms
+        .iter()
+        .find(|mechanism| mechanism["mechanism"] == "memory_mapped_file")
+        .unwrap();
+    assert_eq!(mmap["controlled"], false);
+    let streaming = mechanisms
+        .iter()
+        .find(|mechanism| mechanism["mechanism"] == "controlled_layer_streaming")
+        .unwrap();
+    assert_eq!(streaming["controlled"], true);
+    let weights = report["movement"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["resource"] == "weights")
+        .unwrap();
+    assert_eq!(weights["during_execution"], "unsupported");
+}
+
+#[test]
+#[ignore = "requires FORGE_TEST_MODEL and native llama.cpp libraries"]
+fn overlap_pipeline_reports_bounded_pipelined_buffers() {
+    let output = Command::new(env!("CARGO_BIN_EXE_ramforge"))
+        .args([
+            "io",
+            "overlap",
+            &model(),
+            "--bytes",
+            "1MiB",
+            "--chunk",
+            "64KiB",
+            "--queue",
+            "2",
+            "--consumer-passes",
+            "1",
+            "--json",
+        ])
+        .output()
+        .expect("run io overlap");
+    assert!(
+        output.status.success(),
+        "io overlap failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["serial_first"]["logical_bytes"], 1_048_576u64);
+    assert_eq!(report["pipelined"]["logical_bytes"], 1_048_576u64);
+    assert_eq!(report["pipelined"]["cancelled"], false);
+    assert_eq!(report["pipelined"]["short_reads"], 0);
+    let peak = report["pipelined"]["peak_inflight_bytes"].as_u64().unwrap();
+    assert_eq!(peak, 65_536 * 3);
+    assert!(report["pipelined"]["buffers_allocated"].as_u64().unwrap() <= 6);
+}
+
+#[test]
+#[ignore = "requires FORGE_TEST_MODEL and native llama.cpp libraries"]
+fn legacy_out_of_core_run_writes_streaming_evidence() {
+    let evidence_path =
+        std::env::temp_dir().join(format!("ramforge-r9-evidence-{}.json", std::process::id()));
+    let _ = std::fs::remove_file(&evidence_path);
+    let output = Command::new(env!("CARGO_BIN_EXE_ramforge"))
+        .args([
+            "run",
+            &model(),
+            "--backend",
+            "legacy",
+            "--ram",
+            "384MiB",
+            "--prompt",
+            "2 + 2 =",
+            "--max-tokens",
+            "1",
+            "--streaming-evidence",
+            evidence_path.to_str().unwrap(),
+        ])
+        .output()
+        .expect("run legacy out-of-core");
+    assert!(
+        output.status.success(),
+        "legacy run failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let text = std::fs::read_to_string(&evidence_path).expect("streaming evidence file");
+    let evidence: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(evidence["schema_version"], 1);
+    assert_eq!(evidence["backend"], "legacy-cpu");
+    let model_bytes = evidence["model_bytes"].as_u64().unwrap();
+    let budget = evidence["ram_budget_bytes"].as_u64().unwrap();
+    assert!(model_bytes > budget, "test model must exceed 384 MiB");
+    let peak = evidence["managed_peak_bytes"].as_u64().unwrap();
+    assert!(
+        peak <= budget,
+        "managed peak {peak} exceeded budget {budget}"
+    );
+    assert!(evidence["logical_bytes_read"].as_u64().unwrap() > model_bytes);
+    assert!(evidence["output_text"].as_str().unwrap().len() > 0);
+    let _ = std::fs::remove_file(evidence_path);
+}
 
 #[test]
 #[ignore = "requires FORGE_TEST_MODEL and native llama.cpp libraries"]
