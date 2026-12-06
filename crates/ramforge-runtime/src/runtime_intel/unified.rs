@@ -57,6 +57,24 @@ impl UnifiedPlanner {
             tiers,
             residency_objective,
         );
+        if !residency.feasible {
+            return Ok(UnifiedPlan {
+                schema_version: UNIFIED_SCHEMA_VERSION,
+                batch: None,
+                admission: admission.snapshot(),
+                residency,
+                io: None,
+                quality_ready,
+                explanations: vec![
+                    "residency projection is infeasible under the supplied host/VRAM budgets"
+                        .to_string(),
+                ],
+                limitations: vec![
+                    "no batch was admitted because the projected residency exceeds capacity"
+                        .to_string(),
+                ],
+            });
+        }
         if !quality_ready {
             return Ok(UnifiedPlan {
                 schema_version: UNIFIED_SCHEMA_VERSION,
@@ -256,6 +274,37 @@ mod tests {
             .unwrap();
         assert!(plan.batch.is_none());
         assert!(!plan.quality_ready);
+        assert_eq!(plan.admission.active_sequences, 0);
+    }
+
+    #[test]
+    fn infeasible_residency_blocks_batch() {
+        let mut scheduler = Scheduler::new(SchedulerConfig::default()).unwrap();
+        scheduler.submit(request(1), 0).unwrap();
+        let mut admission = DualAdmission::new(DualBudgetLimits::new(Some(1 << 30), Some(0)));
+        let mut constrained = tiers();
+        constrained[0].capacity_bytes = Some(1);
+        constrained[0].free_bytes = Some(1);
+        let planner = UnifiedPlanner::new(CapabilityMatrix::pinned());
+        let plan = planner
+            .plan(
+                &mut scheduler,
+                &mut admission,
+                &resources(),
+                &constrained,
+                &working_set(),
+                Some(&storage()),
+                ResidencyObjective::MaxFeasibility,
+                IoObjective::Balanced,
+                ResidencyStrategy::MmapDemandPaging,
+                4096,
+                4,
+                0,
+                true,
+            )
+            .unwrap();
+        assert!(plan.batch.is_none());
+        assert!(!plan.residency.feasible);
         assert_eq!(plan.admission.active_sequences, 0);
     }
 

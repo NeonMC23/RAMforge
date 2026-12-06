@@ -8,6 +8,7 @@ use super::scheduler::SchedulerPolicy;
 pub const RUNTIME_REGISTRY_SCHEMA_VERSION: u32 = 1;
 pub const MAX_SCHEDULER_RUNS: usize = 2_000;
 pub const MAX_RESIDENCY_RUNS: usize = 5_000;
+pub const MAX_RESIDENCY_PLANS: usize = 2_000;
 pub const MAX_IO_RUNS: usize = 2_000;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -109,6 +110,28 @@ impl ResidencyRunRecord {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ResidencyPlanRecord {
+    pub schema_version: u32,
+    pub model_fingerprint: Option<String>,
+    pub hardware_fingerprint: Option<String>,
+    pub plan: super::residency::ResidencyPlan,
+    pub captured_at_unix_ms: Option<u64>,
+    pub limitations: Vec<String>,
+}
+
+impl ResidencyPlanRecord {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.schema_version != RUNTIME_REGISTRY_SCHEMA_VERSION {
+            return Err(format!(
+                "unsupported residency plan schema {}",
+                self.schema_version
+            ));
+        }
+        self.plan.validate()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct IoRunRecord {
     pub schema_version: u32,
     pub report: ReadPipelineReport,
@@ -136,6 +159,8 @@ pub struct RuntimeRegistry {
     pub schema_version: u32,
     pub scheduler_runs: Vec<SchedulerRunRecord>,
     pub residency_runs: Vec<ResidencyRunRecord>,
+    #[serde(default)]
+    pub residency_plans: Vec<ResidencyPlanRecord>,
     pub io_runs: Vec<IoRunRecord>,
 }
 
@@ -145,6 +170,7 @@ impl Default for RuntimeRegistry {
             schema_version: RUNTIME_REGISTRY_SCHEMA_VERSION,
             scheduler_runs: Vec::new(),
             residency_runs: Vec::new(),
+            residency_plans: Vec::new(),
             io_runs: Vec::new(),
         }
     }
@@ -160,6 +186,7 @@ impl RuntimeRegistry {
         }
         if self.scheduler_runs.len() > MAX_SCHEDULER_RUNS
             || self.residency_runs.len() > MAX_RESIDENCY_RUNS
+            || self.residency_plans.len() > MAX_RESIDENCY_PLANS
             || self.io_runs.len() > MAX_IO_RUNS
         {
             return Err("runtime registry exceeds a bounded collection".to_string());
@@ -168,6 +195,9 @@ impl RuntimeRegistry {
             run.validate()?;
         }
         for run in &self.residency_runs {
+            run.validate()?;
+        }
+        for run in &self.residency_plans {
             run.validate()?;
         }
         for run in &self.io_runs {
@@ -196,6 +226,16 @@ impl RuntimeRegistry {
         Ok(())
     }
 
+    pub fn record_residency_plan(&mut self, run: ResidencyPlanRecord) -> Result<(), String> {
+        run.validate()?;
+        self.residency_plans.push(run);
+        if self.residency_plans.len() > MAX_RESIDENCY_PLANS {
+            let excess = self.residency_plans.len() - MAX_RESIDENCY_PLANS;
+            self.residency_plans.drain(0..excess);
+        }
+        Ok(())
+    }
+
     pub fn record_io(&mut self, run: IoRunRecord) -> Result<(), String> {
         run.validate()?;
         self.io_runs.push(run);
@@ -215,6 +255,11 @@ impl RuntimeRegistry {
         for run in &other.residency_runs {
             if !self.residency_runs.contains(run) {
                 self.record_residency(run.clone())?;
+            }
+        }
+        for run in &other.residency_plans {
+            if !self.residency_plans.contains(run) {
+                self.record_residency_plan(run.clone())?;
             }
         }
         for run in &other.io_runs {

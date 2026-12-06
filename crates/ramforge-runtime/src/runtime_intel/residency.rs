@@ -343,10 +343,27 @@ pub struct TierPlanSummary {
 pub struct ResidencyPlan {
     pub schema_version: u32,
     pub objective: ResidencyObjective,
+    pub feasible: bool,
+    pub infeasible_reasons: Vec<String>,
     pub decisions: Vec<ResidencyDecision>,
     pub tiers: Vec<TierPlanSummary>,
     pub explanations: Vec<String>,
     pub limitations: Vec<String>,
+}
+
+impl ResidencyPlan {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.schema_version != RESIDENCY_SCHEMA_VERSION {
+            return Err(format!(
+                "unsupported residency plan schema {}",
+                self.schema_version
+            ));
+        }
+        if self.feasible && !self.infeasible_reasons.is_empty() {
+            return Err("feasible plan carries infeasibility reasons".to_string());
+        }
+        Ok(())
+    }
 }
 
 pub struct ResidencyPlanner {
@@ -379,14 +396,32 @@ impl ResidencyPlanner {
             .iter()
             .map(|tier| (tier.tier, tier))
             .collect::<BTreeMap<_, _>>();
+        let host_capacity = tier_map
+            .get(&MemoryTier::HostRam)
+            .and_then(|tier| tier.capacity_bytes)
+            .unwrap_or(0);
+        let vram_capacity = tier_map
+            .get(&MemoryTier::Vram)
+            .and_then(|tier| tier.capacity_bytes)
+            .unwrap_or(0);
+        let prefetch_allowed = matches!(
+            objective,
+            ResidencyObjective::MinLatency
+                | ResidencyObjective::MaxThroughput
+                | ResidencyObjective::Balanced
+        );
         let mut explanations = vec![format!(
-            "objective {:?} evaluated {} resources and {} tiers",
+            "objective {:?} evaluated {} resources and {} tiers (prefetch={}, host_capacity={}, vram_capacity={})",
             objective,
             resources.len(),
-            tiers.len()
+            tiers.len(),
+            prefetch_allowed,
+            host_capacity,
+            vram_capacity
         )];
-        // Evict under pressure first, lowest reuse and largest reclaimable
-        // resources first, never active or pinned resources.
+        // Evict eligible inactive resources under pressure or when the
+        // projected host usage exceeds capacity. Active, pinned, immutable and
+        // non-reconstructable resources are never candidates.
         let mut eviction_candidates = resources
             .iter()
             .filter(|resource| {
@@ -404,13 +439,6 @@ impl ResidencyPlanner {
                             | ResourceKind::PrefixState
                     )
             })
-            .filter(|_resource| {
-                tier_map
-                    .get(&MemoryTier::HostRam)
-                    .and_then(|tier| tier.pressure_bps)
-                    .unwrap_or(0)
-                    >= 8_500
-            })
             .collect::<Vec<_>>();
         eviction_candidates.sort_by(|left, right| {
             let left_score = left
@@ -425,17 +453,21 @@ impl ResidencyPlanner {
                 .cmp(&right_score)
                 .then_with(|| left.id.cmp(&right.id))
         });
-        let mut evict_budget = tier_map
-            .get(&MemoryTier::HostRam)
-            .and_then(|tier| tier.free_bytes)
-            .map(|free| 0u64.max(free.saturating_sub(0)))
-            .unwrap_or(0);
         let host_pressure = tier_map
             .get(&MemoryTier::HostRam)
             .and_then(|tier| tier.pressure_bps)
             .unwrap_or(0);
+        let projected_host = projected.get(&MemoryTier::HostRam).copied().unwrap_or(0);
+        let pressure_threshold = match objective {
+            ResidencyObjective::MinMemoryPressure => 5_000,
+            ResidencyObjective::MaxFeasibility => 0,
+            ResidencyObjective::MinTransfer => 9_000,
+            _ => 8_500,
+        };
+        let need_reclaim = host_pressure >= pressure_threshold
+            || (host_capacity > 0 && projected_host > host_capacity);
         let mut evicted = BTreeSet::new();
-        if host_pressure >= 8_500 {
+        if need_reclaim {
             for resource in eviction_candidates {
                 let reclaim = resource.bytes;
                 decisions.push(ResidencyDecision {
@@ -447,11 +479,7 @@ impl ResidencyPlanner {
                         "host pressure {} bps; inactive reconstructable resource with access_count {}",
                         host_pressure, resource.access_count
                     ),
-                    confidence: if resource.estimated_reload_ns.is_some() {
-                        DecisionConfidence::Measured
-                    } else {
-                        DecisionConfidence::Analytical
-                    },
+                    confidence: DecisionConfidence::Analytical,
                     estimated_transfer_bytes: reclaim,
                     estimated_transfer_ns: None,
                     estimated_reload_ns: resource.estimated_reload_ns,
@@ -460,13 +488,24 @@ impl ResidencyPlanner {
                 projected
                     .entry(resource.current_tier)
                     .and_modify(|used| *used = used.saturating_sub(reclaim));
-                evict_budget = evict_budget.saturating_add(reclaim);
                 evicted.insert(resource.id.clone());
                 explanations.push(format!(
                     "evict {} to reclaim {} bytes under host pressure",
                     resource.id, reclaim
                 ));
-                if evict_budget >= 256 * 1024 * 1024 {
+                let projected_host_after = projected
+                    .get(&MemoryTier::HostRam)
+                    .copied()
+                    .unwrap_or(0);
+                let target = if objective == ResidencyObjective::MaxFeasibility {
+                    host_capacity
+                } else {
+                    host_capacity.saturating_mul(95) / 100
+                };
+                if projected_host_after <= target
+                    && (host_pressure < pressure_threshold
+                        || objective == ResidencyObjective::MaxFeasibility)
+                {
                     break;
                 }
             }
@@ -475,13 +514,18 @@ impl ResidencyPlanner {
             if evicted.contains(&resource.id) || resource.state != ResidencyState::Resident {
                 continue;
             }
-            let should_prefetch = matches!(
-                resource.kind,
-                ResourceKind::Layer | ResourceKind::Tensor | ResourceKind::Weights
-            ) && resource.current_tier == MemoryTier::HostRam
+            let (min_access, min_priority) = match objective {
+                ResidencyObjective::MinLatency => (2, 160),
+                ResidencyObjective::MaxThroughput => (2, 100),
+                ResidencyObjective::Balanced => (2, 128),
+                _ => (u64::MAX, u8::MAX),
+            };
+            let should_prefetch = prefetch_allowed
+                && matches!(resource.kind, ResourceKind::Layer | ResourceKind::Tensor)
+                && resource.current_tier == MemoryTier::HostRam
                 && resource.allowed_tiers.contains(&MemoryTier::Vram)
-                && resource.access_count >= 2
-                && resource.priority >= 128
+                && resource.access_count >= min_access
+                && resource.priority >= min_priority
                 && !resource.active();
             if should_prefetch {
                 let can_move = self
@@ -539,11 +583,7 @@ impl ResidencyPlanner {
                             resource.access_count,
                             resource.bytes as f64 / 1024.0 / 1024.0
                         ),
-                        confidence: if transfer_ns.is_some() {
-                            DecisionConfidence::Measured
-                        } else {
-                            DecisionConfidence::Analytical
-                        },
+                        confidence: DecisionConfidence::Analytical,
                         estimated_transfer_bytes: resource.bytes,
                         estimated_transfer_ns: transfer_ns,
                         estimated_reload_ns: resource.estimated_reload_ns,
@@ -623,6 +663,30 @@ impl ResidencyPlanner {
                 projected_available_bytes: projected_available,
             });
         }
+        let projected_host_final = projected.get(&MemoryTier::HostRam).copied().unwrap_or(0);
+        let projected_vram_final = projected.get(&MemoryTier::Vram).copied().unwrap_or(0);
+        let mut infeasible_reasons = Vec::new();
+        if host_capacity == 0 && projected_host_final > 0 {
+            infeasible_reasons.push(
+                "host capacity is unknown but host-resident resources exist".to_string(),
+            );
+        }
+        if vram_capacity == 0 && projected_vram_final > 0 {
+            infeasible_reasons.push(
+                "VRAM capacity is unknown but VRAM-resident resources exist".to_string(),
+            );
+        }
+        if host_capacity > 0 && projected_host_final > host_capacity {
+            infeasible_reasons.push(format!(
+                "projected host usage {projected_host_final} exceeds capacity {host_capacity}"
+            ));
+        }
+        if vram_capacity > 0 && projected_vram_final > vram_capacity {
+            infeasible_reasons.push(format!(
+                "projected VRAM usage {projected_vram_final} exceeds capacity {vram_capacity}"
+            ));
+        }
+        let feasible = infeasible_reasons.is_empty();
         let mut limitations = vec![
             "prefetch decisions describe static load-time placement, not runtime migration"
                 .to_string(),
@@ -638,6 +702,8 @@ impl ResidencyPlanner {
         ResidencyPlan {
             schema_version: RESIDENCY_SCHEMA_VERSION,
             objective,
+            feasible,
+            infeasible_reasons,
             decisions,
             tiers: tier_summaries,
             explanations,
@@ -706,6 +772,8 @@ pub fn moe_residency_advice(
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TransitionRecord {
     pub resource_id: String,
+    #[serde(default = "default_transition_operation")]
+    pub operation: ResidencyOperation,
     pub from_tier: MemoryTier,
     pub to_tier: MemoryTier,
     pub bytes: u64,
@@ -713,6 +781,10 @@ pub struct TransitionRecord {
     pub completed_ms: Option<u64>,
     pub state: ResidencyState,
     pub error: Option<String>,
+}
+
+fn default_transition_operation() -> ResidencyOperation {
+    ResidencyOperation::HostToDeviceTransfer
 }
 
 #[derive(Debug, Default)]
@@ -725,8 +797,22 @@ impl TransitionLedger {
         &mut self,
         resource: &ResourceDescriptor,
         to_tier: MemoryTier,
+        operation: ResidencyOperation,
+        capabilities: &CapabilityMatrix,
         now_ms: u64,
     ) -> Result<usize, String> {
+        if capabilities.status(operation) != CapabilityStatus::Supported {
+            return Err(format!(
+                "operation {:?} is not executable at the pinned native contract",
+                operation
+            ));
+        }
+        if resource.state != ResidencyState::Resident {
+            return Err(format!(
+                "resource {} is not resident (state {:?})",
+                resource.id, resource.state
+            ));
+        }
         if resource.active() {
             return Err("cannot transition a resource in active use".to_string());
         }
@@ -750,6 +836,7 @@ impl TransitionLedger {
         }
         self.records.push(TransitionRecord {
             resource_id: resource.id.clone(),
+            operation,
             from_tier: resource.current_tier,
             to_tier,
             bytes: resource.bytes,
@@ -943,15 +1030,109 @@ mod tests {
     fn transition_failure_and_cancellation_are_recorded() {
         let mut ledger = TransitionLedger::default();
         let first = resource("layer", ResourceKind::Layer, 10);
-        let index = ledger.begin(&first, MemoryTier::Vram, 0).unwrap();
+        let index = ledger.begin(
+            &first,
+            MemoryTier::Vram,
+            ResidencyOperation::HostToDeviceTransfer,
+            &CapabilityMatrix::pinned(),
+            0,
+        ).unwrap();
         ledger.fail(index, 1, "transfer failed").unwrap();
         assert_eq!(ledger.records()[index].state, ResidencyState::Failed);
         assert!(ledger.records()[index].error.is_some());
 
         let second = resource("staging", ResourceKind::Staging, 10);
-        let index = ledger.begin(&second, MemoryTier::Vram, 2).unwrap();
+        let index = ledger.begin(
+            &second,
+            MemoryTier::Vram,
+            ResidencyOperation::HostToDeviceTransfer,
+            &CapabilityMatrix::pinned(),
+            2,
+        ).unwrap();
         ledger.cancel(index, 3).unwrap();
         assert_eq!(ledger.records()[index].state, ResidencyState::Released);
+    }
+
+    #[test]
+    fn infeasible_host_projection_is_reported() {
+        let planner = ResidencyPlanner::new(CapabilityMatrix::pinned());
+        let mut weights = resource("weights", ResourceKind::Weights, 800);
+        weights.immutable = true;
+        let tiers = vec![TierState {
+            tier: MemoryTier::HostRam,
+            capacity_bytes: Some(600),
+            free_bytes: Some(600),
+            reserved_bytes: 0,
+            pressure_bps: Some(100),
+            measured_read_bytes_per_second: None,
+            measured_write_bytes_per_second: None,
+        }];
+        let plan = planner.plan(&[weights], &tiers, ResidencyObjective::MaxFeasibility);
+        assert!(!plan.feasible);
+        assert!(plan
+            .infeasible_reasons
+            .iter()
+            .any(|reason| reason.contains("host usage")));
+        assert!(plan.validate().is_ok());
+    }
+
+    #[test]
+    fn min_memory_objective_does_not_prefetch() {
+        let planner = ResidencyPlanner::new(CapabilityMatrix::pinned());
+        let mut layer = resource("layer", ResourceKind::Layer, 100);
+        layer.priority = 255;
+        layer.access_count = 100;
+        let tiers = vec![
+            TierState {
+                tier: MemoryTier::HostRam,
+                capacity_bytes: Some(1000),
+                free_bytes: Some(1000),
+                reserved_bytes: 0,
+                pressure_bps: Some(100),
+                measured_read_bytes_per_second: None,
+                measured_write_bytes_per_second: None,
+            },
+            TierState {
+                tier: MemoryTier::Vram,
+                capacity_bytes: Some(1000),
+                free_bytes: Some(1000),
+                reserved_bytes: 0,
+                pressure_bps: Some(100),
+                measured_read_bytes_per_second: None,
+                measured_write_bytes_per_second: None,
+            },
+        ];
+        let plan = planner.plan(&[layer.clone()], &tiers, ResidencyObjective::MinMemoryPressure);
+        assert!(plan
+            .decisions
+            .iter()
+            .all(|decision| !matches!(decision.action, ResidencyAction::Prefetch { .. })));
+        let plan = planner.plan(&[layer], &tiers, ResidencyObjective::MinLatency);
+        assert!(plan
+            .decisions
+            .iter()
+            .any(|decision| matches!(decision.action, ResidencyAction::Prefetch { .. })));
+    }
+
+    #[test]
+    fn max_feasibility_evicts_to_fit_capacity_without_pressure() {
+        let planner = ResidencyPlanner::new(CapabilityMatrix::pinned());
+        let staging = resource("staging", ResourceKind::Staging, 300);
+        let tiers = vec![TierState {
+            tier: MemoryTier::HostRam,
+            capacity_bytes: Some(200),
+            free_bytes: Some(200),
+            reserved_bytes: 0,
+            pressure_bps: Some(100),
+            measured_read_bytes_per_second: None,
+            measured_write_bytes_per_second: None,
+        }];
+        let plan = planner.plan(&[staging], &tiers, ResidencyObjective::MaxFeasibility);
+        assert!(plan
+            .decisions
+            .iter()
+            .any(|decision| matches!(decision.action, ResidencyAction::Evict)));
+        assert!(plan.feasible);
     }
 
     #[test]
@@ -987,14 +1168,63 @@ mod tests {
     }
 
     #[test]
+    fn transition_ledger_rejects_nonresident_resource() {
+        let mut ledger = TransitionLedger::default();
+        let mut resource = resource("staging", ResourceKind::Staging, 10);
+        resource.state = ResidencyState::Failed;
+        assert!(ledger
+            .begin(
+                &resource,
+                MemoryTier::Vram,
+                ResidencyOperation::HostToDeviceTransfer,
+                &CapabilityMatrix::pinned(),
+                0,
+            )
+            .is_err());
+    }
+
+    #[test]
+    fn transition_ledger_rejects_unsupported_dynamic_movement() {
+        let mut ledger = TransitionLedger::default();
+        let kv = resource("kv", ResourceKind::KvSequence, 10);
+        assert!(ledger
+            .begin(
+                &kv,
+                MemoryTier::Vram,
+                ResidencyOperation::DynamicKvMove,
+                &CapabilityMatrix::pinned(),
+                0,
+            )
+            .is_err());
+    }
+
+    #[test]
     fn transition_ledger_rejects_active_and_duplicate_transitions() {
         let mut ledger = TransitionLedger::default();
         let mut first = resource("layer", ResourceKind::Layer, 10);
         first.active_requests = 1;
-        assert!(ledger.begin(&first, MemoryTier::Vram, 0).is_err());
+        assert!(ledger.begin(
+            &first,
+            MemoryTier::Vram,
+            ResidencyOperation::HostToDeviceTransfer,
+            &CapabilityMatrix::pinned(),
+            0,
+        ).is_err());
         first.active_requests = 0;
-        let index = ledger.begin(&first, MemoryTier::Vram, 0).unwrap();
-        assert!(ledger.begin(&first, MemoryTier::Vram, 1).is_err());
+        let index = ledger.begin(
+            &first,
+            MemoryTier::Vram,
+            ResidencyOperation::HostToDeviceTransfer,
+            &CapabilityMatrix::pinned(),
+            0,
+        ).unwrap();
+        assert!(ledger.begin(
+            &first,
+            MemoryTier::Vram,
+            ResidencyOperation::HostToDeviceTransfer,
+            &CapabilityMatrix::pinned(),
+            1,
+        ).is_err());
         ledger.complete(index, 2).unwrap();
         assert_eq!(ledger.records()[index].state, ResidencyState::Resident);
     }

@@ -529,6 +529,8 @@ enum ResidencyCommands {
         kv_type_v: String,
         #[arg(long, default_value = "balanced")]
         objective: String,
+        #[arg(long, value_name = "PATH")]
+        performance_profile: Option<PathBuf>,
         #[arg(long)]
         json: bool,
     },
@@ -16679,6 +16681,64 @@ fn io_objective(value: &str) -> Option<ramforge_runtime::runtime_intel::IoObject
     })
 }
 
+fn residency_transfer_loop(
+    engine: &ramforge_runtime::staging::Engine,
+    host_source: &ramforge_runtime::staging::StagingBuffer,
+    device: &ramforge_runtime::staging::StagingBuffer,
+    host_destination: &ramforge_runtime::staging::StagingBuffer,
+    bytes: u64,
+    iterations: u32,
+    direction: &str,
+) -> Result<(Vec<u64>, Vec<u64>), String> {
+    let mut h2d_ns = Vec::new();
+    let mut d2h_ns = Vec::new();
+    for _ in 0..iterations {
+        if direction != "d2h" {
+            let started = Instant::now();
+            engine
+                .submit(
+                    host_source,
+                    0,
+                    device,
+                    0,
+                    bytes,
+                    ramforge_runtime::staging::Direction::HostToDevice,
+                )
+                .map_err(|error| format!("submit h2d: {error}"))?;
+            engine.wait().map_err(|error| format!("wait h2d: {error}"))?;
+            h2d_ns.push(started.elapsed().as_nanos() as u64);
+        } else if h2d_ns.is_empty() {
+            engine
+                .submit(
+                    host_source,
+                    0,
+                    device,
+                    0,
+                    bytes,
+                    ramforge_runtime::staging::Direction::HostToDevice,
+                )
+                .map_err(|error| format!("prime h2d: {error}"))?;
+            engine.wait().map_err(|error| format!("wait prime h2d: {error}"))?;
+        }
+        if direction != "h2d" {
+            let started = Instant::now();
+            engine
+                .submit(
+                    device,
+                    0,
+                    host_destination,
+                    0,
+                    bytes,
+                    ramforge_runtime::staging::Direction::DeviceToHost,
+                )
+                .map_err(|error| format!("submit d2h: {error}"))?;
+            engine.wait().map_err(|error| format!("wait d2h: {error}"))?;
+            d2h_ns.push(started.elapsed().as_nanos() as u64);
+        }
+    }
+    Ok((h2d_ns, d2h_ns))
+}
+
 fn run_residency(command: ResidencyCommands) -> anyhow::Result<()> {
     match command {
         ResidencyCommands::Capabilities { json } => {
@@ -16711,6 +16771,7 @@ fn run_residency(command: ResidencyCommands) -> anyhow::Result<()> {
             kv_type_k,
             kv_type_v,
             objective,
+            performance_profile,
             json,
         } => {
             let objective = residency_objective(&objective)
@@ -16738,10 +16799,6 @@ fn run_residency(command: ResidencyCommands) -> anyhow::Result<()> {
             let host = ram_bytes
                 .or(host_available)
                 .unwrap_or(0);
-            let host_total = hardware
-                .total_ram_bytes
-                .unwrap_or(host)
-                .max(host);
             let host_pressure = hardware
                 .total_ram_bytes
                 .zip(host_available)
@@ -16752,11 +16809,10 @@ fn run_residency(command: ResidencyCommands) -> anyhow::Result<()> {
             let gpu_free = hardware.gpus.first().and_then(|gpu| gpu.free_bytes);
             let gpu_total = hardware.gpus.first().and_then(|gpu| gpu.total_bytes);
             let vram_total = vram_bytes.or(gpu_free).unwrap_or(0);
-            let vram_capacity = gpu_total.unwrap_or(vram_total).max(vram_total);
             let vram_pressure = gpu_total.zip(gpu_free).and_then(|(total, free)| {
                 (total > 0).then_some(((total.saturating_sub(free)) * 10_000 / total) as u32)
             });
-            let (working_set, _, _, _) = runtime_working_set(
+            let (working_set, _, profile, _) = runtime_working_set(
                 &model,
                 context,
                 1,
@@ -16764,19 +16820,51 @@ fn run_residency(command: ResidencyCommands) -> anyhow::Result<()> {
                 format_v,
             )?;
             let resources = runtime_resources(&working_set, 0, gpu_layers);
-            let tiers = runtime_tiers(host_total, vram_capacity.max(1), host_pressure, vram_pressure);
+            let tiers = runtime_tiers(
+                host.max(1),
+                vram_total.max(1),
+                host_pressure,
+                vram_pressure,
+            );
             let planner = ramforge_runtime::runtime_intel::ResidencyPlanner::new(
                 ramforge_runtime::runtime_intel::CapabilityMatrix::pinned(),
             );
             let plan = planner.plan(&resources, &tiers, objective);
+            if let Some(path) = performance_profile.as_ref() {
+                let mut store = ramforge_runtime::PerformanceProfileStore::load(path)
+                    .map_err(|error| anyhow::anyhow!(error))?;
+                store.register_model(&profile);
+                store.register_hardware(&hardware);
+                store
+                    .runtime
+                    .record_residency_plan(ramforge_runtime::runtime_intel::ResidencyPlanRecord {
+                        schema_version:
+                            ramforge_runtime::runtime_intel::RUNTIME_REGISTRY_SCHEMA_VERSION,
+                        model_fingerprint: profile.fingerprint.clone(),
+                        hardware_fingerprint: Some(hardware.fingerprint.clone()),
+                        plan: plan.clone(),
+                        captured_at_unix_ms: ramforge_runtime::profiling::now_unix_ms(),
+                        limitations: vec![
+                            "residency plan is analytical and is not executed by this command"
+                                .to_string(),
+                            "historical plan records do not imply current residency".to_string(),
+                        ],
+                    })
+                    .map_err(|error| anyhow::anyhow!(error))?;
+                store.save(path).map_err(|error| anyhow::anyhow!(error))?;
+            }
             if json {
                 println!("{}", serde_json::to_string_pretty(&plan)?);
             } else {
                 println!(
-                    "Residency plan: objective={:?} decisions={}",
+                    "Residency plan: objective={:?} feasible={} decisions={}",
                     plan.objective,
+                    plan.feasible,
                     plan.decisions.len()
                 );
+                for reason in &plan.infeasible_reasons {
+                    println!("  infeasible: {reason}");
+                }
                 for decision in &plan.decisions {
                     println!(
                         "  {} {:?} -> {:?}: {}",
@@ -16787,7 +16875,11 @@ fn run_residency(command: ResidencyCommands) -> anyhow::Result<()> {
                     println!("  limitation: {limitation}");
                 }
             }
-            let _ = gpu_layers;
+            if !plan.feasible {
+                return Err(anyhow::anyhow!(
+                    "residency plan is infeasible under the supplied host/VRAM budgets"
+                ));
+            }
             Ok(())
         }
         ResidencyCommands::Moe {
@@ -16912,59 +17004,44 @@ fn run_residency(command: ResidencyCommands) -> anyhow::Result<()> {
                 .begin(
                     &staging_resource,
                     ramforge_runtime::runtime_intel::MemoryTier::Vram,
+                    ramforge_runtime::runtime_intel::ResidencyOperation::HostToDeviceTransfer,
+                    &ramforge_runtime::runtime_intel::CapabilityMatrix::pinned(),
                     transition_started,
                 )
                 .ok();
-            let mut h2d_ns = Vec::new();
-            let mut d2h_ns = Vec::new();
-            for _ in 0..iterations {
-                if direction != "d2h" {
-                    let started = Instant::now();
-                    engine
-                        .submit(
-                            &host_source,
-                            0,
-                            &device,
-                            0,
-                            bytes,
-                            ramforge_runtime::staging::Direction::HostToDevice,
-                        )
-                        .map_err(|error| anyhow::anyhow!("submit h2d: {error}"))?;
-                    engine.wait().map_err(|error| anyhow::anyhow!("wait h2d: {error}"))?;
-                    h2d_ns.push(started.elapsed().as_nanos() as u64);
-                } else if h2d_ns.is_empty() {
-                    engine
-                        .submit(
-                            &host_source,
-                            0,
-                            &device,
-                            0,
-                            bytes,
-                            ramforge_runtime::staging::Direction::HostToDevice,
-                        )
-                        .map_err(|error| anyhow::anyhow!("prime h2d: {error}"))?;
-                    engine.wait().map_err(|error| anyhow::anyhow!("wait prime h2d: {error}"))?;
+            let (h2d_ns, d2h_ns) = match residency_transfer_loop(
+                &engine,
+                &host_source,
+                &device,
+                &host_destination,
+                bytes,
+                iterations,
+                direction,
+            ) {
+                Ok(values) => values,
+                Err(error) => {
+                    if let Some(index) = transition_index {
+                        let _ = ledger.fail(
+                            index,
+                            ramforge_runtime::profiling::now_unix_ms()
+                                .unwrap_or(transition_started),
+                            error.clone(),
+                        );
+                    }
+                    return Err(anyhow::anyhow!(error));
                 }
-                if direction != "h2d" {
-                    let started = Instant::now();
-                    engine
-                        .submit(
-                            &device,
-                            0,
-                            &host_destination,
-                            0,
-                            bytes,
-                            ramforge_runtime::staging::Direction::DeviceToHost,
-                        )
-                        .map_err(|error| anyhow::anyhow!("submit d2h: {error}"))?;
-                    engine.wait().map_err(|error| anyhow::anyhow!("wait d2h: {error}"))?;
-                    d2h_ns.push(started.elapsed().as_nanos() as u64);
-                }
-            }
+            };
             let mut verify = vec![0u8; bytes as usize];
-            host_destination
-                .read_host(0, &mut verify)
-                .map_err(|error| anyhow::anyhow!("read host destination: {error}"))?;
+            if let Err(error) = host_destination.read_host(0, &mut verify) {
+                if let Some(index) = transition_index {
+                    let _ = ledger.fail(
+                        index,
+                        ramforge_runtime::profiling::now_unix_ms().unwrap_or(transition_started),
+                        error.to_string(),
+                    );
+                }
+                return Err(anyhow::anyhow!("read host destination: {error}"));
+            }
             let verified = direction == "h2d" || verify == pattern;
             if let Some(index) = transition_index {
                 let completed_at = ramforge_runtime::profiling::now_unix_ms()
@@ -17050,6 +17127,11 @@ fn run_residency(command: ResidencyCommands) -> anyhow::Result<()> {
                     total_ns as f64 / 1e6,
                     total_bytes as f64 / (total_ns as f64 / 1e9) / 1e9
                 );
+            }
+            if !verified {
+                return Err(anyhow::anyhow!(
+                    "transfer verification failed; the transition was marked failed"
+                ));
             }
             Ok(())
         }
@@ -17230,6 +17312,7 @@ fn run_io(command: IoCommands) -> anyhow::Result<()> {
                 .map_err(|error| anyhow::anyhow!(error))?;
             let scheduler = store.runtime.scheduler_runs.iter().rev().take(limit).cloned().collect::<Vec<_>>();
             let residency = store.runtime.residency_runs.iter().rev().take(limit).cloned().collect::<Vec<_>>();
+            let plans = store.runtime.residency_plans.iter().rev().take(limit).cloned().collect::<Vec<_>>();
             let io = store.runtime.io_runs.iter().rev().take(limit).cloned().collect::<Vec<_>>();
             if json {
                 println!(
@@ -17237,14 +17320,16 @@ fn run_io(command: IoCommands) -> anyhow::Result<()> {
                     serde_json::to_string_pretty(&serde_json::json!({
                         "scheduler": scheduler,
                         "residency": residency,
+                        "residency_plans": plans,
                         "io": io,
                     }))?
                 );
             } else {
                 println!(
-                    "Runtime evidence: scheduler={} residency={} io={}",
+                    "Runtime evidence: scheduler={} residency={} plans={} io={}",
                     store.runtime.scheduler_runs.len(),
                     store.runtime.residency_runs.len(),
+                    store.runtime.residency_plans.len(),
                     store.runtime.io_runs.len()
                 );
                 for run in scheduler {
@@ -17262,6 +17347,15 @@ fn run_io(command: IoCommands) -> anyhow::Result<()> {
                     println!(
                         "  residency {} {} bytes x{} bandwidth={:?} verified={}",
                         run.operation, run.bytes, run.iterations, run.effective_bytes_per_second, run.verified
+                    );
+                }
+                for plan in plans {
+                    println!(
+                        "  plan objective={:?} feasible={} decisions={} reasons={:?}",
+                        plan.plan.objective,
+                        plan.plan.feasible,
+                        plan.plan.decisions.len(),
+                        plan.plan.infeasible_reasons
                     );
                 }
                 for run in io {

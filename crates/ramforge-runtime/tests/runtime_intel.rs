@@ -102,3 +102,32 @@ fn corrupt_runtime_registry_is_quarantined_on_load_recovering() {
         }
     }
 }
+
+#[test]
+fn residency_plan_record_round_trips() {
+    use ramforge_runtime::runtime_intel::{
+        ResidencyObjective, ResidencyPlan, ResidencyPlanRecord, RESIDENCY_SCHEMA_VERSION,
+    };
+    let plan = ResidencyPlan {
+        schema_version: RESIDENCY_SCHEMA_VERSION,
+        objective: ResidencyObjective::Balanced,
+        feasible: true,
+        infeasible_reasons: Vec::new(),
+        decisions: Vec::new(),
+        tiers: Vec::new(),
+        explanations: vec!["test".to_string()],
+        limitations: Vec::new(),
+    };
+    assert!(plan.validate().is_ok());
+    let record = ResidencyPlanRecord {
+        schema_version: RUNTIME_REGISTRY_SCHEMA_VERSION,
+        model_fingerprint: Some("m".to_string()),
+        hardware_fingerprint: Some("h".to_string()),
+        plan,
+        captured_at_unix_ms: Some(1),
+        limitations: Vec::new(),
+    };
+    let text = serde_json::to_string(&record).unwrap();
+    let parsed: ResidencyPlanRecord = serde_json::from_str(&text).unwrap();
+    assert!(parsed.validate().is_ok());
+}

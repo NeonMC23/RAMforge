@@ -13,8 +13,9 @@ pub use io::{
     StreamingPolicy, IO_SCHEMA_VERSION,
 };
 pub use registry::{
-    IoRunRecord, RequestRunSummary, ResidencyRunRecord, RuntimeRegistry, SchedulerRunRecord,
-    MAX_IO_RUNS, MAX_RESIDENCY_RUNS, MAX_SCHEDULER_RUNS, RUNTIME_REGISTRY_SCHEMA_VERSION,
+    IoRunRecord, RequestRunSummary, ResidencyPlanRecord, ResidencyRunRecord, RuntimeRegistry,
+    SchedulerRunRecord, MAX_IO_RUNS, MAX_RESIDENCY_PLANS, MAX_RESIDENCY_RUNS,
+    MAX_SCHEDULER_RUNS, RUNTIME_REGISTRY_SCHEMA_VERSION,
 };
 pub use residency::{
     moe_residency_advice, CapabilityContract, CapabilityMatrix, CapabilityStatus,
