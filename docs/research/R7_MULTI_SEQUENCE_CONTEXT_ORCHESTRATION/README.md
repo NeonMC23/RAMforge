@@ -39,6 +39,9 @@ Four requests, eight generated tokens each, Qwen2.5-1.5B, context 512:
 The batched path was about 2.3× faster end-to-end in this bounded workload.
 The gain is decode-heavy, not a universal throughput claim.
 
+Correction-pass re-run (two trials each): sequential 149.8 ms prefill /
+693.2 ms decode; batched 124.1 ms / 247.6 ms. The result is stable.
+
 CUDA, four requests, eight tokens: one batch, prefill 68.7 ms, decode 116.3 ms.
 
 ## Independent semantics observed
@@ -51,6 +54,36 @@ CUDA, four requests, eight tokens: one batch, prefill 68.7 ms, decode 116.3 ms.
   the other request completed.
 - A zero-deadline request expired while the other completed.
 - A 1 MiB host budget rejected admission instead of overcommitting memory.
+
+## Correction pass
+
+The first R7 audit found and corrected:
+
+- early EOS/stop requests continuing in mixed batches (per-request active
+  flags);
+- admission double-counting base and per-request KV;
+- reservation leaks when an admitted request was cancelled;
+- oversized prompts exceeding the configured batch limit;
+- duplicate completion overwriting terminal output;
+- panics leaving reservations and pending requests unaccounted;
+- invalid requests aborting valid siblings;
+- incomplete lifecycle transitions between selection and execution;
+- batch-cap exits leaving queued requests non-terminal;
+- missing deadline-miss observability.
+
+Full record: [AUDIT_AND_CORRECTIONS.md](AUDIT_AND_CORRECTIONS.md).
+
+## Validation
+
+Final correction suite:
+
+```text
+cargo test --workspace
+945 passed; 0 failed; 56 ignored
+```
+
+R7-relevant ignored tests were executed explicitly and passed. See
+`IGNORED_TESTS.md`, `STRESS_AND_ENDURANCE.md` and `AUDIT_AND_CORRECTIONS.md`.
 
 ## Raw evidence
 
