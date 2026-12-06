@@ -1,0 +1,54 @@
+{
+  "bytes": 67108864,
+  "d2h_ns": [
+    5107960,
+    5128694,
+    5099637
+  ],
+  "direction": "both",
+  "effective_bytes_per_second": 12731871313.529488,
+  "engine": {
+    "device_index": 0,
+    "device_name": "NVIDIA GeForce RTX 3050 Laptop GPU",
+    "driver_version": 13050,
+    "runtime_version": 0
+  },
+  "h2d_ns": [
+    5413657,
+    5481907,
+    5393754
+  ],
+  "iterations": 3,
+  "memory_type": "PinnedHost",
+  "stats": {
+    "allocation_failures": 0,
+    "allocation_requests": 3,
+    "allocation_successes": 3,
+    "current_bytes": 201326592,
+    "high_water_bytes": 201326592,
+    "last_duration_ns": 5092351,
+    "released": 0,
+    "total_duration_ns": 126450610,
+    "transfer_bytes": 805306368,
+    "transfer_completed": 12,
+    "transfer_failed": 0,
+    "transfer_requests": 12
+  },
+  "total_bytes": 402653184,
+  "total_ns": 31625609,
+  "transition": [
+    {
+      "bytes": 67108864,
+      "completed_ms": 1796587259873,
+      "error": null,
+      "from_tier": "host_ram",
+      "operation": "host_to_device_transfer",
+      "resource_id": "staging:67108864",
+      "started_ms": 1796587259794,
+      "state": "resident",
+      "to_tier": "vram"
+    }
+  ],
+  "verified": true,
+  "warmup_iterations": 3
+}

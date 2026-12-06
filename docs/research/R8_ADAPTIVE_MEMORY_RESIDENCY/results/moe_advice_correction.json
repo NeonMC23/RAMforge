@@ -1,0 +1,268 @@
+{
+  "advice": {
+    "blocker": "dynamic expert movement is unsupported by the pinned native API",
+    "capacity_slots": 16,
+    "executable": false,
+    "hot_expert_count": 0,
+    "limitations": [
+      "advisory only; no expert is moved",
+      "routing predictions are not proof of future routing"
+    ],
+    "notes": [
+      "expert load/unload capability is Unsupported at the pin",
+      "no routing observations or hot experts are available"
+    ],
+    "observations": 0,
+    "predicted_frequency_hit_rate_bps": null,
+    "predicted_lru_hit_rate_bps": null,
+    "working_set_bytes": null
+  },
+  "working_set": {
+    "active_fraction_bps": 937,
+    "architecture": "deepseek2",
+    "blocker": "the pinned native page API operates on whole tensor indices; routing is observable only after top-k, so expert-granular prefetch or eviction cannot be issued safely",
+    "capacity_slots": 16,
+    "executable": false,
+    "expert_count": 64,
+    "expert_used_count": 6,
+    "frequency_hit_rate_bps": null,
+    "hot_experts": [],
+    "layer_count": 27,
+    "layers": [
+      {
+        "experts": 64,
+        "experts_used": 6,
+        "layer": 0,
+        "per_expert_bytes": 0,
+        "routed_bytes": 0,
+        "shared_bytes": 0
+      },
+      {
+        "experts": 64,
+        "experts_used": 6,
+        "layer": 1,
+        "per_expert_bytes": 6307840,
+        "routed_bytes": 403701760,
+        "shared_bytes": 11218944
+      },
+      {
+        "experts": 64,
+        "experts_used": 6,
+        "layer": 2,
+        "per_expert_bytes": 6307840,
+        "routed_bytes": 403701760,
+        "shared_bytes": 11218944
+      },
+      {
+        "experts": 64,
+        "experts_used": 6,
+        "layer": 3,
+        "per_expert_bytes": 5226496,
+        "routed_bytes": 334495744,
+        "shared_bytes": 9732096
+      },
+      {
+        "experts": 64,
+        "experts_used": 6,
+        "layer": 4,
+        "per_expert_bytes": 5226496,
+        "routed_bytes": 334495744,
+        "shared_bytes": 9732096
+      },
+      {
+        "experts": 64,
+        "experts_used": 6,
+        "layer": 5,
+        "per_expert_bytes": 6307840,
+        "routed_bytes": 403701760,
+        "shared_bytes": 11218944
+      },
+      {
+        "experts": 64,
+        "experts_used": 6,
+        "layer": 6,
+        "per_expert_bytes": 5226496,
+        "routed_bytes": 334495744,
+        "shared_bytes": 9732096
+      },
+      {
+        "experts": 64,
+        "experts_used": 6,
+        "layer": 7,
+        "per_expert_bytes": 5226496,
+        "routed_bytes": 334495744,
+        "shared_bytes": 9732096
+      },
+      {
+        "experts": 64,
+        "experts_used": 6,
+        "layer": 8,
+        "per_expert_bytes": 6307840,
+        "routed_bytes": 403701760,
+        "shared_bytes": 11218944
+      },
+      {
+        "experts": 64,
+        "experts_used": 6,
+        "layer": 9,
+        "per_expert_bytes": 5226496,
+        "routed_bytes": 334495744,
+        "shared_bytes": 9732096
+      },
+      {
+        "experts": 64,
+        "experts_used": 6,
+        "layer": 10,
+        "per_expert_bytes": 5226496,
+        "routed_bytes": 334495744,
+        "shared_bytes": 9732096
+      },
+      {
+        "experts": 64,
+        "experts_used": 6,
+        "layer": 11,
+        "per_expert_bytes": 6307840,
+        "routed_bytes": 403701760,
+        "shared_bytes": 11218944
+      },
+      {
+        "experts": 64,
+        "experts_used": 6,
+        "layer": 12,
+        "per_expert_bytes": 5226496,
+        "routed_bytes": 334495744,
+        "shared_bytes": 9732096
+      },
+      {
+        "experts": 64,
+        "experts_used": 6,
+        "layer": 13,
+        "per_expert_bytes": 5226496,
+        "routed_bytes": 334495744,
+        "shared_bytes": 9732096
+      },
+      {
+        "experts": 64,
+        "experts_used": 6,
+        "layer": 14,
+        "per_expert_bytes": 6307840,
+        "routed_bytes": 403701760,
+        "shared_bytes": 11218944
+      },
+      {
+        "experts": 64,
+        "experts_used": 6,
+        "layer": 15,
+        "per_expert_bytes": 5226496,
+        "routed_bytes": 334495744,
+        "shared_bytes": 9732096
+      },
+      {
+        "experts": 64,
+        "experts_used": 6,
+        "layer": 16,
+        "per_expert_bytes": 5226496,
+        "routed_bytes": 334495744,
+        "shared_bytes": 9732096
+      },
+      {
+        "experts": 64,
+        "experts_used": 6,
+        "layer": 17,
+        "per_expert_bytes": 6307840,
+        "routed_bytes": 403701760,
+        "shared_bytes": 11218944
+      },
+      {
+        "experts": 64,
+        "experts_used": 6,
+        "layer": 18,
+        "per_expert_bytes": 5226496,
+        "routed_bytes": 334495744,
+        "shared_bytes": 9732096
+      },
+      {
+        "experts": 64,
+        "experts_used": 6,
+        "layer": 19,
+        "per_expert_bytes": 5226496,
+        "routed_bytes": 334495744,
+        "shared_bytes": 9732096
+      },
+      {
+        "experts": 64,
+        "experts_used": 6,
+        "layer": 20,
+        "per_expert_bytes": 6307840,
+        "routed_bytes": 403701760,
+        "shared_bytes": 11218944
+      },
+      {
+        "experts": 64,
+        "experts_used": 6,
+        "layer": 21,
+        "per_expert_bytes": 5226496,
+        "routed_bytes": 334495744,
+        "shared_bytes": 9732096
+      },
+      {
+        "experts": 64,
+        "experts_used": 6,
+        "layer": 22,
+        "per_expert_bytes": 5226496,
+        "routed_bytes": 334495744,
+        "shared_bytes": 9732096
+      },
+      {
+        "experts": 64,
+        "experts_used": 6,
+        "layer": 23,
+        "per_expert_bytes": 6307840,
+        "routed_bytes": 403701760,
+        "shared_bytes": 11218944
+      },
+      {
+        "experts": 64,
+        "experts_used": 6,
+        "layer": 24,
+        "per_expert_bytes": 6307840,
+        "routed_bytes": 403701760,
+        "shared_bytes": 11218944
+      },
+      {
+        "experts": 64,
+        "experts_used": 6,
+        "layer": 25,
+        "per_expert_bytes": 6307840,
+        "routed_bytes": 403701760,
+        "shared_bytes": 11218944
+      },
+      {
+        "experts": 64,
+        "experts_used": 6,
+        "layer": 26,
+        "per_expert_bytes": 6307840,
+        "routed_bytes": 403701760,
+        "shared_bytes": 11218944
+      }
+    ],
+    "limitations": [
+      "no expert data is moved, pinned or evicted",
+      "expert popularity is workload-dependent"
+    ],
+    "lru_hit_rate_bps": null,
+    "notes": [
+      "expert bytes are per-layer metadata arithmetic, not native allocation",
+      "routing observations are decode-only and CPU-observed where available",
+      "no routing aggregate supplied; hot/cold policy is unavailable",
+      "GGUF tensor-name/byte arithmetic; expert row sizes assume uniform experts per layer and are not native allocations"
+    ],
+    "observations": 0,
+    "per_expert_max_bytes": 6307840,
+    "per_expert_min_bytes": 0,
+    "schema_version": 1,
+    "total_routed_bytes": 9527361536,
+    "total_shared_bytes": 270876672,
+    "working_set_bytes": null
+  }
+}

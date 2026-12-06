@@ -25,6 +25,26 @@ forge-staging transfer measurements.
   forge-staging.
 - Persistence in `runtime.residency_runs`.
 
+## Correction pass
+
+The first R8 audit found and corrected:
+
+- `residency plan` ignoring the supplied host/VRAM budgets;
+- no plan feasibility result or infeasibility exit;
+- identical prefetch behavior across all objectives;
+- eviction pressure filtering independent of the objective;
+- analytical estimates labelled as measured confidence;
+- transition ledger accepting unsupported dynamic operations;
+- non-resident resources starting transitions;
+- transfer verification failure still exiting successfully;
+- `--gpu-layers` ignored by the planner;
+- plans not persisted;
+- UnifiedPlanner admitting a batch despite infeasible residency.
+
+See [AUDIT_AND_CORRECTIONS.md](AUDIT_AND_CORRECTIONS.md),
+[DUAL_BUDGET_AND_EVICTION.md](DUAL_BUDGET_AND_EVICTION.md), and
+[TRANSFER_AND_INTEGRATION.md](TRANSFER_AND_INTEGRATION.md).
+
 ## Capability facts at the pin
 
 Supported/conditional:
@@ -51,8 +71,11 @@ NVIDIA RTX 3050 Laptop, 64 MiB, 3 iterations, host↔device both directions:
 
 | Host memory | Effective bandwidth | Verified |
 |---|---:|---|
-| pinned | 12.77 GB/s | yes |
-| pageable | 9.85 GB/s | yes |
+| pinned | 12.73 GB/s | yes |
+| pageable | 8.94 GB/s | yes |
+
+Pageable throughput varied across runs (9.85 GB/s historical, 8.94 GB/s
+correction run). Both are reported; neither is a guarantee.
 
 The test writes a deterministic pattern, transfers H2D, transfers D2H, waits for
 each operation, reads the destination back and verifies byte equality. The
@@ -73,12 +96,37 @@ DeepSeek-Coder-V2-Lite metadata: 64 experts, 6 used per token. The advice report
 capacity slots and existing hit-rate evidence, but `executable=false` with the
 blocker “dynamic expert movement is unsupported by the pinned native API”.
 
+## Validation
+
+Final correction suite:
+
+```text
+cargo test --workspace
+952 passed; 0 failed; 56 ignored
+```
+
+R8-specific deterministic tests cover dual-budget feasibility, objective
+separation, eviction eligibility, capability-aware transitions, plan
+persistence, and R7 UnifiedPlanner infeasibility.
+
+## Native KV reconciliation
+
+When a performance profile contains a matching R6.1 KV allocation observation,
+`residency plan` compares the planner's KV working-set estimate with the latest
+native context allocation and records the error. Qwen2.5-1.5B, context 512,
+F16: planner 14,680,064 B vs native 14,680,064 B, 0 bps error.
+
+This is a KV-only reconciliation. Full host/device residency reconciliation
+remains roadmap objective R8-008.
+
 ## Raw evidence
 
-`results/transfer_pinned_64mib.json`,
-`results/transfer_pageable_64mib.json`,
-`results/residency_plan_layers.json`,
-`results/moe_residency_advice.json`.
+`results/transfer_pinned_64mib_correction.json`,
+`results/transfer_pageable_64mib_correction.json`,
+`results/plan_balanced_8gib_2gib.json`,
+`results/plan_min_memory_8gib_2gib.json`,
+`results/plan_infeasible_1gib_512mib.json`,
+`results/moe_advice_correction.json`.
 
 ## Limitations
 
