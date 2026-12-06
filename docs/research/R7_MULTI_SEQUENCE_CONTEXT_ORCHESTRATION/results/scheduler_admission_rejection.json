@@ -1,0 +1,59 @@
+{
+  "admission": {
+    "active_sequences": 0,
+    "admitted": 0,
+    "host_limit_bytes": 1048576,
+    "host_reserved_bytes": 0,
+    "rejected": 1,
+    "released": 0,
+    "vram_limit_bytes": 0,
+    "vram_reserved_bytes": 0
+  },
+  "batch_request_ids": [],
+  "batches": [],
+  "quality_ready": true,
+  "run": {
+    "admitted": 0,
+    "backend": "cpu",
+    "batch_request_ids": [],
+    "batches": 0,
+    "cancelled": 0,
+    "captured_at_unix_ms": 1796517228401,
+    "completed": 0,
+    "decode_ns": 0,
+    "device_id": "cpu",
+    "expired": 0,
+    "failed": 1,
+    "hardware_fingerprint": "f44bd78785736aaa",
+    "host_reserved_peak_bytes": 0,
+    "limitations": [
+      "scheduler admission uses analytical per-request KV estimates",
+      "batched generation is benchmark-oriented, not a production daemon",
+      "no pause/resume or dynamic KV relocation is claimed"
+    ],
+    "model_fingerprint": "fnv1a64:7246896f9f9147c3:size=1066227232",
+    "policy": "balanced",
+    "prefill_ns": 0,
+    "rejected": 1,
+    "requests": 1,
+    "schema_version": 1,
+    "summaries": [
+      {
+        "completion_ms": 709,
+        "error": "no batch could be admitted; queue, policy or memory constraints blocked progress",
+        "first_token_ms": null,
+        "generated_tokens": 0,
+        "max_tokens": 4,
+        "priority": 0,
+        "prompt_tokens": 5,
+        "queue_wait_ms": null,
+        "request_id": 1,
+        "state": "failed",
+        "stop_reason": null
+      }
+    ],
+    "total_generated_tokens": 0,
+    "vram_reserved_peak_bytes": 0
+  },
+  "unified_explanations": []
+}

@@ -1,0 +1,440 @@
+{
+  "schema_version": 1,
+  "objective": "balanced",
+  "decisions": [
+    {
+      "resource_id": "weights:persistent",
+      "kind": "weights",
+      "current_tier": "host_ram",
+      "action": "keep",
+      "reason": "resource is immutable",
+      "confidence": "native_contract",
+      "estimated_transfer_bytes": 0,
+      "estimated_transfer_ns": null,
+      "estimated_reload_ns": null,
+      "score": 0
+    },
+    {
+      "resource_id": "layer:0",
+      "kind": "layer",
+      "current_tier": "host_ram",
+      "action": {
+        "prefetch": {
+          "destination": "vram"
+        }
+      },
+      "reason": "static load-time placement opportunity: priority 180, access_count 2, 25.1 MiB",
+      "confidence": "analytical",
+      "estimated_transfer_bytes": 26341376,
+      "estimated_transfer_ns": null,
+      "estimated_reload_ns": null,
+      "score": 180
+    },
+    {
+      "resource_id": "layer:1",
+      "kind": "layer",
+      "current_tier": "host_ram",
+      "action": {
+        "prefetch": {
+          "destination": "vram"
+        }
+      },
+      "reason": "static load-time placement opportunity: priority 180, access_count 2, 25.1 MiB",
+      "confidence": "analytical",
+      "estimated_transfer_bytes": 26341376,
+      "estimated_transfer_ns": null,
+      "estimated_reload_ns": null,
+      "score": 180
+    },
+    {
+      "resource_id": "layer:2",
+      "kind": "layer",
+      "current_tier": "host_ram",
+      "action": {
+        "prefetch": {
+          "destination": "vram"
+        }
+      },
+      "reason": "static load-time placement opportunity: priority 180, access_count 2, 25.1 MiB",
+      "confidence": "analytical",
+      "estimated_transfer_bytes": 26341376,
+      "estimated_transfer_ns": null,
+      "estimated_reload_ns": null,
+      "score": 180
+    },
+    {
+      "resource_id": "layer:3",
+      "kind": "layer",
+      "current_tier": "host_ram",
+      "action": {
+        "prefetch": {
+          "destination": "vram"
+        }
+      },
+      "reason": "static load-time placement opportunity: priority 180, access_count 2, 25.1 MiB",
+      "confidence": "analytical",
+      "estimated_transfer_bytes": 26341376,
+      "estimated_transfer_ns": null,
+      "estimated_reload_ns": null,
+      "score": 180
+    },
+    {
+      "resource_id": "layer:4",
+      "kind": "layer",
+      "current_tier": "host_ram",
+      "action": {
+        "prefetch": {
+          "destination": "vram"
+        }
+      },
+      "reason": "static load-time placement opportunity: priority 180, access_count 2, 25.1 MiB",
+      "confidence": "analytical",
+      "estimated_transfer_bytes": 26341376,
+      "estimated_transfer_ns": null,
+      "estimated_reload_ns": null,
+      "score": 180
+    },
+    {
+      "resource_id": "layer:5",
+      "kind": "layer",
+      "current_tier": "host_ram",
+      "action": {
+        "prefetch": {
+          "destination": "vram"
+        }
+      },
+      "reason": "static load-time placement opportunity: priority 180, access_count 2, 25.1 MiB",
+      "confidence": "analytical",
+      "estimated_transfer_bytes": 26341376,
+      "estimated_transfer_ns": null,
+      "estimated_reload_ns": null,
+      "score": 180
+    },
+    {
+      "resource_id": "layer:6",
+      "kind": "layer",
+      "current_tier": "host_ram",
+      "action": {
+        "prefetch": {
+          "destination": "vram"
+        }
+      },
+      "reason": "static load-time placement opportunity: priority 180, access_count 2, 25.1 MiB",
+      "confidence": "analytical",
+      "estimated_transfer_bytes": 26341376,
+      "estimated_transfer_ns": null,
+      "estimated_reload_ns": null,
+      "score": 180
+    },
+    {
+      "resource_id": "layer:7",
+      "kind": "layer",
+      "current_tier": "host_ram",
+      "action": {
+        "prefetch": {
+          "destination": "vram"
+        }
+      },
+      "reason": "static load-time placement opportunity: priority 180, access_count 2, 25.1 MiB",
+      "confidence": "analytical",
+      "estimated_transfer_bytes": 26341376,
+      "estimated_transfer_ns": null,
+      "estimated_reload_ns": null,
+      "score": 180
+    },
+    {
+      "resource_id": "layer:8",
+      "kind": "layer",
+      "current_tier": "host_ram",
+      "action": {
+        "prefetch": {
+          "destination": "vram"
+        }
+      },
+      "reason": "static load-time placement opportunity: priority 180, access_count 2, 25.1 MiB",
+      "confidence": "analytical",
+      "estimated_transfer_bytes": 26341376,
+      "estimated_transfer_ns": null,
+      "estimated_reload_ns": null,
+      "score": 180
+    },
+    {
+      "resource_id": "layer:9",
+      "kind": "layer",
+      "current_tier": "host_ram",
+      "action": {
+        "prefetch": {
+          "destination": "vram"
+        }
+      },
+      "reason": "static load-time placement opportunity: priority 180, access_count 2, 25.1 MiB",
+      "confidence": "analytical",
+      "estimated_transfer_bytes": 26341376,
+      "estimated_transfer_ns": null,
+      "estimated_reload_ns": null,
+      "score": 180
+    },
+    {
+      "resource_id": "layer:10",
+      "kind": "layer",
+      "current_tier": "host_ram",
+      "action": "keep",
+      "reason": "no policy benefit justified a transition",
+      "confidence": "native_contract",
+      "estimated_transfer_bytes": 0,
+      "estimated_transfer_ns": null,
+      "estimated_reload_ns": null,
+      "score": 0
+    },
+    {
+      "resource_id": "layer:11",
+      "kind": "layer",
+      "current_tier": "host_ram",
+      "action": "keep",
+      "reason": "no policy benefit justified a transition",
+      "confidence": "native_contract",
+      "estimated_transfer_bytes": 0,
+      "estimated_transfer_ns": null,
+      "estimated_reload_ns": null,
+      "score": 0
+    },
+    {
+      "resource_id": "layer:12",
+      "kind": "layer",
+      "current_tier": "host_ram",
+      "action": "keep",
+      "reason": "no policy benefit justified a transition",
+      "confidence": "native_contract",
+      "estimated_transfer_bytes": 0,
+      "estimated_transfer_ns": null,
+      "estimated_reload_ns": null,
+      "score": 0
+    },
+    {
+      "resource_id": "layer:13",
+      "kind": "layer",
+      "current_tier": "host_ram",
+      "action": "keep",
+      "reason": "no policy benefit justified a transition",
+      "confidence": "native_contract",
+      "estimated_transfer_bytes": 0,
+      "estimated_transfer_ns": null,
+      "estimated_reload_ns": null,
+      "score": 0
+    },
+    {
+      "resource_id": "layer:14",
+      "kind": "layer",
+      "current_tier": "host_ram",
+      "action": "keep",
+      "reason": "no policy benefit justified a transition",
+      "confidence": "native_contract",
+      "estimated_transfer_bytes": 0,
+      "estimated_transfer_ns": null,
+      "estimated_reload_ns": null,
+      "score": 0
+    },
+    {
+      "resource_id": "layer:15",
+      "kind": "layer",
+      "current_tier": "host_ram",
+      "action": "keep",
+      "reason": "no policy benefit justified a transition",
+      "confidence": "native_contract",
+      "estimated_transfer_bytes": 0,
+      "estimated_transfer_ns": null,
+      "estimated_reload_ns": null,
+      "score": 0
+    },
+    {
+      "resource_id": "layer:16",
+      "kind": "layer",
+      "current_tier": "host_ram",
+      "action": "keep",
+      "reason": "no policy benefit justified a transition",
+      "confidence": "native_contract",
+      "estimated_transfer_bytes": 0,
+      "estimated_transfer_ns": null,
+      "estimated_reload_ns": null,
+      "score": 0
+    },
+    {
+      "resource_id": "layer:17",
+      "kind": "layer",
+      "current_tier": "host_ram",
+      "action": "keep",
+      "reason": "no policy benefit justified a transition",
+      "confidence": "native_contract",
+      "estimated_transfer_bytes": 0,
+      "estimated_transfer_ns": null,
+      "estimated_reload_ns": null,
+      "score": 0
+    },
+    {
+      "resource_id": "layer:18",
+      "kind": "layer",
+      "current_tier": "host_ram",
+      "action": "keep",
+      "reason": "no policy benefit justified a transition",
+      "confidence": "native_contract",
+      "estimated_transfer_bytes": 0,
+      "estimated_transfer_ns": null,
+      "estimated_reload_ns": null,
+      "score": 0
+    },
+    {
+      "resource_id": "layer:19",
+      "kind": "layer",
+      "current_tier": "host_ram",
+      "action": "keep",
+      "reason": "no policy benefit justified a transition",
+      "confidence": "native_contract",
+      "estimated_transfer_bytes": 0,
+      "estimated_transfer_ns": null,
+      "estimated_reload_ns": null,
+      "score": 0
+    },
+    {
+      "resource_id": "layer:20",
+      "kind": "layer",
+      "current_tier": "host_ram",
+      "action": "keep",
+      "reason": "no policy benefit justified a transition",
+      "confidence": "native_contract",
+      "estimated_transfer_bytes": 0,
+      "estimated_transfer_ns": null,
+      "estimated_reload_ns": null,
+      "score": 0
+    },
+    {
+      "resource_id": "layer:21",
+      "kind": "layer",
+      "current_tier": "host_ram",
+      "action": "keep",
+      "reason": "no policy benefit justified a transition",
+      "confidence": "native_contract",
+      "estimated_transfer_bytes": 0,
+      "estimated_transfer_ns": null,
+      "estimated_reload_ns": null,
+      "score": 0
+    },
+    {
+      "resource_id": "layer:22",
+      "kind": "layer",
+      "current_tier": "host_ram",
+      "action": "keep",
+      "reason": "no policy benefit justified a transition",
+      "confidence": "native_contract",
+      "estimated_transfer_bytes": 0,
+      "estimated_transfer_ns": null,
+      "estimated_reload_ns": null,
+      "score": 0
+    },
+    {
+      "resource_id": "layer:23",
+      "kind": "layer",
+      "current_tier": "host_ram",
+      "action": "keep",
+      "reason": "no policy benefit justified a transition",
+      "confidence": "native_contract",
+      "estimated_transfer_bytes": 0,
+      "estimated_transfer_ns": null,
+      "estimated_reload_ns": null,
+      "score": 0
+    },
+    {
+      "resource_id": "layer:24",
+      "kind": "layer",
+      "current_tier": "host_ram",
+      "action": "keep",
+      "reason": "no policy benefit justified a transition",
+      "confidence": "native_contract",
+      "estimated_transfer_bytes": 0,
+      "estimated_transfer_ns": null,
+      "estimated_reload_ns": null,
+      "score": 0
+    },
+    {
+      "resource_id": "layer:25",
+      "kind": "layer",
+      "current_tier": "host_ram",
+      "action": "keep",
+      "reason": "no policy benefit justified a transition",
+      "confidence": "native_contract",
+      "estimated_transfer_bytes": 0,
+      "estimated_transfer_ns": null,
+      "estimated_reload_ns": null,
+      "score": 0
+    },
+    {
+      "resource_id": "layer:26",
+      "kind": "layer",
+      "current_tier": "host_ram",
+      "action": "keep",
+      "reason": "no policy benefit justified a transition",
+      "confidence": "native_contract",
+      "estimated_transfer_bytes": 0,
+      "estimated_transfer_ns": null,
+      "estimated_reload_ns": null,
+      "score": 0
+    },
+    {
+      "resource_id": "layer:27",
+      "kind": "layer",
+      "current_tier": "host_ram",
+      "action": "keep",
+      "reason": "no policy benefit justified a transition",
+      "confidence": "native_contract",
+      "estimated_transfer_bytes": 0,
+      "estimated_transfer_ns": null,
+      "estimated_reload_ns": null,
+      "score": 0
+    },
+    {
+      "resource_id": "kv:active",
+      "kind": "kv_sequence",
+      "current_tier": "host_ram",
+      "action": "keep",
+      "reason": "dynamic KV movement is unsupported at the pin",
+      "confidence": "native_contract",
+      "estimated_transfer_bytes": 0,
+      "estimated_transfer_ns": null,
+      "estimated_reload_ns": null,
+      "score": 0
+    }
+  ],
+  "tiers": [
+    {
+      "tier": "host_ram",
+      "used_bytes": 811543040,
+      "available_bytes": 8589934592,
+      "projected_used_bytes": 811543040,
+      "projected_available_bytes": 7778391552
+    },
+    {
+      "tier": "vram",
+      "used_bytes": 263413760,
+      "available_bytes": 2147483648,
+      "projected_used_bytes": 263413760,
+      "projected_available_bytes": 1884069888
+    }
+  ],
+  "explanations": [
+    "objective Balanced evaluated 30 resources and 2 tiers",
+    "prefetch layer:0 to VRAM as static load-time placement",
+    "prefetch layer:1 to VRAM as static load-time placement",
+    "prefetch layer:2 to VRAM as static load-time placement",
+    "prefetch layer:3 to VRAM as static load-time placement",
+    "prefetch layer:4 to VRAM as static load-time placement",
+    "prefetch layer:5 to VRAM as static load-time placement",
+    "prefetch layer:6 to VRAM as static load-time placement",
+    "prefetch layer:7 to VRAM as static load-time placement",
+    "prefetch layer:8 to VRAM as static load-time placement",
+    "prefetch layer:9 to VRAM as static load-time placement"
+  ],
+  "limitations": [
+    "prefetch decisions describe static load-time placement, not runtime migration",
+    "KV and expert resources are not dynamically movable at the pin",
+    "transfer estimates are analytical unless a measured rate is supplied"
+  ]
+}

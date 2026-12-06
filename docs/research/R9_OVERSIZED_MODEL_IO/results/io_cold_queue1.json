@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "path": "/home/neon/Documents/CODE LOCAL/forge/models/qwen2.5-coder-32b-instruct-q4_k_m/qwen2.5-coder-32b-instruct-q4_k_m.gguf",
+  "offset_bytes": 0,
+  "requested_bytes": 536870912,
+  "logical_bytes": 536870912,
+  "physical_read_bytes": 533233664,
+  "rchar_bytes": 536871007,
+  "chunks": 128,
+  "queue_depth": 1,
+  "chunk_bytes": 4194304,
+  "iterations": 1,
+  "duration_ns": 176164724,
+  "bytes_per_second": 3047550609.5079513,
+  "chunk_ns_median": 1339298,
+  "chunk_ns_max": 2822660,
+  "short_reads": 0,
+  "cache_state": "cold-or-physical",
+  "notes": [
+    "read-only positional reads; no writes or cache eviction",
+    "queue_depth worker threads issue concurrent reads",
+    "physical read_bytes is from /proc/self/io when available"
+  ]
+}

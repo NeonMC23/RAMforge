@@ -1,0 +1,247 @@
+{
+  "admission": {
+    "active_sequences": 0,
+    "admitted": 4,
+    "host_limit_bytes": 10027008000,
+    "host_peak_bytes": 0,
+    "host_reserved_bytes": 0,
+    "peak_active_sequences": 4,
+    "rejected": 0,
+    "released": 4,
+    "vram_limit_bytes": 2433824256,
+    "vram_peak_bytes": 103809024,
+    "vram_reserved_bytes": 0
+  },
+  "batch_request_ids": [
+    [
+      1,
+      2,
+      3,
+      4
+    ]
+  ],
+  "batches": [
+    {
+      "batched_prefill": true,
+      "context_length_per_sequence": 256,
+      "decode_ns": 116253593,
+      "effective_batch_tokens": 512,
+      "effective_sequence_max": 4,
+      "notes": [
+        "each request samples with an independent seeded RNG",
+        "EOS and per-request stop tokens are honored independently",
+        "prefill was one native multi-sequence batch"
+      ],
+      "outputs": [
+        {
+          "completion_ns": 181596839,
+          "context_limited": false,
+          "first_token_ns": 70208092,
+          "prompt_tokens": 5,
+          "request_index": 0,
+          "stop_reason": "length",
+          "text": " Paris, and the capital of France is",
+          "tokens": [
+            12095,
+            11,
+            323,
+            279,
+            6722,
+            315,
+            9625,
+            374
+          ]
+        },
+        {
+          "completion_ns": 182818621,
+          "context_limited": false,
+          "first_token_ns": 71495592,
+          "prompt_tokens": 5,
+          "request_index": 1,
+          "stop_reason": "length",
+          "text": " red, blue, and yellow. These",
+          "tokens": [
+            2518,
+            11,
+            6303,
+            11,
+            323,
+            13753,
+            13,
+            4220
+          ]
+        },
+        {
+          "completion_ns": 183976848,
+          "context_limited": false,
+          "first_token_ns": 72772716,
+          "prompt_tokens": 5,
+          "request_index": 2,
+          "stop_reason": "length",
+          "text": " 4\n\\]\n\nSo, the",
+          "tokens": [
+            220,
+            19,
+            198,
+            59,
+            2533,
+            4416,
+            11,
+            279
+          ]
+        },
+        {
+          "completion_ns": 185172702,
+          "context_limited": false,
+          "first_token_ns": 74075340,
+          "prompt_tokens": 8,
+          "request_index": 3,
+          "stop_reason": "length",
+          "text": " apple. Sure, here's a word",
+          "tokens": [
+            23268,
+            13,
+            22555,
+            11,
+            1588,
+            594,
+            264,
+            3409
+          ]
+        }
+      ],
+      "prefill_ns": 68690435,
+      "schema_version": 1
+    }
+  ],
+  "quality_ready": true,
+  "run": {
+    "admitted": 4,
+    "backend": "gpu",
+    "batch_request_ids": [
+      [
+        1,
+        2,
+        3,
+        4
+      ]
+    ],
+    "batches": 1,
+    "cancelled": 0,
+    "captured_at_unix_ms": 1796517564184,
+    "completed": 4,
+    "decode_ns": 116253593,
+    "device_id": "forgecore/gpu/0/cuda0",
+    "expired": 0,
+    "failed": 0,
+    "hardware_fingerprint": "83c07e006191c2fa",
+    "host_reserved_peak_bytes": 0,
+    "limitations": [
+      "scheduler admission uses analytical per-request KV estimates",
+      "batched generation is benchmark-oriented, not a production daemon",
+      "no pause/resume or dynamic KV relocation is claimed"
+    ],
+    "model_fingerprint": "fnv1a64:7246896f9f9147c3:size=1066227232",
+    "policy": "balanced",
+    "prefill_ns": 68690435,
+    "rejected": 0,
+    "requests": 4,
+    "schema_version": 1,
+    "staged_layers": [],
+    "summaries": [
+      {
+        "completion_ms": 1006,
+        "error": null,
+        "first_token_ms": 70,
+        "generated_tokens": 8,
+        "max_tokens": 8,
+        "priority": 0,
+        "prompt_tokens": 5,
+        "queue_wait_ms": 820,
+        "request_id": 1,
+        "state": "completed",
+        "stop_reason": "length"
+      },
+      {
+        "completion_ms": 1006,
+        "error": null,
+        "first_token_ms": 71,
+        "generated_tokens": 8,
+        "max_tokens": 8,
+        "priority": 0,
+        "prompt_tokens": 5,
+        "queue_wait_ms": 820,
+        "request_id": 2,
+        "state": "completed",
+        "stop_reason": "length"
+      },
+      {
+        "completion_ms": 1006,
+        "error": null,
+        "first_token_ms": 72,
+        "generated_tokens": 8,
+        "max_tokens": 8,
+        "priority": 0,
+        "prompt_tokens": 5,
+        "queue_wait_ms": 820,
+        "request_id": 3,
+        "state": "completed",
+        "stop_reason": "length"
+      },
+      {
+        "completion_ms": 1006,
+        "error": null,
+        "first_token_ms": 74,
+        "generated_tokens": 8,
+        "max_tokens": 8,
+        "priority": 0,
+        "prompt_tokens": 8,
+        "queue_wait_ms": 820,
+        "request_id": 4,
+        "state": "completed",
+        "stop_reason": "length"
+      }
+    ],
+    "total_generated_tokens": 32,
+    "vram_reserved_peak_bytes": 103809024
+  },
+  "staged_layers": [],
+  "staging_status": {
+    "allocation_count": 0,
+    "allocation_reuse_supported": true,
+    "commit_count": 0,
+    "eviction_supported": true,
+    "graph_build_ns": 912000,
+    "graph_invalidated": false,
+    "graph_invalidation_count": 0,
+    "graph_phase": "idle",
+    "graph_rebuild_count": 3,
+    "invalidation_failures": 0,
+    "last_graph_build_ns": 326000,
+    "last_quiescence_wait_ns": 0,
+    "pending_bytes": 0,
+    "pending_layers": 0,
+    "pool_buffers": 0,
+    "pool_bytes": 0,
+    "pool_limit_bytes": 0,
+    "quiescence_wait_ns": 0,
+    "release_count": 0,
+    "resident_bytes": 0,
+    "resident_layers": [],
+    "reuse_count": 0,
+    "scheduler_reset_count": 0,
+    "staging_failures": 0,
+    "standby_bytes": 0,
+    "standby_hits": 0,
+    "standby_layers": 0,
+    "standby_limit_bytes": 0,
+    "transfer_compute_overlap_supported": false
+  },
+  "unified_explanations": [
+    [
+      "each request samples with an independent seeded RNG",
+      "EOS and per-request stop tokens are honored independently",
+      "prefill was one native multi-sequence batch"
+    ]
+  ]
+}

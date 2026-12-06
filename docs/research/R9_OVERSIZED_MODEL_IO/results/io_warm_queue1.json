@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "path": "/home/neon/Documents/CODE LOCAL/forge/models/qwen2.5-1.5b-instruct-q4_0/qwen2.5-1.5b-instruct-q4_0.gguf",
+  "offset_bytes": 0,
+  "requested_bytes": 67108864,
+  "logical_bytes": 134217728,
+  "physical_read_bytes": 0,
+  "rchar_bytes": 134217823,
+  "chunks": 16,
+  "queue_depth": 1,
+  "chunk_bytes": 4194304,
+  "iterations": 2,
+  "duration_ns": 17316071,
+  "bytes_per_second": 7751049761.807977,
+  "chunk_ns_median": 471397,
+  "chunk_ns_max": 1056254,
+  "short_reads": 0,
+  "cache_state": "warm-or-cache-served",
+  "notes": [
+    "read-only positional reads; no writes or cache eviction",
+    "queue_depth worker threads issue concurrent reads",
+    "physical read_bytes is from /proc/self/io when available"
+  ]
+}

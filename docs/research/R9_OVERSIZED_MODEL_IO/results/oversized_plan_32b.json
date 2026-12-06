@@ -1,0 +1,438 @@
+{
+  "oversized": {
+    "candidates": [
+      {
+        "confidence_bps": 8000,
+        "feasible": false,
+        "host_required_bytes": 20382228480,
+        "reason": "working set 20382228480 exceeds host budget 8589934592",
+        "storage_required_bytes": 19851335872,
+        "strategy": "fully_resident_host",
+        "vram_required_bytes": 0
+      },
+      {
+        "confidence_bps": 7000,
+        "feasible": false,
+        "host_required_bytes": 0,
+        "reason": "working set 20382228480 exceeds VRAM budget 3221225472",
+        "storage_required_bytes": 19851335872,
+        "strategy": "gpu_resident",
+        "vram_required_bytes": 20382228480
+      },
+      {
+        "confidence_bps": 6500,
+        "feasible": false,
+        "host_required_bytes": 16104546304,
+        "reason": "hybrid split 10 layers needs host 16104546304 / VRAM 4277682176, budgets 8589934592 / 3221225472",
+        "storage_required_bytes": 19851335872,
+        "strategy": "static_hybrid",
+        "vram_required_bytes": 4277682176
+      },
+      {
+        "confidence_bps": 10000,
+        "feasible": false,
+        "host_required_bytes": 1925689344,
+        "reason": "no safe controlled layer-streaming API is exposed by the pinned ForgeCore/native path",
+        "storage_required_bytes": 19851335872,
+        "strategy": "controlled_layer_streaming",
+        "vram_required_bytes": 0
+      },
+      {
+        "confidence_bps": 4000,
+        "feasible": true,
+        "host_required_bytes": null,
+        "reason": "model can be memory-mapped; VM demand paging may execute but does not provide controlled streaming or bounded prefetch",
+        "storage_required_bytes": 19851335872,
+        "strategy": "mmap_demand_paging",
+        "vram_required_bytes": null
+      }
+    ],
+    "explanations": [
+      "working set 20382228480 bytes vs host 8589934592, VRAM 3221225472, headroom 0",
+      "selected MmapDemandPaging",
+      "FullyResidentHost: feasible=false (working set 20382228480 exceeds host budget 8589934592)",
+      "GpuResident: feasible=false (working set 20382228480 exceeds VRAM budget 3221225472)",
+      "StaticHybrid: feasible=false (hybrid split 10 layers needs host 16104546304 / VRAM 4277682176, budgets 8589934592 / 3221225472)",
+      "ControlledLayerStreaming: feasible=false (no safe controlled layer-streaming API is exposed by the pinned ForgeCore/native path)",
+      "MmapDemandPaging: feasible=true (model can be memory-mapped; VM demand paging may execute but does not provide controlled streaming or bounded prefetch)"
+    ],
+    "headroom_bytes": 0,
+    "host_budget_bytes": 8589934592,
+    "limitations": [
+      "host and VRAM budgets are analytical; native allocation observations remain authoritative",
+      "mmap demand paging is not equivalent to controlled out-of-core streaming",
+      "controlled CPU-side layer streaming is unavailable through the current ForgeCore path; only legacy non-ForgeCore streaming exists"
+    ],
+    "schema_version": 1,
+    "selected": "mmap_demand_paging",
+    "vram_budget_bytes": 3221225472,
+    "working_set": {
+      "kv_bytes": 268435456,
+      "layers": [
+        {
+          "layer": 0,
+          "tensor_bytes": 312184832,
+          "tensor_count": 12
+        },
+        {
+          "layer": 1,
+          "tensor_bytes": 312184832,
+          "tensor_count": 12
+        },
+        {
+          "layer": 2,
+          "tensor_bytes": 312184832,
+          "tensor_count": 12
+        },
+        {
+          "layer": 3,
+          "tensor_bytes": 312184832,
+          "tensor_count": 12
+        },
+        {
+          "layer": 4,
+          "tensor_bytes": 312184832,
+          "tensor_count": 12
+        },
+        {
+          "layer": 5,
+          "tensor_bytes": 312184832,
+          "tensor_count": 12
+        },
+        {
+          "layer": 6,
+          "tensor_bytes": 312184832,
+          "tensor_count": 12
+        },
+        {
+          "layer": 7,
+          "tensor_bytes": 310833152,
+          "tensor_count": 12
+        },
+        {
+          "layer": 8,
+          "tensor_bytes": 274337792,
+          "tensor_count": 12
+        },
+        {
+          "layer": 9,
+          "tensor_bytes": 275689472,
+          "tensor_count": 12
+        },
+        {
+          "layer": 10,
+          "tensor_bytes": 312184832,
+          "tensor_count": 12
+        },
+        {
+          "layer": 11,
+          "tensor_bytes": 274337792,
+          "tensor_count": 12
+        },
+        {
+          "layer": 12,
+          "tensor_bytes": 274337792,
+          "tensor_count": 12
+        },
+        {
+          "layer": 13,
+          "tensor_bytes": 312184832,
+          "tensor_count": 12
+        },
+        {
+          "layer": 14,
+          "tensor_bytes": 274337792,
+          "tensor_count": 12
+        },
+        {
+          "layer": 15,
+          "tensor_bytes": 274337792,
+          "tensor_count": 12
+        },
+        {
+          "layer": 16,
+          "tensor_bytes": 312184832,
+          "tensor_count": 12
+        },
+        {
+          "layer": 17,
+          "tensor_bytes": 274337792,
+          "tensor_count": 12
+        },
+        {
+          "layer": 18,
+          "tensor_bytes": 274337792,
+          "tensor_count": 12
+        },
+        {
+          "layer": 19,
+          "tensor_bytes": 312184832,
+          "tensor_count": 12
+        },
+        {
+          "layer": 20,
+          "tensor_bytes": 274337792,
+          "tensor_count": 12
+        },
+        {
+          "layer": 21,
+          "tensor_bytes": 274337792,
+          "tensor_count": 12
+        },
+        {
+          "layer": 22,
+          "tensor_bytes": 312184832,
+          "tensor_count": 12
+        },
+        {
+          "layer": 23,
+          "tensor_bytes": 274337792,
+          "tensor_count": 12
+        },
+        {
+          "layer": 24,
+          "tensor_bytes": 274337792,
+          "tensor_count": 12
+        },
+        {
+          "layer": 25,
+          "tensor_bytes": 312184832,
+          "tensor_count": 12
+        },
+        {
+          "layer": 26,
+          "tensor_bytes": 274337792,
+          "tensor_count": 12
+        },
+        {
+          "layer": 27,
+          "tensor_bytes": 274337792,
+          "tensor_count": 12
+        },
+        {
+          "layer": 28,
+          "tensor_bytes": 312184832,
+          "tensor_count": 12
+        },
+        {
+          "layer": 29,
+          "tensor_bytes": 274337792,
+          "tensor_count": 12
+        },
+        {
+          "layer": 30,
+          "tensor_bytes": 274337792,
+          "tensor_count": 12
+        },
+        {
+          "layer": 31,
+          "tensor_bytes": 312184832,
+          "tensor_count": 12
+        },
+        {
+          "layer": 32,
+          "tensor_bytes": 274337792,
+          "tensor_count": 12
+        },
+        {
+          "layer": 33,
+          "tensor_bytes": 274337792,
+          "tensor_count": 12
+        },
+        {
+          "layer": 34,
+          "tensor_bytes": 312184832,
+          "tensor_count": 12
+        },
+        {
+          "layer": 35,
+          "tensor_bytes": 274337792,
+          "tensor_count": 12
+        },
+        {
+          "layer": 36,
+          "tensor_bytes": 274337792,
+          "tensor_count": 12
+        },
+        {
+          "layer": 37,
+          "tensor_bytes": 312184832,
+          "tensor_count": 12
+        },
+        {
+          "layer": 38,
+          "tensor_bytes": 274337792,
+          "tensor_count": 12
+        },
+        {
+          "layer": 39,
+          "tensor_bytes": 274337792,
+          "tensor_count": 12
+        },
+        {
+          "layer": 40,
+          "tensor_bytes": 312184832,
+          "tensor_count": 12
+        },
+        {
+          "layer": 41,
+          "tensor_bytes": 274337792,
+          "tensor_count": 12
+        },
+        {
+          "layer": 42,
+          "tensor_bytes": 274337792,
+          "tensor_count": 12
+        },
+        {
+          "layer": 43,
+          "tensor_bytes": 312184832,
+          "tensor_count": 12
+        },
+        {
+          "layer": 44,
+          "tensor_bytes": 274337792,
+          "tensor_count": 12
+        },
+        {
+          "layer": 45,
+          "tensor_bytes": 274337792,
+          "tensor_count": 12
+        },
+        {
+          "layer": 46,
+          "tensor_bytes": 312184832,
+          "tensor_count": 12
+        },
+        {
+          "layer": 47,
+          "tensor_bytes": 274337792,
+          "tensor_count": 12
+        },
+        {
+          "layer": 48,
+          "tensor_bytes": 274337792,
+          "tensor_count": 12
+        },
+        {
+          "layer": 49,
+          "tensor_bytes": 312184832,
+          "tensor_count": 12
+        },
+        {
+          "layer": 50,
+          "tensor_bytes": 274337792,
+          "tensor_count": 12
+        },
+        {
+          "layer": 51,
+          "tensor_bytes": 274337792,
+          "tensor_count": 12
+        },
+        {
+          "layer": 52,
+          "tensor_bytes": 312184832,
+          "tensor_count": 12
+        },
+        {
+          "layer": 53,
+          "tensor_bytes": 274337792,
+          "tensor_count": 12
+        },
+        {
+          "layer": 54,
+          "tensor_bytes": 274337792,
+          "tensor_count": 12
+        },
+        {
+          "layer": 55,
+          "tensor_bytes": 312184832,
+          "tensor_count": 12
+        },
+        {
+          "layer": 56,
+          "tensor_bytes": 312184832,
+          "tensor_count": 12
+        },
+        {
+          "layer": 57,
+          "tensor_bytes": 312184832,
+          "tensor_count": 12
+        },
+        {
+          "layer": 58,
+          "tensor_bytes": 312184832,
+          "tensor_count": 12
+        },
+        {
+          "layer": 59,
+          "tensor_bytes": 312184832,
+          "tensor_count": 12
+        },
+        {
+          "layer": 60,
+          "tensor_bytes": 312184832,
+          "tensor_count": 12
+        },
+        {
+          "layer": 61,
+          "tensor_bytes": 312184832,
+          "tensor_count": 12
+        },
+        {
+          "layer": 62,
+          "tensor_bytes": 312184832,
+          "tensor_count": 12
+        },
+        {
+          "layer": 63,
+          "tensor_bytes": 312184832,
+          "tensor_count": 12
+        }
+      ],
+      "model_bytes": 19851335872,
+      "model_path": "/home/neon/Documents/CODE LOCAL/forge/models/qwen2.5-coder-32b-instruct-q4_k_m/qwen2.5-coder-32b-instruct-q4_k_m.gguf",
+      "notes": [
+        "tensor bytes come from GGUF descriptors",
+        "scratch is a 256 MiB analytical allowance"
+      ],
+      "persistent_bytes": 1076633600,
+      "scratch_bytes": 268435456,
+      "tensor_payload_bytes": 19845357568,
+      "total_required_bytes": 20382228480
+    }
+  },
+  "pipeline": {
+    "buffer_bytes": 16777216,
+    "chunk_bytes": 4194304,
+    "expected_layer_read_ns": null,
+    "expected_read_ns_per_chunk": null,
+    "explanations": [
+      "Balanced pipeline with 4 chunk(s) of 4194304 bytes and 4 buffers"
+    ],
+    "limitations": [
+      "storage throughput is measured separately from end-to-end execution",
+      "logical reads may be served from the page cache",
+      "genuine read/compute overlap is not claimed for the selected strategy"
+    ],
+    "objective": "balanced",
+    "overlap_supported": false,
+    "policy": "pressure_aware",
+    "prefetch_chunks": 4,
+    "queue_depth": 4,
+    "schema_version": 1,
+    "storage": {
+      "available_bytes": null,
+      "capacity_bytes": null,
+      "class": "unknown",
+      "confidence_bps": 2000,
+      "filesystem": null,
+      "measured_latency_ns": null,
+      "measured_read_bytes_per_second": null,
+      "measured_write_bytes_per_second": null,
+      "path": "/home/neon/Documents/CODE LOCAL/forge/models/qwen2.5-coder-32b-instruct-q4_k_m/qwen2.5-coder-32b-instruct-q4_k_m.gguf",
+      "queue_depth": null
+    },
+    "strategy": "mmap_demand_paging"
+  }
+}

@@ -1,0 +1,108 @@
+{
+  "admission": {
+    "active_sequences": 0,
+    "admitted": 1,
+    "host_limit_bytes": 8232231168,
+    "host_reserved_bytes": 0,
+    "rejected": 0,
+    "released": 1,
+    "vram_limit_bytes": 0,
+    "vram_reserved_bytes": 0
+  },
+  "batches": [
+    {
+      "batched_prefill": true,
+      "context_length_per_sequence": 256,
+      "decode_ns": 74943230,
+      "effective_batch_tokens": 512,
+      "effective_sequence_max": 2,
+      "notes": [
+        "each request samples with an independent seeded RNG",
+        "EOS and per-request stop tokens are honored independently",
+        "prefill was one native multi-sequence batch"
+      ],
+      "outputs": [
+        {
+          "completion_ns": 115886700,
+          "context_limited": false,
+          "first_token_ns": 42553358,
+          "prompt_tokens": 5,
+          "request_index": 0,
+          "stop_reason": "length",
+          "text": " Paris, and the",
+          "tokens": [
+            12095,
+            11,
+            323,
+            279
+          ]
+        }
+      ],
+      "prefill_ns": 40490741,
+      "schema_version": 1
+    }
+  ],
+  "quality_ready": true,
+  "run": {
+    "admitted": 1,
+    "backend": "cpu",
+    "batches": 1,
+    "cancelled": 0,
+    "captured_at_unix_ms": 1796517041081,
+    "completed": 1,
+    "decode_ns": 74943230,
+    "device_id": "cpu",
+    "expired": 0,
+    "failed": 1,
+    "hardware_fingerprint": "f44bd78785736aaa",
+    "host_reserved_peak_bytes": 0,
+    "limitations": [
+      "scheduler admission uses analytical per-request KV estimates",
+      "batched generation is benchmark-oriented, not a production daemon",
+      "no pause/resume or dynamic KV relocation is claimed"
+    ],
+    "model_fingerprint": "fnv1a64:7246896f9f9147c3:size=1066227232",
+    "policy": "balanced",
+    "prefill_ns": 40490741,
+    "rejected": 0,
+    "requests": 2,
+    "schema_version": 1,
+    "summaries": [
+      {
+        "completion_ms": 0,
+        "error": "prompt 401 tokens fills per-sequence context 256",
+        "first_token_ms": null,
+        "generated_tokens": 0,
+        "max_tokens": 4,
+        "priority": 9,
+        "prompt_tokens": 401,
+        "queue_wait_ms": null,
+        "request_id": 1,
+        "state": "failed",
+        "stop_reason": null
+      },
+      {
+        "completion_ms": 776,
+        "error": null,
+        "first_token_ms": 42,
+        "generated_tokens": 4,
+        "max_tokens": 4,
+        "priority": 1,
+        "prompt_tokens": 5,
+        "queue_wait_ms": 660,
+        "request_id": 2,
+        "state": "completed",
+        "stop_reason": "length"
+      }
+    ],
+    "total_generated_tokens": 4,
+    "vram_reserved_peak_bytes": 0
+  },
+  "unified_explanations": [
+    [
+      "each request samples with an independent seeded RNG",
+      "EOS and per-request stop tokens are honored independently",
+      "prefill was one native multi-sequence batch"
+    ]
+  ]
+}

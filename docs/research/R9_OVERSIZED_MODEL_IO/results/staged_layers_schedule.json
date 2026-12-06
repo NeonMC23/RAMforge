@@ -1,0 +1,180 @@
+{
+  "admission": {
+    "active_sequences": 0,
+    "admitted": 2,
+    "host_limit_bytes": 9185525868,
+    "host_peak_bytes": 12058624,
+    "host_reserved_bytes": 0,
+    "peak_active_sequences": 2,
+    "rejected": 0,
+    "released": 2,
+    "vram_limit_bytes": 3331581332,
+    "vram_peak_bytes": 2621440,
+    "vram_reserved_bytes": 0
+  },
+  "batch_request_ids": [
+    [
+      1,
+      2
+    ]
+  ],
+  "batches": [
+    {
+      "batched_prefill": true,
+      "context_length_per_sequence": 256,
+      "decode_ns": 95431080,
+      "effective_batch_tokens": 512,
+      "effective_sequence_max": 2,
+      "notes": [
+        "each request samples with an independent seeded RNG",
+        "EOS and per-request stop tokens are honored independently",
+        "prefill was one native multi-sequence batch"
+      ],
+      "outputs": [
+        {
+          "completion_ns": 204315783,
+          "context_limited": false,
+          "first_token_ns": 111493866,
+          "prompt_tokens": 5,
+          "request_index": 0,
+          "stop_reason": "length",
+          "text": " Paris, and the",
+          "tokens": [
+            12095,
+            11,
+            323,
+            279
+          ]
+        },
+        {
+          "completion_ns": 205536176,
+          "context_limited": false,
+          "first_token_ns": 112694847,
+          "prompt_tokens": 5,
+          "request_index": 1,
+          "stop_reason": "length",
+          "text": " 4\n\\",
+          "tokens": [
+            220,
+            19,
+            198,
+            59
+          ]
+        }
+      ],
+      "prefill_ns": 109738815,
+      "schema_version": 1
+    }
+  ],
+  "quality_ready": true,
+  "run": {
+    "admitted": 2,
+    "backend": "hybrid",
+    "batch_request_ids": [
+      [
+        1,
+        2
+      ]
+    ],
+    "batches": 1,
+    "cancelled": 0,
+    "captured_at_unix_ms": 1796517565980,
+    "completed": 2,
+    "decode_ns": 95431080,
+    "device_id": "forgecore/gpu/0/cuda0",
+    "expired": 0,
+    "failed": 0,
+    "hardware_fingerprint": "83c07e006191c2fa",
+    "host_reserved_peak_bytes": 12058624,
+    "limitations": [
+      "scheduler admission uses analytical per-request KV estimates",
+      "batched generation is benchmark-oriented, not a production daemon",
+      "no pause/resume or dynamic KV relocation is claimed"
+    ],
+    "model_fingerprint": "fnv1a64:7246896f9f9147c3:size=1066227232",
+    "policy": "balanced",
+    "prefill_ns": 109738815,
+    "rejected": 0,
+    "requests": 2,
+    "schema_version": 1,
+    "staged_layers": [
+      6,
+      7
+    ],
+    "summaries": [
+      {
+        "completion_ms": 851,
+        "error": null,
+        "first_token_ms": 111,
+        "generated_tokens": 4,
+        "max_tokens": 4,
+        "priority": 0,
+        "prompt_tokens": 5,
+        "queue_wait_ms": 646,
+        "request_id": 1,
+        "state": "completed",
+        "stop_reason": "length"
+      },
+      {
+        "completion_ms": 851,
+        "error": null,
+        "first_token_ms": 112,
+        "generated_tokens": 4,
+        "max_tokens": 4,
+        "priority": 0,
+        "prompt_tokens": 5,
+        "queue_wait_ms": 646,
+        "request_id": 2,
+        "state": "completed",
+        "stop_reason": "length"
+      }
+    ],
+    "total_generated_tokens": 8,
+    "vram_reserved_peak_bytes": 2621440
+  },
+  "staged_layers": [
+    6,
+    7
+  ],
+  "staging_status": {
+    "allocation_count": 2,
+    "allocation_reuse_supported": true,
+    "commit_count": 0,
+    "eviction_supported": true,
+    "graph_build_ns": 944000,
+    "graph_invalidated": false,
+    "graph_invalidation_count": 0,
+    "graph_phase": "idle",
+    "graph_rebuild_count": 2,
+    "invalidation_failures": 0,
+    "last_graph_build_ns": 408000,
+    "last_quiescence_wait_ns": 0,
+    "pending_bytes": 0,
+    "pending_layers": 0,
+    "pool_buffers": 0,
+    "pool_bytes": 0,
+    "pool_limit_bytes": 0,
+    "quiescence_wait_ns": 0,
+    "release_count": 0,
+    "resident_bytes": 52683264,
+    "resident_layers": [
+      6,
+      7
+    ],
+    "reuse_count": 0,
+    "scheduler_reset_count": 0,
+    "staging_failures": 0,
+    "standby_bytes": 0,
+    "standby_hits": 0,
+    "standby_layers": 0,
+    "standby_limit_bytes": 0,
+    "transfer_compute_overlap_supported": false
+  },
+  "unified_explanations": [
+    [
+      "each request samples with an independent seeded RNG",
+      "EOS and per-request stop tokens are honored independently",
+      "prefill was one native multi-sequence batch"
+    ]
+  ]
+}
