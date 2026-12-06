@@ -86,6 +86,8 @@ pub struct ResidencyRunRecord {
     pub destination_tier: String,
     pub bytes: u64,
     pub iterations: u32,
+    #[serde(default)]
+    pub warmup_iterations: u32,
     pub duration_ns: Option<u64>,
     pub effective_bytes_per_second: Option<f64>,
     pub verified: bool,
@@ -294,6 +296,7 @@ mod tests {
                     destination_tier: "vram".to_string(),
                     bytes: index,
                     iterations: 1,
+                    warmup_iterations: 0,
                     duration_ns: Some(1),
                     effective_bytes_per_second: Some(1.0),
                     verified: true,

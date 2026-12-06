@@ -548,6 +548,8 @@ enum ResidencyCommands {
         bytes: String,
         #[arg(long, default_value_t = 5)]
         iterations: u32,
+        #[arg(long, default_value_t = 3)]
+        warmup: u32,
         #[arg(long, default_value = "pinned")]
         memory: String,
         #[arg(long, default_value = "both")]
@@ -16688,8 +16690,55 @@ fn residency_transfer_loop(
     host_destination: &ramforge_runtime::staging::StagingBuffer,
     bytes: u64,
     iterations: u32,
+    warmup: u32,
     direction: &str,
 ) -> Result<(Vec<u64>, Vec<u64>), String> {
+    for _ in 0..warmup {
+        if direction != "d2h" {
+            engine
+                .submit(
+                    host_source,
+                    0,
+                    device,
+                    0,
+                    bytes,
+                    ramforge_runtime::staging::Direction::HostToDevice,
+                )
+                .map_err(|error| format!("warmup h2d submit: {error}"))?;
+            engine
+                .wait()
+                .map_err(|error| format!("warmup h2d wait: {error}"))?;
+        } else {
+            engine
+                .submit(
+                    host_source,
+                    0,
+                    device,
+                    0,
+                    bytes,
+                    ramforge_runtime::staging::Direction::HostToDevice,
+                )
+                .map_err(|error| format!("warmup prime submit: {error}"))?;
+            engine
+                .wait()
+                .map_err(|error| format!("warmup prime wait: {error}"))?;
+        }
+        if direction != "h2d" {
+            engine
+                .submit(
+                    device,
+                    0,
+                    host_destination,
+                    0,
+                    bytes,
+                    ramforge_runtime::staging::Direction::DeviceToHost,
+                )
+                .map_err(|error| format!("warmup d2h submit: {error}"))?;
+            engine
+                .wait()
+                .map_err(|error| format!("warmup d2h wait: {error}"))?;
+        }
+    }
     let mut h2d_ns = Vec::new();
     let mut d2h_ns = Vec::new();
     for _ in 0..iterations {
@@ -16829,10 +16878,47 @@ fn run_residency(command: ResidencyCommands) -> anyhow::Result<()> {
             let planner = ramforge_runtime::runtime_intel::ResidencyPlanner::new(
                 ramforge_runtime::runtime_intel::CapabilityMatrix::pinned(),
             );
-            let plan = planner.plan(&resources, &tiers, objective);
+            let mut plan = planner.plan(&resources, &tiers, objective);
+            let mut store = match performance_profile.as_ref() {
+                Some(path) => ramforge_runtime::PerformanceProfileStore::load(path)
+                    .map_err(|error| anyhow::anyhow!(error))?,
+                None => ramforge_runtime::PerformanceProfileStore::default(),
+            };
+            if let Some(observation) = store
+                .kv
+                .allocations
+                .iter()
+                .filter(|observation| {
+                    observation.model_fingerprint == profile.fingerprint
+                        && observation.hardware_fingerprint == hardware.fingerprint
+                        && observation.context_tokens == context
+                        && observation.sequences == 1
+                })
+                .max_by_key(|observation| observation.captured_at_unix_ms)
+            {
+                if let Some(native) = observation.native_context_bytes {
+                    let estimated = working_set.kv_bytes;
+                    let error_bps = if native == 0 {
+                        None
+                    } else {
+                        Some(
+                            ((estimated as i128 - native as i128) * 10_000 / native as i128)
+                                as i64,
+                        )
+                    };
+                    plan.explanations.push(format!(
+                        "latest native KV allocation {} bytes vs planner estimate {} bytes (error {:?} bps)",
+                        native, estimated, error_bps
+                    ));
+                    if error_bps.is_some_and(|error| error.abs() > 500) {
+                        plan.limitations.push(
+                            "planner KV estimate differs from latest native allocation by more than 5%"
+                                .to_string(),
+                        );
+                    }
+                }
+            }
             if let Some(path) = performance_profile.as_ref() {
-                let mut store = ramforge_runtime::PerformanceProfileStore::load(path)
-                    .map_err(|error| anyhow::anyhow!(error))?;
                 store.register_model(&profile);
                 store.register_hardware(&hardware);
                 store
@@ -16870,6 +16956,9 @@ fn run_residency(command: ResidencyCommands) -> anyhow::Result<()> {
                         "  {} {:?} -> {:?}: {}",
                         decision.resource_id, decision.current_tier, decision.action, decision.reason
                     );
+                }
+                for explanation in &plan.explanations {
+                    println!("  explanation: {explanation}");
                 }
                 for limitation in &plan.limitations {
                     println!("  limitation: {limitation}");
@@ -16925,6 +17014,7 @@ fn run_residency(command: ResidencyCommands) -> anyhow::Result<()> {
         ResidencyCommands::Transfer {
             bytes,
             iterations,
+            warmup,
             memory,
             direction,
             device_index,
@@ -16942,6 +17032,9 @@ fn run_residency(command: ResidencyCommands) -> anyhow::Result<()> {
                 return Err(anyhow::anyhow!(
                     "transfer iterations must be in 1..=50"
                 ));
+            }
+            if warmup > 10 {
+                return Err(anyhow::anyhow!("transfer warmup must be at most 10"));
             }
             let memory_type = match memory.trim().to_ascii_lowercase().as_str() {
                 "pinned" => ramforge_runtime::staging::MemoryType::PinnedHost,
@@ -17016,6 +17109,7 @@ fn run_residency(command: ResidencyCommands) -> anyhow::Result<()> {
                 &host_destination,
                 bytes,
                 iterations,
+                warmup,
                 direction,
             ) {
                 Ok(values) => values,
@@ -17065,6 +17159,7 @@ fn run_residency(command: ResidencyCommands) -> anyhow::Result<()> {
                 "direction": direction,
                 "bytes": bytes,
                 "iterations": iterations,
+                "warmup_iterations": warmup,
                 "verified": verified,
                 "h2d_ns": h2d_ns,
                 "d2h_ns": d2h_ns,
@@ -17101,6 +17196,7 @@ fn run_residency(command: ResidencyCommands) -> anyhow::Result<()> {
                         destination_tier: "vram".to_string(),
                         bytes,
                         iterations,
+                        warmup_iterations: warmup,
                         duration_ns: Some(total_ns),
                         effective_bytes_per_second: if total_ns == 0 { None } else { Some(total_bytes as f64 / (total_ns as f64 / 1e9)) },
                         verified,
