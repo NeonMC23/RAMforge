@@ -407,6 +407,52 @@ fn objective_changes_selection_deterministically() {
 }
 
 #[test]
+fn io_and_residency_compete_for_host_budget() {
+    let mib = 1024 * 1024;
+    let mut workload = workload(20 * mib);
+    workload.persistent_bytes = mib;
+    workload.tensor_payload_bytes = 10 * mib;
+    workload.model_bytes = 12 * mib;
+    workload.average_layer_bytes = mib;
+    workload.largest_layer_bytes = 2 * mib;
+    workload.scratch_bytes = mib;
+    workload.kv_bytes_per_sequence = 2 * mib;
+    workload.activation_bytes_per_sequence = mib;
+    let snapshot = snapshot(20 * mib);
+    let mut options = PlannerOptions::from_workload(&workload, &snapshot);
+    options.scheduler_batches = vec![1];
+    options.kv_contexts = vec![512];
+    options.kv_formats.truncate(1);
+    options.residency_gpu_layers = vec![0];
+    options.io_chunks = vec![(mib, 1), (4 * mib, 4)];
+    let planner = ShadowPlanner::new(
+        default_planners_for(&workload, &snapshot, options),
+        ShadowPlannerConfig::default(),
+    )
+    .unwrap();
+    let plan = planner.plan(&workload, &snapshot).unwrap();
+    let selected = plan
+        .selected
+        .as_ref()
+        .expect("small I/O candidate should fit");
+    assert!(selected
+        .proposals
+        .iter()
+        .any(|proposal| proposal == "io-1048576-1"));
+    assert!(plan.candidates.iter().any(|candidate| {
+        candidate
+            .proposals
+            .iter()
+            .any(|proposal| proposal == "io-4194304-4")
+            && candidate.feasibility == Feasibility::Infeasible
+            && candidate
+                .conflicts
+                .iter()
+                .any(|conflict| conflict.kind == ConflictKind::BudgetExceeded)
+    }));
+}
+
+#[test]
 fn shadow_plan_persists_without_becoming_execution_evidence() {
     let workload = workload(1_000);
     let snapshot = snapshot(1_000);

@@ -106,7 +106,7 @@ At R10.0/R10.1 implementation:
 
 ```text
 cargo test --workspace
-1002 passed; 0 failed; 61 ignored
+1003 passed; 0 failed; 61 ignored
 ```
 
 R7-relevant ignored tests were executed and passed. R8 real transfers were
@@ -3820,7 +3820,7 @@ Current verification baseline:
 
 ```text
 cargo test --workspace
-1002 passed; 0 failed; 61 ignored
+1003 passed; 0 failed; 61 ignored
 ```
 
 R7/R8 real hardware tests and transfer measurements are recorded in their

@@ -3841,7 +3841,7 @@
     "candidates_evaluated": 16,
     "truncated": false,
     "complete": true,
-    "planning_ns": 923471
+    "planning_ns": 897284
   },
   "observation": {
     "workload_id": "shadow:fnv1a64:2f5b8efdc80eab7c:size=4683073632:512:balanced",
@@ -3858,7 +3858,7 @@
     ]
   },
   "executed": false,
-  "created_at_unix_ms": 1796660775389,
+  "created_at_unix_ms": 1796661007561,
   "limitations": [
     "shadow planning only; no reservation, authorization or native operation was applied",
     "objective comparison uses explicit planning metrics, not a measured speed claim"
