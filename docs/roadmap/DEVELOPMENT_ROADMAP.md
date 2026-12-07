@@ -3,6 +3,7 @@
 Status: canonical roadmap and persistent TODO
 Last consolidated: 2026-12-06
 Last R9 update: 2026-12-07
+Last R10 planning: 2026-12-07
 Native pin: `7fe450e19305b828c199d602c23a8337aaa1f03b`
 forgeCORE: `a58f8d7`
 Root forge: `1ff9cda`
@@ -82,7 +83,7 @@ direction is not merely "run a model", but:
 | R7 — Core scheduler stabilization | validated | Lifecycle, bounded batching, admission, independent stopping |
 | R8 — Residency correction/stabilization | partially implemented | Supported/advisory scope corrected; native reclaim/migration absent |
 | R9 — Oversized I/O | partially implemented | Legacy CPU out-of-core execution and evidence; ForgeCore streaming and VRAM paths blocked |
-| R10 — Future runtime | deferred | Not started |
+| R10 — Adaptive Runtime & Intelligent Resource Orchestration | planned | Hybrid global planner, controlled autonomy and eight technical axes are specified; implementation not started |
 
 ## 2.2 Current test and evidence baseline
 
@@ -105,6 +106,13 @@ executed on the local RTX 3050. R9 access/movement models, bounded coordination
 and genuine legacy CPU out-of-core runs are validated; ForgeCore controlled
 weight streaming and VRAM out-of-core execution remain blocked.
 
+At R10 planning (2026-12-07), no code changed. The R9 1.5B out-of-core path was
+independently re-executed: 512 MiB budget, 503.13 MiB managed peak, 3.61 GiB
+logical/physical reads, exit 0. The R10 blueprint is in
+`docs/research/R10_ARCHITECTURE_CONSOLIDATION/`. It defines 84 new child
+objectives under R10.0 and R10-A..H/VAL, retains R10-001..008, and marks native
+migration/interruption/multi-GPU/MoE execution honestly.
+
 Current local evidence references:
 
 - R5: `docs/research/R5_ADAPTIVE_EXECUTION/`
@@ -115,6 +123,7 @@ Current local evidence references:
 - R8: `docs/research/R8_ADAPTIVE_MEMORY_RESIDENCY/`,
   `docs/handoff/R8_CORRECTION_2026-12-06.md`
 - R9: `docs/research/R9_OVERSIZED_MODEL_IO/`
+- R10: `docs/research/R10_ARCHITECTURE_CONSOLIDATION/`
 
 ## 2.3 Validated capabilities (must not be overstated)
 
@@ -147,16 +156,16 @@ Current local evidence references:
 
 # 3. Active Development Sequence
 
-1. **R9 — Controlled Streaming and Genuine Out-of-Core Execution** is the
-   active milestone. The supported legacy CPU path and its evidence are
-   implemented; ForgeCore streaming, VRAM out-of-core execution and dynamic
-   movement remain blocked.
-2. R9 must be followed by an R9 correction/stabilization campaign.
-3. R10 remains deferred until R8 and R9 correction campaigns have reconciled
-   their gaps.
-4. R7.x hardening may proceed in parallel where it does not depend on R8/R9
+1. **R9 correction/stabilization** is the next implementation step. R9 has
+   genuine legacy CPU out-of-core evidence, but ForgeCore streaming, VRAM
+   out-of-core execution and dynamic movement remain blocked.
+2. **R10.0 foundations and R10.1 shadow planning** may start in parallel only
+   if they change no runtime behavior; otherwise they follow R9 correction.
+3. **R10 implementation** proceeds by the dependency graph in section 7.
+4. R10 remains runtime-only; Model Studio transformations are outside R10.
+5. R7.x hardening may proceed in parallel where it does not depend on R8/R9
    native reconciliation.
-5. R7.next dynamic scheduling is blocked by forgeCORE/native execution
+6. R7.next dynamic scheduling is blocked by forgeCORE/native execution
    contracts and must not be represented as current functionality.
 
 The sequence is dependency-driven, not merely numerical.
@@ -959,22 +968,1506 @@ These IDs are retained for continuity and are subordinate to R9-A..E.
 
 ---
 
-# 7. R10 — Future Runtime and Execution Capabilities
+# 7. R10 — Adaptive Runtime & Intelligent Resource Orchestration
 
-R10 is deferred until R8 and R9 correction campaigns.
+R10 is the next runtime milestone after the R9 correction/stabilization pass.
+The architecture and roadmap in this section were consolidated on 2026-12-07
+from the actual R2–R9 code, the forgeCORE/native boundary and primary external
+research. R10 implementation has not started.
+
+R10 uses a **hybrid** architecture: specialized planners retain domain
+ownership; a central Global Execution Planner composes, validates, arbitrates
+and explains one plan; an Execution Controller owns authorization-to-
+reconciliation; a controlled autonomy policy decides what may happen
+automatically. R10 is runtime-only and does not include training, pruning,
+abliteration, distillation, merging or model transformation.
+
+The supporting dossier is
+`docs/research/R10_ARCHITECTURE_CONSOLIDATION/`. The ten validation gates are
+defined in `VALIDATION_STRATEGY.md`; no gate has passed.
+
+## 7.0 R10 foundations
+
+### R10-FND-01 — Global resource identity and ownership model
+
+- **Status:** partially_implemented
+- **Priority:** P0
+- **Phase:** R10.0
+- **Description:** Define one stable `ResourceId` and ownership model for
+  weights, layers, tensors, KV sequences/blocks, experts, prefix state,
+  staging, pinned, I/O, scratch and workspace resources. Preserve domain
+  identities through explicit adapters.
+- **Rationale:** R4/R8/R9 currently use different resource, tier and state
+  models; plans cannot be safely composed without one identity.
+- **Scope:** identity, ownership, lifetime mapping, reference counting and
+  adapters. Out: replacing domain-specific planners or native handles.
+- **Ownership:** RAMforge runtime.
+- **Dependencies:** R8-001, R8-003, R9-D.
+- **Acceptance:** every budgeted resource maps to one ID and one owner; no
+  double counting on 1.5B/7B fixtures; active/pinned/shared states are explicit.
+- **Evidence required:** adapter tests and resource graph snapshots.
+- **Blockers/limits:** GGUF-name-derived identity; hidden native buffers.
+- **References:** R10 `RESOURCE_MODEL.md`, `CURRENT_STATE_AUDIT.md`.
+
+### R10-FND-02 — Global reservation ledger and transition peaks
+
+- **Status:** planned
+- **Priority:** P0
+- **Phase:** R10.0
+- **Description:** Add transactional reservations per action/resource with
+  requested, granted, applied, committed and released states. Admission uses
+  transition peaks including source/destination coexistence.
+- **Rationale:** Existing ledgers are advisory and do not prevent cross-planner
+  overcommit.
+- **Scope:** host/VRAM/storage/pinned/queue reservations and release ordering.
+  Out: native allocator replacement.
+- **Ownership:** RAMforge runtime.
+- **Dependencies:** R10-FND-01, R8-FUT-02, R7X-004.
+- **Acceptance:** reserve-before-apply; reverse-order release on failure; no
+  leaked reservation after cancellation; transition peak never undercounted.
+- **Evidence required:** failure-injection traces and native reconciliation.
+- **Blockers/limits:** native reporting granularity; hidden buffers.
+- **References:** R10 `RESOURCE_MODEL.md`.
+
+### R10-FND-03 — Unified capability contract registry
+
+- **Status:** partially_implemented
+- **Priority:** P0
+- **Phase:** R10.0
+- **Description:** Unify architecture/quantization support, device capabilities,
+  residency operations and movement directions into one operation-oriented
+  capability registry with `supported`, `unsupported`, `unknown` and evidence
+  requirements.
+- **Rationale:** `support.rs`, `execution.rs`, `CapabilityMatrix` and
+  `MovementSupport` can disagree; unknown must not become executable.
+- **Scope:** capability queries and evidence binding. Out: inventing native
+  capabilities.
+- **Ownership:** RAMforge runtime with forgeCORE inputs.
+- **Dependencies:** R8-003, R9-D, CORE-FUT-03.
+- **Acceptance:** every executable action resolves to one capability record;
+  unknown/unsupported actions are refused with exact reasons.
+- **Evidence required:** contract tests and a capability matrix snapshot.
+- **Blockers/limits:** incomplete native observability.
+- **References:** R10 `CURRENT_STATE_AUDIT.md`, `SUBSYSTEM_CONTRACTS.md`.
+
+### R10-FND-04 — Planner contract and proposal schema
+
+- **Status:** planned
+- **Priority:** P0
+- **Phase:** R10.0
+- **Description:** Define the versioned specialized-planner interface:
+  proposals, constraints, confidence, evidence, advisory/executable status,
+  supported/unsupported operations and reservation requests.
+- **Rationale:** A global planner cannot arbitrate opaque outputs.
+- **Scope:** contracts and validation. Out: merging all planners into one.
+- **Ownership:** RAMforge runtime.
+- **Dependencies:** R10-FND-01/03.
+- **Acceptance:** every planner proposal validates; malformed/unknown fields
+  fail closed; advisory proposals cannot execute.
+- **Evidence required:** schema round-trip and negative tests.
+- **Blockers/limits:** none technical.
+- **References:** R10 `GLOBAL_EXECUTION_PLANNER.md`,
+  `SUBSYSTEM_CONTRACTS.md`.
+
+### R10-FND-05 — Execution-scoped evidence and provenance
+
+- **Status:** planned
+- **Priority:** P0
+- **Phase:** R10.0
+- **Description:** Bind measurements and decisions to execution, plan, action,
+  model, hardware, backend, placement, context and policy identities; separate
+  requested/reserved/native-accepted/observed values.
+- **Rationale:** Existing evidence is domain-scoped; decisions cannot be
+  audited end to end.
+- **Scope:** provenance schema and bounded retention. Out: unbounded telemetry.
+- **Ownership:** RAMforge runtime.
+- **Dependencies:** R2 performance identity, R10-FND-02.
+- **Acceptance:** every action has an evidence chain; stale/incompatible
+  evidence cannot authorize; corrupt stores quarantine.
+- **Evidence required:** provenance round-trip and invalidation tests.
+- **Blockers/limits:** missing native fields.
+- **References:** R10 `TARGET_ARCHITECTURE.md`.
+
+### R10-FND-06 — Global constraint and objective model
+
+- **Status:** planned
+- **Priority:** P0
+- **Phase:** R10.0
+- **Description:** Define hard/soft constraints and normalized objectives for
+  safety, quality, deadlines/fairness, latency, throughput, memory, transfer
+  and cost, with deterministic arbitration.
+- **Rationale:** Subsystem objectives use different units and priorities.
+- **Scope:** constraint and scoring model. Out: a generic optimizer.
+- **Ownership:** RAMforge runtime.
+- **Dependencies:** R10-FND-04, R7X-002, PERF-FUT-08.
+- **Acceptance:** hard failures cannot be hidden in scores; equal inputs give
+  equal plans; every objective has a unit and normalization.
+- **Evidence required:** scoring/tie-break fixtures and explanation snapshots.
+- **Blockers/limits:** objective weights require user policy.
+- **References:** R10 `GLOBAL_EXECUTION_PLANNER.md`.
+
+### R10-FND-07 — Controlled autonomy policy schema
+
+- **Status:** planned
+- **Priority:** P0
+- **Phase:** R10.0
+- **Description:** Add an immutable, versioned policy covering budgets,
+  concurrency/queue, allowed/forbidden actions, quality/confidence thresholds,
+  experiment limits, authorization, rollback, cooldowns and audit retention.
+- **Rationale:** Existing R5 policy is a four-mode boolean authorization.
+- **Scope:** policy schema, validation and classification lookup. Out:
+  automatic permission expansion.
+- **Ownership:** RAMforge runtime and CLI.
+- **Dependencies:** R10-FND-03/06.
+- **Acceptance:** derived policy can only be stricter; every C action requires
+  scoped confirmation; no silent budget expansion.
+- **Evidence required:** policy escalation and audit tests.
+- **Blockers/limits:** user-facing defaults need review.
+- **References:** R10 `CONTROLLED_AUTONOMY.md`.
+
+### R10-FND-08 — Execution controller lifecycle extension
+
+- **Status:** partially_implemented
+- **Priority:** P0
+- **Phase:** R10.0
+- **Description:** Extend the R5 lifecycle with validate, authorize, preflight,
+  reserve, apply, observe, reconcile, evaluate, adapt, promote/reject/rollback
+  and explicit partial-failure semantics.
+- **Rationale:** R5 lacks rollback, has unused declared states and no
+  reservation/observation coupling.
+- **Scope:** lifecycle and action records. Out: replacing native execution.
+- **Ownership:** RAMforge runtime.
+- **Dependencies:** R10-FND-02/05, R5 lifecycle.
+- **Acceptance:** idempotent apply; reservation release on failure; no success
+  without observation for B/C actions; rollback is a new audited action.
+- **Evidence required:** lifecycle/failure-injection tests.
+- **Blockers/limits:** native abort/async contracts.
+- **References:** R10 `SUBSYSTEM_CONTRACTS.md`, `CONTROLLED_AUTONOMY.md`.
+
+## R10-H — Unified Global Execution Orchestration
+
+### R10-H-01 — Workload descriptor and normalization
+
+- **Status:** planned
+- **Priority:** P0
+- **Phase:** R10.1
+- **Description:** Normalize model, request mix, context/output sizes,
+  concurrency/arrivals, objectives, quality policy, budgets and environment
+  into one immutable planning input.
+- **Rationale:** Planning currently receives caller-built fragments.
+- **Scope:** descriptor and validation. Out: model download/transformation.
+- **Ownership:** RAMforge runtime.
+- **Dependencies:** R2/R3 identities, R10-FND-01/05.
+- **Acceptance:** all planners consume one descriptor; missing fields are
+  explicit unknowns; incompatible identities fail before planning.
+- **Evidence required:** descriptor fixtures for 1.5B/7B and CPU/CUDA.
+- **Blockers/limits:** metadata gaps.
+- **References:** R10 `TARGET_ARCHITECTURE.md`.
+
+### R10-H-02 — Specialized proposal aggregation
+
+- **Status:** planned
+- **Priority:** P0
+- **Phase:** R10.1
+- **Description:** Collect bounded proposals from scheduler, residency, I/O,
+  KV, hardware/placement, quality/policy and prediction planners.
+- **Rationale:** No current component aggregates more than a fixed sequence.
+- **Scope:** aggregation, timeouts, abstention and proposal caps. Out:
+  replacing domain planners.
+- **Ownership:** RAMforge runtime.
+- **Dependencies:** R10-FND-04, H-01.
+- **Acceptance:** every proposal has evidence/confidence/authority; planner
+  errors do not crash planning; caps enforced.
+- **Evidence required:** aggregation and timeout tests.
+- **Blockers/limits:** none technical.
+- **References:** R10 `GLOBAL_EXECUTION_PLANNER.md`.
+
+### R10-H-03 — Conflict detection
+
+- **Status:** planned
+- **Priority:** P0
+- **Phase:** R10.1
+- **Description:** Detect resource double-claims, tier incompatibility, budget
+  sums, ordering cycles, capability/quality/policy conflicts and stale evidence.
+- **Rationale:** Individually feasible plans can be jointly unsafe.
+- **Scope:** conflict classes and explanations. Out: silent plan mutation.
+- **Ownership:** RAMforge runtime.
+- **Dependencies:** H-02, FND-02/06.
+- **Acceptance:** every conflict is reported with the participating proposals;
+  no conflict is averaged away.
+- **Evidence required:** conflict fixture suite.
+- **Blockers/limits:** none technical.
+- **References:** R10 `GLOBAL_EXECUTION_PLANNER.md`.
+
+### R10-H-04 — Global feasibility and resource arbitration
+
+- **Status:** planned
+- **Priority:** P0
+- **Phase:** R10.1
+- **Description:** Evaluate complete candidate strategies against capability,
+  ownership, budget/peak, quality, policy, dependency and evidence constraints.
+- **Rationale:** Subsystem feasibility is local, not global.
+- **Scope:** candidate filter and infeasibility reasons. Out: generic solver.
+- **Ownership:** RAMforge runtime.
+- **Dependencies:** H-03, FND-01/02/03.
+- **Acceptance:** infeasible candidates are retained with reasons; no over-budget
+  candidate is selected; abstention is explicit.
+- **Evidence required:** feasibility matrix and budget-boundary tests.
+- **Blockers/limits:** native observation granularity.
+- **References:** R10 `GLOBAL_EXECUTION_PLANNER.md`.
+
+### R10-H-05 — Objective arbitration and deterministic selection
+
+- **Status:** planned
+- **Priority:** P0
+- **Phase:** R10.1
+- **Description:** Apply policy-selected lexicographic objectives, normalized
+  domain scores, explicit weights and deterministic tie-breaks.
+- **Rationale:** Scheduling, residency and I/O optimize different objectives.
+- **Scope:** arbitration and explanation. Out: opaque ML selection.
+- **Ownership:** RAMforge runtime.
+- **Dependencies:** H-04, FND-06.
+- **Acceptance:** same input gives same plan; hard constraints dominate; the
+  winning margin and rejected alternatives are recorded.
+- **Evidence required:** scoring and determinism tests.
+- **Blockers/limits:** weight defaults need user review.
+- **References:** R10 `GLOBAL_EXECUTION_PLANNER.md`.
+
+### R10-H-06 — Explainable plan and abstention
+
+- **Status:** planned
+- **Priority:** P0
+- **Phase:** R10.1
+- **Description:** Emit a versioned plan with accepted/rejected candidates,
+  conflicts, binding constraints, reservations, confidence, evidence,
+  authorization requirements, explanations and limitations; abstain safely.
+- **Rationale:** An unexplainable adaptive runtime is not trustworthy.
+- **Scope:** plan JSON/human explanation. Out: natural-language-only decisions.
+- **Ownership:** RAMforge runtime and CLI.
+- **Dependencies:** H-05, FND-05.
+- **Acceptance:** every plan answers what/why/what-was-rejected/what-is-unknown;
+  abstention has a safe action and reason.
+- **Evidence required:** snapshot and review tests.
+- **Blockers/limits:** none technical.
+- **References:** R10 `GLOBAL_EXECUTION_PLANNER.md`.
+
+### R10-H-07 — Bounded planning and shadow mode
+
+- **Status:** planned
+- **Priority:** P0
+- **Phase:** R10.1
+- **Description:** Enforce proposal/candidate/time bounds and run the planner in
+  shadow mode before it can authorize execution.
+- **Rationale:** Planning must not stall decode or change behavior unproven.
+- **Scope:** bounds, shadow plans, comparison to actual/UnifiedPlanner. Out:
+  execution authority.
+- **Ownership:** RAMforge runtime.
+- **Dependencies:** H-06.
+- **Acceptance:** decode-boundary planning stays within the configured budget;
+  shadow mode performs no native mutation; plans match/beat UnifiedPlanner on
+  fixtures before authority is granted.
+- **Evidence required:** shadow run reports for real 1.5B/7B workloads.
+- **Blockers/limits:** none technical.
+- **References:** R10 `DEPENDENCY_AND_SEQUENCE.md`.
+
+### R10-H-08 — Event-driven replanning at safe boundaries
+
+- **Status:** planned
+- **Priority:** P1
+- **Phase:** R10.1
+- **Description:** Replan on arrivals/completions, pressure, prediction error,
+  failure, deadline risk, cooldown or policy change, only at documented safe
+  boundaries.
+- **Rationale:** Static plans cannot react; unsafe replanning corrupts state.
+- **Scope:** triggers, revisions, committed-action immutability. Out: mid-graph
+  mutation.
+- **Ownership:** RAMforge runtime.
+- **Dependencies:** H-07, FND-08, E-01.
+- **Acceptance:** committed actions are immutable; pending actions replace
+  safely; revisions are rate-limited; no mid-graph claim.
+- **Evidence required:** revision traces and failure tests.
+- **Blockers/limits:** native execution boundary.
+- **References:** R10 `GLOBAL_EXECUTION_PLANNER.md`.
+
+### R10-H-09 — Controller and planner integration
+
+- **Status:** planned
+- **Priority:** P0
+- **Phase:** R10.2
+- **Description:** Connect authorized global plans to the execution controller,
+  reservations, observations and reconciliation without bypass paths.
+- **Rationale:** A plan that cannot be applied and observed is only advice.
+- **Scope:** plan→action→native→observation path. Out: new native FFI.
+- **Ownership:** RAMforge runtime.
+- **Dependencies:** H-08, FND-08.
+- **Acceptance:** every executed action has a plan/action id; no subsystem
+  bypasses the controller for class B/C actions.
+- **Evidence required:** end-to-end action audit.
+- **Blockers/limits:** native abort/async contracts.
+- **References:** R10 `TARGET_ARCHITECTURE.md`.
+
+### R10-H-10 — Plan, policy and audit persistence
+
+- **Status:** planned
+- **Priority:** P1
+- **Phase:** R10.2
+- **Description:** Persist bounded plan revisions, policy versions, action
+  records, reservations, reconciliation and promotion history in the existing
+  versioned store.
+- **Rationale:** Decisions must be reproducible and auditable.
+- **Scope:** new nested domain and retention. Out: a second profile store.
+- **Ownership:** RAMforge runtime.
+- **Dependencies:** FND-05, H-09.
+- **Acceptance:** round-trip/load/migration; corrupt data quarantines; retention
+  bounds enforced.
+- **Evidence required:** persistence and corruption tests.
+- **Blockers/limits:** nested schema migration policy.
+- **References:** R10 `TARGET_ARCHITECTURE.md`.
+
+## R10-A — Advanced Dynamic Residency
+
+### R10-A-01 — Resource lifetime and active-use enforcement
+
+- **Status:** planned
+- **Priority:** P0
+- **Phase:** R10.3
+- **Description:** Enforce ownership, reference counting, pinning and
+  safe-release eligibility before any residency action.
+- **Rationale:** A ledger entry is not proof that a resource is inactive.
+- **Scope:** lifetime/active-use gating. Out: new native release API.
+- **Ownership:** RAMforge runtime.
+- **Dependencies:** FND-01/02, R8-005/006.
+- **Acceptance:** active/shared/pinned resources are never selected for
+  eviction; release requires the documented boundary.
+- **Evidence required:** invariant and failure tests.
+- **Blockers/limits:** native final-use proof.
+- **References:** R10 `RESOURCE_MODEL.md`.
+
+### R10-A-02 — Per-resource native capability proof
+
+- **Status:** planned
+- **Priority:** P1
+- **Phase:** R10.3
+- **Description:** Prove, per resource and direction, whether movement is
+  executable natively, static-only, advisory, unsupported or requires context
+  reconstruction.
+- **Rationale:** R9's matrix is a classification, not an executable contract.
+- **Scope:** capability evidence and refusal. Out: inventing movement.
+- **Ownership:** RAMforge runtime + forgeCORE.
+- **Dependencies:** FND-03, R9-D.
+- **Acceptance:** every claimed movement has a native operation, ownership,
+  synchronization and verification; absent evidence means unsupported.
+- **Evidence required:** source/runtime proof per operation.
+- **Blockers/limits:** native API.
+- **References:** R10 `CURRENT_STATE_AUDIT.md`.
+
+### R10-A-03 — Transition accounting and reservation peaks
+
+- **Status:** planned
+- **Priority:** P0
+- **Phase:** R10.3
+- **Description:** Account source+destination coexistence, temporary buffers and
+  metadata during transitions; use the peak in admission.
+- **Rationale:** Steady-state accounting undercounts transfers and growth.
+- **Scope:** accounting and admission. Out: allocator changes.
+- **Ownership:** RAMforge runtime.
+- **Dependencies:** FND-02, R8-FUT-02.
+- **Acceptance:** no transition exceeds budget; peak is recorded and reconciled.
+- **Evidence required:** measured staging/KV/transfer peaks.
+- **Blockers/limits:** native buffer visibility.
+- **References:** R10 `RESOURCE_MODEL.md`.
+
+### R10-A-04 — Safe migration protocol
+
+- **Status:** blocked
+- **Priority:** P1
+- **Phase:** R10.3
+- **Description:** Define quiesce→reserve→transfer→verify→publish→release with
+  rollback for resources the substrate can actually move.
+- **Rationale:** Movement without synchronization and rollback is unsafe.
+- **Scope:** protocol and tests. Out: implementing movement without a native API.
+- **Ownership:** RAMforge runtime + forgeCORE.
+- **Dependencies:** A-01/02/03, R8-FUT-07.
+- **Acceptance:** no publish before verification; failure restores source;
+  partial release is reconciled.
+- **Evidence required:** native movement experiment.
+- **Blockers/limits:** no native relocation API at pin.
+- **References:** R10 `EXECUTION_SCENARIOS.md` Scenario 3.
+
+### R10-A-05 — Native release and reclamation verification
+
+- **Status:** planned
+- **Priority:** P1
+- **Phase:** R10.3
+- **Description:** Prove that a supported release actually returns native
+  capacity, with before/after observation and partial/failed reclaim reporting.
+- **Rationale:** Advisory eviction is not reclamation.
+- **Scope:** verification. Out: claiming reclaim when unobservable.
+- **Ownership:** RAMforge runtime + forgeCORE.
+- **Dependencies:** A-01, R8-FUT-03.
+- **Acceptance:** observed before/after bytes; failed/delayed reclaim tracked.
+- **Evidence required:** native reclaim experiment.
+- **Blockers/limits:** no safe native reclaim contract.
+- **References:** R8-FUT-03.
+
+### R10-A-06 — KV residency and sequence lifecycle
+
+- **Status:** planned
+- **Priority:** P1
+- **Phase:** R10.3
+- **Description:** Manage KV growth, sequence removal/copy/keep and active
+  protection at safe boundaries; no paged KV or tier migration claim.
+- **Rationale:** Dynamic execution needs clean KV ownership.
+- **Scope:** native sequence operations and accounting. Out: KV block paging.
+- **Ownership:** RAMforge runtime.
+- **Dependencies:** A-01, E-03, R6.1.
+- **Acceptance:** removal frees exactly the sequence's KV; refusal is explicit;
+  no active sequence is removed.
+- **Evidence required:** native KV observation across dynamic lifecycle.
+- **Blockers/limits:** no KV tier migration; partial removal refusal.
+- **References:** R10 `CURRENT_STATE_AUDIT.md`.
+
+### R10-A-07 — Weight, tensor and expert residency
+
+- **Status:** blocked
+- **Priority:** P1
+- **Phase:** R10.3
+- **Description:** Move from static placement/advisory policy to verified
+  runtime weight/tensor/expert movement where native support exists.
+- **Rationale:** The core long-term adaptive residency goal.
+- **Scope:** movement protocol, ownership and evidence. Out: simulation.
+- **Ownership:** RAMforge runtime + forgeCORE + native.
+- **Dependencies:** A-02/04/05, R8-FUT-06/07, R10-C.
+- **Acceptance:** native movement, synchronization, rollback, measured benefit.
+- **Evidence required:** native capability proof and end-to-end benchmark.
+- **Blockers/limits:** no native weight/tensor/expert relocation at pin.
+- **References:** R8-011, R9-D, R10-001.
+
+## R10-B — Heterogeneous Multi-GPU Execution
+
+### R10-B-01 — Device topology and capability discovery
+
+- **Status:** planned
+- **Priority:** P1
+- **Phase:** R10.5
+- **Description:** Discover devices, memory, backend support, interconnect and
+  peer capabilities; record provenance and freshness.
+- **Rationale:** Placement cannot generalize from one GPU.
+- **Scope:** discovery and topology model. Out: unverified bandwidth claims.
+- **Ownership:** RAMforge runtime.
+- **Dependencies:** R8-FUT-05, HW-001/008.
+- **Acceptance:** per-device facts are explicit; missing topology is unknown.
+- **Evidence required:** inventory from real machines.
+- **Blockers/limits:** hardware.
+- **References:** R10 `SUBSYSTEM_CONTRACTS.md`.
+
+### R10-B-02 — Static multi-device placement
+
+- **Status:** partially_implemented
+- **Priority:** P1
+- **Phase:** R10.5
+- **Description:** Bind forgeCORE static split modes, device lists and tensor
+  splits to a validated placement plan. forgeCORE reports a physically
+  validated layer split on a two-GPU reference machine; RAMforge has not
+  validated it locally and its planner is disconnected from execution.
+- **Rationale:** The API exists but the planner is disconnected and unvalidated.
+- **Scope:** static layer split; tensor split only as experimental. Out:
+  dynamic re-split.
+- **Ownership:** RAMforge runtime.
+- **Dependencies:** B-01, R8-012.
+- **Acceptance:** planner output is the execution input; per-device budgets
+  respected; unsupported architecture/mode refuses explicitly.
+- **Evidence required:** real multi-device run or blocked report.
+- **Blockers/limits:** no second discrete GPU; tensor split limitations.
+- **References:** R10 `CURRENT_STATE_AUDIT.md`.
+
+### R10-B-03 — Per-device budgets and KV placement accounting
+
+- **Status:** planned
+- **Priority:** P1
+- **Phase:** R10.5
+- **Description:** Account weights, KV and workspace per device, including
+  layer-owned KV and transition peaks.
+- **Rationale:** Aggregate VRAM hides per-device exhaustion.
+- **Scope:** accounting and admission. Out: KV migration.
+- **Ownership:** RAMforge runtime.
+- **Dependencies:** B-02, FND-02.
+- **Acceptance:** no device exceeds budget; KV location matches layer placement.
+- **Evidence required:** native per-device memory breakdown.
+- **Blockers/limits:** reporting granularity.
+- **References:** R8-FUT-05.
+
+### R10-B-04 — Device-specific evidence and compatibility
+
+- **Status:** planned
+- **Priority:** P2
+- **Phase:** R10.5
+- **Description:** Keep CPU/CUDA/Vulkan and per-device evidence separate; prevent
+  cross-device evidence leakage.
+- **Rationale:** Backend performance is not interchangeable.
+- **Scope:** identity/compatibility. Out: universal performance models.
+- **Ownership:** RAMforge runtime.
+- **Dependencies:** B-01, PERF-FUT-02/04.
+- **Acceptance:** incompatible evidence cannot authorize; intervals reflect
+  device identity.
+- **Evidence required:** cross-device comparison.
+- **Blockers/limits:** hardware.
+- **References:** PERF-FUT-04.
+
+### R10-B-05 — Interconnect and transfer cost model
+
+- **Status:** planned
+- **Priority:** P2
+- **Phase:** R10.5
+- **Description:** Model peer/PCIe/host transfer cost and synchronization;
+  measure before claiming benefit.
+- **Rationale:** Multi-GPU can be slower than single-GPU.
+- **Scope:** cost model and measurement. Out: P2P assumptions.
+- **Ownership:** RAMforge runtime.
+- **Dependencies:** B-03, HW-008.
+- **Acceptance:** predicted transfer cost compared with observation; error
+  surfaced.
+- **Evidence required:** measured transfers.
+- **Blockers/limits:** hardware/topology.
+- **References:** R10 `RESEARCH_DOSSIER.md`.
+
+### R10-B-06 — Dynamic multi-device re-split and KV migration
+
+- **Status:** blocked
+- **Priority:** P2
+- **Phase:** R10.5
+- **Description:** Change device partitioning or move KV after load.
+- **Rationale:** Long-term elasticity.
+- **Scope:** runtime re-split/migration. Out: static load-time placement.
+- **Ownership:** forgeCORE + native.
+- **Dependencies:** A-04/06, B-02.
+- **Acceptance:** safe re-split with synchronization, rollback and measurement.
+- **Evidence required:** native contract.
+- **Blockers/limits:** split is fixed at load; no KV migration.
+- **References:** R10 `BLOCKERS_AND_OPEN_QUESTIONS.md`.
+
+### R10-B-07 — Fair comparison and failure handling
+
+- **Status:** planned
+- **Priority:** P1
+- **Phase:** R10.5
+- **Description:** Compare multi-device against single-GPU and CPU baselines
+  under identical workloads, quality and resource gates; handle device failure.
+- **Rationale:** Promotion requires measured benefit, not topology novelty.
+- **Scope:** benchmark protocol and failure tests. Out: marketing claims.
+- **Ownership:** RAMforge runtime.
+- **Dependencies:** B-02/05, VAL-05.
+- **Acceptance:** no promotion without measured benefit; failure is explicit and
+  recoverable.
+- **Evidence required:** repeated end-to-end results.
+- **Blockers/limits:** hardware.
+- **References:** VAL-05.
+
+## R10-C — Intelligent MoE Execution
+
+### R10-C-01 — Architecture-specific expert metadata validation
+
+- **Status:** planned
+- **Priority:** P1
+- **Phase:** R10.5
+- **Description:** Validate expert count, active experts, tensor names, byte
+  ranges and shared/dense components per architecture before planning.
+- **Rationale:** Expert arithmetic from names is not execution support.
+- **Scope:** metadata and validation. Out: assuming active-expert residency.
+- **Ownership:** RAMforge runtime.
+- **Dependencies:** R3, R4, R10-FND-03.
+- **Acceptance:** unsupported architecture/quantization refuses before load;
+  expert bytes are labelled metadata arithmetic.
+- **Evidence required:** per-architecture fixtures (DeepSeek2, Mixtral-like,
+  `qwen4exp` metadata only).
+- **Blockers/limits:** architecture support; quantization gate.
+- **References:** R10 `CURRENT_STATE_AUDIT.md`.
+
+### R10-C-02 — Real routing observation and workload characterization
+
+- **Status:** partially_implemented
+- **Priority:** P1
+- **Phase:** R10.5
+- **Description:** Retain read-only CPU routing observation, reuse distance,
+  per-layer frequency and working-set estimates from real runs.
+- **Rationale:** Historical probability is not a guarantee, but it is the only
+  real routing evidence available.
+- **Scope:** observation and analysis. Out: using routing history as proof of
+  future selection.
+- **Ownership:** RAMforge runtime.
+- **Dependencies:** R4 MoE, R8-010.
+- **Acceptance:** observations are bounded, execution-scoped and labelled
+  CPU/read-only; no synthetic fixture is acceptance evidence.
+- **Evidence required:** real MoE run.
+- **Blockers/limits:** no native expert movement.
+- **References:** R9 `README.md`, `moe_routing.rs`.
+
+### R10-C-03 — Static expert placement plan
+
+- **Status:** planned
+- **Priority:** P2
+- **Phase:** R10.5
+- **Description:** Produce a typed plan that assigns expert tensors to CPU/GPU
+  buffers at load time, using capacity and routing evidence.
+- **Rationale:** Static offload is the only expert placement the substrate can
+  express.
+- **Scope:** plan and validation. Out: executing without a forgeCORE override.
+- **Ownership:** RAMforge runtime.
+- **Dependencies:** C-01/02, R10-FND-03.
+- **Acceptance:** plan covers all expert tensors; per-device budgets respected;
+  unsupported tensors refuse.
+- **Evidence required:** plan fixtures and budget tests.
+- **Blockers/limits:** forgeCORE override exposure.
+- **References:** R10 `RESEARCH_DOSSIER.md`.
+
+### R10-C-04 — Executable static expert placement
+
+- **Status:** blocked
+- **Priority:** P2
+- **Phase:** R10.5
+- **Description:** Execute the static expert placement through forgeCORE tensor
+  buffer overrides and verify the resulting native buffer placement.
+- **Rationale:** Planning alone does not change residency.
+- **Scope:** load-time placement and verification. Out: dynamic paging.
+- **Ownership:** forgeCORE + RAMforge.
+- **Dependencies:** C-03, forgeCORE override API.
+- **Acceptance:** native placement matches plan; quality/performance measured;
+  no silent fallback.
+- **Evidence required:** real MoE run with placement readback.
+- **Blockers/limits:** forgeCORE does not expose tensor overrides.
+- **References:** `common/arg.cpp` static MoE flags.
+
+### R10-C-05 — Dynamic expert paging and prefetch
+
+- **Status:** blocked
+- **Priority:** P2
+- **Phase:** R10.5
+- **Description:** Load/unload/prefetch routed experts during execution with
+  verified transfers and routing coordination.
+- **Rationale:** Static placement cannot fit the largest MoE models.
+- **Scope:** expert movement protocol. Out: simulation or metadata-only claims.
+- **Ownership:** forgeCORE + native.
+- **Dependencies:** C-04, A-04, R8-FUT-06.
+- **Acceptance:** verified expert bytes/load/unload, quality preservation and
+  measured benefit.
+- **Evidence required:** native expert API and real execution.
+- **Blockers/limits:** no native expert movement API.
+- **References:** R8-FUT-06, R10-003.
+
+### R10-C-06 — Routing-to-I/O coordination
+
+- **Status:** blocked
+- **Priority:** P2
+- **Phase:** R10.5
+- **Description:** Coordinate next-layer expert prediction, read requests,
+  buffer ownership and compute without stalling unrelated work.
+- **Rationale:** Expert paging is useless if reads and compute cannot overlap.
+- **Scope:** coordination and evidence. Out: assuming routing predictability.
+- **Ownership:** RAMforge runtime.
+- **Dependencies:** C-05, D-03/04.
+- **Acceptance:** measured overlap, bounded buffers, routing-miss handling.
+- **Evidence required:** real expert-streaming pipeline.
+- **Blockers/limits:** C-05.
+- **References:** R10 `EXECUTION_SCENARIOS.md`.
+
+### R10-C-07 — Expert failure and quality behavior
+
+- **Status:** planned
+- **Priority:** P2
+- **Phase:** R10.5
+- **Description:** Define behavior when an expert is unavailable, a transfer
+  fails, routing changes, or quality degrades.
+- **Rationale:** MoE failures must not silently change model semantics.
+- **Scope:** failure policy and tests. Out: modifying model math.
+- **Ownership:** RAMforge runtime.
+- **Dependencies:** C-05, VAL-06/09.
+- **Acceptance:** explicit failure/fallback; no silent expert substitution;
+  quality gate preserved.
+- **Evidence required:** fault injection on real MoE execution.
+- **Blockers/limits:** C-05.
+- **References:** R10 `CONTROLLED_AUTONOMY.md`.
+
+### R10-C-08 — 177B exploratory validation
+
+- **Status:** blocked
+- **Priority:** P2
+- **Phase:** R10.5
+- **Description:** Validate `Qwen3.8-177B-Flash-Next` execution only after
+  architecture, quantization, KV, tokenizer and expert strategy are proven.
+- **Rationale:** It is the most demanding local MoE target but not an R10
+  acceptance requirement.
+- **Scope:** explicit validation campaign. Out: executing during R10 planning or
+  using it as a mandatory gate.
+- **Ownership:** RAMforge + forgeCORE + native pin decision.
+- **Dependencies:** C-01/04/05, HW-006, R9 correction.
+- **Acceptance:** real load/inference/quality/resource evidence; no OOM crash.
+- **Evidence required:** end-to-end run.
+- **Blockers/limits:** `qwen4exp`/IQ gate; no expert movement; 80 GB.
+- **References:** R10 `CURRENT_STATE_AUDIT.md`.
+
+## R10-D — Advanced I/O and Execution Pipeline
+
+### R10-D-01 — Phase-separated pipeline instrumentation
+
+- **Status:** planned
+- **Priority:** P1
+- **Phase:** R10.3
+- **Description:** Measure read, transfer, wait, compute and end-to-end time per
+  layer/iteration with execution identity.
+- **Rationale:** Overlap cannot be proven without separated phases.
+- **Scope:** instrumentation and bounded traces. Out: per-token unbounded logs.
+- **Ownership:** RAMforge runtime.
+- **Dependencies:** FND-05, R9-C.
+- **Acceptance:** phase totals reconcile with wall time within a stated error;
+  trace is bounded.
+- **Evidence required:** real inference traces.
+- **Blockers/limits:** native/backend timestamps.
+- **References:** R10 `VALIDATION_STRATEGY.md` Gate 4.
+
+### R10-D-02 — Legacy CPU layer prefetch and double-buffering
+
+- **Status:** planned
+- **Priority:** P1
+- **Phase:** R10.3
+- **Description:** Load the next layer while computing the current one, with
+  explicit budget charges, buffer ownership, cancellation and release.
+- **Rationale:** The legacy engine currently loads then computes serially.
+- **Scope:** real model compute/read overlap. Out: synthetic consumer claims.
+- **Ownership:** RAMforge runtime.
+- **Dependencies:** D-01, R9-A/C.
+- **Acceptance:** output equality; measured overlap or honest negative result;
+  budget never exceeded; cancellation safe.
+- **Evidence required:** serial vs double-buffered real inference.
+- **Blockers/limits:** memory for two layers; backend threading.
+- **References:** R9 `README.md`.
+
+### R10-D-03 — Buffer pools, backpressure and cancellation
+
+- **Status:** planned
+- **Priority:** P1
+- **Phase:** R10.3
+- **Description:** Integrate bounded buffer pools and backpressure with the
+  controller; propagate cancellation and failure without deadlock or leaks.
+- **Rationale:** R9 proved the primitive; it is not integrated with execution.
+- **Scope:** pool lifecycle and failure propagation. Out: unbounded queues.
+- **Ownership:** RAMforge runtime.
+- **Dependencies:** D-01, FND-08.
+- **Acceptance:** peak in-flight bytes bounded; mid-run cancellation terminates;
+  injected failure releases buffers.
+- **Evidence required:** integration/fault tests.
+- **Blockers/limits:** none technical.
+- **References:** R9 `streaming.rs`.
+
+### R10-D-04 — Read prioritization and prefetch prediction
+
+- **Status:** planned
+- **Priority:** P2
+- **Phase:** R10.3
+- **Description:** Prioritize critical-path reads and use bounded prediction for
+  prefetch; avoid wasting bandwidth on low-confidence hints.
+- **Rationale:** Storage bandwidth is the bottleneck for oversized models.
+- **Scope:** scheduling/prediction policy. Out: cache eviction guarantees.
+- **Ownership:** RAMforge runtime.
+- **Dependencies:** D-01/03, F-01.
+- **Acceptance:** critical path improves or is unchanged; wasted prefetch
+  reported; bounds enforced.
+- **Evidence required:** workload comparison.
+- **Blockers/limits:** prediction accuracy.
+- **References:** R2/R9.
+
+### R10-D-05 — ForgeCore read/staging/transfer/compute pipeline
+
+- **Status:** blocked
+- **Priority:** P1
+- **Phase:** R10.3
+- **Description:** Integrate bounded reads, staging, H2D and compute through a
+  safe forgeCORE boundary with verified overlap.
+- **Rationale:** The legacy path does not make ForgeCore out-of-core.
+- **Scope:** pipeline contract and evidence. Out: native source changes.
+- **Ownership:** forgeCORE + RAMforge.
+- **Dependencies:** D-01/03, R9-001, forgeCORE streaming contract.
+- **Acceptance:** real model execution with separated phases and measured
+  overlap; no static-placement-only claim.
+- **Evidence required:** ForgeCore execution evidence.
+- **Blockers/limits:** no controlled weight streaming.
+- **References:** R9-001, R10-005.
+
+### R10-D-06 — Runtime storage hierarchy and cache policy
+
+- **Status:** planned
+- **Priority:** P2
+- **Phase:** R10.3
+- **Description:** Model NVMe/SSD/HDD/host/device tiers with explicit cache
+  state, readahead, O_DIRECT policy and measured bandwidth.
+- **Rationale:** Storage is part of execution; page cache is not controlled.
+- **Scope:** classification, policy and measurement. Out: destructive cache
+  experiments.
+- **Ownership:** RAMforge runtime.
+- **Dependencies:** D-01, R9-A, R9-005.
+- **Acceptance:** mechanism labels correct; no cache-served throughput claimed
+  as physical; policy comparison measured.
+- **Evidence required:** warm/cold/physical traces.
+- **Blockers/limits:** cache control.
+- **References:** R10-006.
+
+### R10-D-07 — CPU/GPU pipeline overlap
+
+- **Status:** partially_implemented
+- **Priority:** P2
+- **Phase:** R10.3
+- **Description:** Measure and coordinate staging transfers with compute,
+  including stream/event identity and wait evidence. Staging is currently
+  whole-layer, CUDA-only and boundary-committed; native reports no general
+  transfer/compute overlap contract.
+- **Rationale:** Asynchronous APIs do not prove overlap.
+- **Scope:** staging-local overlap and evidence. Out: dynamic weight migration
+  or a general async contract.
+- **Ownership:** RAMforge runtime + forgeCORE.
+- **Dependencies:** D-03/05, R8-007.
+- **Acceptance:** measured staging overlap and end-to-end effect; no claim from
+  async return alone; negative results recorded.
+- **Evidence required:** real transfer/compute traces.
+- **Blockers/limits:** one in-flight transfer, first GPU only, no general fence.
+- **References:** R8 transfer report, CUDA stream docs.
+
+### R10-D-08 — End-to-end pipeline acceptance
+
+- **Status:** planned
+- **Priority:** P1
+- **Phase:** R10.3
+- **Description:** Compare serial vs pipelined inference on real models with
+  quality, memory, transfer, latency and throughput evidence.
+- **Rationale:** A pipeline is useful only if the end-to-end result improves or
+  the negative result is documented.
+- **Scope:** benchmark protocol. Out: synthetic consumers.
+- **Ownership:** RAMforge runtime.
+- **Dependencies:** D-02/05/07, VAL-04.
+- **Acceptance:** reproducible comparison; quality preserved; no hidden resource
+  violation.
+- **Evidence required:** raw runs and statistics.
+- **Blockers/limits:** time and stable workloads.
+- **References:** VAL-04.
+
+## R10-E — Continuous Adaptive Scheduling
+
+### R10-E-01 — Iteration-level running set
+
+- **Status:** planned
+- **Priority:** P1
+- **Phase:** R10.4
+- **Description:** Replace one-shot batch formation with a running set that is
+  re-evaluated at each decode-iteration boundary.
+- **Rationale:** This is the highest-confidence dynamic capability at the
+  current substrate.
+- **Scope:** running set, token budget, batch assembly. Out: mid-graph mutation.
+- **Ownership:** RAMforge runtime.
+- **Dependencies:** FND-04, R7-CORE.
+- **Acceptance:** per-request output identity; no native limit violation;
+  terminal-state invariants preserved.
+- **Evidence required:** real batched/sequential comparison.
+- **Blockers/limits:** none for boundary scheduling.
+- **References:** R10-004, R7-NEXT.
+
+### R10-E-02 — Dynamic arrivals and waiting queue
+
+- **Status:** planned
+- **Priority:** P1
+- **Phase:** R10.4
+- **Description:** Admit requests arriving during execution at iteration
+  boundaries, within token/KV/resource budgets.
+- **Rationale:** Static batches waste slots and inflate queue wait.
+- **Scope:** arrival admission/deferral. Out: preemption without safety.
+- **Ownership:** RAMforge runtime.
+- **Dependencies:** E-01, R10-FND-02.
+- **Acceptance:** bounded latency/fairness; no overcommit; deferral is explicit.
+- **Evidence required:** arrival-stream benchmark.
+- **Blockers/limits:** KV capacity.
+- **References:** Orca/vLLM evidence.
+
+### R10-E-03 — Sequence completion, cancellation and KV removal
+
+- **Status:** planned
+- **Priority:** P1
+- **Phase:** R10.4
+- **Description:** Remove completed/cancelled sequences without ending the
+  batch; release KV via native sequence operations at boundaries.
+- **Rationale:** Completed work must not hold slots or KV.
+- **Scope:** removal and verification. Out: mid-graph removal.
+- **Ownership:** RAMforge runtime.
+- **Dependencies:** E-01, A-06.
+- **Acceptance:** remaining outputs identical; KV release verified; refusal
+  handled explicitly.
+- **Evidence required:** native sequence lifecycle test.
+- **Blockers/limits:** partial removal refusal.
+- **References:** R7N-004.
+
+### R10-E-04 — Safe native interruption contract
+
+- **Status:** blocked
+- **Priority:** P1
+- **Phase:** R10.4
+- **Description:** Expose a forgeCORE abort contract with callback lifetime,
+  thread safety, return semantics, KV rollback and observation. The native
+  callback is CPU-only; CUDA interruption requires new native code.
+- **Rationale:** The native callback exists, but RAMforge cannot safely use it.
+- **Scope:** CPU contract and tests. Out: native source changes or CUDA claims.
+- **Ownership:** forgeCORE + RAMforge.
+- **Dependencies:** R7N-002/008, forgeCORE.
+- **Acceptance:** abort at a defined boundary; no corrupted other sequences;
+  rollback observed; cancellation latency measured.
+- **Evidence required:** native interruption experiment.
+- **Blockers/limits:** forgeCORE does not expose the setter; CUDA has no abort.
+- **References:** R10 `CURRENT_STATE_AUDIT.md`.
+
+### R10-E-05 — Dynamic batch reconstruction and priority
+
+- **Status:** planned
+- **Priority:** P1
+- **Phase:** R10.4
+- **Description:** Rebuild membership after completion, arrival or priority
+  change without duplicate/lost requests.
+- **Rationale:** Static membership underutilizes the batch.
+- **Scope:** membership transitions. Out: mid-decode mutation.
+- **Ownership:** RAMforge runtime.
+- **Dependencies:** E-01/02/03.
+- **Acceptance:** deterministic membership; no request duplication/loss; trace
+  explains changes.
+- **Evidence required:** transition trace.
+- **Blockers/limits:** none technical.
+- **References:** R7N-005.
+
+### R10-E-06 — Per-request sampling, stop and isolation
+
+- **Status:** planned
+- **Priority:** P1
+- **Phase:** R10.4
+- **Description:** Preserve independent sampling, EOS/stop/max/context and
+  failure isolation across dynamic membership.
+- **Rationale:** Dynamic batching must not leak state between requests.
+- **Scope:** sampling/stop/output isolation. Out: shared sampling state.
+- **Ownership:** RAMforge runtime.
+- **Dependencies:** E-01/03, R7-CORE.
+- **Acceptance:** output identity for deterministic settings; one failure does
+  not change others; stop reasons correct.
+- **Evidence required:** mixed stop/EOS/failure test.
+- **Blockers/limits:** native batch limits.
+- **References:** R7 correction handoff.
+
+### R10-E-07 — Cost-aware fairness and deadlines
+
+- **Status:** planned
+- **Priority:** P2
+- **Phase:** R10.4
+- **Description:** Account prompt/output cost, priority, aging and deadlines in
+  admission and ordering.
+- **Rationale:** Count-based fairness is insufficient for heterogeneous work.
+- **Scope:** policy and metrics. Out: starvation.
+- **Ownership:** RAMforge runtime.
+- **Dependencies:** E-02, R7X-002/005.
+- **Acceptance:** weighted share/starvation bounds; deadline misses reported.
+- **Evidence required:** mixed workload comparison.
+- **Blockers/limits:** metric definition.
+- **References:** R7X-002.
+
+### R10-E-08 — Cancellation, backpressure and failure recovery
+
+- **Status:** planned
+- **Priority:** P1
+- **Phase:** R10.4
+- **Description:** Propagate cancellation, queue pressure and native/partial
+  failures through the dynamic scheduler without leaking state.
+- **Rationale:** Dynamic execution increases failure surface.
+- **Scope:** failure/backpressure paths. Out: unsafe interruption.
+- **Ownership:** RAMforge runtime.
+- **Dependencies:** E-03/06, FND-08.
+- **Acceptance:** every request terminal; reservations released; no
+  cross-request corruption.
+- **Evidence required:** fault injection.
+- **Blockers/limits:** abort contract.
+- **References:** R7X-007, VAL-09.
+
+### R10-E-09 — Continuous scheduler soak and evidence
+
+- **Status:** planned
+- **Priority:** P1
+- **Phase:** R10.4
+- **Description:** Run prolonged arrival streams with bounded queue, memory and
+  evidence; report latency/fairness/terminal-state distributions.
+- **Rationale:** Short runs cannot prove dynamic stability.
+- **Scope:** soak and reporting. Out: production daemon scope.
+- **Ownership:** RAMforge runtime.
+- **Dependencies:** E-01..08, R7X-001.
+- **Acceptance:** no leak/hang; bounded collections; stable percentiles.
+- **Evidence required:** time series and final audit.
+- **Blockers/limits:** runtime cost.
+- **References:** R7X-001.
+
+## R10-F — Predictive Runtime Intelligence
+
+### R10-F-01 — Global prediction targets
+
+- **Status:** partially_implemented
+- **Priority:** P1
+- **Phase:** R10.6
+- **Description:** Define predictions for host/VRAM pressure, KV growth, I/O and
+  transfer pressure, queue wait, pipeline congestion, migration cost, device
+  contention and workload change.
+- **Rationale:** R2 predicts isolated configuration metrics, not coordinated
+  consequences.
+- **Scope:** target definitions and evidence sources. Out: new opaque model.
+- **Ownership:** RAMforge runtime.
+- **Dependencies:** R2, FND-05, H-09.
+- **Acceptance:** each target has units, scope, evidence source, interval and
+  abstention rule.
+- **Evidence required:** target-by-target validation.
+- **Blockers/limits:** data coverage.
+- **References:** R10 `SUBSYSTEM_CONTRACTS.md`.
+
+### R10-F-02 — Prediction intervals and calibration
+
+- **Status:** planned
+- **Priority:** P1
+- **Phase:** R10.6
+- **Description:** Add calibrated intervals, coverage reporting and
+  conformal-style abstention where assumptions hold.
+- **Rationale:** Point predictions overstate confidence.
+- **Scope:** calibration/validation. Out: guarantees under untested shift.
+- **Ownership:** RAMforge runtime.
+- **Dependencies:** F-01, PERF-FUT-05.
+- **Acceptance:** coverage measured on held-out local evidence; assumptions and
+  invalidation conditions stated.
+- **Evidence required:** repeated-run calibration report.
+- **Blockers/limits:** sample count.
+- **References:** conformal prediction.
+
+### R10-F-03 — Staleness, compatibility, extrapolation and abstention
+
+- **Status:** planned
+- **Priority:** P1
+- **Phase:** R10.6
+- **Description:** Reject stale/incompatible evidence, classify extrapolation
+  and abstain when the target is outside the validated envelope.
+- **Rationale:** Reusing evidence across backends/devices is unsafe.
+- **Scope:** evidence filtering and abstention. Out: universal transfer.
+- **Ownership:** RAMforge runtime.
+- **Dependencies:** F-01/02, PERF-FUT-02/12.
+- **Acceptance:** stale/incompatible evidence never authorizes; abstention is
+  visible and testable.
+- **Evidence required:** invalidation matrix.
+- **Blockers/limits:** metadata gaps.
+- **References:** R2 identity.
+
+### R10-F-04 — Prediction-versus-observation error tracking
+
+- **Status:** planned
+- **Priority:** P1
+- **Phase:** R10.6
+- **Description:** Record predicted/observed values per plan/action with error,
+  interval coverage and bias; feed calibration without unbounded retention.
+- **Rationale:** Predictions must improve from real execution.
+- **Scope:** feedback records and reports. Out: silent model retraining.
+- **Ownership:** RAMforge runtime.
+- **Dependencies:** F-01/02, H-10.
+- **Acceptance:** error distributions per metric/identity; stale records pruned.
+- **Evidence required:** real run comparison.
+- **Blockers/limits:** observation granularity.
+- **References:** R5 observe/reconcile.
+
+### R10-F-05 — Bounded online calibration
+
+- **Status:** planned
+- **Priority:** P2
+- **Phase:** R10.6
+- **Description:** Optionally recalibrate from local observations within an
+  explicit budget, respecting compatibility and quality gates.
+- **Rationale:** Evidence freshness without hidden background work.
+- **Scope:** opt-in calibration loop. Out: daemon or uncontrolled experiments.
+- **Ownership:** RAMforge runtime.
+- **Dependencies:** F-02/04, G-03.
+- **Acceptance:** budget enforced; no production change without policy; results
+  persisted with provenance.
+- **Evidence required:** calibration experiment.
+- **Blockers/limits:** user opt-in.
+- **References:** PERF-FUT-09.
+
+### R10-F-06 — Prediction-driven global planning
+
+- **Status:** planned
+- **Priority:** P1
+- **Phase:** R10.6
+- **Description:** Use predictions as proposal inputs and candidate scores, with
+  confidence weighting and abstention, never as proof of feasibility.
+- **Rationale:** Prediction should improve arbitration, not bypass constraints.
+- **Scope:** planner integration. Out: prediction-only admission.
+- **Ownership:** RAMforge runtime.
+- **Dependencies:** F-01..04, H-05.
+- **Acceptance:** low-confidence predictions cannot authorize; hard constraints
+  still dominate.
+- **Evidence required:** A/B planner comparison.
+- **Blockers/limits:** calibration.
+- **References:** R10 `GLOBAL_EXECUTION_PLANNER.md`.
+
+### R10-F-07 — Multi-device and cross-model evidence identity
+
+- **Status:** planned
+- **Priority:** P2
+- **Phase:** R10.6
+- **Description:** Scope evidence per device topology, model family and backend;
+  prevent leakage between incompatible identities.
+- **Rationale:** Multi-device and cross-model prediction require distinct
+  records.
+- **Scope:** identity/compatibility. Out: one universal dataset.
+- **Ownership:** RAMforge runtime.
+- **Dependencies:** F-03, PERF-FUT-04, B-04.
+- **Acceptance:** no cross-device/model authorization without compatibility.
+- **Evidence required:** multi-device/multi-model evidence.
+- **Blockers/limits:** hardware/models.
+- **References:** PERF-FUT-04.
+
+## R10-G — Controlled Self-Optimization
+
+### R10-G-01 — Observe and diagnose
+
+- **Status:** partially_implemented
+- **Priority:** P1
+- **Phase:** R10.6
+- **Description:** Turn execution observations into a bounded diagnosis:
+  bottleneck, prediction error, resource pressure, quality change, failure.
+- **Rationale:** Adaptation without diagnosis is arbitrary.
+- **Scope:** diagnosis pipeline. Out: autonomous code changes.
+- **Ownership:** RAMforge runtime.
+- **Dependencies:** FND-05, F-04.
+- **Acceptance:** diagnosis cites evidence and confidence; unknown stays unknown.
+- **Evidence required:** diagnosis fixtures/real runs.
+- **Blockers/limits:** observability.
+- **References:** R5 observe/reconcile.
+
+### R10-G-02 — Bounded alternative generation
+
+- **Status:** planned
+- **Priority:** P2
+- **Phase:** R10.6
+- **Description:** Generate a bounded, explainable set of alternative strategies
+  from existing planners; no unbounded search or generic agent.
+- **Rationale:** Optimization needs alternatives but must stay controllable.
+- **Scope:** portfolio generation. Out: exhaustive configuration sweeps.
+- **Ownership:** RAMforge runtime.
+- **Dependencies:** G-01, H-02.
+- **Acceptance:** alternatives are feasible candidates with expected effects;
+  cap enforced.
+- **Evidence required:** portfolio fixtures.
+- **Blockers/limits:** planner maturity.
+- **References:** R5 adaptive candidates.
+
+### R10-G-03 — Experiment policy and budgets
+
+- **Status:** planned
+- **Priority:** P1
+- **Phase:** R10.6
+- **Description:** Define opt-in experiments with time/bytes/count/concurrency
+  limits, baseline, stopping rule and cleanup.
+- **Rationale:** Uncontrolled experimentation is forbidden.
+- **Scope:** experiment lifecycle. Out: background experimentation by default.
+- **Ownership:** RAMforge runtime.
+- **Dependencies:** FND-07, G-02.
+- **Acceptance:** no experiment without a budget; abort/cleanup works; results
+  bounded.
+- **Evidence required:** budget enforcement tests.
+- **Blockers/limits:** user settings.
+- **References:** R10 `CONTROLLED_AUTONOMY.md`.
+
+### R10-G-04 — Baseline selection and statistical comparison
+
+- **Status:** planned
+- **Priority:** P1
+- **Phase:** R10.6
+- **Description:** Select a compatible baseline, repeat measurements, report
+  medians/dispersion/intervals and avoid single-run promotion.
+- **Rationale:** Noise can masquerade as improvement.
+- **Scope:** statistics and baseline policy. Out: universal benchmarks.
+- **Ownership:** RAMforge runtime.
+- **Dependencies:** G-03, QUAL-012.
+- **Acceptance:** sample sufficiency; confidence intervals; no promotion from
+  incompatible/noisy evidence.
+- **Evidence required:** repeated A/B runs.
+- **Blockers/limits:** time.
+- **References:** QUAL-012.
+
+### R10-G-05 — Quality and performance gates
+
+- **Status:** planned
+- **Priority:** P0
+- **Phase:** R10.6
+- **Description:** Require quality and performance gates for any promoted
+  strategy; a quality failure vetoes performance gain.
+- **Rationale:** Optimization must not trade away correctness silently.
+- **Scope:** gate composition. Out: semantic equivalence from lexical checks.
+- **Ownership:** RAMforge runtime.
+- **Dependencies:** G-04, VAL-06, QUAL-010.
+- **Acceptance:** no promotion without scope-compatible quality evidence.
+- **Evidence required:** baseline/candidate quality report.
+- **Blockers/limits:** evaluator coverage.
+- **References:** R10 `VALIDATION_STRATEGY.md`.
+
+### R10-G-06 — Authorization, promotion and rollback
+
+- **Status:** planned
+- **Priority:** P1
+- **Phase:** R10.6
+- **Description:** Class C authorization for persistent promotion; retain
+  last-known-good; rollback with its own audit.
+- **Rationale:** Persistent changes require user control.
+- **Scope:** promotion/rollback. Out: silent default changes.
+- **Ownership:** RAMforge runtime.
+- **Dependencies:** G-05, FND-07/08.
+- **Acceptance:** promotion confirmed; rollback restores a valid baseline;
+  audit complete.
+- **Evidence required:** promotion/rollback test.
+- **Blockers/limits:** none technical.
+- **References:** R10 `CONTROLLED_AUTONOMY.md`.
+
+### R10-G-07 — Hysteresis, cooldowns and oscillation prevention
+
+- **Status:** planned
+- **Priority:** P1
+- **Phase:** R10.6
+- **Description:** Require a margin over noise, minimum dwell time, revision
+  caps and flip-flop detection before changing strategy.
+- **Rationale:** Adaptive systems can oscillate.
+- **Scope:** stability controls. Out: literal TCP implementation.
+- **Ownership:** RAMforge runtime.
+- **Dependencies:** G-04/06, H-08.
+- **Acceptance:** oscillation fixtures are blocked; decisions explain hysteresis.
+- **Evidence required:** repeated workload trace.
+- **Blockers/limits:** metric noise.
+- **References:** RFC 5681 analogy.
+
+### R10-G-08 — Decision provenance and strategy evidence
+
+- **Status:** planned
+- **Priority:** P1
+- **Phase:** R10.6
+- **Description:** Persist strategy portfolio, experiments, decisions,
+  authorization, outcome and rollback with bounded retention.
+- **Rationale:** Reproducibility and audit.
+- **Scope:** persistence. Out: unbounded history.
+- **Ownership:** RAMforge runtime.
+- **Dependencies:** H-10, G-06.
+- **Acceptance:** round-trip; retention; no orphan evidence.
+- **Evidence required:** persistence tests.
+- **Blockers/limits:** store migration.
+- **References:** R2 store.
+
+### R10-G-09 — Repeated failure handling
+
+- **Status:** planned
+- **Priority:** P1
+- **Phase:** R10.6
+- **Description:** Disable a repeatedly failing strategy, back off, require
+  authorization to retry and preserve the failure evidence.
+- **Rationale:** Retry loops waste resources and can destabilize execution.
+- **Scope:** failure policy. Out: infinite retries.
+- **Ownership:** RAMforge runtime.
+- **Dependencies:** G-06/07, VAL-09.
+- **Acceptance:** bounded attempts; permanent failure visible; no retry storm.
+- **Evidence required:** fault injection.
+- **Blockers/limits:** none technical.
+- **References:** R10 `CONTROLLED_AUTONOMY.md`.
+
+### R10-G-10 — Reproducible improvement demonstration
+
+- **Status:** planned
+- **Priority:** P2
+- **Phase:** R10.6
+- **Description:** Demonstrate at least one strategy improvement against a
+  baseline with repeated runs, quality preservation and resource bounds.
+- **Rationale:** The loop is only useful if it improves behavior.
+- **Scope:** end-to-end experiment. Out: universal performance claims.
+- **Ownership:** RAMforge runtime.
+- **Dependencies:** G-01..09.
+- **Acceptance:** reproducible improvement or documented negative result.
+- **Evidence required:** raw runs and statistics.
+- **Blockers/limits:** workload/time.
+- **References:** VAL-08.
+
+## R10-VAL — End-to-End Validation
+
+### R10-VAL-01 — Gate 1 global planning
+
+- **Status:** planned
+- **Priority:** P0
+- **Phase:** R10.7
+- **Description:** Prove multiple planners contribute to one deterministic,
+  explainable global decision.
+- **Rationale:** The planner is the architectural core.
+- **Scope:** shadow/integration. Out: execution authority.
+- **Ownership:** RAMforge runtime.
+- **Dependencies:** H-01..07.
+- **Acceptance:** conflict/abstention/determinism fixtures pass.
+- **Evidence required:** plan snapshots and timing.
+- **Blockers/limits:** planner implementation.
+- **References:** VALIDATION_STRATEGY Gate 1.
+
+### R10-VAL-02 — Gate 2 resource correctness
+
+- **Status:** planned
+- **Priority:** P0
+- **Phase:** R10.7
+- **Description:** Prove reservations, ownership, accounting and release match
+  observed native state under success/failure/cancellation.
+- **Rationale:** Resource bugs are safety bugs.
+- **Scope:** integration. Out: hidden buffers.
+- **Ownership:** RAMforge runtime.
+- **Dependencies:** FND-01/02/08.
+- **Acceptance:** no leak/double count; mismatch reported.
+- **Evidence required:** ledger/native reconciliation.
+- **Blockers/limits:** observation granularity.
+- **References:** Gate 2.
+
+### R10-VAL-03 — Gate 3 dynamic execution
+
+- **Status:** planned
+- **Priority:** P1
+- **Phase:** R10.7
+- **Description:** Prove arrivals/completions/removals preserve outputs, KV
+  isolation and terminal state.
+- **Rationale:** Dynamic scheduling is only useful if safe.
+- **Scope:** real CPU integration. Out: mid-graph preemption.
+- **Ownership:** RAMforge runtime.
+- **Dependencies:** E-01..03/05/06.
+- **Acceptance:** identity/isolation/limits/cleanup pass.
+- **Evidence required:** batch traces and outputs.
+- **Blockers/limits:** none for boundary scheduling.
+- **References:** Gate 3.
+
+### R10-VAL-04 — Gate 4 I/O and compute integration
+
+- **Status:** planned
+- **Priority:** P1
+- **Phase:** R10.7
+- **Description:** Prove real model inference separates and coordinates read,
+  transfer, wait and compute.
+- **Rationale:** Synthetic consumers are not proof.
+- **Scope:** real model. Out: async-return claims.
+- **Ownership:** RAMforge runtime.
+- **Dependencies:** D-01/02/08.
+- **Acceptance:** phase evidence and measured effect or negative result.
+- **Evidence required:** raw traces.
+- **Blockers/limits:** ForgeCore streaming.
+- **References:** Gate 4.
+
+### R10-VAL-05 — Gate 5 heterogeneous execution
+
+- **Status:** blocked
+- **Priority:** P1
+- **Phase:** R10.7
+- **Description:** Compare multi-device against single-device/CPU fairly.
+- **Rationale:** Multi-GPU must prove benefit.
+- **Scope:** hardware-gated. Out: simulation.
+- **Ownership:** RAMforge + hardware.
+- **Dependencies:** B-02/05/07.
+- **Acceptance:** repeated measured comparison; explicit failure/fallback.
+- **Evidence required:** multi-device runs.
+- **Blockers/limits:** no second discrete GPU.
+- **References:** Gate 5.
+
+### R10-VAL-06 — Gate 6 quality preservation
+
+- **Status:** planned
+- **Priority:** P0
+- **Phase:** R10.7
+- **Description:** Prove no quality-regressing strategy can be promoted.
+- **Rationale:** Quality is a gate, not a footnote.
+- **Scope:** integration. Out: lexical equivalence as semantic proof.
+- **Ownership:** RAMforge runtime.
+- **Dependencies:** G-05, QUAL-010.
+- **Acceptance:** negative control blocked; unknown evidence blocks promotion.
+- **Evidence required:** quality reports.
+- **Blockers/limits:** evaluator coverage.
+- **References:** Gate 6.
+
+### R10-VAL-07 — Gate 7 controlled autonomy
+
+- **Status:** planned
+- **Priority:** P0
+- **Phase:** R10.7
+- **Description:** Prove A/B/C/D enforcement, budget limits and auditability.
+- **Rationale:** Autonomy without control is unsafe.
+- **Scope:** integration/audit. Out: unrestricted automation.
+- **Ownership:** RAMforge runtime.
+- **Dependencies:** FND-07, G-06.
+- **Acceptance:** no C without confirmation; D refused; no silent expansion.
+- **Evidence required:** policy/audit tests.
+- **Blockers/limits:** user defaults.
+- **References:** Gate 7.
+
+### R10-VAL-08 — Gate 8 self-optimization
+
+- **Status:** planned
+- **Priority:** P1
+- **Phase:** R10.7
+- **Description:** Prove a reproducible improvement with quality/resource gates.
+- **Rationale:** The loop needs a result.
+- **Scope:** end-to-end. Out: single-run claims.
+- **Ownership:** RAMforge runtime.
+- **Dependencies:** G-10.
+- **Acceptance:** repeated improvement or documented negative.
+- **Evidence required:** experiment records.
+- **Blockers/limits:** time.
+- **References:** Gate 8.
+
+### R10-VAL-09 — Gate 9 failure resilience
+
+- **Status:** planned
+- **Priority:** P0
+- **Phase:** R10.7
+- **Description:** Inject cancellation, timeout, transfer/native failure,
+  reservation failure and persistence corruption.
+- **Rationale:** Adaptive runtimes fail in complex ways.
+- **Scope:** fault injection. Out: unsafe native fault injection.
+- **Ownership:** RAMforge runtime.
+- **Dependencies:** FND-08, E-08, G-09.
+- **Acceptance:** terminal state, release, no cross-request corruption.
+- **Evidence required:** injection logs.
+- **Blockers/limits:** safe injection points.
+- **References:** Gate 9.
+
+### R10-VAL-10 — Gate 10 end-to-end orchestration
+
+- **Status:** planned
+- **Priority:** P1
+- **Phase:** R10.7
+- **Description:** Run the three dossier scenarios with multiple subsystems
+  collaborating through the global planner.
+- **Rationale:** The final proof is a coherent runtime.
+- **Scope:** realistic end-to-end. Out: every feature at once.
+- **Ownership:** RAMforge runtime.
+- **Dependencies:** VAL-01..09.
+- **Acceptance:** explainable plan, enforced policy, refused blockers, quality/
+  resource evidence.
+- **Evidence required:** scenario reports.
+- **Blockers/limits:** all prior gates.
+- **References:** EXECUTION_SCENARIOS.
+
+## R10 Legacy Work-Item Registry
+
+These IDs are retained for continuity. They are subordinate to R10-A..H and
+must not duplicate their acceptance criteria.
 
 ### R10-001 — Advanced dynamic residency
 
-- **Status:** planned
+- **Status:** blocked
 - **Priority:** P2
 - **Phase:** R10
 - **Description:** Integrate safe dynamic movement into runtime policy.
 - **Rationale:** Long-term adaptive execution.
-- **Dependencies:** R8-FUT-07, R9-D.
+- **Scope:** integration; out: inventing native movement.
+- **Ownership:** RAMforge + forgeCORE.
+- **Dependencies:** R8-FUT-07, R9-D, R10-A.
 - **Acceptance:** safe, measured migration benefit.
 - **Evidence required:** end-to-end dynamic workload.
-- **Blockers/limits:** native capability.
-- **References:** R8/R9.
+- **Blockers/limits:** no native relocation API.
+- **References:** R10-A.
 
 ### R10-002 — Multi-GPU execution and placement
 
@@ -983,11 +2476,13 @@ R10 is deferred until R8 and R9 correction campaigns.
 - **Phase:** R10
 - **Description:** Multi-GPU inference, placement and transfer.
 - **Rationale:** Scale and capacity.
-- **Dependencies:** R8-FUT-05/HW-001.
+- **Scope:** static and measured; out: unvalidated claims.
+- **Ownership:** RAMforge + hardware.
+- **Dependencies:** R8-FUT-05/HW-001, R10-B.
 - **Acceptance:** real multi-GPU inference and accounting.
 - **Evidence required:** hardware measurements.
-- **Blockers/limits:** hardware.
-- **References:** R8-012.
+- **Blockers/limits:** no second discrete GPU.
+- **References:** R10-B.
 
 ### R10-003 — Real MoE expert-aware execution
 
@@ -996,24 +2491,28 @@ R10 is deferred until R8 and R9 correction campaigns.
 - **Phase:** R10
 - **Description:** Expert-aware execution/residency.
 - **Rationale:** Large MoE feasibility.
-- **Dependencies:** R8-FUT-06.
+- **Scope:** real execution; out: synthetic routing.
+- **Ownership:** forgeCORE + native.
+- **Dependencies:** R8-FUT-06, R10-C.
 - **Acceptance:** real routing and expert residency evidence.
-- **Evidence required:** real MoE model.
-- **Blockers/limits:** native expert APIs.
-- **References:** R8-010.
+- **Evidence required:** real MoE model and native expert API.
+- **Blockers/limits:** no native expert movement.
+- **References:** R10-C.
 
-### R10-004 — Continuous batching and native interruption integration
+### R10-004 — Continuous batching and interruption integration
 
 - **Status:** blocked
 - **Priority:** P2
 - **Phase:** R10
 - **Description:** Integrate R7.next capabilities.
 - **Rationale:** Production arrival streams.
-- **Dependencies:** R7N-001..008.
+- **Scope:** iteration-level and interruption; out: mid-graph mutation claims.
+- **Ownership:** RAMforge + forgeCORE.
+- **Dependencies:** R7N-001..008, R10-E.
 - **Acceptance:** dynamic batch correctness and cancellation.
 - **Evidence required:** real dynamic scheduler.
-- **Blockers/limits:** native execution contract.
-- **References:** R7.next.
+- **Blockers/limits:** forgeCORE execution contract.
+- **References:** R10-E.
 
 ### R10-005 — Advanced I/O scheduling
 
@@ -1021,12 +2520,14 @@ R10 is deferred until R8 and R9 correction campaigns.
 - **Priority:** P2
 - **Phase:** R10
 - **Description:** Runtime-aware read/transfer/compute scheduling.
-- **Rationale:** Storage becomes part of the execution pipeline.
-- **Dependencies:** R9-C/E.
+- **Rationale:** Storage becomes part of execution.
+- **Scope:** measured pipeline; out: synthetic overlap.
+- **Ownership:** RAMforge runtime.
+- **Dependencies:** R9-C/E, R10-D.
 - **Acceptance:** measured overlap and priority/failure behavior.
 - **Evidence required:** pipeline benchmark.
-- **Blockers/limits:** R9.
-- **References:** R9.
+- **Blockers/limits:** ForgeCore streaming.
+- **References:** R10-D.
 
 ### R10-006 — Runtime-aware storage hierarchy and caching
 
@@ -1035,11 +2536,13 @@ R10 is deferred until R8 and R9 correction campaigns.
 - **Phase:** R10
 - **Description:** Cache/policy across NVMe/SSD/HDD/host/device.
 - **Rationale:** Model data placement and reuse.
-- **Dependencies:** R9-A/C, R8 tiers.
+- **Scope:** classification/policy. Out: destructive cache control.
+- **Ownership:** RAMforge runtime.
+- **Dependencies:** R9-A/C, R8 tiers, R10-D-06.
 - **Acceptance:** cache hit/eviction evidence and workload benefit.
 - **Evidence required:** storage hierarchy experiments.
-- **Blockers/limits:** R9.
-- **References:** R9.
+- **Blockers/limits:** cache observability.
+- **References:** R10-D-06.
 
 ### R10-007 — Cross-model/hardware performance intelligence
 
@@ -1048,11 +2551,13 @@ R10 is deferred until R8 and R9 correction campaigns.
 - **Phase:** R10
 - **Description:** Scale evidence and prediction across models and machines.
 - **Rationale:** Persistent intelligence is a core differentiator.
-- **Dependencies:** PERF-FUT-01..12.
+- **Scope:** scoped evidence; out: universal transfer.
+- **Ownership:** RAMforge runtime.
+- **Dependencies:** PERF-FUT-01..12, R10-F.
 - **Acceptance:** compatibility-aware evidence and calibrated uncertainty.
 - **Evidence required:** multi-machine dataset.
-- **Blockers/limits:** data availability.
-- **References:** R2.
+- **Blockers/limits:** data/hardware.
+- **References:** R10-F.
 
 ### R10-008 — Workload-aware adaptive execution
 
@@ -1062,11 +2567,28 @@ R10 is deferred until R8 and R9 correction campaigns.
 - **Description:** Dynamically adapt scheduling, residency, I/O and model
   selection to workload.
 - **Rationale:** Unified runtime optimization.
-- **Dependencies:** R7/R8/R9/R10-001..007.
+- **Scope:** coordinated adaptation; out: uncontrolled experimentation.
+- **Ownership:** RAMforge runtime.
+- **Dependencies:** R10-001..007, R10-G/H.
 - **Acceptance:** measurable improvement without quality/resource regressions.
 - **Evidence required:** end-to-end adaptive runs.
 - **Blockers/limits:** foundation maturity.
-- **References:** R10 vision.
+- **References:** R10-G/H.
+
+## R10 ordering and phase summary
+
+1. R10.0 foundations (FND-01..08) precede any execution authority.
+2. R10.1 shadow planning (H-01..08) precedes controller integration.
+3. R10.2 controller/observation (H-09/10, VAL-01/02/07) precedes dynamic
+   behavior.
+4. R10.3 residency/pipeline (A, D) and R10.4 scheduling (E) may proceed in
+   parallel after foundations.
+5. R10.5 heterogeneous/MoE (B, C) is hardware/native gated and mostly blocked.
+6. R10.6 prediction/self-optimization (F, G) follows controller/observation.
+7. R10.7 validation (VAL) runs continuously and closes the milestone.
+
+No R10 objective may be marked validated from a plan, ledger, interface or
+advisory model alone.
 
 ---
 
@@ -2169,20 +3691,25 @@ a written technical/evidence case.
 6. R9-A controlled streaming precedes R9-B out-of-core inference.
 7. R9-C coordination and R9-D residency foundations are required for R9-E.
 8. R9-E end-to-end validation requires quality evidence.
-9. R10 starts only after R9 correction/stabilization.
-10. Model Studio transformations require QUAL regression gates.
-11. Multi-GPU residency requires HW-001 and R8-FUT-05.
-12. Executable MoE requires R8-FUT-06 and native expert visibility.
+9. R10.0/R10.1 may start in parallel with R9 correction only if they change no
+   runtime behavior; otherwise R10 implementation follows R9 correction.
+10. R10 execution authority requires FND-01..08 and the shadow planning gate.
+11. Model Studio transformations require QUAL regression gates.
+12. Multi-GPU residency requires HW-001 and R8-FUT-05.
+13. Executable MoE requires R8-FUT-06 and native expert visibility.
 
 ## 16.2 Blocking dependencies
 
 - Safe dynamic scheduling: forgeCORE/native execution contract.
+- In-flight interruption: forgeCORE abort contract; native callback is CPU-only
+  and CUDA has no abort registration.
 - Native eviction/reclaim: native release API and observation.
-- Controlled CPU out-of-core streaming: ForgeCore-supported streaming path.
+- Controlled CPU/GPU out-of-core streaming: ForgeCore-supported streaming path.
 - Dynamic weight/KV migration: native relocation API.
 - Expert movement: native expert allocation/transfer API.
 - Multi-GPU: real hardware and per-device capability.
-- Full resource reconciliation: native reporting granularity.
+- Full resource reconciliation: native reporting granularity; memory breakdown
+  is overlapping and has no per-sequence KV detail.
 - Semantic quality: locally available evaluators/data (no unauthorized
   downloads).
 
@@ -2235,6 +3762,7 @@ falsely assigning it to R9/R10.
 - R8: `docs/research/R8_ADAPTIVE_MEMORY_RESIDENCY/`,
   `docs/handoff/R8_CORRECTION_2026-12-06.md`
 - R9: `docs/research/R9_OVERSIZED_MODEL_IO/`
+- R10: `docs/research/R10_ARCHITECTURE_CONSOLIDATION/`
 - Unified runtime handoff:
   `docs/handoff/R7_R8_R9_UNIFIED_RUNTIME_2026-12-06.md`
 
@@ -2249,3 +3777,9 @@ R7/R8 real hardware tests and transfer measurements are recorded in their
 correction handoffs. R9 has genuine legacy CPU out-of-core evidence; ForgeCore
 streaming, VRAM out-of-core execution and dynamic movement remain blocked. See
 `docs/handoff/R9_2026-12-07.md`.
+
+R10 planning performed no code change and did not run the full suite again. It
+re-read the R9 evidence, independently re-executed the 1.5B out-of-core path,
+and audited the 177B model read-only. The 177B artifact is 80,086,292,992 bytes,
+`qwen4exp`, 512 experts (10 routed), and is not executable by the current
+RAMforge capability gate.
