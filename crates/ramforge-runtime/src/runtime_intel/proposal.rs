@@ -22,6 +22,7 @@ pub enum PlannerKind {
     Io,
     Quality,
     Prediction,
+    Execution,
 }
 
 impl PlannerKind {
@@ -34,6 +35,7 @@ impl PlannerKind {
             Self::Io => "io",
             Self::Quality => "quality",
             Self::Prediction => "prediction",
+            Self::Execution => "execution",
         }
     }
 }
@@ -95,6 +97,7 @@ pub enum ActionKind {
     RunCalibration,
     PromoteStrategy,
     RollbackStrategy,
+    RunInference,
     NoOp,
 }
 
@@ -122,6 +125,7 @@ impl ActionKind {
             Self::RunCalibration => "run-calibration",
             Self::PromoteStrategy => "promote-strategy",
             Self::RollbackStrategy => "rollback-strategy",
+            Self::RunInference => "run-inference",
             Self::NoOp => "no-op",
         }
     }

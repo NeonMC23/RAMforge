@@ -6,6 +6,8 @@ This directory is the transfer package for a new developer or agent arriving wit
 
 > **R9 stabilization and R10.0/R10.1 implementation (2026-12-07):** [R9_R10_2026-12-07.md](R9_R10_2026-12-07.md) records the R9 evidence/IO/movement corrections, canonical R10.0 resource/capability/proposal/autonomy contracts, and the shadow-only Global Execution Planner with bounded candidate composition, conflict detection, global feasibility, deterministic arbitration, persistence and CLI. It remains shadow-only; no plan was applied.
 
+> **R10.2/R9-C/R10.3 execution campaign (2026-12-07):** [R10_EXECUTION_2026-12-07.md](R10_EXECUTION_2026-12-07.md) records the controlled legacy-CPU execution controller and `orchestrate execute`, genuine real-model read/compute overlap via `io overlap-model` (1.5B under 512 MiB, identical hidden state, 98.75% temporal overlap), and strict R10.3 transition foundations for managed releases. Native/ForgeCore execution, dynamic migration, heterogeneous execution and interruption remain blocked.
+
 > **Latest audit (2026-11-25):** [AUDIT_2026-11-25.md](AUDIT_2026-11-25.md) is the current evidence-driven assessment of capacity, throughput, overflow behavior, forgeCORE/native capability gaps, and the prioritized engineering roadmap. Where older documents disagree with it, prefer the audit's measured findings and verified commit pins.
 
 > **Execution-core milestone (2026-11-25):** [INFERENCE_CORE_OPTIMIZATION_2026-11-25.md](INFERENCE_CORE_OPTIMIZATION_2026-11-25.md) records the implemented DeepSeek2 support, KV dtype/batch/flash forwarding, CLI threading fix, combined static-offload plus dynamic-staging mode, benchmark session reuse, and per-run storage/fault instrumentation, with before/after measurements.

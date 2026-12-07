@@ -84,7 +84,7 @@ direction is not merely "run a model", but:
 | R7 — Core scheduler stabilization | validated | Lifecycle, bounded batching, admission, independent stopping |
 | R8 — Residency correction/stabilization | partially implemented | Supported/advisory scope corrected; native reclaim/migration absent |
 | R9 — Oversized I/O | partially implemented | Legacy CPU out-of-core execution and evidence; ForgeCore streaming and VRAM paths blocked |
-| R10 — Adaptive Runtime & Intelligent Resource Orchestration | partially implemented | R10.0 contracts and R10.1 shadow planner implemented; execution authority, controller and dynamic axes not started |
+| R10 — Adaptive Runtime & Intelligent Resource Orchestration | partially implemented | R10.0/R10.1 plus R10.2 controlled execution, real R9-C legacy CPU overlap and R10.3 transition foundations implemented; dynamic migration and heterogeneous execution blocked |
 
 ## 2.2 Current test and evidence baseline
 
@@ -108,6 +108,16 @@ At R10.0/R10.1 implementation:
 cargo test --workspace
 1003 passed; 0 failed; 61 ignored
 ```
+
+At R10.2/R9-C/R10.3 implementation:
+
+```text
+cargo test --workspace
+1019 passed; 0 failed; 64 ignored
+```
+
+The 12 ignored `runtime_real` tests and the ignored `kv_sequences_real` test
+were re-executed with the 1.5B model and passed.
 
 R7-relevant ignored tests were executed and passed. R8 real transfers were
 executed on the local RTX 3050. R9 access/movement models, bounded coordination
@@ -181,13 +191,21 @@ Current local evidence references:
 2. **R10.0 foundations and R10.1 shadow planning** are implemented and
    validated for shadow planning. They do not authorize or apply runtime
    actions.
-3. **R10.2 controller integration** is the next implementation step: real
-   reservations, class A/B actions, observation, reconciliation and audit.
-4. **R10 implementation** proceeds by the dependency graph in section 7.
-5. R10 remains runtime-only; Model Studio transformations are outside R10.
-6. R7.x hardening may proceed in parallel where it does not depend on R8/R9
+3. **R10.2 controller integration** is implemented for the legacy CPU path:
+   shadow-plan validation, explicit confirmation, policy authorization, real
+   RAMforge reservations, execution, observation, reconciliation, evaluation
+   and release. ForgeCore/native execution authority remains unavailable.
+4. **R9-C real overlap** is established for the legacy CPU layer engine:
+   next-layer load/decode runs concurrently with current-layer compute under
+   the same budget, with output equality and measured temporal overlap.
+5. **R10.3 transition foundations** implement lifetime/ownership/peak/
+   capability/quiescence/verification/recovery for managed releases; native
+   weight/KV/expert migration remains blocked.
+6. **R10 implementation** proceeds by the dependency graph in section 7.
+7. R10 remains runtime-only; Model Studio transformations are outside R10.
+8. R7.x hardening may proceed in parallel where it does not depend on R8/R9
    native reconciliation.
-7. R7.next dynamic scheduling is blocked by forgeCORE/native execution
+9. R7.next dynamic scheduling is blocked by forgeCORE/native execution
    contracts and must not be represented as current functionality.
 
 The sequence is dependency-driven, not merely numerical.
@@ -848,16 +866,23 @@ controlled weight streaming, so no ForgeCore out-of-core claim is made.
 - **Acceptance:** measured overlap, buffer ownership, backpressure and failure
   recovery.
 - **Evidence required:** serial vs pipelined comparison.
-- **Evidence:** `ramforge io overlap` measures serial and bounded pipelined
-  read/consume runs with recycled buffers, peak in-flight bytes, cancellation,
-  reader failure and consumer failure. Reports reject buffer/reuse bounds and
-  incomplete non-cancelled runs. Staged-layer reports still show no
-  transfer/compute overlap.
-- **Implementation evidence:** consumer failure now joins the reader and
-  returns deterministically; regression tests cover both modes. See
-  `docs/handoff/R9_R10_2026-12-07.md`.
-- **Blockers/limits:** no model-compute/read overlap; the coordination consumer
-  is synthetic work; staged layers report no transfer/compute overlap.
+- **Evidence:** `ramforge io overlap` measures synthetic serial/pipelined
+  read/consume coordination; it is retained only as a coordination benchmark.
+  `ramforge io overlap-model` now runs the same real token through the serial
+  and overlapped streaming forwards (`forward_single_streaming` versus
+  `forward_single_streaming_overlapped`), requires hidden-state equality and
+  reports per-layer load/compute interval intersection. On the 1.5B q4 model
+  under 512 MiB: 27 prefetched layers, 27/27 intersected windows, 748.4 ms
+  measured overlap, 98.75% temporal overlap, identical hidden state and 20.6%
+  lower wall time than the serial streaming path.
+- **Implementation evidence:** `streaming_overlap.rs`, the overlapped forward
+  in `streaming_model.rs`, and `io overlap-model`; real ignored test
+  `overlap_model_proves_real_compute_read_overlap`. See
+  `docs/handoff/R10_EXECUTION_2026-12-07.md`.
+- **Blockers/limits:** the overlapping path is legacy CPU only, holds two
+  layer representations, bypasses the decoded-layer LRU cache and does not yet
+  carry a cancellation token; ForgeCore/GPU transfer/compute overlap remains
+  unsupported.
 - **References:** R9 staged-layer evidence.
 
 ## R9-D — Dynamic Residency Foundations
@@ -893,8 +918,8 @@ controlled weight streaming, so no ForgeCore out-of-core claim is made.
   quality equality against a resident baseline, managed/RSS peaks and
   logical/physical read counts. Failure and cancellation are tested in the
   coordination pipeline, not in mid-model execution.
-- **Blockers/limits:** no storage→VRAM→execution pipeline; R9-C model overlap
-  absent; R9-D dynamic movement blocked.
+- **Blockers/limits:** no storage→VRAM→execution pipeline; R9-C overlap is
+  legacy-CPU-only; R9-D dynamic movement blocked.
 - **References:** R9 final report.
 
 ## R9 Legacy Work-Item Registry
@@ -1003,8 +1028,11 @@ These IDs are retained for continuity and are subordinate to R9-A..E.
 R10 is the next runtime milestone after the R9 correction/stabilization pass.
 The architecture and roadmap in this section were consolidated on 2026-12-07
 from the actual R2–R9 code, the forgeCORE/native boundary and primary external
-research. R10.0 contracts and the R10.1 shadow planner are implemented; R10
-execution authority, controller integration and the dynamic axes are not.
+research. R10.0 contracts, the R10.1 shadow planner and the R10.2 legacy-CPU execution
+controller are implemented. Real R9-C read/compute overlap is validated for the
+legacy CPU layer engine, and R10.3 transition foundations are implemented for
+managed releases. Dynamic weight/KV/expert migration, heterogeneous execution
+and native interruption remain blocked.
 
 R10 uses a **hybrid** architecture: specialized planners retain domain
 ownership; a central Global Execution Planner composes, validates, arbitrates
@@ -1179,8 +1207,14 @@ defined in `VALIDATION_STRATEGY.md`; no gate has passed.
 - **Acceptance:** idempotent apply; reservation release on failure; no success
   without observation for B/C actions; rollback is a new audited action.
 - **Evidence required:** lifecycle/failure-injection tests.
-- **Implementation evidence:** R5 lifecycle remains the execution substrate; reservation/apply/reconcile controller integration is not implemented.
-- **Blockers/limits:** native abort/async contracts.
+- **Implementation evidence:** `runtime_intel::controller::ExecutionController`
+  implements received→validated→authorized→reserved→prepared→executing→
+  observed→reconciled→evaluated→completed plus rejected/failed/cancelled/
+  unsupported/recovery-required states. Reservations are released on failure;
+  terminal transitions are immutable; `orchestrate execute` requires
+  `--confirm` and re-supplies the workload at execution time.
+- **Blockers/limits:** legacy CPU is the only executable action; native
+  allocation acceptance and native abort/async contracts remain unavailable.
 - **References:** R10 `SUBSYSTEM_CONTRACTS.md`, `CONTROLLED_AUTONOMY.md`.
 
 ## R10-H — Unified Global Execution Orchestration
@@ -1338,7 +1372,7 @@ defined in `VALIDATION_STRATEGY.md`; no gate has passed.
 
 ### R10-H-09 — Controller and planner integration
 
-- **Status:** planned
+- **Status:** partially_implemented
 - **Priority:** P0
 - **Phase:** R10.2
 - **Description:** Connect authorized global plans to the execution controller,
@@ -1350,8 +1384,15 @@ defined in `VALIDATION_STRATEGY.md`; no gate has passed.
 - **Acceptance:** every executed action has a plan/action id; no subsystem
   bypasses the controller for class B/C actions.
 - **Evidence required:** end-to-end action audit.
-- **Implementation evidence:** Controller integration is planned; shadow plans are not authorized or applied.
-- **Blockers/limits:** native abort/async contracts.
+- **Implementation evidence:** `orchestrate execute` builds a shadow plan,
+  requires explicit confirmation, re-supplies the workload, authorizes through
+  the plan policy, reserves the managed host budget, executes the legacy CPU
+  engine, records direct observations, reconciles requested/observed bytes and
+  releases the reservation. Unit and real tests cover rejected policy,
+  missing confirmation, engine failure and recovery.
+- **Blockers/limits:** only the legacy CPU `RunInference` action is executable;
+  no other subsystem is routed through the controller yet; native
+  allocation acceptance is reported as unsupported rather than reconciled.
 - **References:** R10 `TARGET_ARCHITECTURE.md`.
 
 ### R10-H-10 — Plan, policy and audit persistence
@@ -1377,7 +1418,7 @@ defined in `VALIDATION_STRATEGY.md`; no gate has passed.
 
 ### R10-A-01 — Resource lifetime and active-use enforcement
 
-- **Status:** planned
+- **Status:** partially_implemented
 - **Priority:** P0
 - **Phase:** R10.3
 - **Description:** Enforce ownership, reference counting, pinning and
@@ -1389,12 +1430,15 @@ defined in `VALIDATION_STRATEGY.md`; no gate has passed.
 - **Acceptance:** active/shared/pinned resources are never selected for
   eviction; release requires the documented boundary.
 - **Evidence required:** invariant and failure tests.
+- **Implementation evidence:** `ResidencyTransitionCoordinator` rejects pinned
+  resources, resources with active references and persistent model weights
+  before any release; tests cover each refusal.
 - **Blockers/limits:** native final-use proof.
 - **References:** R10 `RESOURCE_MODEL.md`.
 
 ### R10-A-02 — Per-resource native capability proof
 
-- **Status:** planned
+- **Status:** partially_implemented
 - **Priority:** P1
 - **Phase:** R10.3
 - **Description:** Prove, per resource and direction, whether movement is
@@ -1407,12 +1451,15 @@ defined in `VALIDATION_STRATEGY.md`; no gate has passed.
 - **Acceptance:** every claimed movement has a native operation, ownership,
   synchronization and verification; absent evidence means unsupported.
 - **Evidence required:** source/runtime proof per operation.
+- **Implementation evidence:** the transition coordinator consults
+  `CapabilityRegistry::check` and rejects dynamic weight/layer/tensor/KV/expert
+  movement as unsupported rather than simulating it.
 - **Blockers/limits:** native API.
 - **References:** R10 `CURRENT_STATE_AUDIT.md`.
 
 ### R10-A-03 — Transition accounting and reservation peaks
 
-- **Status:** planned
+- **Status:** partially_implemented
 - **Priority:** P0
 - **Phase:** R10.3
 - **Description:** Account source+destination coexistence, temporary buffers and
@@ -1423,7 +1470,11 @@ defined in `VALIDATION_STRATEGY.md`; no gate has passed.
 - **Dependencies:** FND-02, R8-FUT-02.
 - **Acceptance:** no transition exceeds budget; peak is recorded and reconciled.
 - **Evidence required:** measured staging/KV/transfer peaks.
-- **Blockers/limits:** native buffer visibility.
+- **Implementation evidence:** managed release records the observed ledger
+  peak, verifies it against the budget and reconciles active bytes before and
+  after the release.
+- **Blockers/limits:** native buffer visibility; peak measurement covers
+  RAMforge-managed reservations only.
 - **References:** R10 `RESOURCE_MODEL.md`.
 
 ### R10-A-04 — Safe migration protocol
@@ -1445,7 +1496,7 @@ defined in `VALIDATION_STRATEGY.md`; no gate has passed.
 
 ### R10-A-05 — Native release and reclamation verification
 
-- **Status:** planned
+- **Status:** partially_implemented
 - **Priority:** P1
 - **Phase:** R10.3
 - **Description:** Prove that a supported release actually returns native
@@ -1456,6 +1507,10 @@ defined in `VALIDATION_STRATEGY.md`; no gate has passed.
 - **Dependencies:** A-01, R8-FUT-03.
 - **Acceptance:** observed before/after bytes; failed/delayed reclaim tracked.
 - **Evidence required:** native reclaim experiment.
+- **Implementation evidence:** managed reservation release is verified against
+  the ledger (before/after active bytes, exact released bytes, peak and
+  quiescence). A verification mismatch becomes `recovery-required`, not a
+  success. Native reclamation remains unobserved.
 - **Blockers/limits:** no safe native reclaim contract.
 - **References:** R8-FUT-03.
 
@@ -1775,7 +1830,7 @@ defined in `VALIDATION_STRATEGY.md`; no gate has passed.
 
 ### R10-D-02 — Legacy CPU layer prefetch and double-buffering
 
-- **Status:** planned
+- **Status:** partially_implemented
 - **Priority:** P1
 - **Phase:** R10.3
 - **Description:** Load the next layer while computing the current one, with
@@ -1787,7 +1842,14 @@ defined in `VALIDATION_STRATEGY.md`; no gate has passed.
 - **Acceptance:** output equality; measured overlap or honest negative result;
   budget never exceeded; cancellation safe.
 - **Evidence required:** serial vs double-buffered real inference.
-- **Blockers/limits:** memory for two layers; backend threading.
+- **Implementation evidence:** `forward_single_streaming_overlapped` loads
+  layer N+1 on a scoped thread while layer N computes. On 1.5B q4/512 MiB the
+  hidden state matched the serial path exactly, 27 layers were prefetched,
+  27 load/compute intervals intersected, 748.4 ms of overlap was measured and
+  wall time fell 20.6%. Budget is still enforced by `MemoryBudget`; layers that
+  cannot coexist fall back to serial.
+- **Blockers/limits:** two-layer residency; decoded-layer cache bypass;
+  cancellation is not yet threaded through this path.
 - **References:** R9 `README.md`.
 
 ### R10-D-03 — Buffer pools, backpressure and cancellation
@@ -2391,7 +2453,7 @@ defined in `VALIDATION_STRATEGY.md`; no gate has passed.
 
 ### R10-VAL-04 — Gate 4 I/O and compute integration
 
-- **Status:** planned
+- **Status:** partially_implemented
 - **Priority:** P1
 - **Phase:** R10.7
 - **Description:** Prove real model inference separates and coordinates read,
@@ -2402,7 +2464,11 @@ defined in `VALIDATION_STRATEGY.md`; no gate has passed.
 - **Dependencies:** D-01/02/08.
 - **Acceptance:** phase evidence and measured effect or negative result.
 - **Evidence required:** raw traces.
-- **Blockers/limits:** ForgeCore streaming.
+- **Implementation evidence:** `io overlap-model --json` records serial and
+  overlapped wall time, per-side busy time, read bytes, logical tensor bytes,
+  per-layer intersected windows and output equality for a real model token.
+- **Blockers/limits:** legacy CPU only; ForgeCore streaming/transfer traces
+  remain unavailable.
 - **References:** Gate 4.
 
 ### R10-VAL-05 — Gate 5 heterogeneous execution

@@ -289,6 +289,8 @@ pub struct CandidateMetrics {
 pub struct CandidatePlan {
     pub candidate_id: String,
     pub proposals: Vec<String>,
+    #[serde(default)]
+    pub actions: Vec<ProposedAction>,
     pub requirements: Vec<ResourceRequirement>,
     pub aggregate: AggregatedRequirements,
     pub reservations: Vec<ShadowReservation>,
@@ -319,6 +321,9 @@ impl CandidatePlan {
         }
         if self.feasibility == Feasibility::Feasible && !self.conflicts.is_empty() {
             return Err("feasible candidate has conflicts".to_string());
+        }
+        for action in &self.actions {
+            action.validate()?;
         }
         for reservation in &self.reservations {
             reservation.validate()?;
@@ -673,6 +678,10 @@ fn evaluate_candidate(
         .iter()
         .flat_map(|proposal| proposal.requirements())
         .collect();
+    let actions: Vec<ProposedAction> = proposals
+        .iter()
+        .flat_map(|proposal| proposal.actions.iter().cloned())
+        .collect();
     let mut conflicts = Vec::new();
     let mut explanations = Vec::new();
     let mut limitations = Vec::new();
@@ -955,6 +964,7 @@ fn evaluate_candidate(
         return CandidatePlan {
             candidate_id,
             proposals: proposal_ids,
+            actions: actions.clone(),
             requirements,
             aggregate,
             reservations,
@@ -974,6 +984,7 @@ fn evaluate_candidate(
     CandidatePlan {
         candidate_id,
         proposals: proposal_ids,
+        actions,
         requirements,
         aggregate,
         reservations,
@@ -1373,6 +1384,57 @@ impl PlannerOptions {
     }
 }
 
+pub struct ExecutionPlanner;
+
+impl SpecializedPlanner for ExecutionPlanner {
+    fn kind(&self) -> PlannerKind {
+        PlannerKind::Execution
+    }
+
+    fn propose(&self, ctx: &PlanningContext<'_>) -> Result<Vec<PlannerProposal>, String> {
+        let action = ProposedAction {
+            action_id: "execute-legacy-inference".to_string(),
+            kind: ActionKind::RunInference,
+            description: "execute the selected configuration through the controlled controller"
+                .to_string(),
+            autonomy: AutonomyClass::B,
+            reversibility: Reversibility::Compensating,
+            requirements: Vec::new(),
+            claims: Vec::new(),
+            capabilities: Vec::new(),
+            dependencies: Vec::new(),
+            exclusions: Vec::new(),
+        };
+        Ok(vec![PlannerProposal {
+            schema_version: PROPOSAL_SCHEMA_VERSION,
+            proposal_id: "execution-controlled".to_string(),
+            planner: PlannerKind::Execution,
+            status: if ctx.workload.mode == ExecutionMode::LegacyCpu {
+                ProposalStatus::Proposed
+            } else {
+                ProposalStatus::Unsupported
+            },
+            actions: if ctx.workload.mode == ExecutionMode::LegacyCpu {
+                vec![action]
+            } else {
+                Vec::new()
+            },
+            metrics: ProposalMetrics::default(),
+            quality: QualityRequirement::not_required(),
+            prediction: None,
+            confidence_bps: Some(9_000),
+            evidence: vec!["legacy CPU execution path".to_string()],
+            assumptions: vec!["controller validates and authorizes before execution".to_string()],
+            limitations: vec![
+                "R10.2 controller supports legacy CPU execution only".to_string(),
+            ],
+            explanation: "execution proposal for the controlled legacy path".to_string(),
+            created_at_unix_ms: None,
+            expires_at_unix_ms: None,
+        }])
+    }
+}
+
 pub fn default_planners_for(
     _workload: &WorkloadDescriptor,
     _snapshot: &PlanningSnapshot,
@@ -1398,6 +1460,7 @@ pub fn default_planners_for(
         }),
         Box::new(QualityPlanner),
         Box::new(PredictionPlanner),
+        Box::new(ExecutionPlanner),
     ]
 }
 

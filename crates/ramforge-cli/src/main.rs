@@ -657,6 +657,22 @@ enum IoCommands {
         #[arg(long)]
         json: bool,
     },
+    /// Measure real-model layer load/compute overlap in the legacy CPU engine
+    OverlapModel {
+        /// Path to the GGUF model file
+        model: PathBuf,
+        /// Hard host RAM budget for loading and streaming layers
+        #[arg(long, default_value = "512MiB")]
+        ram: String,
+        /// CPU threads used by the compute backend
+        #[arg(long)]
+        threads: Option<usize>,
+        /// Prompt whose first token is forwarded through both paths
+        #[arg(long, default_value = "Hello")]
+        prompt: String,
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -712,6 +728,81 @@ enum OrchestrateCommands {
         #[arg(long, value_name = "PATH")]
         performance_profile: Option<PathBuf>,
         /// Output the complete shadow plan as JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Build a plan, then execute it under controller authority; requires --confirm
+    Execute {
+        /// Path to the GGUF model file
+        model: PathBuf,
+        /// Hard host RAM budget for planning and the controller reservation
+        #[arg(long)]
+        ram: String,
+        /// Device VRAM budget; defaults to observed free memory for GPU modes
+        #[arg(long)]
+        vram: Option<String>,
+        /// Context length used for KV and working-set accounting
+        #[arg(long, default_value_t = 512)]
+        context: u32,
+        /// Maximum concurrent sequences considered by the planner
+        #[arg(long, default_value_t = 1)]
+        sequences: u32,
+        /// Prompt tokens per request used for planning metrics
+        #[arg(long, default_value_t = 16)]
+        prompt_tokens: u64,
+        /// Maximum generated tokens for the real execution
+        #[arg(long, default_value_t = 32)]
+        max_tokens: u32,
+        /// Backend scope for capability checks; only legacy CPU is executable
+        #[arg(long, value_enum, default_value_t = InferenceBackend::Legacy)]
+        backend: InferenceBackend,
+        /// Device scope: cpu, auto, or a device id
+        #[arg(long, default_value = "cpu")]
+        device: String,
+        /// Requested static GPU layers for the placement alternatives
+        #[arg(long, default_value_t = 0)]
+        gpu_layers: u32,
+        /// K cache type for KV accounting
+        #[arg(long, default_value = "f16")]
+        kv_type_k: String,
+        /// V cache type for KV accounting
+        #[arg(long, default_value = "f16")]
+        kv_type_v: String,
+        /// Global objective: max-throughput, min-ttft, min-latency,
+        /// min-memory, max-capacity, balanced, or quality-constrained
+        #[arg(long, default_value = "balanced")]
+        objective: String,
+        /// Reject unknown/stale evidence instead of allowing it as a limitation
+        #[arg(long)]
+        strict: bool,
+        /// Minimum candidate confidence in basis points
+        #[arg(long, default_value_t = 0)]
+        min_confidence: u16,
+        /// Optional persistent profile store for planning evidence
+        #[arg(long, value_name = "PATH")]
+        performance_profile: Option<PathBuf>,
+        /// Prompt text for the controlled execution
+        #[arg(long, default_value = "The capital of France is")]
+        prompt: String,
+        /// CPU threads for the controlled execution; defaults to available parallelism
+        #[arg(long)]
+        threads: Option<usize>,
+        /// Sampling temperature for the controlled execution
+        #[arg(long, default_value_t = 0.0)]
+        temperature: f32,
+        /// Optional top-k sampling bound
+        #[arg(long)]
+        top_k: Option<usize>,
+        /// Optional nucleus sampling probability
+        #[arg(long)]
+        top_p: Option<f32>,
+        /// Reservation lifetime in milliseconds; defaults to controller policy
+        #[arg(long)]
+        reservation_ttl_ms: Option<u64>,
+        /// Required to authorize the controlled execution
+        #[arg(long)]
+        confirm: bool,
+        /// Output the complete controller run as JSON
         #[arg(long)]
         json: bool,
     },
@@ -17557,11 +17648,132 @@ fn run_orchestrate(command: OrchestrateCommands) -> anyhow::Result<()> {
             performance_profile,
             json,
         ),
+        OrchestrateCommands::Execute {
+            model,
+            ram,
+            vram,
+            context,
+            sequences,
+            prompt_tokens,
+            max_tokens,
+            backend,
+            device,
+            gpu_layers,
+            kv_type_k,
+            kv_type_v,
+            objective,
+            strict,
+            min_confidence,
+            performance_profile,
+            prompt,
+            threads,
+            temperature,
+            top_k,
+            top_p,
+            reservation_ttl_ms,
+            confirm,
+            json,
+        } => {
+            if !confirm {
+                return Err(anyhow::anyhow!(
+                    "orchestrate execute requires --confirm to authorize a real execution"
+                ));
+            }
+            let (plan, workload, _store) = build_orchestration_plan(
+                model.clone(),
+                ram,
+                vram,
+                context,
+                sequences,
+                prompt_tokens,
+                u64::from(max_tokens),
+                backend,
+                device,
+                gpu_layers,
+                kv_type_k,
+                kv_type_v,
+                objective,
+                strict,
+                min_confidence,
+                performance_profile,
+            )?;
+            let mut policy = workload.policy.clone();
+            policy.policy_id = "cli-controller".to_string();
+            let request = ramforge_runtime::runtime_intel::ControllerRequest {
+                schema_version: ramforge_runtime::runtime_intel::CONTROLLER_SCHEMA_VERSION,
+                request_id: format!(
+                    "cli-execute-{}",
+                    ramforge_runtime::profiling::now_unix_ms().unwrap_or(0)
+                ),
+                model_path: model.to_string_lossy().to_string(),
+                prompt,
+                max_tokens: max_tokens as usize,
+                temperature,
+                top_k,
+                top_p,
+                threads: threads.unwrap_or(0),
+                policy,
+                confirmed: confirm,
+                reservation_ttl_ms,
+                shadow_plan: plan,
+                workload,
+            };
+            let mut controller =
+                ramforge_runtime::runtime_intel::ExecutionController::new()
+                    .with_ttl(reservation_ttl_ms);
+            let run = controller
+                .execute(&request, None)
+                .map_err(|error| anyhow::anyhow!(error))?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&run)?);
+            } else {
+                println!(
+                    "Controller run: id={} state={} plan={} candidate={}",
+                    run.execution_id,
+                    run.state.label(),
+                    run.plan_id,
+                    run.candidate_id
+                );
+                for transition in &run.transitions {
+                    println!(
+                        "  {} -> {}: {}",
+                        transition.from.label(),
+                        transition.to.label(),
+                        transition.reason
+                    );
+                }
+                if let Some(text) = &run.output_text {
+                    println!("  output: {}", text.trim());
+                }
+                if let Some(reconciliation) = &run.reconciliation {
+                    println!("  reconciliation={:?}", reconciliation.status);
+                    for check in &reconciliation.checks {
+                        println!("    {}: {:?} - {}", check.name, check.status, check.detail);
+                    }
+                }
+                if let Some(error) = &run.error {
+                    println!("  error: {error}");
+                }
+                for limitation in &run.limitations {
+                    println!("  limitation: {limitation}");
+                }
+            }
+            if !matches!(
+                run.state,
+                ramforge_runtime::runtime_intel::ControllerState::Completed
+            ) {
+                return Err(anyhow::anyhow!(
+                    "controller finished in non-completed state {}",
+                    run.state.label()
+                ));
+            }
+            Ok(())
+        }
     }
 }
 
 #[allow(clippy::too_many_arguments)]
-fn run_shadow_plan(
+fn build_orchestration_plan(
     model: std::path::PathBuf,
     ram: String,
     vram: Option<String>,
@@ -17578,8 +17790,11 @@ fn run_shadow_plan(
     strict: bool,
     min_confidence: u16,
     performance_profile: Option<PathBuf>,
-    json: bool,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<(
+    ramforge_runtime::runtime_intel::ShadowPlan,
+    ramforge_runtime::runtime_intel::WorkloadDescriptor,
+    ramforge_runtime::PerformanceProfileStore,
+)> {
     let host_budget = parse_memory_size(&ram)
         .map_err(|error| anyhow::anyhow!("invalid --ram: {error}"))?;
     if host_budget == 0 {
@@ -17847,6 +18062,47 @@ fn run_shadow_plan(
     let plan = planner
         .plan(&workload, &snapshot)
         .map_err(|error| anyhow::anyhow!(error))?;
+    Ok((plan, workload, store))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_shadow_plan(
+    model: std::path::PathBuf,
+    ram: String,
+    vram: Option<String>,
+    context: u32,
+    sequences: u32,
+    prompt_tokens: u64,
+    max_tokens: u64,
+    backend: InferenceBackend,
+    device: String,
+    gpu_layers: u32,
+    kv_type_k: String,
+    kv_type_v: String,
+    objective: String,
+    strict: bool,
+    min_confidence: u16,
+    performance_profile: Option<PathBuf>,
+    json: bool,
+) -> anyhow::Result<()> {
+    let (plan, _workload, store) = build_orchestration_plan(
+        model,
+        ram,
+        vram,
+        context,
+        sequences,
+        prompt_tokens,
+        max_tokens,
+        backend,
+        device,
+        gpu_layers,
+        kv_type_k,
+        kv_type_v,
+        objective,
+        strict,
+        min_confidence,
+        performance_profile.clone(),
+    )?;
     if let Some(path) = performance_profile.as_ref() {
         let mut store = store;
         store
@@ -18442,6 +18698,60 @@ fn run_io(command: IoCommands) -> anyhow::Result<()> {
                     "  pipelined/serial speedup={:.3}x; this measures read/consume overlap, not inference",
                     speedup_bps as f64 / 10_000.0
                 );
+            }
+            Ok(())
+        }
+        IoCommands::OverlapModel {
+            model,
+            ram,
+            threads,
+            prompt,
+            json,
+        } => {
+            let ram_budget = parse_memory_size(&ram)
+                .map_err(|error| anyhow::anyhow!("invalid --ram: {error}"))?;
+            let threads = threads.unwrap_or(0);
+            let report = ramforge_runtime::run_forward_overlap(
+                &model,
+                ram_budget,
+                threads,
+                &prompt,
+            )
+            .map_err(|error| anyhow::anyhow!(error))?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                println!(
+                    "Real-model overlap: model={} budget={} threads={} token={} outputs_match={} max_abs_diff={:.6}",
+                    report.path,
+                    report.ram_budget_bytes,
+                    report.threads,
+                    report.token_id,
+                    report.outputs_match,
+                    report.hidden_max_abs_diff
+                );
+                println!(
+                    "  serial: wall={:.3}ms read={} logical={}",
+                    report.serial_wall_ns as f64 / 1e6,
+                    report.serial_read_bytes,
+                    report.serial_logical_bytes
+                );
+                println!(
+                    "  overlapped: wall={:.3}ms read_busy={:.3}ms compute_busy={:.3}ms prefetched={} fallback={} windows={} overlap={:.3}ms temporal={}bps wall_savings={}bps",
+                    report.overlapped_wall_ns as f64 / 1e6,
+                    report.overlapped.read_busy_ns as f64 / 1e6,
+                    report.overlapped.compute_busy_ns as f64 / 1e6,
+                    report.overlapped.prefetched_layers,
+                    report.overlapped.serial_fallback_layers,
+                    report.overlapped.overlapped_windows,
+                    report.overlapped.overlap_ns as f64 / 1e6,
+                    report.overlapped.temporal_overlap_bps(),
+                    report.overlapped.overlap_bps()
+                );
+                println!("  claim: {}", report.claim);
+                for note in &report.notes {
+                    println!("  note: {note}");
+                }
             }
             Ok(())
         }

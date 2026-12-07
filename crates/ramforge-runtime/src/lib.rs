@@ -115,6 +115,7 @@ pub mod simd;
 pub mod speculative;
 pub mod staging_plan;
 pub mod streaming_model;
+pub mod streaming_overlap;
 pub mod support;
 pub mod telemetry;
 pub mod validation;
@@ -126,6 +127,9 @@ use ramforge_core::{
 pub use crate::execution::{
     CapabilityState, DeviceCapabilities, DeviceInfo, DeviceKind, DeviceRegistry, DeviceSelection,
     DeviceSelectionError, ExecutionConfig, ExecutionConfigError, SelectedDevice,
+};
+pub use crate::streaming_overlap::{
+    run_forward_overlap, OverlapForwardReport, OVERLAP_MODEL_SCHEMA_VERSION,
 };
 pub use crate::forgecore::{
     ForgeCoreAdapterError, ForgeCoreContextConfiguration, ForgeCoreContextOptions, ForgeCoreLogits,

@@ -151,6 +151,72 @@ pub struct StreamingLlamaModel {
     test_layer_hidden_hook: Mutex<Option<TestLayerHiddenHook>>,
 }
 
+/// Measured evidence for the overlapped out-of-core forward path.
+///
+/// `read_busy_ns` covers real layer load (file read + tensor decode), and
+/// `compute_busy_ns` covers real `ModelExecutor::execute_layer` work. The
+/// overlap fraction is only meaningful when both were actually observed.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct OverlappedForwardStats {
+    pub layers: usize,
+    pub prefetched_layers: usize,
+    pub serial_fallback_layers: usize,
+    pub read_busy_ns: u64,
+    pub compute_busy_ns: u64,
+    pub wall_ns: u64,
+    pub cache_evictions: usize,
+    /// Number of prefetched layers whose load interval intersected the
+    /// corresponding layer-compute interval.
+    pub overlapped_windows: usize,
+    /// Sum of measured load/compute interval intersections.
+    pub overlap_ns: u64,
+}
+
+impl OverlappedForwardStats {
+    pub fn overlap_bps(&self) -> u32 {
+        let busy = self.read_busy_ns.saturating_add(self.compute_busy_ns);
+        if busy == 0 {
+            return 0;
+        }
+        let saved = busy.saturating_sub(self.wall_ns);
+        ((saved.saturating_mul(10_000)) / busy) as u32
+    }
+
+    /// Intersection of measured load and compute intervals, relative to the
+    /// shorter side. Unlike wall-clock savings this directly shows that useful
+    /// preparation and compute ran at the same time.
+    pub fn temporal_overlap_bps(&self) -> u32 {
+        let shorter = self.read_busy_ns.min(self.compute_busy_ns);
+        if shorter == 0 {
+            return 0;
+        }
+        ((self.overlap_ns.saturating_mul(10_000)) / shorter).min(10_000) as u32
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if self.layers == 0 {
+            return Err("overlapped forward has no layers".to_string());
+        }
+        if self.prefetched_layers > self.layers {
+            return Err("overlapped forward prefetched more layers than exist".to_string());
+        }
+        if self.serial_fallback_layers > self.layers {
+            return Err("overlapped forward fell back more times than layers".to_string());
+        }
+        if self.prefetched_layers
+            .saturating_add(self.serial_fallback_layers)
+            > self.layers
+        {
+            return Err("overlapped forward layer accounting is inconsistent".to_string());
+        }
+        if self.overlapped_windows > self.prefetched_layers {
+            return Err("overlapped windows exceed prefetched layers".to_string());
+        }
+        Ok(())
+    }
+}
+
+
 impl StreamingLlamaModel {
     /// Load with the existing runtime behavior used by legacy/manual callers.
     pub fn load(data_source: &GgufDataSource, budget: &mut MemoryBudget) -> Result<Self, String> {
@@ -1302,6 +1368,427 @@ impl StreamingLlamaModel {
 
             Ok(())
         })
+    }
+
+    /// Real single-token forward with layer N+1 preparation overlapped against
+    /// layer N compute.
+    ///
+    /// This path deliberately bypasses the decoded-layer LRU cache: it keeps at
+    /// most two layer representations (the layer being computed and the layer
+    /// being prefetched). When the remaining budget cannot hold both, that
+    /// layer falls back to serial loading and is counted as such. The result
+    /// must match [`Self::forward_single_streaming`] for the same token/position.
+    #[allow(clippy::too_many_arguments)]
+    pub fn forward_single_streaming_overlapped<B: ComputeBackend>(
+        &self,
+        token_id: u32,
+        pos: usize,
+        kv_cache: &mut KvCache,
+        backend: &B,
+        data_source: &GgufDataSource,
+        budget: &mut MemoryBudget,
+        stats: &mut ResidencyStats,
+        final_hidden: &mut [f32],
+    ) -> Result<OverlappedForwardStats, String> {
+        let wall_started = std::time::Instant::now();
+        let cfg = &self.config;
+        if pos != kv_cache.seq_len() {
+            return Err(format!(
+                "KV position/history mismatch: position {} requires cache history {}, got {}",
+                pos,
+                pos,
+                kv_cache.seq_len()
+            ));
+        }
+        if kv_cache.n_layers != cfg.block_count
+            || kv_cache.n_kv_heads != cfg.head_count_kv
+            || kv_cache.head_dim != cfg.head_dim
+        {
+            return Err(format!(
+                "KV cache dimensions do not match model: cache layers={}, kv_heads={}, head_dim={}; model layers={}, kv_heads={}, head_dim={}",
+                kv_cache.n_layers,
+                kv_cache.n_kv_heads,
+                kv_cache.head_dim,
+                cfg.block_count,
+                cfg.head_count_kv,
+                cfg.head_dim
+            ));
+        }
+        let n_embd = cfg.embedding_length;
+        if final_hidden.len() != n_embd {
+            return Err(format!(
+                "final hidden buffer size mismatch: expected {}, got {}",
+                n_embd,
+                final_hidden.len()
+            ));
+        }
+        let n_heads = cfg.head_count;
+        let n_kv_heads = cfg.head_count_kv;
+        let head_dim = cfg.head_dim;
+        let ffn_dim = cfg.feed_forward_length;
+        let kv_dim = n_kv_heads
+            .checked_mul(head_dim)
+            .ok_or_else(|| "KV activation dimension overflow".to_string())?;
+        let q_dim = n_heads
+            .checked_mul(head_dim)
+            .ok_or_else(|| "query activation dimension overflow".to_string())?;
+        let seq = pos
+            .checked_add(1)
+            .ok_or_else(|| "attention sequence length overflow".to_string())?;
+        let bias_floats = if self.attn_bias_present {
+            q_dim
+                .checked_add(
+                    kv_dim
+                        .checked_mul(2)
+                        .ok_or_else(|| "attention bias dimension overflow".to_string())?,
+                )
+                .ok_or_else(|| "attention bias dimension overflow".to_string())?
+        } else {
+            0
+        };
+        let act_floats = n_embd
+            .checked_mul(7)
+            .and_then(|value| value.checked_add(q_dim.checked_mul(2)?))
+            .and_then(|value| value.checked_add(kv_dim.checked_mul(2)?))
+            .and_then(|value| value.checked_add(ffn_dim.checked_mul(4)?))
+            .and_then(|value| value.checked_add(n_heads.checked_mul(seq)?))
+            .and_then(|value| value.checked_add(bias_floats))
+            .ok_or_else(|| "forward activation size overflow".to_string())?;
+        let staged_kv_floats = cfg
+            .block_count
+            .checked_mul(kv_dim)
+            .and_then(|value| value.checked_mul(2))
+            .ok_or_else(|| "staged K/V capacity overflow".to_string())?;
+        let staged_payload_bytes = staged_kv_floats
+            .checked_mul(std::mem::size_of::<f32>())
+            .ok_or_else(|| "staged K/V byte size overflow".to_string())?;
+        let staged_table_bytes = cfg
+            .block_count
+            .checked_mul(2)
+            .and_then(|value| value.checked_mul(std::mem::size_of::<Vec<f32>>()))
+            .ok_or_else(|| "staged K/V table byte size overflow".to_string())?;
+        let staged_requested_bytes = staged_payload_bytes
+            .checked_add(staged_table_bytes)
+            .and_then(|value| u64::try_from(value).ok())
+            .ok_or_else(|| "forward staged K/V byte size exceeds u64".to_string())?;
+        let non_staged_forward_bytes = act_floats
+            .checked_mul(std::mem::size_of::<f32>())
+            .and_then(|value| u64::try_from(value).ok())
+            .ok_or_else(|| "forward activation byte size exceeds u64".to_string())?;
+        let act_bytes = non_staged_forward_bytes
+            .checked_add(staged_requested_bytes)
+            .ok_or_else(|| "forward temporary byte size overflow".to_string())?;
+
+        let mut overlapped = OverlappedForwardStats {
+            layers: cfg.block_count,
+            prefetched_layers: 0,
+            serial_fallback_layers: 0,
+            read_busy_ns: 0,
+            compute_busy_ns: 0,
+            wall_ns: 0,
+            cache_evictions: 0,
+            overlapped_windows: 0,
+            overlap_ns: 0,
+        };
+        // The overlap path holds two layer representations. Cached decoded
+        // layers from an earlier serial pass would consume that headroom.
+        {
+            let mut cache = self
+                .layer_cache
+                .lock()
+                .map_err(|_| "layer cache lock poisoned".to_string())?;
+            let evictions = cache.clear(budget)?;
+            self.profiler.record_cache_evictions(evictions);
+            stats.on_cache_evictions(evictions);
+            stats.on_cache_state(cache.entry_count(), cache.used_bytes());
+            self.profiler
+                .record_cache_state(cache.entry_count(), cache.used_bytes());
+            overlapped.cache_evictions = evictions;
+        }
+        self.ensure_layer_cache_headroom(budget, act_bytes, stats)?;
+        let mut stats = stats;
+        budget.with_temp("tmp:forward", act_bytes, |mut budget| {
+            self.ensure_layer_cache_headroom(
+                budget,
+                self.embedding_workspace_bytes(n_embd)?,
+                stats,
+            )?;
+            let allocation_started = self.profiler.start();
+            let mut hidden = zeroed_f32_buffer(n_embd, "hidden activation")?;
+            self.token_embd.get_embedding_into(
+                usize::try_from(token_id)
+                    .map_err(|_| "token id does not fit this platform".to_string())?,
+                n_embd,
+                data_source,
+                budget,
+                &mut hidden,
+            )?;
+            let mut tmp = zeroed_f32_buffer(n_embd, "forward scratch")?;
+            let mut q_tmp = zeroed_f32_buffer(q_dim, "query scratch")?;
+            let mut k_tmp = zeroed_f32_buffer(kv_dim, "key scratch")?;
+            let mut v_tmp = zeroed_f32_buffer(kv_dim, "value scratch")?;
+            let mut attn_proj = zeroed_f32_buffer(n_embd, "attention projection scratch")?;
+            let mut gate = zeroed_f32_buffer(ffn_dim, "FFN gate scratch")?;
+            let mut up = zeroed_f32_buffer(ffn_dim, "FFN up scratch")?;
+            let mut gate_silu = zeroed_f32_buffer(ffn_dim, "FFN activation scratch")?;
+            let mut gate_up = zeroed_f32_buffer(ffn_dim, "FFN product scratch")?;
+            let mut ffn_out = zeroed_f32_buffer(n_embd, "FFN output scratch")?;
+            let mut staged_k: Vec<Vec<f32>> = Vec::new();
+            staged_k
+                .try_reserve_exact(cfg.block_count)
+                .map_err(|error| format!("failed to reserve staged K table: {error}"))?;
+            let mut staged_v: Vec<Vec<f32>> = Vec::new();
+            staged_v
+                .try_reserve_exact(cfg.block_count)
+                .map_err(|error| format!("failed to reserve staged V table: {error}"))?;
+            settle_staged_kv_charge(
+                budget,
+                non_staged_forward_bytes,
+                staged_requested_bytes,
+                &staged_k,
+                &staged_v,
+            )?;
+            self.profiler
+                .record_since(ProfileEvent::Allocation, allocation_started);
+
+            let first_load_started = std::time::Instant::now();
+            let mut current =
+                Some(self.load_layer(0, data_source, budget, stats)?);
+            overlapped.read_busy_ns = overlapped
+                .read_busy_ns
+                .saturating_add(first_load_started.elapsed().as_nanos() as u64);
+
+            for layer_idx in 0..cfg.block_count {
+                let layer = current
+                    .take()
+                    .ok_or_else(|| format!("layer {} was not loaded", layer_idx))?;
+                let next_idx = layer_idx + 1;
+                let mut prefetched: Option<StreamingLayerWeights> = None;
+                let mut computed: Result<(), String>;
+                if next_idx < cfg.block_count {
+                    let required = self.layer_memory_estimates[next_idx].load_peak_bytes;
+                    if budget.can_allocate(required) {
+                        let epoch = std::time::Instant::now();
+                        let scope_result = std::thread::scope(|scope| {
+                            let handle = scope.spawn(move || {
+                                let read_start_ns = epoch.elapsed().as_nanos() as u64;
+                                let result =
+                                    self.load_layer(next_idx, data_source, budget, stats);
+                                let read_end_ns = epoch.elapsed().as_nanos() as u64;
+                                (budget, stats, result, read_start_ns, read_end_ns)
+                            });
+                            let compute_start_ns = epoch.elapsed().as_nanos() as u64;
+                            let computed = ModelExecutor::execute_layer(
+                                &layer,
+                                layer_idx,
+                                pos,
+                                kv_cache,
+                                backend,
+                                cfg,
+                                &self.profiler,
+                                &mut hidden,
+                                &mut tmp,
+                                &mut q_tmp,
+                                &mut k_tmp,
+                                &mut v_tmp,
+                                &mut attn_proj,
+                                &mut gate,
+                                &mut up,
+                                &mut gate_silu,
+                                &mut gate_up,
+                                &mut ffn_out,
+                            );
+                            let compute_end_ns = epoch.elapsed().as_nanos() as u64;
+                            let joined = handle
+                                .join()
+                                .map_err(|_| "layer prefetch thread panicked".to_string())?;
+                            Ok::<
+                                (
+                                    (
+                                        &mut MemoryBudget,
+                                        &mut ResidencyStats,
+                                        Result<StreamingLayerWeights, String>,
+                                        u64,
+                                        u64,
+                                    ),
+                                    Result<(), String>,
+                                    u64,
+                                    u64,
+                                ),
+                                String,
+                            >((
+                                joined,
+                                computed,
+                                compute_start_ns,
+                                compute_end_ns,
+                            ))
+                        })?;
+                        let (
+                            (budget_back, stats_back, loaded, read_start_ns, read_end_ns),
+                            result,
+                            compute_start_ns,
+                            compute_end_ns,
+                        ) = scope_result;
+                        budget = budget_back;
+                        stats = stats_back;
+                        let read_ns = read_end_ns.saturating_sub(read_start_ns);
+                        let compute_ns = compute_end_ns.saturating_sub(compute_start_ns);
+                        overlapped.read_busy_ns = overlapped.read_busy_ns.saturating_add(read_ns);
+                        overlapped.compute_busy_ns =
+                            overlapped.compute_busy_ns.saturating_add(compute_ns);
+                        let intersection_start = read_start_ns.max(compute_start_ns);
+                        let intersection_end = read_end_ns.min(compute_end_ns);
+                        if intersection_end > intersection_start {
+                            overlapped.overlapped_windows += 1;
+                            overlapped.overlap_ns = overlapped
+                                .overlap_ns
+                                .saturating_add(intersection_end - intersection_start);
+                        }
+                        computed = result;
+                        match loaded {
+                            Ok(next_layer) => {
+                                if computed.is_ok() {
+                                    prefetched = Some(next_layer);
+                                    overlapped.prefetched_layers += 1;
+                                } else {
+                                    // The failed compute path releases the
+                                    // current layer below; the prefetched
+                                    // next layer must release its charges too.
+                                    drop(next_layer);
+                                    self.release_layer(next_idx, budget, stats);
+                                }
+                            }
+                            Err(load_error) => {
+                                if computed.is_ok() {
+                                    computed = Err(load_error);
+                                }
+                            }
+                        }
+                    } else {
+                        let compute_started = std::time::Instant::now();
+                        computed = ModelExecutor::execute_layer(
+                            &layer,
+                            layer_idx,
+                            pos,
+                            kv_cache,
+                            backend,
+                            cfg,
+                            &self.profiler,
+                            &mut hidden,
+                            &mut tmp,
+                            &mut q_tmp,
+                            &mut k_tmp,
+                            &mut v_tmp,
+                            &mut attn_proj,
+                            &mut gate,
+                            &mut up,
+                            &mut gate_silu,
+                            &mut gate_up,
+                            &mut ffn_out,
+                        );
+                        overlapped.compute_busy_ns = overlapped
+                            .compute_busy_ns
+                            .saturating_add(compute_started.elapsed().as_nanos() as u64);
+                        overlapped.serial_fallback_layers += 1;
+                    }
+                } else {
+                    let compute_started = std::time::Instant::now();
+                    computed = ModelExecutor::execute_layer(
+                        &layer,
+                        layer_idx,
+                        pos,
+                        kv_cache,
+                        backend,
+                        cfg,
+                        &self.profiler,
+                        &mut hidden,
+                        &mut tmp,
+                        &mut q_tmp,
+                        &mut k_tmp,
+                        &mut v_tmp,
+                        &mut attn_proj,
+                        &mut gate,
+                        &mut up,
+                        &mut gate_silu,
+                        &mut gate_up,
+                        &mut ffn_out,
+                    );
+                    overlapped.compute_busy_ns = overlapped
+                        .compute_busy_ns
+                        .saturating_add(compute_started.elapsed().as_nanos() as u64);
+                }
+                if let Err(error) = computed {
+                    drop(layer);
+                    self.release_layer(layer_idx, budget, stats);
+                    return Err(error);
+                }
+                let staging_result = (|| -> Result<(), String> {
+                    staged_k.push(cloned_f32_buffer(&k_tmp, "staged K storage")?);
+                    settle_staged_kv_charge(
+                        budget,
+                        non_staged_forward_bytes,
+                        staged_requested_bytes,
+                        &staged_k,
+                        &staged_v,
+                    )?;
+                    staged_v.push(cloned_f32_buffer(&v_tmp, "staged V storage")?);
+                    settle_staged_kv_charge(
+                        budget,
+                        non_staged_forward_bytes,
+                        staged_requested_bytes,
+                        &staged_k,
+                        &staged_v,
+                    )?;
+                    Ok(())
+                })();
+                if let Err(error) = staging_result {
+                    drop(layer);
+                    self.release_layer(layer_idx, budget, stats);
+                    return Err(error);
+                }
+                drop(layer);
+                let release_started = self.profiler.start();
+                self.release_layer(layer_idx, budget, stats);
+                self.profiler
+                    .record_since(ProfileEvent::LayerRelease, release_started);
+                self.profiler.record_layer_release();
+                if next_idx < cfg.block_count {
+                    current = Some(match prefetched {
+                        Some(layer) => layer,
+                        None => {
+                            let started = std::time::Instant::now();
+                            let layer = self.load_layer(next_idx, data_source, budget, stats)?;
+                            overlapped.read_busy_ns = overlapped
+                                .read_busy_ns
+                                .saturating_add(started.elapsed().as_nanos() as u64);
+                            layer
+                        }
+                    });
+                }
+            }
+
+            settle_staged_kv_charge(
+                budget,
+                non_staged_forward_bytes,
+                0,
+                &staged_k,
+                &staged_v,
+            )?;
+            for (layer_idx, (k, v)) in staged_k.iter().zip(staged_v.iter()).enumerate() {
+                kv_cache.append(layer_idx, k, v)?;
+            }
+            kv_cache.increment_seq_len();
+
+            let dequant_started = self.profiler.start();
+            let output_norm_f32 = persistent_f32_view(&self.output_norm, data_source)?;
+            self.profiler
+                .record_since(ProfileEvent::Dequantization, dequant_started);
+            backend.rmsnorm(&hidden, output_norm_f32.as_ref(), cfg.rms_eps, final_hidden);
+            Ok::<(), String>(())
+        })?;
+        overlapped.wall_ns = wall_started.elapsed().as_nanos() as u64;
+        overlapped.validate()?;
+        Ok(overlapped)
     }
 
     fn logits_workspace_min_bytes(&self) -> Result<u64, String> {

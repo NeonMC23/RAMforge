@@ -311,6 +311,117 @@ fn shadow_plan_persists_evidence_without_execution() {
 
 #[test]
 #[ignore = "requires FORGE_TEST_MODEL and native llama.cpp libraries"]
+fn overlap_model_proves_real_compute_read_overlap() {
+    let output = Command::new(env!("CARGO_BIN_EXE_ramforge"))
+        .args([
+            "io",
+            "overlap-model",
+            &model(),
+            "--ram",
+            "1GiB",
+            "--prompt",
+            "Hello",
+            "--json",
+        ])
+        .output()
+        .expect("run real-model overlap");
+    assert!(
+        output.status.success(),
+        "overlap model failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["outputs_match"], true);
+    assert!(report["hidden_max_abs_diff"].as_f64().unwrap() <= 1e-5);
+    assert!(report["overlapped"]["prefetched_layers"].as_u64().unwrap() > 0);
+    assert!(report["overlapped"]["overlapped_windows"].as_u64().unwrap() > 0);
+    assert!(report["overlapped"]["overlap_ns"].as_u64().unwrap() > 0);
+    assert_eq!(report["overlap_observed"], true);
+    assert!(report["serial_read_bytes"].as_u64().unwrap() > 0);
+    assert!(report["overlapped_read_bytes"].as_u64().unwrap() > 0);
+}
+
+#[test]
+#[ignore = "requires FORGE_TEST_MODEL and native llama.cpp libraries"]
+fn orchestrate_execute_requires_confirmation() {
+    let output = Command::new(env!("CARGO_BIN_EXE_ramforge"))
+        .args([
+            "orchestrate",
+            "execute",
+            &model(),
+            "--ram",
+            "512MiB",
+            "--context",
+            "128",
+            "--max-tokens",
+            "1",
+            "--backend",
+            "legacy",
+        ])
+        .output()
+        .expect("run unconfirmed execute");
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("--confirm"));
+}
+
+#[test]
+#[ignore = "requires FORGE_TEST_MODEL and native llama.cpp libraries"]
+fn orchestrate_execute_runs_the_controlled_lifecycle() {
+    let output = Command::new(env!("CARGO_BIN_EXE_ramforge"))
+        .args([
+            "orchestrate",
+            "execute",
+            &model(),
+            "--ram",
+            "512MiB",
+            "--context",
+            "128",
+            "--max-tokens",
+            "2",
+            "--backend",
+            "legacy",
+            "--prompt",
+            "Hello",
+            "--confirm",
+            "--json",
+        ])
+        .output()
+        .expect("run controlled execute");
+    assert!(
+        output.status.success(),
+        "controlled execute failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let run: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(run["state"], "completed");
+    assert!(run["output_text"].as_str().is_some_and(|text| !text.is_empty()));
+    let transitions = run["transitions"].as_array().unwrap();
+    assert_eq!(transitions.first().unwrap()["to"], "validated");
+    assert_eq!(transitions.last().unwrap()["to"], "completed");
+    assert!(!run["reservations"].as_array().unwrap().is_empty());
+    assert!(run["reservations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|reservation| reservation["status"] == "released"));
+    let reconciliation = &run["reconciliation"];
+    assert!(
+        reconciliation["status"] == "partially_reconciled"
+            || reconciliation["status"] == "reconciled",
+        "unexpected reconciliation: {reconciliation}"
+    );
+    let observations = run["observations"].as_array().unwrap();
+    let peak = observations
+        .iter()
+        .find(|observation| observation["metric"] == "managed_peak_bytes")
+        .expect("managed peak observation");
+    assert_eq!(peak["identity"]["measured"], true);
+    assert_eq!(peak["evidence_class"], "direct_observed");
+    assert!(peak["numeric_value"].as_f64().unwrap() > 0.0);
+}
+
+#[test]
+#[ignore = "requires FORGE_TEST_MODEL and native llama.cpp libraries"]
 fn early_stop_does_not_truncate_other_sequences() {
     let path = std::env::temp_dir().join(format!(
         "ramforge-r7-stop-{}.json",

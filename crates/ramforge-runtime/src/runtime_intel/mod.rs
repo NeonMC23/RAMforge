@@ -1,6 +1,7 @@
 //! R7-R9 unified runtime intelligence: scheduling, residency and I/O.
 
 pub mod capability_model;
+pub mod controller;
 pub mod io;
 pub mod proposal;
 pub mod registry;
@@ -9,12 +10,18 @@ pub mod resource_model;
 pub mod scheduler;
 pub mod shadow_planner;
 pub mod streaming;
+pub mod transition;
 pub mod unified;
 
 pub use capability_model::{
     CapabilityCheck, CapabilityContract as OperationCapabilityContract, CapabilityOperation,
     CapabilityRegistry, CapabilityScope, CapabilityStatus as OperationCapabilityStatus,
     CAPABILITY_SCHEMA_VERSION,
+};
+pub use controller::{
+    ControllerEvaluation, ControllerObservation, ControllerQuality, ControllerReconciliation,
+    ControllerRequest, ControllerRun, ControllerState, ControllerTransition, ExecutionController,
+    ReconciliationCheck, ReconciliationStatus, CONTROLLER_SCHEMA_VERSION,
 };
 pub use proposal::{
     ActionKind, AutonomyClass, AutonomyPolicy, CapabilityRequirement, PlannerKind, PlannerProposal,
@@ -65,5 +72,9 @@ pub use streaming::{
     AccessMechanism, AccessMechanismInfo, EvidenceClass, EvidenceConditions, LayerStreamRange,
     MovementRow, MovementSupport, OutOfCoreEvidence, OverlapConfig, OverlapMode, OverlapReport,
     PolicyStatus, ReadAccounting, StreamingPlan, StreamingPolicyInfo, STREAMING_SCHEMA_VERSION,
+};
+pub use transition::{
+    RecoveryRecord, ResidencyTransition, ResidencyTransitionCoordinator, TransitionEvent,
+    TransitionResource, TransitionState, TransitionVerification, TRANSITION_SCHEMA_VERSION,
 };
 pub use unified::{UnifiedPlan, UnifiedPlanner, UNIFIED_SCHEMA_VERSION};
