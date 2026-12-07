@@ -1,5 +1,12 @@
 # R10 Current State Audit
 
+> **Implementation update (2026-12-07):** the gaps below led to the R10.0/R10.1
+> implementation in `docs/handoff/R9_R10_2026-12-07.md`. A canonical resource/
+> capability/proposal/autonomy contract and a shadow-only global planner now
+> exist. This audit remains the pre-implementation evidence record; it does not
+> claim that execution authority, dynamic residency or full legacy migration was
+> completed.
+
 This audit reconciles the canonical roadmap, the actual RAMforge source, the
 forgeCORE boundary and the pinned native substrate. It distinguishes what is
 designed, structurally implemented, executable, measured and validated.

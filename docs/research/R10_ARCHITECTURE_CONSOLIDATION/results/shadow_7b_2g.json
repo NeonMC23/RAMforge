@@ -1,0 +1,3763 @@
+{
+  "schema_version": 1,
+  "plan_id": "shadow-353b9450bb98e94c-16",
+  "workload_id": "shadow:fnv1a64:2f5b8efdc80eab7c:size=4683073632:512:balanced",
+  "objective": "balanced",
+  "policy": {
+    "schema_version": 1,
+    "policy_id": "cli-shadow",
+    "version": 1,
+    "allowed_classes": [
+      "a",
+      "b",
+      "c"
+    ],
+    "forbidden_actions": [],
+    "strict_unknowns": false,
+    "min_confidence_bps": 0,
+    "max_candidates": null,
+    "max_proposals_per_planner": null
+  },
+  "selected": {
+    "candidate_id": "candidate-0002",
+    "proposals": [
+      "hardware-static",
+      "residency-0",
+      "kv-256-f16",
+      "scheduler-2",
+      "io-4194304-4",
+      "quality-gate",
+      "prediction-global"
+    ],
+    "requirements": [
+      {
+        "resource": {
+          "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+          "kind": "model_weights",
+          "key": "host-residency"
+        },
+        "domain": "host",
+        "bytes": 936310784,
+        "mode": "shared",
+        "provenance": "residency-host-0"
+      },
+      {
+        "resource": {
+          "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+          "kind": "kv_sequence",
+          "key": "kv-aggregate"
+        },
+        "domain": "host",
+        "bytes": 7340032,
+        "mode": "shared",
+        "provenance": "kv-256-f16"
+      },
+      {
+        "resource": {
+          "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+          "kind": "kv_sequence",
+          "key": "kv-aggregate"
+        },
+        "domain": "host",
+        "bytes": 29360128,
+        "mode": "shared",
+        "provenance": "scheduler-batch-2"
+      },
+      {
+        "resource": {
+          "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+          "kind": "workspace",
+          "key": "activation-workspace"
+        },
+        "domain": "host",
+        "bytes": 458752,
+        "mode": "exclusive",
+        "provenance": "scheduler-batch-2"
+      },
+      {
+        "resource": {
+          "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+          "kind": "io_buffer",
+          "key": "io-4194304-4"
+        },
+        "domain": "host",
+        "bytes": 16777216,
+        "mode": "exclusive",
+        "provenance": "io-4194304-4"
+      }
+    ],
+    "aggregate": {
+      "domains": {
+        "host": {
+          "exclusive_bytes": 17235968,
+          "shared_bytes": 965670912,
+          "total_bytes": 982906880,
+          "unknown_resources": []
+        }
+      },
+      "resource_bytes": [
+        {
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "model_weights",
+            "key": "host-residency"
+          },
+          "bytes": 936310784
+        },
+        {
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "kv_sequence",
+            "key": "kv-aggregate"
+          },
+          "bytes": 29360128
+        },
+        {
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "io_buffer",
+            "key": "io-4194304-4"
+          },
+          "bytes": 16777216
+        },
+        {
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "workspace",
+            "key": "activation-workspace"
+          },
+          "bytes": 458752
+        }
+      ],
+      "unknown_resources": []
+    },
+    "reservations": [
+      {
+        "id": "shadow-res-candidate-0002-0000",
+        "plan_id": "candidate-0002",
+        "action_id": "residency-host-0",
+        "resource": {
+          "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+          "kind": "model_weights",
+          "key": "host-residency"
+        },
+        "domain": "host",
+        "bytes": 936310784,
+        "provenance": [
+          "hypothetical shadow reservation"
+        ]
+      },
+      {
+        "id": "shadow-res-candidate-0002-0001",
+        "plan_id": "candidate-0002",
+        "action_id": "scheduler-batch-2",
+        "resource": {
+          "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+          "kind": "kv_sequence",
+          "key": "kv-aggregate"
+        },
+        "domain": "host",
+        "bytes": 29360128,
+        "provenance": [
+          "hypothetical shadow reservation"
+        ]
+      },
+      {
+        "id": "shadow-res-candidate-0002-0002",
+        "plan_id": "candidate-0002",
+        "action_id": "io-4194304-4",
+        "resource": {
+          "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+          "kind": "io_buffer",
+          "key": "io-4194304-4"
+        },
+        "domain": "host",
+        "bytes": 16777216,
+        "provenance": [
+          "hypothetical shadow reservation"
+        ]
+      },
+      {
+        "id": "shadow-res-candidate-0002-0003",
+        "plan_id": "candidate-0002",
+        "action_id": "scheduler-batch-2",
+        "resource": {
+          "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+          "kind": "workspace",
+          "key": "activation-workspace"
+        },
+        "domain": "host",
+        "bytes": 458752,
+        "provenance": [
+          "hypothetical shadow reservation"
+        ]
+      }
+    ],
+    "conflicts": [],
+    "feasibility": "feasible",
+    "feasibility_reasons": [
+      "all hard constraints passed"
+    ],
+    "metrics": {
+      "batch_tokens": 48,
+      "sequences": 2,
+      "context_tokens": 512,
+      "gpu_layers": 0,
+      "total_layers": 28,
+      "prefill_tokens": 32,
+      "predicted_decode_tokens_per_second": null,
+      "predicted_ttft_ns": null
+    },
+    "autonomy": "b",
+    "requires_authorization": false,
+    "quality": {
+      "status": "not_required",
+      "scope": "none",
+      "evidence": [],
+      "policy": "none"
+    },
+    "confidence_bps": 2000,
+    "explanations": [
+      "hardware proposal hardware-static: hardware placement capability gate",
+      "residency proposal residency-0: 0 GPU layer(s), 28 host layer(s), analytical host peak 936310784 bytes",
+      "kv proposal kv-256-f16: KV context 256 format f16 -> 7340032 bytes",
+      "scheduler proposal scheduler-2: admit 2 sequence(s), 29360128 KV bytes",
+      "io proposal io-4194304-4: 16777216 I/O bytes in 5 chunk(s)",
+      "quality proposal quality-gate: quality evidence: Unknown",
+      "prediction proposal prediction-global: prediction unavailable"
+    ],
+    "limitations": [
+      "hardware: no device placement available",
+      "residency: static placement only; no runtime migration",
+      "kv: analytical KV estimate, not a native allocation",
+      "scheduler: no measured per-sequence cost",
+      "io: read throughput is not predicted",
+      "quality: quality evidence is unknown",
+      "prediction: prediction abstained"
+    ]
+  },
+  "candidates": [
+    {
+      "candidate_id": "candidate-0000",
+      "proposals": [
+        "hardware-static",
+        "residency-0",
+        "kv-256-f16",
+        "scheduler-1",
+        "io-4194304-4",
+        "quality-gate",
+        "prediction-global"
+      ],
+      "requirements": [
+        {
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "model_weights",
+            "key": "host-residency"
+          },
+          "domain": "host",
+          "bytes": 936310784,
+          "mode": "shared",
+          "provenance": "residency-host-0"
+        },
+        {
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "kv_sequence",
+            "key": "kv-aggregate"
+          },
+          "domain": "host",
+          "bytes": 7340032,
+          "mode": "shared",
+          "provenance": "kv-256-f16"
+        },
+        {
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "kv_sequence",
+            "key": "kv-aggregate"
+          },
+          "domain": "host",
+          "bytes": 14680064,
+          "mode": "shared",
+          "provenance": "scheduler-batch-1"
+        },
+        {
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "workspace",
+            "key": "activation-workspace"
+          },
+          "domain": "host",
+          "bytes": 229376,
+          "mode": "exclusive",
+          "provenance": "scheduler-batch-1"
+        },
+        {
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "io_buffer",
+            "key": "io-4194304-4"
+          },
+          "domain": "host",
+          "bytes": 16777216,
+          "mode": "exclusive",
+          "provenance": "io-4194304-4"
+        }
+      ],
+      "aggregate": {
+        "domains": {
+          "host": {
+            "exclusive_bytes": 17006592,
+            "shared_bytes": 950990848,
+            "total_bytes": 967997440,
+            "unknown_resources": []
+          }
+        },
+        "resource_bytes": [
+          {
+            "resource": {
+              "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+              "kind": "model_weights",
+              "key": "host-residency"
+            },
+            "bytes": 936310784
+          },
+          {
+            "resource": {
+              "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+              "kind": "kv_sequence",
+              "key": "kv-aggregate"
+            },
+            "bytes": 14680064
+          },
+          {
+            "resource": {
+              "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+              "kind": "io_buffer",
+              "key": "io-4194304-4"
+            },
+            "bytes": 16777216
+          },
+          {
+            "resource": {
+              "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+              "kind": "workspace",
+              "key": "activation-workspace"
+            },
+            "bytes": 229376
+          }
+        ],
+        "unknown_resources": []
+      },
+      "reservations": [
+        {
+          "id": "shadow-res-candidate-0000-0000",
+          "plan_id": "candidate-0000",
+          "action_id": "residency-host-0",
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "model_weights",
+            "key": "host-residency"
+          },
+          "domain": "host",
+          "bytes": 936310784,
+          "provenance": [
+            "hypothetical shadow reservation"
+          ]
+        },
+        {
+          "id": "shadow-res-candidate-0000-0001",
+          "plan_id": "candidate-0000",
+          "action_id": "scheduler-batch-1",
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "kv_sequence",
+            "key": "kv-aggregate"
+          },
+          "domain": "host",
+          "bytes": 14680064,
+          "provenance": [
+            "hypothetical shadow reservation"
+          ]
+        },
+        {
+          "id": "shadow-res-candidate-0000-0002",
+          "plan_id": "candidate-0000",
+          "action_id": "io-4194304-4",
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "io_buffer",
+            "key": "io-4194304-4"
+          },
+          "domain": "host",
+          "bytes": 16777216,
+          "provenance": [
+            "hypothetical shadow reservation"
+          ]
+        },
+        {
+          "id": "shadow-res-candidate-0000-0003",
+          "plan_id": "candidate-0000",
+          "action_id": "scheduler-batch-1",
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "workspace",
+            "key": "activation-workspace"
+          },
+          "domain": "host",
+          "bytes": 229376,
+          "provenance": [
+            "hypothetical shadow reservation"
+          ]
+        }
+      ],
+      "conflicts": [],
+      "feasibility": "feasible",
+      "feasibility_reasons": [
+        "all hard constraints passed"
+      ],
+      "metrics": {
+        "batch_tokens": 24,
+        "sequences": 1,
+        "context_tokens": 512,
+        "gpu_layers": 0,
+        "total_layers": 28,
+        "prefill_tokens": 16,
+        "predicted_decode_tokens_per_second": null,
+        "predicted_ttft_ns": null
+      },
+      "autonomy": "b",
+      "requires_authorization": false,
+      "quality": {
+        "status": "not_required",
+        "scope": "none",
+        "evidence": [],
+        "policy": "none"
+      },
+      "confidence_bps": 2000,
+      "explanations": [
+        "hardware proposal hardware-static: hardware placement capability gate",
+        "residency proposal residency-0: 0 GPU layer(s), 28 host layer(s), analytical host peak 936310784 bytes",
+        "kv proposal kv-256-f16: KV context 256 format f16 -> 7340032 bytes",
+        "scheduler proposal scheduler-1: admit 1 sequence(s), 14680064 KV bytes",
+        "io proposal io-4194304-4: 16777216 I/O bytes in 5 chunk(s)",
+        "quality proposal quality-gate: quality evidence: Unknown",
+        "prediction proposal prediction-global: prediction unavailable"
+      ],
+      "limitations": [
+        "hardware: no device placement available",
+        "residency: static placement only; no runtime migration",
+        "kv: analytical KV estimate, not a native allocation",
+        "scheduler: no measured per-sequence cost",
+        "io: read throughput is not predicted",
+        "quality: quality evidence is unknown",
+        "prediction: prediction abstained"
+      ]
+    },
+    {
+      "candidate_id": "candidate-0001",
+      "proposals": [
+        "hardware-static",
+        "residency-0",
+        "kv-256-f16",
+        "scheduler-1",
+        "io-8388608-2",
+        "quality-gate",
+        "prediction-global"
+      ],
+      "requirements": [
+        {
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "model_weights",
+            "key": "host-residency"
+          },
+          "domain": "host",
+          "bytes": 936310784,
+          "mode": "shared",
+          "provenance": "residency-host-0"
+        },
+        {
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "kv_sequence",
+            "key": "kv-aggregate"
+          },
+          "domain": "host",
+          "bytes": 7340032,
+          "mode": "shared",
+          "provenance": "kv-256-f16"
+        },
+        {
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "kv_sequence",
+            "key": "kv-aggregate"
+          },
+          "domain": "host",
+          "bytes": 14680064,
+          "mode": "shared",
+          "provenance": "scheduler-batch-1"
+        },
+        {
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "workspace",
+            "key": "activation-workspace"
+          },
+          "domain": "host",
+          "bytes": 229376,
+          "mode": "exclusive",
+          "provenance": "scheduler-batch-1"
+        },
+        {
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "io_buffer",
+            "key": "io-8388608-2"
+          },
+          "domain": "host",
+          "bytes": 16777216,
+          "mode": "exclusive",
+          "provenance": "io-8388608-2"
+        }
+      ],
+      "aggregate": {
+        "domains": {
+          "host": {
+            "exclusive_bytes": 17006592,
+            "shared_bytes": 950990848,
+            "total_bytes": 967997440,
+            "unknown_resources": []
+          }
+        },
+        "resource_bytes": [
+          {
+            "resource": {
+              "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+              "kind": "model_weights",
+              "key": "host-residency"
+            },
+            "bytes": 936310784
+          },
+          {
+            "resource": {
+              "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+              "kind": "kv_sequence",
+              "key": "kv-aggregate"
+            },
+            "bytes": 14680064
+          },
+          {
+            "resource": {
+              "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+              "kind": "io_buffer",
+              "key": "io-8388608-2"
+            },
+            "bytes": 16777216
+          },
+          {
+            "resource": {
+              "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+              "kind": "workspace",
+              "key": "activation-workspace"
+            },
+            "bytes": 229376
+          }
+        ],
+        "unknown_resources": []
+      },
+      "reservations": [
+        {
+          "id": "shadow-res-candidate-0001-0000",
+          "plan_id": "candidate-0001",
+          "action_id": "residency-host-0",
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "model_weights",
+            "key": "host-residency"
+          },
+          "domain": "host",
+          "bytes": 936310784,
+          "provenance": [
+            "hypothetical shadow reservation"
+          ]
+        },
+        {
+          "id": "shadow-res-candidate-0001-0001",
+          "plan_id": "candidate-0001",
+          "action_id": "scheduler-batch-1",
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "kv_sequence",
+            "key": "kv-aggregate"
+          },
+          "domain": "host",
+          "bytes": 14680064,
+          "provenance": [
+            "hypothetical shadow reservation"
+          ]
+        },
+        {
+          "id": "shadow-res-candidate-0001-0002",
+          "plan_id": "candidate-0001",
+          "action_id": "io-8388608-2",
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "io_buffer",
+            "key": "io-8388608-2"
+          },
+          "domain": "host",
+          "bytes": 16777216,
+          "provenance": [
+            "hypothetical shadow reservation"
+          ]
+        },
+        {
+          "id": "shadow-res-candidate-0001-0003",
+          "plan_id": "candidate-0001",
+          "action_id": "scheduler-batch-1",
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "workspace",
+            "key": "activation-workspace"
+          },
+          "domain": "host",
+          "bytes": 229376,
+          "provenance": [
+            "hypothetical shadow reservation"
+          ]
+        }
+      ],
+      "conflicts": [],
+      "feasibility": "feasible",
+      "feasibility_reasons": [
+        "all hard constraints passed"
+      ],
+      "metrics": {
+        "batch_tokens": 24,
+        "sequences": 1,
+        "context_tokens": 512,
+        "gpu_layers": 0,
+        "total_layers": 28,
+        "prefill_tokens": 16,
+        "predicted_decode_tokens_per_second": null,
+        "predicted_ttft_ns": null
+      },
+      "autonomy": "b",
+      "requires_authorization": false,
+      "quality": {
+        "status": "not_required",
+        "scope": "none",
+        "evidence": [],
+        "policy": "none"
+      },
+      "confidence_bps": 2000,
+      "explanations": [
+        "hardware proposal hardware-static: hardware placement capability gate",
+        "residency proposal residency-0: 0 GPU layer(s), 28 host layer(s), analytical host peak 936310784 bytes",
+        "kv proposal kv-256-f16: KV context 256 format f16 -> 7340032 bytes",
+        "scheduler proposal scheduler-1: admit 1 sequence(s), 14680064 KV bytes",
+        "io proposal io-8388608-2: 16777216 I/O bytes in 3 chunk(s)",
+        "quality proposal quality-gate: quality evidence: Unknown",
+        "prediction proposal prediction-global: prediction unavailable"
+      ],
+      "limitations": [
+        "hardware: no device placement available",
+        "residency: static placement only; no runtime migration",
+        "kv: analytical KV estimate, not a native allocation",
+        "scheduler: no measured per-sequence cost",
+        "io: read throughput is not predicted",
+        "quality: quality evidence is unknown",
+        "prediction: prediction abstained"
+      ]
+    },
+    {
+      "candidate_id": "candidate-0002",
+      "proposals": [
+        "hardware-static",
+        "residency-0",
+        "kv-256-f16",
+        "scheduler-2",
+        "io-4194304-4",
+        "quality-gate",
+        "prediction-global"
+      ],
+      "requirements": [
+        {
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "model_weights",
+            "key": "host-residency"
+          },
+          "domain": "host",
+          "bytes": 936310784,
+          "mode": "shared",
+          "provenance": "residency-host-0"
+        },
+        {
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "kv_sequence",
+            "key": "kv-aggregate"
+          },
+          "domain": "host",
+          "bytes": 7340032,
+          "mode": "shared",
+          "provenance": "kv-256-f16"
+        },
+        {
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "kv_sequence",
+            "key": "kv-aggregate"
+          },
+          "domain": "host",
+          "bytes": 29360128,
+          "mode": "shared",
+          "provenance": "scheduler-batch-2"
+        },
+        {
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "workspace",
+            "key": "activation-workspace"
+          },
+          "domain": "host",
+          "bytes": 458752,
+          "mode": "exclusive",
+          "provenance": "scheduler-batch-2"
+        },
+        {
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "io_buffer",
+            "key": "io-4194304-4"
+          },
+          "domain": "host",
+          "bytes": 16777216,
+          "mode": "exclusive",
+          "provenance": "io-4194304-4"
+        }
+      ],
+      "aggregate": {
+        "domains": {
+          "host": {
+            "exclusive_bytes": 17235968,
+            "shared_bytes": 965670912,
+            "total_bytes": 982906880,
+            "unknown_resources": []
+          }
+        },
+        "resource_bytes": [
+          {
+            "resource": {
+              "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+              "kind": "model_weights",
+              "key": "host-residency"
+            },
+            "bytes": 936310784
+          },
+          {
+            "resource": {
+              "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+              "kind": "kv_sequence",
+              "key": "kv-aggregate"
+            },
+            "bytes": 29360128
+          },
+          {
+            "resource": {
+              "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+              "kind": "io_buffer",
+              "key": "io-4194304-4"
+            },
+            "bytes": 16777216
+          },
+          {
+            "resource": {
+              "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+              "kind": "workspace",
+              "key": "activation-workspace"
+            },
+            "bytes": 458752
+          }
+        ],
+        "unknown_resources": []
+      },
+      "reservations": [
+        {
+          "id": "shadow-res-candidate-0002-0000",
+          "plan_id": "candidate-0002",
+          "action_id": "residency-host-0",
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "model_weights",
+            "key": "host-residency"
+          },
+          "domain": "host",
+          "bytes": 936310784,
+          "provenance": [
+            "hypothetical shadow reservation"
+          ]
+        },
+        {
+          "id": "shadow-res-candidate-0002-0001",
+          "plan_id": "candidate-0002",
+          "action_id": "scheduler-batch-2",
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "kv_sequence",
+            "key": "kv-aggregate"
+          },
+          "domain": "host",
+          "bytes": 29360128,
+          "provenance": [
+            "hypothetical shadow reservation"
+          ]
+        },
+        {
+          "id": "shadow-res-candidate-0002-0002",
+          "plan_id": "candidate-0002",
+          "action_id": "io-4194304-4",
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "io_buffer",
+            "key": "io-4194304-4"
+          },
+          "domain": "host",
+          "bytes": 16777216,
+          "provenance": [
+            "hypothetical shadow reservation"
+          ]
+        },
+        {
+          "id": "shadow-res-candidate-0002-0003",
+          "plan_id": "candidate-0002",
+          "action_id": "scheduler-batch-2",
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "workspace",
+            "key": "activation-workspace"
+          },
+          "domain": "host",
+          "bytes": 458752,
+          "provenance": [
+            "hypothetical shadow reservation"
+          ]
+        }
+      ],
+      "conflicts": [],
+      "feasibility": "feasible",
+      "feasibility_reasons": [
+        "all hard constraints passed"
+      ],
+      "metrics": {
+        "batch_tokens": 48,
+        "sequences": 2,
+        "context_tokens": 512,
+        "gpu_layers": 0,
+        "total_layers": 28,
+        "prefill_tokens": 32,
+        "predicted_decode_tokens_per_second": null,
+        "predicted_ttft_ns": null
+      },
+      "autonomy": "b",
+      "requires_authorization": false,
+      "quality": {
+        "status": "not_required",
+        "scope": "none",
+        "evidence": [],
+        "policy": "none"
+      },
+      "confidence_bps": 2000,
+      "explanations": [
+        "hardware proposal hardware-static: hardware placement capability gate",
+        "residency proposal residency-0: 0 GPU layer(s), 28 host layer(s), analytical host peak 936310784 bytes",
+        "kv proposal kv-256-f16: KV context 256 format f16 -> 7340032 bytes",
+        "scheduler proposal scheduler-2: admit 2 sequence(s), 29360128 KV bytes",
+        "io proposal io-4194304-4: 16777216 I/O bytes in 5 chunk(s)",
+        "quality proposal quality-gate: quality evidence: Unknown",
+        "prediction proposal prediction-global: prediction unavailable"
+      ],
+      "limitations": [
+        "hardware: no device placement available",
+        "residency: static placement only; no runtime migration",
+        "kv: analytical KV estimate, not a native allocation",
+        "scheduler: no measured per-sequence cost",
+        "io: read throughput is not predicted",
+        "quality: quality evidence is unknown",
+        "prediction: prediction abstained"
+      ]
+    },
+    {
+      "candidate_id": "candidate-0003",
+      "proposals": [
+        "hardware-static",
+        "residency-0",
+        "kv-256-f16",
+        "scheduler-2",
+        "io-8388608-2",
+        "quality-gate",
+        "prediction-global"
+      ],
+      "requirements": [
+        {
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "model_weights",
+            "key": "host-residency"
+          },
+          "domain": "host",
+          "bytes": 936310784,
+          "mode": "shared",
+          "provenance": "residency-host-0"
+        },
+        {
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "kv_sequence",
+            "key": "kv-aggregate"
+          },
+          "domain": "host",
+          "bytes": 7340032,
+          "mode": "shared",
+          "provenance": "kv-256-f16"
+        },
+        {
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "kv_sequence",
+            "key": "kv-aggregate"
+          },
+          "domain": "host",
+          "bytes": 29360128,
+          "mode": "shared",
+          "provenance": "scheduler-batch-2"
+        },
+        {
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "workspace",
+            "key": "activation-workspace"
+          },
+          "domain": "host",
+          "bytes": 458752,
+          "mode": "exclusive",
+          "provenance": "scheduler-batch-2"
+        },
+        {
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "io_buffer",
+            "key": "io-8388608-2"
+          },
+          "domain": "host",
+          "bytes": 16777216,
+          "mode": "exclusive",
+          "provenance": "io-8388608-2"
+        }
+      ],
+      "aggregate": {
+        "domains": {
+          "host": {
+            "exclusive_bytes": 17235968,
+            "shared_bytes": 965670912,
+            "total_bytes": 982906880,
+            "unknown_resources": []
+          }
+        },
+        "resource_bytes": [
+          {
+            "resource": {
+              "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+              "kind": "model_weights",
+              "key": "host-residency"
+            },
+            "bytes": 936310784
+          },
+          {
+            "resource": {
+              "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+              "kind": "kv_sequence",
+              "key": "kv-aggregate"
+            },
+            "bytes": 29360128
+          },
+          {
+            "resource": {
+              "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+              "kind": "io_buffer",
+              "key": "io-8388608-2"
+            },
+            "bytes": 16777216
+          },
+          {
+            "resource": {
+              "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+              "kind": "workspace",
+              "key": "activation-workspace"
+            },
+            "bytes": 458752
+          }
+        ],
+        "unknown_resources": []
+      },
+      "reservations": [
+        {
+          "id": "shadow-res-candidate-0003-0000",
+          "plan_id": "candidate-0003",
+          "action_id": "residency-host-0",
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "model_weights",
+            "key": "host-residency"
+          },
+          "domain": "host",
+          "bytes": 936310784,
+          "provenance": [
+            "hypothetical shadow reservation"
+          ]
+        },
+        {
+          "id": "shadow-res-candidate-0003-0001",
+          "plan_id": "candidate-0003",
+          "action_id": "scheduler-batch-2",
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "kv_sequence",
+            "key": "kv-aggregate"
+          },
+          "domain": "host",
+          "bytes": 29360128,
+          "provenance": [
+            "hypothetical shadow reservation"
+          ]
+        },
+        {
+          "id": "shadow-res-candidate-0003-0002",
+          "plan_id": "candidate-0003",
+          "action_id": "io-8388608-2",
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "io_buffer",
+            "key": "io-8388608-2"
+          },
+          "domain": "host",
+          "bytes": 16777216,
+          "provenance": [
+            "hypothetical shadow reservation"
+          ]
+        },
+        {
+          "id": "shadow-res-candidate-0003-0003",
+          "plan_id": "candidate-0003",
+          "action_id": "scheduler-batch-2",
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "workspace",
+            "key": "activation-workspace"
+          },
+          "domain": "host",
+          "bytes": 458752,
+          "provenance": [
+            "hypothetical shadow reservation"
+          ]
+        }
+      ],
+      "conflicts": [],
+      "feasibility": "feasible",
+      "feasibility_reasons": [
+        "all hard constraints passed"
+      ],
+      "metrics": {
+        "batch_tokens": 48,
+        "sequences": 2,
+        "context_tokens": 512,
+        "gpu_layers": 0,
+        "total_layers": 28,
+        "prefill_tokens": 32,
+        "predicted_decode_tokens_per_second": null,
+        "predicted_ttft_ns": null
+      },
+      "autonomy": "b",
+      "requires_authorization": false,
+      "quality": {
+        "status": "not_required",
+        "scope": "none",
+        "evidence": [],
+        "policy": "none"
+      },
+      "confidence_bps": 2000,
+      "explanations": [
+        "hardware proposal hardware-static: hardware placement capability gate",
+        "residency proposal residency-0: 0 GPU layer(s), 28 host layer(s), analytical host peak 936310784 bytes",
+        "kv proposal kv-256-f16: KV context 256 format f16 -> 7340032 bytes",
+        "scheduler proposal scheduler-2: admit 2 sequence(s), 29360128 KV bytes",
+        "io proposal io-8388608-2: 16777216 I/O bytes in 3 chunk(s)",
+        "quality proposal quality-gate: quality evidence: Unknown",
+        "prediction proposal prediction-global: prediction unavailable"
+      ],
+      "limitations": [
+        "hardware: no device placement available",
+        "residency: static placement only; no runtime migration",
+        "kv: analytical KV estimate, not a native allocation",
+        "scheduler: no measured per-sequence cost",
+        "io: read throughput is not predicted",
+        "quality: quality evidence is unknown",
+        "prediction: prediction abstained"
+      ]
+    },
+    {
+      "candidate_id": "candidate-0004",
+      "proposals": [
+        "hardware-static",
+        "residency-0",
+        "kv-256-q8_0",
+        "scheduler-1",
+        "io-4194304-4",
+        "quality-gate",
+        "prediction-global"
+      ],
+      "requirements": [
+        {
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "model_weights",
+            "key": "host-residency"
+          },
+          "domain": "host",
+          "bytes": 936310784,
+          "mode": "shared",
+          "provenance": "residency-host-0"
+        },
+        {
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "kv_sequence",
+            "key": "kv-aggregate"
+          },
+          "domain": "host",
+          "bytes": 3670016,
+          "mode": "shared",
+          "provenance": "kv-256-q8_0"
+        },
+        {
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "kv_sequence",
+            "key": "kv-aggregate"
+          },
+          "domain": "host",
+          "bytes": 14680064,
+          "mode": "shared",
+          "provenance": "scheduler-batch-1"
+        },
+        {
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "workspace",
+            "key": "activation-workspace"
+          },
+          "domain": "host",
+          "bytes": 229376,
+          "mode": "exclusive",
+          "provenance": "scheduler-batch-1"
+        },
+        {
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "io_buffer",
+            "key": "io-4194304-4"
+          },
+          "domain": "host",
+          "bytes": 16777216,
+          "mode": "exclusive",
+          "provenance": "io-4194304-4"
+        }
+      ],
+      "aggregate": {
+        "domains": {
+          "host": {
+            "exclusive_bytes": 17006592,
+            "shared_bytes": 950990848,
+            "total_bytes": 967997440,
+            "unknown_resources": []
+          }
+        },
+        "resource_bytes": [
+          {
+            "resource": {
+              "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+              "kind": "model_weights",
+              "key": "host-residency"
+            },
+            "bytes": 936310784
+          },
+          {
+            "resource": {
+              "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+              "kind": "kv_sequence",
+              "key": "kv-aggregate"
+            },
+            "bytes": 14680064
+          },
+          {
+            "resource": {
+              "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+              "kind": "io_buffer",
+              "key": "io-4194304-4"
+            },
+            "bytes": 16777216
+          },
+          {
+            "resource": {
+              "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+              "kind": "workspace",
+              "key": "activation-workspace"
+            },
+            "bytes": 229376
+          }
+        ],
+        "unknown_resources": []
+      },
+      "reservations": [
+        {
+          "id": "shadow-res-candidate-0004-0000",
+          "plan_id": "candidate-0004",
+          "action_id": "residency-host-0",
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "model_weights",
+            "key": "host-residency"
+          },
+          "domain": "host",
+          "bytes": 936310784,
+          "provenance": [
+            "hypothetical shadow reservation"
+          ]
+        },
+        {
+          "id": "shadow-res-candidate-0004-0001",
+          "plan_id": "candidate-0004",
+          "action_id": "scheduler-batch-1",
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "kv_sequence",
+            "key": "kv-aggregate"
+          },
+          "domain": "host",
+          "bytes": 14680064,
+          "provenance": [
+            "hypothetical shadow reservation"
+          ]
+        },
+        {
+          "id": "shadow-res-candidate-0004-0002",
+          "plan_id": "candidate-0004",
+          "action_id": "io-4194304-4",
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "io_buffer",
+            "key": "io-4194304-4"
+          },
+          "domain": "host",
+          "bytes": 16777216,
+          "provenance": [
+            "hypothetical shadow reservation"
+          ]
+        },
+        {
+          "id": "shadow-res-candidate-0004-0003",
+          "plan_id": "candidate-0004",
+          "action_id": "scheduler-batch-1",
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "workspace",
+            "key": "activation-workspace"
+          },
+          "domain": "host",
+          "bytes": 229376,
+          "provenance": [
+            "hypothetical shadow reservation"
+          ]
+        }
+      ],
+      "conflicts": [],
+      "feasibility": "feasible",
+      "feasibility_reasons": [
+        "all hard constraints passed"
+      ],
+      "metrics": {
+        "batch_tokens": 24,
+        "sequences": 1,
+        "context_tokens": 512,
+        "gpu_layers": 0,
+        "total_layers": 28,
+        "prefill_tokens": 16,
+        "predicted_decode_tokens_per_second": null,
+        "predicted_ttft_ns": null
+      },
+      "autonomy": "c",
+      "requires_authorization": true,
+      "quality": {
+        "status": "unknown",
+        "scope": "kv:f16/f16:cpu:cpu",
+        "evidence": [],
+        "policy": "strict evidence scope"
+      },
+      "confidence_bps": 2000,
+      "explanations": [
+        "hardware proposal hardware-static: hardware placement capability gate",
+        "residency proposal residency-0: 0 GPU layer(s), 28 host layer(s), analytical host peak 936310784 bytes",
+        "kv proposal kv-256-q8_0: KV context 256 format q8_0 -> 3670016 bytes",
+        "scheduler proposal scheduler-1: admit 1 sequence(s), 14680064 KV bytes",
+        "io proposal io-4194304-4: 16777216 I/O bytes in 5 chunk(s)",
+        "quality proposal quality-gate: quality evidence: Unknown",
+        "prediction proposal prediction-global: prediction unavailable"
+      ],
+      "limitations": [
+        "hardware: no device placement available",
+        "residency: static placement only; no runtime migration",
+        "kv: analytical KV estimate, not a native allocation",
+        "scheduler: no measured per-sequence cost",
+        "io: read throughput is not predicted",
+        "quality: quality evidence is unknown",
+        "prediction: prediction abstained"
+      ]
+    },
+    {
+      "candidate_id": "candidate-0005",
+      "proposals": [
+        "hardware-static",
+        "residency-0",
+        "kv-256-q8_0",
+        "scheduler-1",
+        "io-8388608-2",
+        "quality-gate",
+        "prediction-global"
+      ],
+      "requirements": [
+        {
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "model_weights",
+            "key": "host-residency"
+          },
+          "domain": "host",
+          "bytes": 936310784,
+          "mode": "shared",
+          "provenance": "residency-host-0"
+        },
+        {
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "kv_sequence",
+            "key": "kv-aggregate"
+          },
+          "domain": "host",
+          "bytes": 3670016,
+          "mode": "shared",
+          "provenance": "kv-256-q8_0"
+        },
+        {
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "kv_sequence",
+            "key": "kv-aggregate"
+          },
+          "domain": "host",
+          "bytes": 14680064,
+          "mode": "shared",
+          "provenance": "scheduler-batch-1"
+        },
+        {
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "workspace",
+            "key": "activation-workspace"
+          },
+          "domain": "host",
+          "bytes": 229376,
+          "mode": "exclusive",
+          "provenance": "scheduler-batch-1"
+        },
+        {
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "io_buffer",
+            "key": "io-8388608-2"
+          },
+          "domain": "host",
+          "bytes": 16777216,
+          "mode": "exclusive",
+          "provenance": "io-8388608-2"
+        }
+      ],
+      "aggregate": {
+        "domains": {
+          "host": {
+            "exclusive_bytes": 17006592,
+            "shared_bytes": 950990848,
+            "total_bytes": 967997440,
+            "unknown_resources": []
+          }
+        },
+        "resource_bytes": [
+          {
+            "resource": {
+              "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+              "kind": "model_weights",
+              "key": "host-residency"
+            },
+            "bytes": 936310784
+          },
+          {
+            "resource": {
+              "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+              "kind": "kv_sequence",
+              "key": "kv-aggregate"
+            },
+            "bytes": 14680064
+          },
+          {
+            "resource": {
+              "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+              "kind": "io_buffer",
+              "key": "io-8388608-2"
+            },
+            "bytes": 16777216
+          },
+          {
+            "resource": {
+              "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+              "kind": "workspace",
+              "key": "activation-workspace"
+            },
+            "bytes": 229376
+          }
+        ],
+        "unknown_resources": []
+      },
+      "reservations": [
+        {
+          "id": "shadow-res-candidate-0005-0000",
+          "plan_id": "candidate-0005",
+          "action_id": "residency-host-0",
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "model_weights",
+            "key": "host-residency"
+          },
+          "domain": "host",
+          "bytes": 936310784,
+          "provenance": [
+            "hypothetical shadow reservation"
+          ]
+        },
+        {
+          "id": "shadow-res-candidate-0005-0001",
+          "plan_id": "candidate-0005",
+          "action_id": "scheduler-batch-1",
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "kv_sequence",
+            "key": "kv-aggregate"
+          },
+          "domain": "host",
+          "bytes": 14680064,
+          "provenance": [
+            "hypothetical shadow reservation"
+          ]
+        },
+        {
+          "id": "shadow-res-candidate-0005-0002",
+          "plan_id": "candidate-0005",
+          "action_id": "io-8388608-2",
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "io_buffer",
+            "key": "io-8388608-2"
+          },
+          "domain": "host",
+          "bytes": 16777216,
+          "provenance": [
+            "hypothetical shadow reservation"
+          ]
+        },
+        {
+          "id": "shadow-res-candidate-0005-0003",
+          "plan_id": "candidate-0005",
+          "action_id": "scheduler-batch-1",
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "workspace",
+            "key": "activation-workspace"
+          },
+          "domain": "host",
+          "bytes": 229376,
+          "provenance": [
+            "hypothetical shadow reservation"
+          ]
+        }
+      ],
+      "conflicts": [],
+      "feasibility": "feasible",
+      "feasibility_reasons": [
+        "all hard constraints passed"
+      ],
+      "metrics": {
+        "batch_tokens": 24,
+        "sequences": 1,
+        "context_tokens": 512,
+        "gpu_layers": 0,
+        "total_layers": 28,
+        "prefill_tokens": 16,
+        "predicted_decode_tokens_per_second": null,
+        "predicted_ttft_ns": null
+      },
+      "autonomy": "c",
+      "requires_authorization": true,
+      "quality": {
+        "status": "unknown",
+        "scope": "kv:f16/f16:cpu:cpu",
+        "evidence": [],
+        "policy": "strict evidence scope"
+      },
+      "confidence_bps": 2000,
+      "explanations": [
+        "hardware proposal hardware-static: hardware placement capability gate",
+        "residency proposal residency-0: 0 GPU layer(s), 28 host layer(s), analytical host peak 936310784 bytes",
+        "kv proposal kv-256-q8_0: KV context 256 format q8_0 -> 3670016 bytes",
+        "scheduler proposal scheduler-1: admit 1 sequence(s), 14680064 KV bytes",
+        "io proposal io-8388608-2: 16777216 I/O bytes in 3 chunk(s)",
+        "quality proposal quality-gate: quality evidence: Unknown",
+        "prediction proposal prediction-global: prediction unavailable"
+      ],
+      "limitations": [
+        "hardware: no device placement available",
+        "residency: static placement only; no runtime migration",
+        "kv: analytical KV estimate, not a native allocation",
+        "scheduler: no measured per-sequence cost",
+        "io: read throughput is not predicted",
+        "quality: quality evidence is unknown",
+        "prediction: prediction abstained"
+      ]
+    },
+    {
+      "candidate_id": "candidate-0006",
+      "proposals": [
+        "hardware-static",
+        "residency-0",
+        "kv-256-q8_0",
+        "scheduler-2",
+        "io-4194304-4",
+        "quality-gate",
+        "prediction-global"
+      ],
+      "requirements": [
+        {
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "model_weights",
+            "key": "host-residency"
+          },
+          "domain": "host",
+          "bytes": 936310784,
+          "mode": "shared",
+          "provenance": "residency-host-0"
+        },
+        {
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "kv_sequence",
+            "key": "kv-aggregate"
+          },
+          "domain": "host",
+          "bytes": 3670016,
+          "mode": "shared",
+          "provenance": "kv-256-q8_0"
+        },
+        {
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "kv_sequence",
+            "key": "kv-aggregate"
+          },
+          "domain": "host",
+          "bytes": 29360128,
+          "mode": "shared",
+          "provenance": "scheduler-batch-2"
+        },
+        {
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "workspace",
+            "key": "activation-workspace"
+          },
+          "domain": "host",
+          "bytes": 458752,
+          "mode": "exclusive",
+          "provenance": "scheduler-batch-2"
+        },
+        {
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "io_buffer",
+            "key": "io-4194304-4"
+          },
+          "domain": "host",
+          "bytes": 16777216,
+          "mode": "exclusive",
+          "provenance": "io-4194304-4"
+        }
+      ],
+      "aggregate": {
+        "domains": {
+          "host": {
+            "exclusive_bytes": 17235968,
+            "shared_bytes": 965670912,
+            "total_bytes": 982906880,
+            "unknown_resources": []
+          }
+        },
+        "resource_bytes": [
+          {
+            "resource": {
+              "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+              "kind": "model_weights",
+              "key": "host-residency"
+            },
+            "bytes": 936310784
+          },
+          {
+            "resource": {
+              "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+              "kind": "kv_sequence",
+              "key": "kv-aggregate"
+            },
+            "bytes": 29360128
+          },
+          {
+            "resource": {
+              "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+              "kind": "io_buffer",
+              "key": "io-4194304-4"
+            },
+            "bytes": 16777216
+          },
+          {
+            "resource": {
+              "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+              "kind": "workspace",
+              "key": "activation-workspace"
+            },
+            "bytes": 458752
+          }
+        ],
+        "unknown_resources": []
+      },
+      "reservations": [
+        {
+          "id": "shadow-res-candidate-0006-0000",
+          "plan_id": "candidate-0006",
+          "action_id": "residency-host-0",
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "model_weights",
+            "key": "host-residency"
+          },
+          "domain": "host",
+          "bytes": 936310784,
+          "provenance": [
+            "hypothetical shadow reservation"
+          ]
+        },
+        {
+          "id": "shadow-res-candidate-0006-0001",
+          "plan_id": "candidate-0006",
+          "action_id": "scheduler-batch-2",
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "kv_sequence",
+            "key": "kv-aggregate"
+          },
+          "domain": "host",
+          "bytes": 29360128,
+          "provenance": [
+            "hypothetical shadow reservation"
+          ]
+        },
+        {
+          "id": "shadow-res-candidate-0006-0002",
+          "plan_id": "candidate-0006",
+          "action_id": "io-4194304-4",
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "io_buffer",
+            "key": "io-4194304-4"
+          },
+          "domain": "host",
+          "bytes": 16777216,
+          "provenance": [
+            "hypothetical shadow reservation"
+          ]
+        },
+        {
+          "id": "shadow-res-candidate-0006-0003",
+          "plan_id": "candidate-0006",
+          "action_id": "scheduler-batch-2",
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "workspace",
+            "key": "activation-workspace"
+          },
+          "domain": "host",
+          "bytes": 458752,
+          "provenance": [
+            "hypothetical shadow reservation"
+          ]
+        }
+      ],
+      "conflicts": [],
+      "feasibility": "feasible",
+      "feasibility_reasons": [
+        "all hard constraints passed"
+      ],
+      "metrics": {
+        "batch_tokens": 48,
+        "sequences": 2,
+        "context_tokens": 512,
+        "gpu_layers": 0,
+        "total_layers": 28,
+        "prefill_tokens": 32,
+        "predicted_decode_tokens_per_second": null,
+        "predicted_ttft_ns": null
+      },
+      "autonomy": "c",
+      "requires_authorization": true,
+      "quality": {
+        "status": "unknown",
+        "scope": "kv:f16/f16:cpu:cpu",
+        "evidence": [],
+        "policy": "strict evidence scope"
+      },
+      "confidence_bps": 2000,
+      "explanations": [
+        "hardware proposal hardware-static: hardware placement capability gate",
+        "residency proposal residency-0: 0 GPU layer(s), 28 host layer(s), analytical host peak 936310784 bytes",
+        "kv proposal kv-256-q8_0: KV context 256 format q8_0 -> 3670016 bytes",
+        "scheduler proposal scheduler-2: admit 2 sequence(s), 29360128 KV bytes",
+        "io proposal io-4194304-4: 16777216 I/O bytes in 5 chunk(s)",
+        "quality proposal quality-gate: quality evidence: Unknown",
+        "prediction proposal prediction-global: prediction unavailable"
+      ],
+      "limitations": [
+        "hardware: no device placement available",
+        "residency: static placement only; no runtime migration",
+        "kv: analytical KV estimate, not a native allocation",
+        "scheduler: no measured per-sequence cost",
+        "io: read throughput is not predicted",
+        "quality: quality evidence is unknown",
+        "prediction: prediction abstained"
+      ]
+    },
+    {
+      "candidate_id": "candidate-0007",
+      "proposals": [
+        "hardware-static",
+        "residency-0",
+        "kv-256-q8_0",
+        "scheduler-2",
+        "io-8388608-2",
+        "quality-gate",
+        "prediction-global"
+      ],
+      "requirements": [
+        {
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "model_weights",
+            "key": "host-residency"
+          },
+          "domain": "host",
+          "bytes": 936310784,
+          "mode": "shared",
+          "provenance": "residency-host-0"
+        },
+        {
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "kv_sequence",
+            "key": "kv-aggregate"
+          },
+          "domain": "host",
+          "bytes": 3670016,
+          "mode": "shared",
+          "provenance": "kv-256-q8_0"
+        },
+        {
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "kv_sequence",
+            "key": "kv-aggregate"
+          },
+          "domain": "host",
+          "bytes": 29360128,
+          "mode": "shared",
+          "provenance": "scheduler-batch-2"
+        },
+        {
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "workspace",
+            "key": "activation-workspace"
+          },
+          "domain": "host",
+          "bytes": 458752,
+          "mode": "exclusive",
+          "provenance": "scheduler-batch-2"
+        },
+        {
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "io_buffer",
+            "key": "io-8388608-2"
+          },
+          "domain": "host",
+          "bytes": 16777216,
+          "mode": "exclusive",
+          "provenance": "io-8388608-2"
+        }
+      ],
+      "aggregate": {
+        "domains": {
+          "host": {
+            "exclusive_bytes": 17235968,
+            "shared_bytes": 965670912,
+            "total_bytes": 982906880,
+            "unknown_resources": []
+          }
+        },
+        "resource_bytes": [
+          {
+            "resource": {
+              "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+              "kind": "model_weights",
+              "key": "host-residency"
+            },
+            "bytes": 936310784
+          },
+          {
+            "resource": {
+              "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+              "kind": "kv_sequence",
+              "key": "kv-aggregate"
+            },
+            "bytes": 29360128
+          },
+          {
+            "resource": {
+              "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+              "kind": "io_buffer",
+              "key": "io-8388608-2"
+            },
+            "bytes": 16777216
+          },
+          {
+            "resource": {
+              "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+              "kind": "workspace",
+              "key": "activation-workspace"
+            },
+            "bytes": 458752
+          }
+        ],
+        "unknown_resources": []
+      },
+      "reservations": [
+        {
+          "id": "shadow-res-candidate-0007-0000",
+          "plan_id": "candidate-0007",
+          "action_id": "residency-host-0",
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "model_weights",
+            "key": "host-residency"
+          },
+          "domain": "host",
+          "bytes": 936310784,
+          "provenance": [
+            "hypothetical shadow reservation"
+          ]
+        },
+        {
+          "id": "shadow-res-candidate-0007-0001",
+          "plan_id": "candidate-0007",
+          "action_id": "scheduler-batch-2",
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "kv_sequence",
+            "key": "kv-aggregate"
+          },
+          "domain": "host",
+          "bytes": 29360128,
+          "provenance": [
+            "hypothetical shadow reservation"
+          ]
+        },
+        {
+          "id": "shadow-res-candidate-0007-0002",
+          "plan_id": "candidate-0007",
+          "action_id": "io-8388608-2",
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "io_buffer",
+            "key": "io-8388608-2"
+          },
+          "domain": "host",
+          "bytes": 16777216,
+          "provenance": [
+            "hypothetical shadow reservation"
+          ]
+        },
+        {
+          "id": "shadow-res-candidate-0007-0003",
+          "plan_id": "candidate-0007",
+          "action_id": "scheduler-batch-2",
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "workspace",
+            "key": "activation-workspace"
+          },
+          "domain": "host",
+          "bytes": 458752,
+          "provenance": [
+            "hypothetical shadow reservation"
+          ]
+        }
+      ],
+      "conflicts": [],
+      "feasibility": "feasible",
+      "feasibility_reasons": [
+        "all hard constraints passed"
+      ],
+      "metrics": {
+        "batch_tokens": 48,
+        "sequences": 2,
+        "context_tokens": 512,
+        "gpu_layers": 0,
+        "total_layers": 28,
+        "prefill_tokens": 32,
+        "predicted_decode_tokens_per_second": null,
+        "predicted_ttft_ns": null
+      },
+      "autonomy": "c",
+      "requires_authorization": true,
+      "quality": {
+        "status": "unknown",
+        "scope": "kv:f16/f16:cpu:cpu",
+        "evidence": [],
+        "policy": "strict evidence scope"
+      },
+      "confidence_bps": 2000,
+      "explanations": [
+        "hardware proposal hardware-static: hardware placement capability gate",
+        "residency proposal residency-0: 0 GPU layer(s), 28 host layer(s), analytical host peak 936310784 bytes",
+        "kv proposal kv-256-q8_0: KV context 256 format q8_0 -> 3670016 bytes",
+        "scheduler proposal scheduler-2: admit 2 sequence(s), 29360128 KV bytes",
+        "io proposal io-8388608-2: 16777216 I/O bytes in 3 chunk(s)",
+        "quality proposal quality-gate: quality evidence: Unknown",
+        "prediction proposal prediction-global: prediction unavailable"
+      ],
+      "limitations": [
+        "hardware: no device placement available",
+        "residency: static placement only; no runtime migration",
+        "kv: analytical KV estimate, not a native allocation",
+        "scheduler: no measured per-sequence cost",
+        "io: read throughput is not predicted",
+        "quality: quality evidence is unknown",
+        "prediction: prediction abstained"
+      ]
+    },
+    {
+      "candidate_id": "candidate-0008",
+      "proposals": [
+        "hardware-static",
+        "residency-0",
+        "kv-512-f16",
+        "scheduler-1",
+        "io-4194304-4",
+        "quality-gate",
+        "prediction-global"
+      ],
+      "requirements": [
+        {
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "model_weights",
+            "key": "host-residency"
+          },
+          "domain": "host",
+          "bytes": 936310784,
+          "mode": "shared",
+          "provenance": "residency-host-0"
+        },
+        {
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "kv_sequence",
+            "key": "kv-aggregate"
+          },
+          "domain": "host",
+          "bytes": 14680064,
+          "mode": "shared",
+          "provenance": "kv-512-f16"
+        },
+        {
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "kv_sequence",
+            "key": "kv-aggregate"
+          },
+          "domain": "host",
+          "bytes": 14680064,
+          "mode": "shared",
+          "provenance": "scheduler-batch-1"
+        },
+        {
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "workspace",
+            "key": "activation-workspace"
+          },
+          "domain": "host",
+          "bytes": 229376,
+          "mode": "exclusive",
+          "provenance": "scheduler-batch-1"
+        },
+        {
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "io_buffer",
+            "key": "io-4194304-4"
+          },
+          "domain": "host",
+          "bytes": 16777216,
+          "mode": "exclusive",
+          "provenance": "io-4194304-4"
+        }
+      ],
+      "aggregate": {
+        "domains": {
+          "host": {
+            "exclusive_bytes": 17006592,
+            "shared_bytes": 950990848,
+            "total_bytes": 967997440,
+            "unknown_resources": []
+          }
+        },
+        "resource_bytes": [
+          {
+            "resource": {
+              "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+              "kind": "model_weights",
+              "key": "host-residency"
+            },
+            "bytes": 936310784
+          },
+          {
+            "resource": {
+              "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+              "kind": "kv_sequence",
+              "key": "kv-aggregate"
+            },
+            "bytes": 14680064
+          },
+          {
+            "resource": {
+              "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+              "kind": "io_buffer",
+              "key": "io-4194304-4"
+            },
+            "bytes": 16777216
+          },
+          {
+            "resource": {
+              "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+              "kind": "workspace",
+              "key": "activation-workspace"
+            },
+            "bytes": 229376
+          }
+        ],
+        "unknown_resources": []
+      },
+      "reservations": [
+        {
+          "id": "shadow-res-candidate-0008-0000",
+          "plan_id": "candidate-0008",
+          "action_id": "residency-host-0",
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "model_weights",
+            "key": "host-residency"
+          },
+          "domain": "host",
+          "bytes": 936310784,
+          "provenance": [
+            "hypothetical shadow reservation"
+          ]
+        },
+        {
+          "id": "shadow-res-candidate-0008-0001",
+          "plan_id": "candidate-0008",
+          "action_id": "kv-512-f16",
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "kv_sequence",
+            "key": "kv-aggregate"
+          },
+          "domain": "host",
+          "bytes": 14680064,
+          "provenance": [
+            "hypothetical shadow reservation"
+          ]
+        },
+        {
+          "id": "shadow-res-candidate-0008-0002",
+          "plan_id": "candidate-0008",
+          "action_id": "io-4194304-4",
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "io_buffer",
+            "key": "io-4194304-4"
+          },
+          "domain": "host",
+          "bytes": 16777216,
+          "provenance": [
+            "hypothetical shadow reservation"
+          ]
+        },
+        {
+          "id": "shadow-res-candidate-0008-0003",
+          "plan_id": "candidate-0008",
+          "action_id": "scheduler-batch-1",
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "workspace",
+            "key": "activation-workspace"
+          },
+          "domain": "host",
+          "bytes": 229376,
+          "provenance": [
+            "hypothetical shadow reservation"
+          ]
+        }
+      ],
+      "conflicts": [],
+      "feasibility": "feasible",
+      "feasibility_reasons": [
+        "all hard constraints passed"
+      ],
+      "metrics": {
+        "batch_tokens": 24,
+        "sequences": 1,
+        "context_tokens": 512,
+        "gpu_layers": 0,
+        "total_layers": 28,
+        "prefill_tokens": 16,
+        "predicted_decode_tokens_per_second": null,
+        "predicted_ttft_ns": null
+      },
+      "autonomy": "b",
+      "requires_authorization": false,
+      "quality": {
+        "status": "not_required",
+        "scope": "none",
+        "evidence": [],
+        "policy": "none"
+      },
+      "confidence_bps": 2000,
+      "explanations": [
+        "hardware proposal hardware-static: hardware placement capability gate",
+        "residency proposal residency-0: 0 GPU layer(s), 28 host layer(s), analytical host peak 936310784 bytes",
+        "kv proposal kv-512-f16: KV context 512 format f16 -> 14680064 bytes",
+        "scheduler proposal scheduler-1: admit 1 sequence(s), 14680064 KV bytes",
+        "io proposal io-4194304-4: 16777216 I/O bytes in 5 chunk(s)",
+        "quality proposal quality-gate: quality evidence: Unknown",
+        "prediction proposal prediction-global: prediction unavailable"
+      ],
+      "limitations": [
+        "hardware: no device placement available",
+        "residency: static placement only; no runtime migration",
+        "kv: analytical KV estimate, not a native allocation",
+        "scheduler: no measured per-sequence cost",
+        "io: read throughput is not predicted",
+        "quality: quality evidence is unknown",
+        "prediction: prediction abstained"
+      ]
+    },
+    {
+      "candidate_id": "candidate-0009",
+      "proposals": [
+        "hardware-static",
+        "residency-0",
+        "kv-512-f16",
+        "scheduler-1",
+        "io-8388608-2",
+        "quality-gate",
+        "prediction-global"
+      ],
+      "requirements": [
+        {
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "model_weights",
+            "key": "host-residency"
+          },
+          "domain": "host",
+          "bytes": 936310784,
+          "mode": "shared",
+          "provenance": "residency-host-0"
+        },
+        {
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "kv_sequence",
+            "key": "kv-aggregate"
+          },
+          "domain": "host",
+          "bytes": 14680064,
+          "mode": "shared",
+          "provenance": "kv-512-f16"
+        },
+        {
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "kv_sequence",
+            "key": "kv-aggregate"
+          },
+          "domain": "host",
+          "bytes": 14680064,
+          "mode": "shared",
+          "provenance": "scheduler-batch-1"
+        },
+        {
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "workspace",
+            "key": "activation-workspace"
+          },
+          "domain": "host",
+          "bytes": 229376,
+          "mode": "exclusive",
+          "provenance": "scheduler-batch-1"
+        },
+        {
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "io_buffer",
+            "key": "io-8388608-2"
+          },
+          "domain": "host",
+          "bytes": 16777216,
+          "mode": "exclusive",
+          "provenance": "io-8388608-2"
+        }
+      ],
+      "aggregate": {
+        "domains": {
+          "host": {
+            "exclusive_bytes": 17006592,
+            "shared_bytes": 950990848,
+            "total_bytes": 967997440,
+            "unknown_resources": []
+          }
+        },
+        "resource_bytes": [
+          {
+            "resource": {
+              "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+              "kind": "model_weights",
+              "key": "host-residency"
+            },
+            "bytes": 936310784
+          },
+          {
+            "resource": {
+              "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+              "kind": "kv_sequence",
+              "key": "kv-aggregate"
+            },
+            "bytes": 14680064
+          },
+          {
+            "resource": {
+              "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+              "kind": "io_buffer",
+              "key": "io-8388608-2"
+            },
+            "bytes": 16777216
+          },
+          {
+            "resource": {
+              "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+              "kind": "workspace",
+              "key": "activation-workspace"
+            },
+            "bytes": 229376
+          }
+        ],
+        "unknown_resources": []
+      },
+      "reservations": [
+        {
+          "id": "shadow-res-candidate-0009-0000",
+          "plan_id": "candidate-0009",
+          "action_id": "residency-host-0",
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "model_weights",
+            "key": "host-residency"
+          },
+          "domain": "host",
+          "bytes": 936310784,
+          "provenance": [
+            "hypothetical shadow reservation"
+          ]
+        },
+        {
+          "id": "shadow-res-candidate-0009-0001",
+          "plan_id": "candidate-0009",
+          "action_id": "kv-512-f16",
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "kv_sequence",
+            "key": "kv-aggregate"
+          },
+          "domain": "host",
+          "bytes": 14680064,
+          "provenance": [
+            "hypothetical shadow reservation"
+          ]
+        },
+        {
+          "id": "shadow-res-candidate-0009-0002",
+          "plan_id": "candidate-0009",
+          "action_id": "io-8388608-2",
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "io_buffer",
+            "key": "io-8388608-2"
+          },
+          "domain": "host",
+          "bytes": 16777216,
+          "provenance": [
+            "hypothetical shadow reservation"
+          ]
+        },
+        {
+          "id": "shadow-res-candidate-0009-0003",
+          "plan_id": "candidate-0009",
+          "action_id": "scheduler-batch-1",
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "workspace",
+            "key": "activation-workspace"
+          },
+          "domain": "host",
+          "bytes": 229376,
+          "provenance": [
+            "hypothetical shadow reservation"
+          ]
+        }
+      ],
+      "conflicts": [],
+      "feasibility": "feasible",
+      "feasibility_reasons": [
+        "all hard constraints passed"
+      ],
+      "metrics": {
+        "batch_tokens": 24,
+        "sequences": 1,
+        "context_tokens": 512,
+        "gpu_layers": 0,
+        "total_layers": 28,
+        "prefill_tokens": 16,
+        "predicted_decode_tokens_per_second": null,
+        "predicted_ttft_ns": null
+      },
+      "autonomy": "b",
+      "requires_authorization": false,
+      "quality": {
+        "status": "not_required",
+        "scope": "none",
+        "evidence": [],
+        "policy": "none"
+      },
+      "confidence_bps": 2000,
+      "explanations": [
+        "hardware proposal hardware-static: hardware placement capability gate",
+        "residency proposal residency-0: 0 GPU layer(s), 28 host layer(s), analytical host peak 936310784 bytes",
+        "kv proposal kv-512-f16: KV context 512 format f16 -> 14680064 bytes",
+        "scheduler proposal scheduler-1: admit 1 sequence(s), 14680064 KV bytes",
+        "io proposal io-8388608-2: 16777216 I/O bytes in 3 chunk(s)",
+        "quality proposal quality-gate: quality evidence: Unknown",
+        "prediction proposal prediction-global: prediction unavailable"
+      ],
+      "limitations": [
+        "hardware: no device placement available",
+        "residency: static placement only; no runtime migration",
+        "kv: analytical KV estimate, not a native allocation",
+        "scheduler: no measured per-sequence cost",
+        "io: read throughput is not predicted",
+        "quality: quality evidence is unknown",
+        "prediction: prediction abstained"
+      ]
+    },
+    {
+      "candidate_id": "candidate-0010",
+      "proposals": [
+        "hardware-static",
+        "residency-0",
+        "kv-512-f16",
+        "scheduler-2",
+        "io-4194304-4",
+        "quality-gate",
+        "prediction-global"
+      ],
+      "requirements": [
+        {
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "model_weights",
+            "key": "host-residency"
+          },
+          "domain": "host",
+          "bytes": 936310784,
+          "mode": "shared",
+          "provenance": "residency-host-0"
+        },
+        {
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "kv_sequence",
+            "key": "kv-aggregate"
+          },
+          "domain": "host",
+          "bytes": 14680064,
+          "mode": "shared",
+          "provenance": "kv-512-f16"
+        },
+        {
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "kv_sequence",
+            "key": "kv-aggregate"
+          },
+          "domain": "host",
+          "bytes": 29360128,
+          "mode": "shared",
+          "provenance": "scheduler-batch-2"
+        },
+        {
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "workspace",
+            "key": "activation-workspace"
+          },
+          "domain": "host",
+          "bytes": 458752,
+          "mode": "exclusive",
+          "provenance": "scheduler-batch-2"
+        },
+        {
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "io_buffer",
+            "key": "io-4194304-4"
+          },
+          "domain": "host",
+          "bytes": 16777216,
+          "mode": "exclusive",
+          "provenance": "io-4194304-4"
+        }
+      ],
+      "aggregate": {
+        "domains": {
+          "host": {
+            "exclusive_bytes": 17235968,
+            "shared_bytes": 965670912,
+            "total_bytes": 982906880,
+            "unknown_resources": []
+          }
+        },
+        "resource_bytes": [
+          {
+            "resource": {
+              "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+              "kind": "model_weights",
+              "key": "host-residency"
+            },
+            "bytes": 936310784
+          },
+          {
+            "resource": {
+              "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+              "kind": "kv_sequence",
+              "key": "kv-aggregate"
+            },
+            "bytes": 29360128
+          },
+          {
+            "resource": {
+              "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+              "kind": "io_buffer",
+              "key": "io-4194304-4"
+            },
+            "bytes": 16777216
+          },
+          {
+            "resource": {
+              "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+              "kind": "workspace",
+              "key": "activation-workspace"
+            },
+            "bytes": 458752
+          }
+        ],
+        "unknown_resources": []
+      },
+      "reservations": [
+        {
+          "id": "shadow-res-candidate-0010-0000",
+          "plan_id": "candidate-0010",
+          "action_id": "residency-host-0",
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "model_weights",
+            "key": "host-residency"
+          },
+          "domain": "host",
+          "bytes": 936310784,
+          "provenance": [
+            "hypothetical shadow reservation"
+          ]
+        },
+        {
+          "id": "shadow-res-candidate-0010-0001",
+          "plan_id": "candidate-0010",
+          "action_id": "scheduler-batch-2",
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "kv_sequence",
+            "key": "kv-aggregate"
+          },
+          "domain": "host",
+          "bytes": 29360128,
+          "provenance": [
+            "hypothetical shadow reservation"
+          ]
+        },
+        {
+          "id": "shadow-res-candidate-0010-0002",
+          "plan_id": "candidate-0010",
+          "action_id": "io-4194304-4",
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "io_buffer",
+            "key": "io-4194304-4"
+          },
+          "domain": "host",
+          "bytes": 16777216,
+          "provenance": [
+            "hypothetical shadow reservation"
+          ]
+        },
+        {
+          "id": "shadow-res-candidate-0010-0003",
+          "plan_id": "candidate-0010",
+          "action_id": "scheduler-batch-2",
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "workspace",
+            "key": "activation-workspace"
+          },
+          "domain": "host",
+          "bytes": 458752,
+          "provenance": [
+            "hypothetical shadow reservation"
+          ]
+        }
+      ],
+      "conflicts": [],
+      "feasibility": "feasible",
+      "feasibility_reasons": [
+        "all hard constraints passed"
+      ],
+      "metrics": {
+        "batch_tokens": 48,
+        "sequences": 2,
+        "context_tokens": 512,
+        "gpu_layers": 0,
+        "total_layers": 28,
+        "prefill_tokens": 32,
+        "predicted_decode_tokens_per_second": null,
+        "predicted_ttft_ns": null
+      },
+      "autonomy": "b",
+      "requires_authorization": false,
+      "quality": {
+        "status": "not_required",
+        "scope": "none",
+        "evidence": [],
+        "policy": "none"
+      },
+      "confidence_bps": 2000,
+      "explanations": [
+        "hardware proposal hardware-static: hardware placement capability gate",
+        "residency proposal residency-0: 0 GPU layer(s), 28 host layer(s), analytical host peak 936310784 bytes",
+        "kv proposal kv-512-f16: KV context 512 format f16 -> 14680064 bytes",
+        "scheduler proposal scheduler-2: admit 2 sequence(s), 29360128 KV bytes",
+        "io proposal io-4194304-4: 16777216 I/O bytes in 5 chunk(s)",
+        "quality proposal quality-gate: quality evidence: Unknown",
+        "prediction proposal prediction-global: prediction unavailable"
+      ],
+      "limitations": [
+        "hardware: no device placement available",
+        "residency: static placement only; no runtime migration",
+        "kv: analytical KV estimate, not a native allocation",
+        "scheduler: no measured per-sequence cost",
+        "io: read throughput is not predicted",
+        "quality: quality evidence is unknown",
+        "prediction: prediction abstained"
+      ]
+    },
+    {
+      "candidate_id": "candidate-0011",
+      "proposals": [
+        "hardware-static",
+        "residency-0",
+        "kv-512-f16",
+        "scheduler-2",
+        "io-8388608-2",
+        "quality-gate",
+        "prediction-global"
+      ],
+      "requirements": [
+        {
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "model_weights",
+            "key": "host-residency"
+          },
+          "domain": "host",
+          "bytes": 936310784,
+          "mode": "shared",
+          "provenance": "residency-host-0"
+        },
+        {
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "kv_sequence",
+            "key": "kv-aggregate"
+          },
+          "domain": "host",
+          "bytes": 14680064,
+          "mode": "shared",
+          "provenance": "kv-512-f16"
+        },
+        {
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "kv_sequence",
+            "key": "kv-aggregate"
+          },
+          "domain": "host",
+          "bytes": 29360128,
+          "mode": "shared",
+          "provenance": "scheduler-batch-2"
+        },
+        {
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "workspace",
+            "key": "activation-workspace"
+          },
+          "domain": "host",
+          "bytes": 458752,
+          "mode": "exclusive",
+          "provenance": "scheduler-batch-2"
+        },
+        {
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "io_buffer",
+            "key": "io-8388608-2"
+          },
+          "domain": "host",
+          "bytes": 16777216,
+          "mode": "exclusive",
+          "provenance": "io-8388608-2"
+        }
+      ],
+      "aggregate": {
+        "domains": {
+          "host": {
+            "exclusive_bytes": 17235968,
+            "shared_bytes": 965670912,
+            "total_bytes": 982906880,
+            "unknown_resources": []
+          }
+        },
+        "resource_bytes": [
+          {
+            "resource": {
+              "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+              "kind": "model_weights",
+              "key": "host-residency"
+            },
+            "bytes": 936310784
+          },
+          {
+            "resource": {
+              "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+              "kind": "kv_sequence",
+              "key": "kv-aggregate"
+            },
+            "bytes": 29360128
+          },
+          {
+            "resource": {
+              "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+              "kind": "io_buffer",
+              "key": "io-8388608-2"
+            },
+            "bytes": 16777216
+          },
+          {
+            "resource": {
+              "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+              "kind": "workspace",
+              "key": "activation-workspace"
+            },
+            "bytes": 458752
+          }
+        ],
+        "unknown_resources": []
+      },
+      "reservations": [
+        {
+          "id": "shadow-res-candidate-0011-0000",
+          "plan_id": "candidate-0011",
+          "action_id": "residency-host-0",
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "model_weights",
+            "key": "host-residency"
+          },
+          "domain": "host",
+          "bytes": 936310784,
+          "provenance": [
+            "hypothetical shadow reservation"
+          ]
+        },
+        {
+          "id": "shadow-res-candidate-0011-0001",
+          "plan_id": "candidate-0011",
+          "action_id": "scheduler-batch-2",
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "kv_sequence",
+            "key": "kv-aggregate"
+          },
+          "domain": "host",
+          "bytes": 29360128,
+          "provenance": [
+            "hypothetical shadow reservation"
+          ]
+        },
+        {
+          "id": "shadow-res-candidate-0011-0002",
+          "plan_id": "candidate-0011",
+          "action_id": "io-8388608-2",
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "io_buffer",
+            "key": "io-8388608-2"
+          },
+          "domain": "host",
+          "bytes": 16777216,
+          "provenance": [
+            "hypothetical shadow reservation"
+          ]
+        },
+        {
+          "id": "shadow-res-candidate-0011-0003",
+          "plan_id": "candidate-0011",
+          "action_id": "scheduler-batch-2",
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "workspace",
+            "key": "activation-workspace"
+          },
+          "domain": "host",
+          "bytes": 458752,
+          "provenance": [
+            "hypothetical shadow reservation"
+          ]
+        }
+      ],
+      "conflicts": [],
+      "feasibility": "feasible",
+      "feasibility_reasons": [
+        "all hard constraints passed"
+      ],
+      "metrics": {
+        "batch_tokens": 48,
+        "sequences": 2,
+        "context_tokens": 512,
+        "gpu_layers": 0,
+        "total_layers": 28,
+        "prefill_tokens": 32,
+        "predicted_decode_tokens_per_second": null,
+        "predicted_ttft_ns": null
+      },
+      "autonomy": "b",
+      "requires_authorization": false,
+      "quality": {
+        "status": "not_required",
+        "scope": "none",
+        "evidence": [],
+        "policy": "none"
+      },
+      "confidence_bps": 2000,
+      "explanations": [
+        "hardware proposal hardware-static: hardware placement capability gate",
+        "residency proposal residency-0: 0 GPU layer(s), 28 host layer(s), analytical host peak 936310784 bytes",
+        "kv proposal kv-512-f16: KV context 512 format f16 -> 14680064 bytes",
+        "scheduler proposal scheduler-2: admit 2 sequence(s), 29360128 KV bytes",
+        "io proposal io-8388608-2: 16777216 I/O bytes in 3 chunk(s)",
+        "quality proposal quality-gate: quality evidence: Unknown",
+        "prediction proposal prediction-global: prediction unavailable"
+      ],
+      "limitations": [
+        "hardware: no device placement available",
+        "residency: static placement only; no runtime migration",
+        "kv: analytical KV estimate, not a native allocation",
+        "scheduler: no measured per-sequence cost",
+        "io: read throughput is not predicted",
+        "quality: quality evidence is unknown",
+        "prediction: prediction abstained"
+      ]
+    },
+    {
+      "candidate_id": "candidate-0012",
+      "proposals": [
+        "hardware-static",
+        "residency-0",
+        "kv-512-q8_0",
+        "scheduler-1",
+        "io-4194304-4",
+        "quality-gate",
+        "prediction-global"
+      ],
+      "requirements": [
+        {
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "model_weights",
+            "key": "host-residency"
+          },
+          "domain": "host",
+          "bytes": 936310784,
+          "mode": "shared",
+          "provenance": "residency-host-0"
+        },
+        {
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "kv_sequence",
+            "key": "kv-aggregate"
+          },
+          "domain": "host",
+          "bytes": 7340032,
+          "mode": "shared",
+          "provenance": "kv-512-q8_0"
+        },
+        {
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "kv_sequence",
+            "key": "kv-aggregate"
+          },
+          "domain": "host",
+          "bytes": 14680064,
+          "mode": "shared",
+          "provenance": "scheduler-batch-1"
+        },
+        {
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "workspace",
+            "key": "activation-workspace"
+          },
+          "domain": "host",
+          "bytes": 229376,
+          "mode": "exclusive",
+          "provenance": "scheduler-batch-1"
+        },
+        {
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "io_buffer",
+            "key": "io-4194304-4"
+          },
+          "domain": "host",
+          "bytes": 16777216,
+          "mode": "exclusive",
+          "provenance": "io-4194304-4"
+        }
+      ],
+      "aggregate": {
+        "domains": {
+          "host": {
+            "exclusive_bytes": 17006592,
+            "shared_bytes": 950990848,
+            "total_bytes": 967997440,
+            "unknown_resources": []
+          }
+        },
+        "resource_bytes": [
+          {
+            "resource": {
+              "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+              "kind": "model_weights",
+              "key": "host-residency"
+            },
+            "bytes": 936310784
+          },
+          {
+            "resource": {
+              "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+              "kind": "kv_sequence",
+              "key": "kv-aggregate"
+            },
+            "bytes": 14680064
+          },
+          {
+            "resource": {
+              "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+              "kind": "io_buffer",
+              "key": "io-4194304-4"
+            },
+            "bytes": 16777216
+          },
+          {
+            "resource": {
+              "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+              "kind": "workspace",
+              "key": "activation-workspace"
+            },
+            "bytes": 229376
+          }
+        ],
+        "unknown_resources": []
+      },
+      "reservations": [
+        {
+          "id": "shadow-res-candidate-0012-0000",
+          "plan_id": "candidate-0012",
+          "action_id": "residency-host-0",
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "model_weights",
+            "key": "host-residency"
+          },
+          "domain": "host",
+          "bytes": 936310784,
+          "provenance": [
+            "hypothetical shadow reservation"
+          ]
+        },
+        {
+          "id": "shadow-res-candidate-0012-0001",
+          "plan_id": "candidate-0012",
+          "action_id": "scheduler-batch-1",
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "kv_sequence",
+            "key": "kv-aggregate"
+          },
+          "domain": "host",
+          "bytes": 14680064,
+          "provenance": [
+            "hypothetical shadow reservation"
+          ]
+        },
+        {
+          "id": "shadow-res-candidate-0012-0002",
+          "plan_id": "candidate-0012",
+          "action_id": "io-4194304-4",
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "io_buffer",
+            "key": "io-4194304-4"
+          },
+          "domain": "host",
+          "bytes": 16777216,
+          "provenance": [
+            "hypothetical shadow reservation"
+          ]
+        },
+        {
+          "id": "shadow-res-candidate-0012-0003",
+          "plan_id": "candidate-0012",
+          "action_id": "scheduler-batch-1",
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "workspace",
+            "key": "activation-workspace"
+          },
+          "domain": "host",
+          "bytes": 229376,
+          "provenance": [
+            "hypothetical shadow reservation"
+          ]
+        }
+      ],
+      "conflicts": [],
+      "feasibility": "feasible",
+      "feasibility_reasons": [
+        "all hard constraints passed"
+      ],
+      "metrics": {
+        "batch_tokens": 24,
+        "sequences": 1,
+        "context_tokens": 512,
+        "gpu_layers": 0,
+        "total_layers": 28,
+        "prefill_tokens": 16,
+        "predicted_decode_tokens_per_second": null,
+        "predicted_ttft_ns": null
+      },
+      "autonomy": "c",
+      "requires_authorization": true,
+      "quality": {
+        "status": "unknown",
+        "scope": "kv:f16/f16:cpu:cpu",
+        "evidence": [],
+        "policy": "strict evidence scope"
+      },
+      "confidence_bps": 2000,
+      "explanations": [
+        "hardware proposal hardware-static: hardware placement capability gate",
+        "residency proposal residency-0: 0 GPU layer(s), 28 host layer(s), analytical host peak 936310784 bytes",
+        "kv proposal kv-512-q8_0: KV context 512 format q8_0 -> 7340032 bytes",
+        "scheduler proposal scheduler-1: admit 1 sequence(s), 14680064 KV bytes",
+        "io proposal io-4194304-4: 16777216 I/O bytes in 5 chunk(s)",
+        "quality proposal quality-gate: quality evidence: Unknown",
+        "prediction proposal prediction-global: prediction unavailable"
+      ],
+      "limitations": [
+        "hardware: no device placement available",
+        "residency: static placement only; no runtime migration",
+        "kv: analytical KV estimate, not a native allocation",
+        "scheduler: no measured per-sequence cost",
+        "io: read throughput is not predicted",
+        "quality: quality evidence is unknown",
+        "prediction: prediction abstained"
+      ]
+    },
+    {
+      "candidate_id": "candidate-0013",
+      "proposals": [
+        "hardware-static",
+        "residency-0",
+        "kv-512-q8_0",
+        "scheduler-1",
+        "io-8388608-2",
+        "quality-gate",
+        "prediction-global"
+      ],
+      "requirements": [
+        {
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "model_weights",
+            "key": "host-residency"
+          },
+          "domain": "host",
+          "bytes": 936310784,
+          "mode": "shared",
+          "provenance": "residency-host-0"
+        },
+        {
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "kv_sequence",
+            "key": "kv-aggregate"
+          },
+          "domain": "host",
+          "bytes": 7340032,
+          "mode": "shared",
+          "provenance": "kv-512-q8_0"
+        },
+        {
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "kv_sequence",
+            "key": "kv-aggregate"
+          },
+          "domain": "host",
+          "bytes": 14680064,
+          "mode": "shared",
+          "provenance": "scheduler-batch-1"
+        },
+        {
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "workspace",
+            "key": "activation-workspace"
+          },
+          "domain": "host",
+          "bytes": 229376,
+          "mode": "exclusive",
+          "provenance": "scheduler-batch-1"
+        },
+        {
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "io_buffer",
+            "key": "io-8388608-2"
+          },
+          "domain": "host",
+          "bytes": 16777216,
+          "mode": "exclusive",
+          "provenance": "io-8388608-2"
+        }
+      ],
+      "aggregate": {
+        "domains": {
+          "host": {
+            "exclusive_bytes": 17006592,
+            "shared_bytes": 950990848,
+            "total_bytes": 967997440,
+            "unknown_resources": []
+          }
+        },
+        "resource_bytes": [
+          {
+            "resource": {
+              "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+              "kind": "model_weights",
+              "key": "host-residency"
+            },
+            "bytes": 936310784
+          },
+          {
+            "resource": {
+              "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+              "kind": "kv_sequence",
+              "key": "kv-aggregate"
+            },
+            "bytes": 14680064
+          },
+          {
+            "resource": {
+              "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+              "kind": "io_buffer",
+              "key": "io-8388608-2"
+            },
+            "bytes": 16777216
+          },
+          {
+            "resource": {
+              "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+              "kind": "workspace",
+              "key": "activation-workspace"
+            },
+            "bytes": 229376
+          }
+        ],
+        "unknown_resources": []
+      },
+      "reservations": [
+        {
+          "id": "shadow-res-candidate-0013-0000",
+          "plan_id": "candidate-0013",
+          "action_id": "residency-host-0",
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "model_weights",
+            "key": "host-residency"
+          },
+          "domain": "host",
+          "bytes": 936310784,
+          "provenance": [
+            "hypothetical shadow reservation"
+          ]
+        },
+        {
+          "id": "shadow-res-candidate-0013-0001",
+          "plan_id": "candidate-0013",
+          "action_id": "scheduler-batch-1",
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "kv_sequence",
+            "key": "kv-aggregate"
+          },
+          "domain": "host",
+          "bytes": 14680064,
+          "provenance": [
+            "hypothetical shadow reservation"
+          ]
+        },
+        {
+          "id": "shadow-res-candidate-0013-0002",
+          "plan_id": "candidate-0013",
+          "action_id": "io-8388608-2",
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "io_buffer",
+            "key": "io-8388608-2"
+          },
+          "domain": "host",
+          "bytes": 16777216,
+          "provenance": [
+            "hypothetical shadow reservation"
+          ]
+        },
+        {
+          "id": "shadow-res-candidate-0013-0003",
+          "plan_id": "candidate-0013",
+          "action_id": "scheduler-batch-1",
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "workspace",
+            "key": "activation-workspace"
+          },
+          "domain": "host",
+          "bytes": 229376,
+          "provenance": [
+            "hypothetical shadow reservation"
+          ]
+        }
+      ],
+      "conflicts": [],
+      "feasibility": "feasible",
+      "feasibility_reasons": [
+        "all hard constraints passed"
+      ],
+      "metrics": {
+        "batch_tokens": 24,
+        "sequences": 1,
+        "context_tokens": 512,
+        "gpu_layers": 0,
+        "total_layers": 28,
+        "prefill_tokens": 16,
+        "predicted_decode_tokens_per_second": null,
+        "predicted_ttft_ns": null
+      },
+      "autonomy": "c",
+      "requires_authorization": true,
+      "quality": {
+        "status": "unknown",
+        "scope": "kv:f16/f16:cpu:cpu",
+        "evidence": [],
+        "policy": "strict evidence scope"
+      },
+      "confidence_bps": 2000,
+      "explanations": [
+        "hardware proposal hardware-static: hardware placement capability gate",
+        "residency proposal residency-0: 0 GPU layer(s), 28 host layer(s), analytical host peak 936310784 bytes",
+        "kv proposal kv-512-q8_0: KV context 512 format q8_0 -> 7340032 bytes",
+        "scheduler proposal scheduler-1: admit 1 sequence(s), 14680064 KV bytes",
+        "io proposal io-8388608-2: 16777216 I/O bytes in 3 chunk(s)",
+        "quality proposal quality-gate: quality evidence: Unknown",
+        "prediction proposal prediction-global: prediction unavailable"
+      ],
+      "limitations": [
+        "hardware: no device placement available",
+        "residency: static placement only; no runtime migration",
+        "kv: analytical KV estimate, not a native allocation",
+        "scheduler: no measured per-sequence cost",
+        "io: read throughput is not predicted",
+        "quality: quality evidence is unknown",
+        "prediction: prediction abstained"
+      ]
+    },
+    {
+      "candidate_id": "candidate-0014",
+      "proposals": [
+        "hardware-static",
+        "residency-0",
+        "kv-512-q8_0",
+        "scheduler-2",
+        "io-4194304-4",
+        "quality-gate",
+        "prediction-global"
+      ],
+      "requirements": [
+        {
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "model_weights",
+            "key": "host-residency"
+          },
+          "domain": "host",
+          "bytes": 936310784,
+          "mode": "shared",
+          "provenance": "residency-host-0"
+        },
+        {
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "kv_sequence",
+            "key": "kv-aggregate"
+          },
+          "domain": "host",
+          "bytes": 7340032,
+          "mode": "shared",
+          "provenance": "kv-512-q8_0"
+        },
+        {
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "kv_sequence",
+            "key": "kv-aggregate"
+          },
+          "domain": "host",
+          "bytes": 29360128,
+          "mode": "shared",
+          "provenance": "scheduler-batch-2"
+        },
+        {
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "workspace",
+            "key": "activation-workspace"
+          },
+          "domain": "host",
+          "bytes": 458752,
+          "mode": "exclusive",
+          "provenance": "scheduler-batch-2"
+        },
+        {
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "io_buffer",
+            "key": "io-4194304-4"
+          },
+          "domain": "host",
+          "bytes": 16777216,
+          "mode": "exclusive",
+          "provenance": "io-4194304-4"
+        }
+      ],
+      "aggregate": {
+        "domains": {
+          "host": {
+            "exclusive_bytes": 17235968,
+            "shared_bytes": 965670912,
+            "total_bytes": 982906880,
+            "unknown_resources": []
+          }
+        },
+        "resource_bytes": [
+          {
+            "resource": {
+              "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+              "kind": "model_weights",
+              "key": "host-residency"
+            },
+            "bytes": 936310784
+          },
+          {
+            "resource": {
+              "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+              "kind": "kv_sequence",
+              "key": "kv-aggregate"
+            },
+            "bytes": 29360128
+          },
+          {
+            "resource": {
+              "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+              "kind": "io_buffer",
+              "key": "io-4194304-4"
+            },
+            "bytes": 16777216
+          },
+          {
+            "resource": {
+              "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+              "kind": "workspace",
+              "key": "activation-workspace"
+            },
+            "bytes": 458752
+          }
+        ],
+        "unknown_resources": []
+      },
+      "reservations": [
+        {
+          "id": "shadow-res-candidate-0014-0000",
+          "plan_id": "candidate-0014",
+          "action_id": "residency-host-0",
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "model_weights",
+            "key": "host-residency"
+          },
+          "domain": "host",
+          "bytes": 936310784,
+          "provenance": [
+            "hypothetical shadow reservation"
+          ]
+        },
+        {
+          "id": "shadow-res-candidate-0014-0001",
+          "plan_id": "candidate-0014",
+          "action_id": "scheduler-batch-2",
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "kv_sequence",
+            "key": "kv-aggregate"
+          },
+          "domain": "host",
+          "bytes": 29360128,
+          "provenance": [
+            "hypothetical shadow reservation"
+          ]
+        },
+        {
+          "id": "shadow-res-candidate-0014-0002",
+          "plan_id": "candidate-0014",
+          "action_id": "io-4194304-4",
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "io_buffer",
+            "key": "io-4194304-4"
+          },
+          "domain": "host",
+          "bytes": 16777216,
+          "provenance": [
+            "hypothetical shadow reservation"
+          ]
+        },
+        {
+          "id": "shadow-res-candidate-0014-0003",
+          "plan_id": "candidate-0014",
+          "action_id": "scheduler-batch-2",
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "workspace",
+            "key": "activation-workspace"
+          },
+          "domain": "host",
+          "bytes": 458752,
+          "provenance": [
+            "hypothetical shadow reservation"
+          ]
+        }
+      ],
+      "conflicts": [],
+      "feasibility": "feasible",
+      "feasibility_reasons": [
+        "all hard constraints passed"
+      ],
+      "metrics": {
+        "batch_tokens": 48,
+        "sequences": 2,
+        "context_tokens": 512,
+        "gpu_layers": 0,
+        "total_layers": 28,
+        "prefill_tokens": 32,
+        "predicted_decode_tokens_per_second": null,
+        "predicted_ttft_ns": null
+      },
+      "autonomy": "c",
+      "requires_authorization": true,
+      "quality": {
+        "status": "unknown",
+        "scope": "kv:f16/f16:cpu:cpu",
+        "evidence": [],
+        "policy": "strict evidence scope"
+      },
+      "confidence_bps": 2000,
+      "explanations": [
+        "hardware proposal hardware-static: hardware placement capability gate",
+        "residency proposal residency-0: 0 GPU layer(s), 28 host layer(s), analytical host peak 936310784 bytes",
+        "kv proposal kv-512-q8_0: KV context 512 format q8_0 -> 7340032 bytes",
+        "scheduler proposal scheduler-2: admit 2 sequence(s), 29360128 KV bytes",
+        "io proposal io-4194304-4: 16777216 I/O bytes in 5 chunk(s)",
+        "quality proposal quality-gate: quality evidence: Unknown",
+        "prediction proposal prediction-global: prediction unavailable"
+      ],
+      "limitations": [
+        "hardware: no device placement available",
+        "residency: static placement only; no runtime migration",
+        "kv: analytical KV estimate, not a native allocation",
+        "scheduler: no measured per-sequence cost",
+        "io: read throughput is not predicted",
+        "quality: quality evidence is unknown",
+        "prediction: prediction abstained"
+      ]
+    },
+    {
+      "candidate_id": "candidate-0015",
+      "proposals": [
+        "hardware-static",
+        "residency-0",
+        "kv-512-q8_0",
+        "scheduler-2",
+        "io-8388608-2",
+        "quality-gate",
+        "prediction-global"
+      ],
+      "requirements": [
+        {
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "model_weights",
+            "key": "host-residency"
+          },
+          "domain": "host",
+          "bytes": 936310784,
+          "mode": "shared",
+          "provenance": "residency-host-0"
+        },
+        {
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "kv_sequence",
+            "key": "kv-aggregate"
+          },
+          "domain": "host",
+          "bytes": 7340032,
+          "mode": "shared",
+          "provenance": "kv-512-q8_0"
+        },
+        {
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "kv_sequence",
+            "key": "kv-aggregate"
+          },
+          "domain": "host",
+          "bytes": 29360128,
+          "mode": "shared",
+          "provenance": "scheduler-batch-2"
+        },
+        {
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "workspace",
+            "key": "activation-workspace"
+          },
+          "domain": "host",
+          "bytes": 458752,
+          "mode": "exclusive",
+          "provenance": "scheduler-batch-2"
+        },
+        {
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "io_buffer",
+            "key": "io-8388608-2"
+          },
+          "domain": "host",
+          "bytes": 16777216,
+          "mode": "exclusive",
+          "provenance": "io-8388608-2"
+        }
+      ],
+      "aggregate": {
+        "domains": {
+          "host": {
+            "exclusive_bytes": 17235968,
+            "shared_bytes": 965670912,
+            "total_bytes": 982906880,
+            "unknown_resources": []
+          }
+        },
+        "resource_bytes": [
+          {
+            "resource": {
+              "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+              "kind": "model_weights",
+              "key": "host-residency"
+            },
+            "bytes": 936310784
+          },
+          {
+            "resource": {
+              "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+              "kind": "kv_sequence",
+              "key": "kv-aggregate"
+            },
+            "bytes": 29360128
+          },
+          {
+            "resource": {
+              "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+              "kind": "io_buffer",
+              "key": "io-8388608-2"
+            },
+            "bytes": 16777216
+          },
+          {
+            "resource": {
+              "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+              "kind": "workspace",
+              "key": "activation-workspace"
+            },
+            "bytes": 458752
+          }
+        ],
+        "unknown_resources": []
+      },
+      "reservations": [
+        {
+          "id": "shadow-res-candidate-0015-0000",
+          "plan_id": "candidate-0015",
+          "action_id": "residency-host-0",
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "model_weights",
+            "key": "host-residency"
+          },
+          "domain": "host",
+          "bytes": 936310784,
+          "provenance": [
+            "hypothetical shadow reservation"
+          ]
+        },
+        {
+          "id": "shadow-res-candidate-0015-0001",
+          "plan_id": "candidate-0015",
+          "action_id": "scheduler-batch-2",
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "kv_sequence",
+            "key": "kv-aggregate"
+          },
+          "domain": "host",
+          "bytes": 29360128,
+          "provenance": [
+            "hypothetical shadow reservation"
+          ]
+        },
+        {
+          "id": "shadow-res-candidate-0015-0002",
+          "plan_id": "candidate-0015",
+          "action_id": "io-8388608-2",
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "io_buffer",
+            "key": "io-8388608-2"
+          },
+          "domain": "host",
+          "bytes": 16777216,
+          "provenance": [
+            "hypothetical shadow reservation"
+          ]
+        },
+        {
+          "id": "shadow-res-candidate-0015-0003",
+          "plan_id": "candidate-0015",
+          "action_id": "scheduler-batch-2",
+          "resource": {
+            "model": "fnv1a64:2f5b8efdc80eab7c:size=4683073632",
+            "kind": "workspace",
+            "key": "activation-workspace"
+          },
+          "domain": "host",
+          "bytes": 458752,
+          "provenance": [
+            "hypothetical shadow reservation"
+          ]
+        }
+      ],
+      "conflicts": [],
+      "feasibility": "feasible",
+      "feasibility_reasons": [
+        "all hard constraints passed"
+      ],
+      "metrics": {
+        "batch_tokens": 48,
+        "sequences": 2,
+        "context_tokens": 512,
+        "gpu_layers": 0,
+        "total_layers": 28,
+        "prefill_tokens": 32,
+        "predicted_decode_tokens_per_second": null,
+        "predicted_ttft_ns": null
+      },
+      "autonomy": "c",
+      "requires_authorization": true,
+      "quality": {
+        "status": "unknown",
+        "scope": "kv:f16/f16:cpu:cpu",
+        "evidence": [],
+        "policy": "strict evidence scope"
+      },
+      "confidence_bps": 2000,
+      "explanations": [
+        "hardware proposal hardware-static: hardware placement capability gate",
+        "residency proposal residency-0: 0 GPU layer(s), 28 host layer(s), analytical host peak 936310784 bytes",
+        "kv proposal kv-512-q8_0: KV context 512 format q8_0 -> 7340032 bytes",
+        "scheduler proposal scheduler-2: admit 2 sequence(s), 29360128 KV bytes",
+        "io proposal io-8388608-2: 16777216 I/O bytes in 3 chunk(s)",
+        "quality proposal quality-gate: quality evidence: Unknown",
+        "prediction proposal prediction-global: prediction unavailable"
+      ],
+      "limitations": [
+        "hardware: no device placement available",
+        "residency: static placement only; no runtime migration",
+        "kv: analytical KV estimate, not a native allocation",
+        "scheduler: no measured per-sequence cost",
+        "io: read throughput is not predicted",
+        "quality: quality evidence is unknown",
+        "prediction: prediction abstained"
+      ]
+    }
+  ],
+  "abstained": false,
+  "abstention_reason": null,
+  "diagnostics": [],
+  "bounds": {
+    "max_proposals_per_planner": 8,
+    "max_proposals": 48,
+    "max_candidates": 64,
+    "proposals_seen": 12,
+    "candidates_generated": 62,
+    "candidates_evaluated": 16,
+    "truncated": false,
+    "complete": true,
+    "planning_ns": 972049
+  },
+  "observation": {
+    "workload_id": "shadow:fnv1a64:2f5b8efdc80eab7c:size=4683073632:512:balanced",
+    "plan_id": "shadow-353b9450bb98e94c-16",
+    "proposal_id": null,
+    "candidate_id": null,
+    "action_id": null,
+    "reservation_id": null,
+    "execution_id": null,
+    "phase": "proposed",
+    "measured": false,
+    "provenance": [
+      "shadow planning; no native execution"
+    ]
+  },
+  "executed": false,
+  "created_at_unix_ms": 1796660775227,
+  "limitations": [
+    "shadow planning only; no reservation, authorization or native operation was applied",
+    "objective comparison uses explicit planning metrics, not a measured speed claim"
+  ]
+}

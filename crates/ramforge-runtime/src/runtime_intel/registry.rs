@@ -4,12 +4,14 @@ use serde::{Deserialize, Serialize};
 
 use super::io::ReadPipelineReport;
 use super::scheduler::SchedulerPolicy;
+use super::shadow_planner::ShadowPlan;
 
 pub const RUNTIME_REGISTRY_SCHEMA_VERSION: u32 = 1;
 pub const MAX_SCHEDULER_RUNS: usize = 2_000;
 pub const MAX_RESIDENCY_RUNS: usize = 5_000;
 pub const MAX_RESIDENCY_PLANS: usize = 2_000;
 pub const MAX_IO_RUNS: usize = 2_000;
+pub const MAX_SHADOW_PLANS: usize = 128;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RequestRunSummary {
@@ -157,6 +159,26 @@ impl IoRunRecord {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ShadowPlanRecord {
+    pub schema_version: u32,
+    pub plan: ShadowPlan,
+    pub captured_at_unix_ms: Option<u64>,
+    pub limitations: Vec<String>,
+}
+
+impl ShadowPlanRecord {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.schema_version != super::shadow_planner::SHADOW_PLANNER_SCHEMA_VERSION {
+            return Err(format!(
+                "unsupported shadow plan record schema {}",
+                self.schema_version
+            ));
+        }
+        self.plan.validate()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RuntimeRegistry {
     pub schema_version: u32,
     pub scheduler_runs: Vec<SchedulerRunRecord>,
@@ -164,6 +186,10 @@ pub struct RuntimeRegistry {
     #[serde(default)]
     pub residency_plans: Vec<ResidencyPlanRecord>,
     pub io_runs: Vec<IoRunRecord>,
+    /// Additive R10.1 shadow-planning evidence. Old stores deserialize to an
+    /// empty vector; loading a shadow record never makes it executable.
+    #[serde(default)]
+    pub shadow_plans: Vec<ShadowPlanRecord>,
 }
 
 impl Default for RuntimeRegistry {
@@ -174,6 +200,7 @@ impl Default for RuntimeRegistry {
             residency_runs: Vec::new(),
             residency_plans: Vec::new(),
             io_runs: Vec::new(),
+            shadow_plans: Vec::new(),
         }
     }
 }
@@ -190,6 +217,7 @@ impl RuntimeRegistry {
             || self.residency_runs.len() > MAX_RESIDENCY_RUNS
             || self.residency_plans.len() > MAX_RESIDENCY_PLANS
             || self.io_runs.len() > MAX_IO_RUNS
+            || self.shadow_plans.len() > MAX_SHADOW_PLANS
         {
             return Err("runtime registry exceeds a bounded collection".to_string());
         }
@@ -203,6 +231,9 @@ impl RuntimeRegistry {
             run.validate()?;
         }
         for run in &self.io_runs {
+            run.validate()?;
+        }
+        for run in &self.shadow_plans {
             run.validate()?;
         }
         Ok(())
@@ -248,6 +279,16 @@ impl RuntimeRegistry {
         Ok(())
     }
 
+    pub fn record_shadow(&mut self, run: ShadowPlanRecord) -> Result<(), String> {
+        run.validate()?;
+        self.shadow_plans.push(run);
+        if self.shadow_plans.len() > MAX_SHADOW_PLANS {
+            let excess = self.shadow_plans.len() - MAX_SHADOW_PLANS;
+            self.shadow_plans.drain(0..excess);
+        }
+        Ok(())
+    }
+
     pub fn merge(&mut self, other: &RuntimeRegistry) -> Result<(), String> {
         for run in &other.scheduler_runs {
             if !self.scheduler_runs.contains(run) {
@@ -267,6 +308,11 @@ impl RuntimeRegistry {
         for run in &other.io_runs {
             if !self.io_runs.contains(run) {
                 self.record_io(run.clone())?;
+            }
+        }
+        for run in &other.shadow_plans {
+            if !self.shadow_plans.contains(run) {
+                self.record_shadow(run.clone())?;
             }
         }
         self.validate()

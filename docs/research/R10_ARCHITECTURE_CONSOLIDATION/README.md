@@ -1,10 +1,11 @@
 # R10 Architecture Consolidation Dossier
 
-Status: planning campaign output, 2026-12-07
-Repository: `NeonMC23/RAMforge` at `29b3d74`
+Status: planning dossier, updated with the 2026-12-07 implementation results
+Repository: `NeonMC23/RAMforge`
 Canonical roadmap: [`../../roadmap/DEVELOPMENT_ROADMAP.md`](../../roadmap/DEVELOPMENT_ROADMAP.md)
-Scope: architecture, research, repository audit and roadmap preparation only.
-No R10 runtime feature was implemented in this campaign.
+Scope: architecture, research, repository audit and roadmap preparation. The
+later implementation campaign added R10.0 contracts and the R10.1 shadow
+planner; execution authority and dynamic residency remain unimplemented.
 
 ## Executive summary
 
@@ -37,9 +38,9 @@ objectives plus the retained R10-001…008 IDs.
 
 | Status | Count |
 |---|---:|
-| planned | 71 |
+| planned | 58 |
 | blocked | 13 |
-| partially_implemented | 8 |
+| partially_implemented | 21 |
 
 | Priority | Count |
 |---|---:|
@@ -87,6 +88,22 @@ No R10 objective is marked validated or completed.
   not re-executed in this campaign.
 - **Reported** — supplied by the user or history and not independently proven.
 - **Proposed** — R10 architecture or roadmap decision, not implemented.
+
+## Implementation update (2026-12-07)
+
+The first implementation campaign landed:
+
+- R9 evidence schema 2, scoped movement evidence and corrected consumer-failure
+  handling.
+- R10.0 canonical resource/capability/proposal/autonomy contracts.
+- R10.1 shadow-only Global Execution Planner with seven adapters, bounded
+  candidates, conflicts, aggregate feasibility, deterministic arbitration,
+  abstention, CLI and persistence.
+
+See [`../../handoff/R9_R10_2026-12-07.md`](../../handoff/R9_R10_2026-12-07.md)
+and `results/`. This is implementation evidence for the contracts and shadow
+planner; it is not evidence that R10 dynamic residency or execution control
+exists.
 
 ## Core conclusions
 

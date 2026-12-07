@@ -202,8 +202,15 @@ fn legacy_out_of_core_run_writes_streaming_evidence() {
     );
     let text = std::fs::read_to_string(&evidence_path).expect("streaming evidence file");
     let evidence: serde_json::Value = serde_json::from_str(&text).unwrap();
-    assert_eq!(evidence["schema_version"], 1);
+    assert_eq!(evidence["schema_version"], 2);
     assert_eq!(evidence["backend"], "legacy-cpu");
+    assert_eq!(evidence["evidence_class"], "direct_observed");
+    assert_eq!(
+        evidence["read_accounting"],
+        "generation_logical_and_process_physical"
+    );
+    assert!(evidence["conditions"].is_object());
+    assert!(evidence["hardware_fingerprint"].as_str().unwrap().len() > 0);
     let model_bytes = evidence["model_bytes"].as_u64().unwrap();
     let budget = evidence["ram_budget_bytes"].as_u64().unwrap();
     assert!(model_bytes > budget, "test model must exceed 384 MiB");
@@ -215,6 +222,91 @@ fn legacy_out_of_core_run_writes_streaming_evidence() {
     assert!(evidence["logical_bytes_read"].as_u64().unwrap() > model_bytes);
     assert!(evidence["output_text"].as_str().unwrap().len() > 0);
     let _ = std::fs::remove_file(evidence_path);
+}
+
+#[test]
+#[ignore = "requires FORGE_TEST_MODEL and native llama.cpp libraries"]
+fn shadow_plan_is_unexecuted_and_bounded() {
+    let output = Command::new(env!("CARGO_BIN_EXE_ramforge"))
+        .args([
+            "orchestrate",
+            "shadow",
+            &model(),
+            "--ram",
+            "512MiB",
+            "--vram",
+            "4GiB",
+            "--context",
+            "512",
+            "--sequences",
+            "2",
+            "--max-tokens",
+            "8",
+            "--backend",
+            "legacy",
+            "--json",
+        ])
+        .output()
+        .expect("run shadow plan");
+    assert!(
+        output.status.success(),
+        "shadow plan failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let plan: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(plan["executed"], false);
+    assert_eq!(plan["observation"]["measured"], false);
+    assert!(plan["candidates"].as_array().unwrap().len() <= 64);
+    if let Some(selected) = plan["selected"].as_object() {
+        for reservation in selected["reservations"].as_array().unwrap() {
+            assert!(reservation["id"]
+                .as_str()
+                .unwrap()
+                .starts_with("shadow-res-"));
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires FORGE_TEST_MODEL and native llama.cpp libraries"]
+fn shadow_plan_persists_evidence_without_execution() {
+    let store = std::env::temp_dir().join(format!(
+        "ramforge-r10-shadow-{}.json",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&store);
+    let output = Command::new(env!("CARGO_BIN_EXE_ramforge"))
+        .args([
+            "orchestrate",
+            "shadow",
+            &model(),
+            "--ram",
+            "512MiB",
+            "--context",
+            "512",
+            "--sequences",
+            "1",
+            "--max-tokens",
+            "1",
+            "--backend",
+            "legacy",
+            "--performance-profile",
+            store.to_str().unwrap(),
+            "--json",
+        ])
+        .output()
+        .expect("run persisted shadow plan");
+    assert!(
+        output.status.success(),
+        "shadow plan failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let text = std::fs::read_to_string(&store).expect("profile store");
+    let parsed: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let plans = parsed["runtime"]["shadow_plans"].as_array().unwrap();
+    assert_eq!(plans.len(), 1);
+    assert_eq!(plans[0]["plan"]["executed"], false);
+    let _ = std::fs::remove_file(store);
 }
 
 #[test]

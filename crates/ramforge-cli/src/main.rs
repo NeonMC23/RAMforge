@@ -660,6 +660,64 @@ enum IoCommands {
 }
 
 #[derive(Subcommand)]
+enum OrchestrateCommands {
+    /// Build a global plan in shadow mode; never applies or executes it
+    Shadow {
+        /// Path to the GGUF model file
+        model: PathBuf,
+        /// Hard host RAM budget for planning
+        #[arg(long)]
+        ram: String,
+        /// Device VRAM budget; defaults to observed free memory for GPU modes
+        #[arg(long)]
+        vram: Option<String>,
+        /// Context length used for KV and working-set accounting
+        #[arg(long, default_value_t = 512)]
+        context: u32,
+        /// Maximum concurrent sequences considered by the planner
+        #[arg(long, default_value_t = 1)]
+        sequences: u32,
+        /// Prompt tokens per request used for planning metrics
+        #[arg(long, default_value_t = 16)]
+        prompt_tokens: u64,
+        /// Maximum generated tokens per request
+        #[arg(long, default_value_t = 32)]
+        max_tokens: u64,
+        /// Backend scope for capability checks
+        #[arg(long, value_enum, default_value_t = InferenceBackend::Legacy)]
+        backend: InferenceBackend,
+        /// Device scope: cpu, auto, or a device id
+        #[arg(long, default_value = "cpu")]
+        device: String,
+        /// Requested static GPU layers for the placement alternatives
+        #[arg(long, default_value_t = 0)]
+        gpu_layers: u32,
+        /// K cache type for KV accounting
+        #[arg(long, default_value = "f16")]
+        kv_type_k: String,
+        /// V cache type for KV accounting
+        #[arg(long, default_value = "f16")]
+        kv_type_v: String,
+        /// Global objective: max-throughput, min-ttft, min-latency,
+        /// min-memory, max-capacity, balanced, or quality-constrained
+        #[arg(long, default_value = "balanced")]
+        objective: String,
+        /// Reject unknown/stale evidence instead of allowing it as a limitation
+        #[arg(long)]
+        strict: bool,
+        /// Minimum candidate confidence in basis points
+        #[arg(long, default_value_t = 0)]
+        min_confidence: u16,
+        /// Optional persistent profile store for quality, prediction and shadow evidence
+        #[arg(long, value_name = "PATH")]
+        performance_profile: Option<PathBuf>,
+        /// Output the complete shadow plan as JSON
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand)]
 enum ExecutionCommands {
     /// Compile an executable configuration from model/hardware/memory evidence
     Plan {
@@ -1601,6 +1659,11 @@ enum Commands {
     Io {
         #[command(subcommand)]
         command: IoCommands,
+    },
+    /// R10 global execution planning (shadow mode only)
+    Orchestrate {
+        #[command(subcommand)]
+        command: OrchestrateCommands,
     },
     /// Compile and apply adaptive execution configurations
     Execution {
@@ -2901,6 +2964,12 @@ fn main() {
         }
         Commands::Io { command } => {
             if let Err(error) = run_io(command) {
+                eprintln!("Error: {error}");
+                std::process::exit(1);
+            }
+        }
+        Commands::Orchestrate { command } => {
+            if let Err(error) = run_orchestrate(command) {
                 eprintln!("Error: {error}");
                 std::process::exit(1);
             }
@@ -7860,6 +7929,20 @@ fn run_inference(
         let memory = engine.memory_report();
         let generation = engine.generation_profile();
         let model_bytes = engine.model.total_weight_bytes;
+        let model_file_bytes = engine.data_source.model().file_size;
+        let artifact_identity = ramforge_runtime::model_requirements::model_file_fingerprint(
+            engine.data_source.model(),
+        );
+        let machine = collect_machine_profile(&MachineProfileConfig::default());
+        let hardware_fingerprint = ramforge_runtime::hardware_profile(&machine).fingerprint;
+        let conditions = ramforge_runtime::runtime_intel::EvidenceConditions {
+            context_tokens: u64::try_from(outcome.context_length).unwrap_or(u64::MAX),
+            prompt_tokens: u64::try_from(outcome.prompt_tokens).unwrap_or(u64::MAX),
+            generated_tokens: u64::try_from(outcome.generated_token_ids.len())
+                .unwrap_or(u64::MAX),
+            max_tokens: u64::try_from(outcome.configured_max_tokens).unwrap_or(u64::MAX),
+            temperature_bps: (temperature * 10_000.0).clamp(0.0, u16::MAX as f32) as u16,
+        };
         let baseline = match streaming_baseline.as_ref() {
             Some(baseline_path) => {
                 let text = std::fs::read_to_string(baseline_path).map_err(|error| {
@@ -7868,7 +7951,8 @@ fn run_inference(
                         baseline_path.display()
                     )
                 })?;
-                Some(
+                Some((
+                    baseline_path.to_string_lossy().to_string(),
                     serde_json::from_str::<ramforge_runtime::runtime_intel::OutOfCoreEvidence>(
                         &text,
                     )
@@ -7878,21 +7962,51 @@ fn run_inference(
                             baseline_path.display()
                         )
                     })?,
-                )
+                ))
             }
             None => None,
         };
-        let (baseline_output_text, output_match) = match baseline {
-            Some(baseline) => {
-                let matches =
-                    baseline.output_text.as_deref() == Some(outcome.generated_text.as_str());
-                (baseline.output_text, Some(matches))
+        let (
+            baseline_evidence_id,
+            baseline_output_text,
+            baseline_model_bytes,
+            baseline_conditions,
+            baseline_model_match,
+            baseline_conditions_match,
+            output_match,
+        ) = match baseline {
+            Some((baseline_id, baseline)) => {
+                let model_match = baseline.model_bytes == model_bytes;
+                let conditions_match = match baseline.conditions.as_ref() {
+                    Some(value) => Some(value == &conditions),
+                    None => None,
+                };
+                let comparable = model_match && conditions_match == Some(true);
+                let output_text = outcome.generated_text.clone();
+                let matches = comparable
+                    && baseline.output_text.as_deref() == Some(output_text.as_str());
+                let baseline_text = if comparable {
+                    baseline.output_text.clone()
+                } else {
+                    None
+                };
+                (
+                    Some(baseline_id),
+                    baseline_text,
+                    Some(baseline.model_bytes),
+                    baseline.conditions.clone(),
+                    Some(model_match),
+                    conditions_match,
+                    if comparable { Some(matches) } else { None },
+                )
             }
-            None => (None, None),
+            None => (None, None, None, None, None, None, None),
         };
         let evidence = ramforge_runtime::runtime_intel::OutOfCoreEvidence {
             schema_version: ramforge_runtime::runtime_intel::STREAMING_SCHEMA_VERSION,
-            model_fingerprint: Some(model_path.to_string_lossy().to_string()),
+            model_fingerprint: artifact_identity
+                .clone()
+                .or_else(|| Some(model_path.to_string_lossy().to_string())),
             model_bytes,
             backend: "legacy-cpu".to_string(),
             ram_budget_bytes: ram_bytes,
@@ -7906,12 +8020,26 @@ fn run_inference(
             output_match,
             captured_at_unix_ms: ramforge_runtime::profiling::now_unix_ms(),
             out_of_core: model_bytes > ram_bytes,
+            model_file_bytes: Some(model_file_bytes),
+            artifact_identity,
+            hardware_fingerprint: Some(hardware_fingerprint),
+            device: "cpu".to_string(),
+            evidence_class: ramforge_runtime::runtime_intel::EvidenceClass::DirectObserved,
+            read_accounting: ramforge_runtime::runtime_intel::ReadAccounting::GenerationLogicalAndProcessPhysical,
+            measurement_method: "legacy generation profile logical reads plus /proc/self/io process-wide physical reads; managed peak from MemoryBudget".to_string(),
+            conditions: Some(conditions.clone()),
+            baseline_evidence_id,
+            baseline_model_bytes,
+            baseline_conditions,
+            baseline_model_match,
+            baseline_conditions_match,
             limitations: vec![
                 "legacy CPU layer streaming; ForgeCore has no controlled weight streaming path"
                     .to_string(),
                 "managed peak excludes OS page cache and total process RSS".to_string(),
                 "physical bytes are process-wide reads attributed to the generation window"
                     .to_string(),
+                "out-of-core output comparison requires matching model identity and generation conditions; schema-1 baselines lack conditions".to_string(),
             ],
         };
         if evidence.model_bytes <= evidence.ram_budget_bytes {
@@ -17388,6 +17516,536 @@ fn run_residency(command: ResidencyCommands) -> anyhow::Result<()> {
             Ok(())
         }
     }
+}
+
+fn run_orchestrate(command: OrchestrateCommands) -> anyhow::Result<()> {
+    match command {
+        OrchestrateCommands::Shadow {
+            model,
+            ram,
+            vram,
+            context,
+            sequences,
+            prompt_tokens,
+            max_tokens,
+            backend,
+            device,
+            gpu_layers,
+            kv_type_k,
+            kv_type_v,
+            objective,
+            strict,
+            min_confidence,
+            performance_profile,
+            json,
+        } => run_shadow_plan(
+            model,
+            ram,
+            vram,
+            context,
+            sequences,
+            prompt_tokens,
+            max_tokens,
+            backend,
+            device,
+            gpu_layers,
+            kv_type_k,
+            kv_type_v,
+            objective,
+            strict,
+            min_confidence,
+            performance_profile,
+            json,
+        ),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_shadow_plan(
+    model: std::path::PathBuf,
+    ram: String,
+    vram: Option<String>,
+    context: u32,
+    sequences: u32,
+    prompt_tokens: u64,
+    max_tokens: u64,
+    backend: InferenceBackend,
+    device: String,
+    gpu_layers: u32,
+    kv_type_k: String,
+    kv_type_v: String,
+    objective: String,
+    strict: bool,
+    min_confidence: u16,
+    performance_profile: Option<PathBuf>,
+    json: bool,
+) -> anyhow::Result<()> {
+    let host_budget = parse_memory_size(&ram)
+        .map_err(|error| anyhow::anyhow!("invalid --ram: {error}"))?;
+    if host_budget == 0 {
+        return Err(anyhow::anyhow!("--ram must be greater than zero"));
+    }
+    if sequences == 0 || max_tokens == 0 {
+        return Err(anyhow::anyhow!(
+            "--sequences and --max-tokens must be greater than zero"
+        ));
+    }
+    let objective = ramforge_runtime::runtime_intel::PlanningObjective::parse(&objective)
+        .ok_or_else(|| anyhow::anyhow!("unknown objective {objective:?}"))?;
+    let format_k = ramforge_runtime::KvCacheType::parse(&kv_type_k)
+        .map_err(|error| anyhow::anyhow!(error))?;
+    let format_v = ramforge_runtime::KvCacheType::parse(&kv_type_v)
+        .map_err(|error| anyhow::anyhow!(error))?;
+    let (working_set, _, profile, _) =
+        runtime_working_set(&model, context, sequences, format_k, format_v)?;
+    if working_set.layers.is_empty() {
+        return Err(anyhow::anyhow!("model has no layer tensors"));
+    }
+    let layer_count = u32::try_from(working_set.layers.len())
+        .map_err(|_| anyhow::anyhow!("layer count exceeds u32"))?;
+    let layer_bytes: u64 = working_set
+        .layers
+        .iter()
+        .map(|layer| layer.tensor_bytes)
+        .fold(0u64, u64::saturating_add);
+    let average_layer_bytes = layer_bytes / u64::from(layer_count);
+    let largest_layer_bytes = working_set.largest_layer_bytes();
+    let machine = collect_machine_profile(&MachineProfileConfig {
+        model_path: Some(model.clone()),
+        ..MachineProfileConfig::default()
+    });
+    let hardware = ramforge_runtime::hardware_profile(&machine);
+    let host_physical = machine.memory.physical_total_bytes.value;
+    let gpu_free = hardware
+        .gpus
+        .iter()
+        .filter(|gpu| gpu.selectable)
+        .find_map(|gpu| gpu.free_bytes);
+    let gpu_total = hardware
+        .gpus
+        .iter()
+        .filter(|gpu| gpu.selectable)
+        .find_map(|gpu| gpu.total_bytes);
+    let selected_gpu = hardware
+        .gpus
+        .iter()
+        .find(|gpu| gpu.selectable)
+        .map(|gpu| gpu.id.clone());
+    let device_name = if device.trim().is_empty() || device == "auto" {
+        selected_gpu.clone().unwrap_or_else(|| "device0".to_string())
+    } else {
+        device.clone()
+    };
+    let mode = match backend {
+        InferenceBackend::Legacy => ramforge_runtime::runtime_intel::ExecutionMode::LegacyCpu,
+        InferenceBackend::ForgeCore => {
+            if gpu_layers == 0 {
+                ramforge_runtime::runtime_intel::ExecutionMode::ForgeCoreCpu
+            } else if device_name == "cpu" {
+                return Err(anyhow::anyhow!(
+                    "--gpu-layers > 0 requires a device other than cpu"
+                ));
+            } else if u64::from(gpu_layers) >= u64::from(layer_count) {
+                ramforge_runtime::runtime_intel::ExecutionMode::ForgeCoreDevice
+            } else {
+                ramforge_runtime::runtime_intel::ExecutionMode::ForgeCoreHybrid
+            }
+        }
+    };
+    let vram_budget = if mode == ramforge_runtime::runtime_intel::ExecutionMode::LegacyCpu
+        || mode == ramforge_runtime::runtime_intel::ExecutionMode::ForgeCoreCpu
+    {
+        0
+    } else {
+        vram.as_deref()
+            .map(parse_memory_size)
+            .transpose()
+            .map_err(|error| anyhow::anyhow!("invalid --vram: {error}"))?
+            .or(gpu_free)
+            .unwrap_or(0)
+    };
+    let (store, warnings) = match performance_profile.as_ref() {
+        Some(path) => ramforge_runtime::PerformanceProfileStore::load_recovering(path),
+        None => (ramforge_runtime::PerformanceProfileStore::default(), Vec::new()),
+    };
+    for warning in warnings {
+        eprintln!("Profile warning: {warning}");
+    }
+    let backend_scope = match mode {
+        ramforge_runtime::runtime_intel::ExecutionMode::LegacyCpu
+        | ramforge_runtime::runtime_intel::ExecutionMode::ForgeCoreCpu => "cpu",
+        _ => "gpu",
+    };
+    let quality = shadow_quality_requirement(
+        &store,
+        profile.fingerprint.as_deref(),
+        &hardware.fingerprint,
+        backend_scope,
+        &device_name,
+        &kv_type_k,
+        &kv_type_v,
+    );
+    let prediction = shadow_prediction(
+        &store,
+        &profile,
+        &hardware,
+        context,
+        sequences,
+        gpu_layers,
+        &kv_type_k,
+        &kv_type_v,
+        mode,
+        &device_name,
+        max_tokens,
+        host_budget,
+        objective,
+    );
+    let workload = ramforge_runtime::runtime_intel::WorkloadDescriptor {
+        schema_version: ramforge_runtime::runtime_intel::SHADOW_PLANNER_SCHEMA_VERSION,
+        workload_id: format!(
+            "shadow:{}:{}:{}",
+            profile.fingerprint.as_deref().unwrap_or("unknown"),
+            context,
+            objective.label()
+        ),
+        model_fingerprint: profile.fingerprint.clone(),
+        architecture: profile.architecture.clone(),
+        mode,
+        device: if mode
+            == ramforge_runtime::runtime_intel::ExecutionMode::LegacyCpu
+            || mode == ramforge_runtime::runtime_intel::ExecutionMode::ForgeCoreCpu
+        {
+            None
+        } else {
+            Some(device_name.clone())
+        },
+        model_bytes: working_set.model_bytes,
+        tensor_payload_bytes: working_set.tensor_payload_bytes,
+        persistent_bytes: working_set.persistent_bytes,
+        average_layer_bytes,
+        largest_layer_bytes,
+        layer_count,
+        host_streaming: matches!(
+            mode,
+            ramforge_runtime::runtime_intel::ExecutionMode::LegacyCpu
+                | ramforge_runtime::runtime_intel::ExecutionMode::ForgeCoreCpu
+        ),
+        context_tokens: u64::from(context),
+        prompt_tokens,
+        max_output_tokens: max_tokens,
+        max_sequences: sequences,
+        kv_bytes_per_sequence: working_set.kv_bytes / u64::from(sequences),
+        kv_domain: if mode
+            == ramforge_runtime::runtime_intel::ExecutionMode::LegacyCpu
+            || mode == ramforge_runtime::runtime_intel::ExecutionMode::ForgeCoreCpu
+        {
+            ramforge_runtime::runtime_intel::MemoryDomain::Host
+        } else {
+            ramforge_runtime::runtime_intel::MemoryDomain::Device(device_name.clone())
+        },
+        scratch_bytes: 32 * 1024 * 1024,
+        activation_bytes_per_sequence: profile.embedding_length.unwrap_or(0) * 4 * 16,
+        host_budget_bytes: host_budget,
+        vram_budget_bytes: vram_budget,
+        storage_budget_bytes: 0,
+        objective,
+        policy: ramforge_runtime::runtime_intel::AutonomyPolicy {
+            schema_version: ramforge_runtime::runtime_intel::AUTONOMY_POLICY_SCHEMA_VERSION,
+            policy_id: "cli-shadow".to_string(),
+            version: 1,
+            allowed_classes: vec![
+                ramforge_runtime::runtime_intel::AutonomyClass::A,
+                ramforge_runtime::runtime_intel::AutonomyClass::B,
+                ramforge_runtime::runtime_intel::AutonomyClass::C,
+            ],
+            forbidden_actions: Vec::new(),
+            strict_unknowns: strict,
+            min_confidence_bps: min_confidence,
+            max_candidates: None,
+            max_proposals_per_planner: None,
+        },
+    };
+    let mut capacities = vec![ramforge_runtime::runtime_intel::DomainCapacity {
+        domain: ramforge_runtime::runtime_intel::MemoryDomain::Host,
+        physical_bytes: host_physical,
+        budget_bytes: Some(host_budget),
+        used_bytes: Some(0),
+        peak_bytes: Some(0),
+        reserved_bytes: 0,
+        headroom_bytes: 0,
+        provenance: vec![
+            "host budget from --ram; no execution reserved".to_string(),
+            "used=0 because this is a shadow planning snapshot".to_string(),
+        ],
+    }];
+    if vram_budget > 0 {
+        capacities.push(ramforge_runtime::runtime_intel::DomainCapacity {
+            domain: ramforge_runtime::runtime_intel::MemoryDomain::Device(device_name.clone()),
+            physical_bytes: gpu_total,
+            budget_bytes: Some(vram_budget),
+            used_bytes: Some(0),
+            peak_bytes: Some(0),
+            reserved_bytes: 0,
+            headroom_bytes: 0,
+            provenance: vec![
+                "device budget from --vram or observed free memory".to_string(),
+                "used=0 because this is a shadow planning snapshot".to_string(),
+            ],
+        });
+    }
+    let resources = vec![ramforge_runtime::runtime_intel::ResourceRecord {
+        id: ramforge_runtime::runtime_intel::ResourceId::new(
+            profile.fingerprint.clone(),
+            ramforge_runtime::runtime_intel::CanonicalResourceKind::ModelWeights,
+            "persistent",
+        ),
+        domain: ramforge_runtime::runtime_intel::MemoryDomain::Host,
+        desired_domain: None,
+        bytes: Some(working_set.persistent_bytes),
+        state: ramforge_runtime::runtime_intel::ResourceResidencyState::Owned,
+        ownership: ramforge_runtime::runtime_intel::ResourceOwnership::Model,
+        lifetime: ramforge_runtime::runtime_intel::LifetimeClass::PersistentModel,
+        measurement: ramforge_runtime::runtime_intel::MeasurementBasis::Estimated,
+        confidence_bps: Some(8_000),
+        active_refs: 0,
+        pinned: false,
+        reconstructable: false,
+        shareable: false,
+        parent: None,
+        dependencies: Vec::new(),
+        reservation: None,
+        provenance: vec!["GGUF persistent-byte derivation".to_string()],
+    }];
+    let snapshot = ramforge_runtime::runtime_intel::PlanningSnapshot {
+        schema_version: ramforge_runtime::runtime_intel::SHADOW_PLANNER_SCHEMA_VERSION,
+        captured_at_unix_ms: ramforge_runtime::profiling::now_unix_ms(),
+        resources: ramforge_runtime::runtime_intel::ResourceSnapshot {
+            schema_version: ramforge_runtime::runtime_intel::RESOURCE_MODEL_SCHEMA_VERSION,
+            captured_at_unix_ms: ramforge_runtime::profiling::now_unix_ms(),
+            resources,
+            capacities,
+            provenance: vec![
+                "machine profile and GGUF working set".to_string(),
+                "no runtime reservation was created".to_string(),
+            ],
+        },
+        capabilities: ramforge_runtime::runtime_intel::CapabilityRegistry::pinned(),
+        quality,
+        prediction,
+        provenance: vec![
+            "shadow snapshot; no native execution".to_string(),
+        ],
+    };
+    let options = ramforge_runtime::runtime_intel::PlannerOptions::from_workload(&workload, &snapshot);
+    let planners =
+        ramforge_runtime::runtime_intel::default_planners_for(&workload, &snapshot, options);
+    let planner = ramforge_runtime::runtime_intel::ShadowPlanner::new(
+        planners,
+        ramforge_runtime::runtime_intel::ShadowPlannerConfig::default(),
+    )
+    .map_err(|error| anyhow::anyhow!(error))?;
+    let plan = planner
+        .plan(&workload, &snapshot)
+        .map_err(|error| anyhow::anyhow!(error))?;
+    if let Some(path) = performance_profile.as_ref() {
+        let mut store = store;
+        store
+            .runtime
+            .record_shadow(ramforge_runtime::runtime_intel::ShadowPlanRecord {
+                schema_version: ramforge_runtime::runtime_intel::SHADOW_PLANNER_SCHEMA_VERSION,
+                plan: plan.clone(),
+                captured_at_unix_ms: ramforge_runtime::profiling::now_unix_ms(),
+                limitations: vec![
+                    "shadow plan is not execution evidence".to_string(),
+                    "no reservation or native operation was applied".to_string(),
+                ],
+            })
+            .map_err(|error| anyhow::anyhow!(error))?;
+        store.save(path).map_err(|error| anyhow::anyhow!(error))?;
+    }
+    if json {
+        println!("{}", serde_json::to_string_pretty(&plan)?);
+    } else {
+        println!(
+            "Shadow plan: id={} workload={} objective={} executed={}",
+            plan.plan_id,
+            plan.workload_id,
+            plan.objective.label(),
+            plan.executed
+        );
+        println!(
+            "  proposals={} candidates={} truncated={} complete={} planning={:.3}ms",
+            plan.bounds.proposals_seen,
+            plan.candidates.len(),
+            plan.bounds.truncated,
+            plan.bounds.complete,
+            plan.bounds.planning_ns as f64 / 1e6
+        );
+        if let Some(selected) = plan.selected_candidate() {
+            println!(
+                "  selected={} feasibility={:?} batch_tokens={} sequences={} context={} gpu_layers={} total_bytes={} authorization={}",
+                selected.candidate_id,
+                selected.feasibility,
+                selected.metrics.batch_tokens,
+                selected.metrics.sequences,
+                selected.metrics.context_tokens,
+                selected.metrics.gpu_layers,
+                selected.total_bytes(),
+                selected.requires_authorization
+            );
+            println!(
+                "  autonomy={} confidence={:?} reservations={}",
+                selected.autonomy.label(),
+                selected.confidence_bps,
+                selected.reservations.len()
+            );
+            for reason in &selected.feasibility_reasons {
+                println!("  reason: {reason}");
+            }
+            for limitation in &selected.limitations {
+                println!("  limitation: {limitation}");
+            }
+        } else {
+            println!(
+                "  abstained: {}",
+                plan.abstention_reason.as_deref().unwrap_or("unknown")
+            );
+        }
+        for diagnostic in &plan.diagnostics {
+            println!(
+                "  diagnostic {} {}: {}",
+                diagnostic.planner.label(),
+                diagnostic.severity,
+                diagnostic.message
+            );
+        }
+    }
+    Ok(())
+}
+
+fn shadow_quality_requirement(
+    store: &ramforge_runtime::PerformanceProfileStore,
+    model_fingerprint: Option<&str>,
+    hardware_fingerprint: &str,
+    backend: &str,
+    device_id: &str,
+    candidate_k: &str,
+    candidate_v: &str,
+) -> ramforge_runtime::runtime_intel::QualityRequirement {
+    let mut selected = None;
+    for record in &store.kv.quality {
+        if !record.scope_complete() {
+            continue;
+        }
+        if record.model_fingerprint.as_deref() != model_fingerprint
+            || record.hardware_fingerprint != hardware_fingerprint
+            || record.backend != backend
+            || record.device_id.as_deref() != Some(device_id)
+        {
+            continue;
+        }
+        let k = record.candidate_format_k.as_deref().unwrap_or("");
+        let v = record.candidate_format_v.as_deref().unwrap_or("");
+        if k.eq_ignore_ascii_case(candidate_k) && v.eq_ignore_ascii_case(candidate_v) {
+            selected = Some(record);
+        }
+    }
+    let Some(record) = selected else {
+        return ramforge_runtime::runtime_intel::QualityRequirement {
+            status: ramforge_runtime::runtime_intel::QualityStatus::Unknown,
+            scope: format!("kv:{candidate_k}/{candidate_v}:{backend}:{device_id}"),
+            evidence: Vec::new(),
+            policy: "strict evidence scope".to_string(),
+        };
+    };
+    let status = match record.status {
+        ramforge_runtime::intelligence::quality::QualityStatus::ExactValidated
+        | ramforge_runtime::intelligence::quality::QualityStatus::QualityValidated => {
+            ramforge_runtime::runtime_intel::QualityStatus::Pass
+        }
+        ramforge_runtime::intelligence::quality::QualityStatus::RegressionDetected => {
+            ramforge_runtime::runtime_intel::QualityStatus::Fail
+        }
+        _ => ramforge_runtime::runtime_intel::QualityStatus::Unknown,
+    };
+    ramforge_runtime::runtime_intel::QualityRequirement {
+        status,
+        scope: format!("kv:{candidate_k}/{candidate_v}:{backend}:{device_id}"),
+        evidence: vec![format!(
+            "kv quality record {} status={:?}",
+            record.captured_at_unix_ms.unwrap_or(0),
+            record.status
+        )],
+        policy: "scope-complete R6.1 evidence".to_string(),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn shadow_prediction(
+    store: &ramforge_runtime::PerformanceProfileStore,
+    model: &ramforge_runtime::ModelProfile,
+    hardware: &ramforge_runtime::HardwareProfile,
+    context: u32,
+    sequences: u32,
+    gpu_layers: u32,
+    kv_type_k: &str,
+    kv_type_v: &str,
+    mode: ramforge_runtime::runtime_intel::ExecutionMode,
+    device_id: &str,
+    max_tokens: u64,
+    host_budget: u64,
+    objective: ramforge_runtime::runtime_intel::PlanningObjective,
+) -> Option<ramforge_runtime::runtime_intel::PredictionRef> {
+    if store.records.is_empty() {
+        return Some(ramforge_runtime::runtime_intel::PredictionRef {
+            metric: "decode_tokens_per_second".to_string(),
+            value: None,
+            interval_low: None,
+            interval_high: None,
+            confidence_bps: None,
+            evidence_class: ramforge_runtime::runtime_intel::EvidenceClass::Unknown,
+            evidence: Vec::new(),
+            abstained: true,
+        });
+    }
+    let workload = ramforge_runtime::WorkloadProfile {
+        context_tokens: context,
+        batch_tokens: context,
+        ubatch_tokens: context,
+        sequence_max: sequences,
+        threads: 0,
+        gpu_layers,
+        kv_type_k: kv_type_k.to_string(),
+        kv_type_v: kv_type_v.to_string(),
+        load_mode: "mmap".to_string(),
+        no_repack: false,
+        backend: mode.backend().to_string(),
+        device_id: device_id.to_string(),
+        residency: "shadow".to_string(),
+        draft_model_fingerprint: None,
+        draft_tokens: None,
+        max_tokens: Some(u32::try_from(max_tokens).unwrap_or(u32::MAX)),
+        ram_budget_bytes: Some(host_budget),
+    };
+    let identity = ramforge_runtime::performance_identity(model, hardware, &workload);
+    let prediction = ramforge_runtime::intelligence::predict::Predictor::new(store).predict(
+        &identity,
+        ramforge_runtime::intelligence::predict::PredictionMetric::DecodeTokensPerSecond,
+    );
+    let _ = objective;
+    Some(ramforge_runtime::runtime_intel::PredictionRef {
+        metric: "decode_tokens_per_second".to_string(),
+        value: prediction.estimate,
+        interval_low: prediction.lower,
+        interval_high: prediction.upper,
+        confidence_bps: Some(prediction.confidence_bps),
+        evidence_class: ramforge_runtime::runtime_intel::EvidenceClass::AnalyticalEstimate,
+        evidence: vec![format!(
+            "R2 predictor basis={:?} evidence_count={}",
+            prediction.basis, prediction.evidence_count
+        )],
+        abstained: prediction.abstained,
+    })
 }
 
 fn run_io(command: IoCommands) -> anyhow::Result<()> {

@@ -4,6 +4,7 @@ Status: canonical roadmap and persistent TODO
 Last consolidated: 2026-12-06
 Last R9 update: 2026-12-07
 Last R10 planning: 2026-12-07
+Last R10 implementation: 2026-12-07
 Native pin: `7fe450e19305b828c199d602c23a8337aaa1f03b`
 forgeCORE: `a58f8d7`
 Root forge: `1ff9cda`
@@ -83,7 +84,7 @@ direction is not merely "run a model", but:
 | R7 — Core scheduler stabilization | validated | Lifecycle, bounded batching, admission, independent stopping |
 | R8 — Residency correction/stabilization | partially implemented | Supported/advisory scope corrected; native reclaim/migration absent |
 | R9 — Oversized I/O | partially implemented | Legacy CPU out-of-core execution and evidence; ForgeCore streaming and VRAM paths blocked |
-| R10 — Adaptive Runtime & Intelligent Resource Orchestration | planned | Hybrid global planner, controlled autonomy and eight technical axes are specified; implementation not started |
+| R10 — Adaptive Runtime & Intelligent Resource Orchestration | partially implemented | R10.0 contracts and R10.1 shadow planner implemented; execution authority, controller and dynamic axes not started |
 
 ## 2.2 Current test and evidence baseline
 
@@ -101,6 +102,13 @@ cargo test --workspace
 963 passed; 0 failed; 59 ignored
 ```
 
+At R10.0/R10.1 implementation:
+
+```text
+cargo test --workspace
+1002 passed; 0 failed; 61 ignored
+```
+
 R7-relevant ignored tests were executed and passed. R8 real transfers were
 executed on the local RTX 3050. R9 access/movement models, bounded coordination
 and genuine legacy CPU out-of-core runs are validated; ForgeCore controlled
@@ -112,6 +120,17 @@ logical/physical reads, exit 0. The R10 blueprint is in
 `docs/research/R10_ARCHITECTURE_CONSOLIDATION/`. It defines 84 new child
 objectives under R10.0 and R10-A..H/VAL, retains R10-001..008, and marks native
 migration/interruption/multi-GPU/MoE execution honestly.
+
+At R10.0/R10.1 implementation (2026-12-07), the evidence schema was corrected,
+the bounded overlap pipeline was stabilized, canonical resource/capability/
+proposal/autonomy contracts were added, and a shadow-only Global Execution
+Planner with seven adapters, conflict detection, global feasibility,
+deterministic arbitration, persistence and CLI was implemented. R9's 1.5B
+out-of-core path was reproduced under schema 2. Real 1.5B/7B shadow plans and a
+7B 512 MiB abstention are stored in
+`docs/research/R10_ARCHITECTURE_CONSOLIDATION/results/`. No plan was applied and
+no native operation was performed by the planner. See
+`docs/handoff/R9_R10_2026-12-07.md`.
 
 Current local evidence references:
 
@@ -156,16 +175,19 @@ Current local evidence references:
 
 # 3. Active Development Sequence
 
-1. **R9 correction/stabilization** is the next implementation step. R9 has
-   genuine legacy CPU out-of-core evidence, but ForgeCore streaming, VRAM
-   out-of-core execution and dynamic movement remain blocked.
-2. **R10.0 foundations and R10.1 shadow planning** may start in parallel only
-   if they change no runtime behavior; otherwise they follow R9 correction.
-3. **R10 implementation** proceeds by the dependency graph in section 7.
-4. R10 remains runtime-only; Model Studio transformations are outside R10.
-5. R7.x hardening may proceed in parallel where it does not depend on R8/R9
+1. **R9 correction/stabilization** is implemented for the evidence contract,
+   bounded coordination, movement scope and terminology. R9-C real-model
+   overlap, ForgeCore streaming and dynamic movement remain blocked.
+2. **R10.0 foundations and R10.1 shadow planning** are implemented and
+   validated for shadow planning. They do not authorize or apply runtime
+   actions.
+3. **R10.2 controller integration** is the next implementation step: real
+   reservations, class A/B actions, observation, reconciliation and audit.
+4. **R10 implementation** proceeds by the dependency graph in section 7.
+5. R10 remains runtime-only; Model Studio transformations are outside R10.
+6. R7.x hardening may proceed in parallel where it does not depend on R8/R9
    native reconciliation.
-6. R7.next dynamic scheduling is blocked by forgeCORE/native execution
+7. R7.next dynamic scheduling is blocked by forgeCORE/native execution
    contracts and must not be represented as current functionality.
 
 The sequence is dependency-driven, not merely numerical.
@@ -781,10 +803,14 @@ controlled weight streaming, so no ForgeCore out-of-core claim is made.
 - **Acceptance:** know what/when/how much is read; measured bandwidth/read
   amplification/page faults where possible; cancellation/errors handled.
 - **Evidence required:** controlled cold/warm I/O traces and stream execution.
-- **Evidence:** R9 access-mechanism taxonomy, movement matrix, legacy CPU
-  layer-streaming plan and evidence records, bounded read/consume pipeline with
-  cancellation and injected failure, warm/cold read traces in
-  `docs/research/R9_OVERSIZED_MODEL_IO`.
+- **Evidence:** R9 access-mechanism taxonomy, scoped movement matrix, legacy
+  CPU layer-streaming plan and evidence records, bounded read/consume pipeline
+  with cancellation, consumer/reader failure and injected failure, and warm/cold
+  read traces in `docs/research/R9_OVERSIZED_MODEL_IO`.
+- **Implementation evidence:** evidence schema 2 rejects contradictory
+  out-of-core claims; `r9_evidence_15b_512m_schema2.json` is a real run;
+  movement rows carry scope/evidence class; overlap reports enforce buffer
+  bounds. See `docs/handoff/R9_R10_2026-12-07.md`.
 - **Blockers/limits:** no controlled CPU/GPU weight streaming through
   ForgeCore; the legacy CPU engine is the only validated controlled path;
   model reads are profiled but cannot be cancelled mid-layer.
@@ -823,9 +849,13 @@ controlled weight streaming, so no ForgeCore out-of-core claim is made.
   recovery.
 - **Evidence required:** serial vs pipelined comparison.
 - **Evidence:** `ramforge io overlap` measures serial and bounded pipelined
-  read/consume runs with recycled buffers, peak in-flight bytes, cancellation
-  and injected failure tests. Staged-layer reports still show no
+  read/consume runs with recycled buffers, peak in-flight bytes, cancellation,
+  reader failure and consumer failure. Reports reject buffer/reuse bounds and
+  incomplete non-cancelled runs. Staged-layer reports still show no
   transfer/compute overlap.
+- **Implementation evidence:** consumer failure now joins the reader and
+  returns deterministically; regression tests cover both modes. See
+  `docs/handoff/R9_R10_2026-12-07.md`.
 - **Blockers/limits:** no model-compute/read overlap; the coordination consumer
   is synthetic work; staged layers report no transfer/compute overlap.
 - **References:** R9 staged-layer evidence.
@@ -973,7 +1003,8 @@ These IDs are retained for continuity and are subordinate to R9-A..E.
 R10 is the next runtime milestone after the R9 correction/stabilization pass.
 The architecture and roadmap in this section were consolidated on 2026-12-07
 from the actual R2–R9 code, the forgeCORE/native boundary and primary external
-research. R10 implementation has not started.
+research. R10.0 contracts and the R10.1 shadow planner are implemented; R10
+execution authority, controller integration and the dynamic axes are not.
 
 R10 uses a **hybrid** architecture: specialized planners retain domain
 ownership; a central Global Execution Planner composes, validates, arbitrates
@@ -1006,12 +1037,13 @@ defined in `VALIDATION_STRATEGY.md`; no gate has passed.
 - **Acceptance:** every budgeted resource maps to one ID and one owner; no
   double counting on 1.5B/7B fixtures; active/pinned/shared states are explicit.
 - **Evidence required:** adapter tests and resource graph snapshots.
+- **Implementation evidence:** `resource_model.rs` canonical IDs/domains/lifetime/reservations; CLI adapters for real 1.5B/7B shadow snapshots; legacy representations still exist.
 - **Blockers/limits:** GGUF-name-derived identity; hidden native buffers.
 - **References:** R10 `RESOURCE_MODEL.md`, `CURRENT_STATE_AUDIT.md`.
 
 ### R10-FND-02 — Global reservation ledger and transition peaks
 
-- **Status:** planned
+- **Status:** partially_implemented
 - **Priority:** P0
 - **Phase:** R10.0
 - **Description:** Add transactional reservations per action/resource with
@@ -1026,6 +1058,7 @@ defined in `VALIDATION_STRATEGY.md`; no gate has passed.
 - **Acceptance:** reserve-before-apply; reverse-order release on failure; no
   leaked reservation after cancellation; transition peak never undercounted.
 - **Evidence required:** failure-injection traces and native reconciliation.
+- **Implementation evidence:** `aggregate_requirements`/`check_capacity` per domain; `ShadowReservation` distinct from real `Reservation`; no runtime apply path.
 - **Blockers/limits:** native reporting granularity; hidden buffers.
 - **References:** R10 `RESOURCE_MODEL.md`.
 
@@ -1047,12 +1080,13 @@ defined in `VALIDATION_STRATEGY.md`; no gate has passed.
 - **Acceptance:** every executable action resolves to one capability record;
   unknown/unsupported actions are refused with exact reasons.
 - **Evidence required:** contract tests and a capability matrix snapshot.
+- **Implementation evidence:** `CapabilityRegistry::from_existing` derives scoped contracts from R8/R9; legacy-vs-ForgeCore tests prevent capability upgrade.
 - **Blockers/limits:** incomplete native observability.
 - **References:** R10 `CURRENT_STATE_AUDIT.md`, `SUBSYSTEM_CONTRACTS.md`.
 
 ### R10-FND-04 — Planner contract and proposal schema
 
-- **Status:** planned
+- **Status:** partially_implemented
 - **Priority:** P0
 - **Phase:** R10.0
 - **Description:** Define the versioned specialized-planner interface:
@@ -1065,13 +1099,14 @@ defined in `VALIDATION_STRATEGY.md`; no gate has passed.
 - **Acceptance:** every planner proposal validates; malformed/unknown fields
   fail closed; advisory proposals cannot execute.
 - **Evidence required:** schema round-trip and negative tests.
+- **Implementation evidence:** `proposal.rs` contract is consumed by seven shadow adapters; malformed/duplicate actions reject.
 - **Blockers/limits:** none technical.
 - **References:** R10 `GLOBAL_EXECUTION_PLANNER.md`,
   `SUBSYSTEM_CONTRACTS.md`.
 
 ### R10-FND-05 — Execution-scoped evidence and provenance
 
-- **Status:** planned
+- **Status:** partially_implemented
 - **Priority:** P0
 - **Phase:** R10.0
 - **Description:** Bind measurements and decisions to execution, plan, action,
@@ -1085,12 +1120,13 @@ defined in `VALIDATION_STRATEGY.md`; no gate has passed.
 - **Acceptance:** every action has an evidence chain; stale/incompatible
   evidence cannot authorize; corrupt stores quarantine.
 - **Evidence required:** provenance round-trip and invalidation tests.
+- **Implementation evidence:** `OutOfCoreEvidence` schema 2 and `ObservationIdentity`; real schema-2 1.5B run in results.
 - **Blockers/limits:** missing native fields.
 - **References:** R10 `TARGET_ARCHITECTURE.md`.
 
 ### R10-FND-06 — Global constraint and objective model
 
-- **Status:** planned
+- **Status:** partially_implemented
 - **Priority:** P0
 - **Phase:** R10.0
 - **Description:** Define hard/soft constraints and normalized objectives for
@@ -1103,12 +1139,13 @@ defined in `VALIDATION_STRATEGY.md`; no gate has passed.
 - **Acceptance:** hard failures cannot be hidden in scores; equal inputs give
   equal plans; every objective has a unit and normalization.
 - **Evidence required:** scoring/tie-break fixtures and explanation snapshots.
+- **Implementation evidence:** Deterministic comparator and hard/soft separation exercised by conflict, quality and prediction tests.
 - **Blockers/limits:** objective weights require user policy.
 - **References:** R10 `GLOBAL_EXECUTION_PLANNER.md`.
 
 ### R10-FND-07 — Controlled autonomy policy schema
 
-- **Status:** planned
+- **Status:** partially_implemented
 - **Priority:** P0
 - **Phase:** R10.0
 - **Description:** Add an immutable, versioned policy covering budgets,
@@ -1122,6 +1159,7 @@ defined in `VALIDATION_STRATEGY.md`; no gate has passed.
 - **Acceptance:** derived policy can only be stricter; every C action requires
   scoped confirmation; no silent budget expansion.
 - **Evidence required:** policy escalation and audit tests.
+- **Implementation evidence:** `AutonomyPolicy` with A/B/C/D, strict/confidence fields and `derive_stricter`; plan carries policy id/version.
 - **Blockers/limits:** user-facing defaults need review.
 - **References:** R10 `CONTROLLED_AUTONOMY.md`.
 
@@ -1141,6 +1179,7 @@ defined in `VALIDATION_STRATEGY.md`; no gate has passed.
 - **Acceptance:** idempotent apply; reservation release on failure; no success
   without observation for B/C actions; rollback is a new audited action.
 - **Evidence required:** lifecycle/failure-injection tests.
+- **Implementation evidence:** R5 lifecycle remains the execution substrate; reservation/apply/reconcile controller integration is not implemented.
 - **Blockers/limits:** native abort/async contracts.
 - **References:** R10 `SUBSYSTEM_CONTRACTS.md`, `CONTROLLED_AUTONOMY.md`.
 
@@ -1148,7 +1187,7 @@ defined in `VALIDATION_STRATEGY.md`; no gate has passed.
 
 ### R10-H-01 — Workload descriptor and normalization
 
-- **Status:** planned
+- **Status:** partially_implemented
 - **Priority:** P0
 - **Phase:** R10.1
 - **Description:** Normalize model, request mix, context/output sizes,
@@ -1161,12 +1200,13 @@ defined in `VALIDATION_STRATEGY.md`; no gate has passed.
 - **Acceptance:** all planners consume one descriptor; missing fields are
   explicit unknowns; incompatible identities fail before planning.
 - **Evidence required:** descriptor fixtures for 1.5B/7B and CPU/CUDA.
+- **Implementation evidence:** `WorkloadDescriptor` built from real GGUF/hardware facts for 1.5B and 7B shadow runs.
 - **Blockers/limits:** metadata gaps.
 - **References:** R10 `TARGET_ARCHITECTURE.md`.
 
 ### R10-H-02 — Specialized proposal aggregation
 
-- **Status:** planned
+- **Status:** partially_implemented
 - **Priority:** P0
 - **Phase:** R10.1
 - **Description:** Collect bounded proposals from scheduler, residency, I/O,
@@ -1179,12 +1219,13 @@ defined in `VALIDATION_STRATEGY.md`; no gate has passed.
 - **Acceptance:** every proposal has evidence/confidence/authority; planner
   errors do not crash planning; caps enforced.
 - **Evidence required:** aggregation and timeout tests.
+- **Implementation evidence:** Seven default adapters; proposal/candidate/time bounds enforced with diagnostics.
 - **Blockers/limits:** none technical.
 - **References:** R10 `GLOBAL_EXECUTION_PLANNER.md`.
 
 ### R10-H-03 — Conflict detection
 
-- **Status:** planned
+- **Status:** partially_implemented
 - **Priority:** P0
 - **Phase:** R10.1
 - **Description:** Detect resource double-claims, tier incompatibility, budget
@@ -1196,12 +1237,13 @@ defined in `VALIDATION_STRATEGY.md`; no gate has passed.
 - **Acceptance:** every conflict is reported with the participating proposals;
   no conflict is averaged away.
 - **Evidence required:** conflict fixture suite.
+- **Implementation evidence:** Resource double-claim, exclusion, budget and capability conflicts have tests.
 - **Blockers/limits:** none technical.
 - **References:** R10 `GLOBAL_EXECUTION_PLANNER.md`.
 
 ### R10-H-04 — Global feasibility and resource arbitration
 
-- **Status:** planned
+- **Status:** partially_implemented
 - **Priority:** P0
 - **Phase:** R10.1
 - **Description:** Evaluate complete candidate strategies against capability,
@@ -1213,12 +1255,13 @@ defined in `VALIDATION_STRATEGY.md`; no gate has passed.
 - **Acceptance:** infeasible candidates are retained with reasons; no over-budget
   candidate is selected; abstention is explicit.
 - **Evidence required:** feasibility matrix and budget-boundary tests.
+- **Implementation evidence:** Per-domain aggregate feasibility; 7B 512 MiB abstains, 1.5B 512 MiB and 7B 2 GiB select.
 - **Blockers/limits:** native observation granularity.
 - **References:** R10 `GLOBAL_EXECUTION_PLANNER.md`.
 
 ### R10-H-05 — Objective arbitration and deterministic selection
 
-- **Status:** planned
+- **Status:** partially_implemented
 - **Priority:** P0
 - **Phase:** R10.1
 - **Description:** Apply policy-selected lexicographic objectives, normalized
@@ -1230,12 +1273,13 @@ defined in `VALIDATION_STRATEGY.md`; no gate has passed.
 - **Acceptance:** same input gives same plan; hard constraints dominate; the
   winning margin and rejected alternatives are recorded.
 - **Evidence required:** scoring and determinism tests.
+- **Implementation evidence:** Explicit objective comparator with candidate-id tie-break; determinism test.
 - **Blockers/limits:** weight defaults need user review.
 - **References:** R10 `GLOBAL_EXECUTION_PLANNER.md`.
 
 ### R10-H-06 — Explainable plan and abstention
 
-- **Status:** planned
+- **Status:** partially_implemented
 - **Priority:** P0
 - **Phase:** R10.1
 - **Description:** Emit a versioned plan with accepted/rejected candidates,
@@ -1248,12 +1292,13 @@ defined in `VALIDATION_STRATEGY.md`; no gate has passed.
 - **Acceptance:** every plan answers what/why/what-was-rejected/what-is-unknown;
   abstention has a safe action and reason.
 - **Evidence required:** snapshot and review tests.
+- **Implementation evidence:** `ShadowPlan` carries structured explanations, conflicts, rejected alternatives, limitations and abstention reasons.
 - **Blockers/limits:** none technical.
 - **References:** R10 `GLOBAL_EXECUTION_PLANNER.md`.
 
 ### R10-H-07 — Bounded planning and shadow mode
 
-- **Status:** planned
+- **Status:** partially_implemented
 - **Priority:** P0
 - **Phase:** R10.1
 - **Description:** Enforce proposal/candidate/time bounds and run the planner in
@@ -1267,6 +1312,7 @@ defined in `VALIDATION_STRATEGY.md`; no gate has passed.
   shadow mode performs no native mutation; plans match/beat UnifiedPlanner on
   fixtures before authority is granted.
 - **Evidence required:** shadow run reports for real 1.5B/7B workloads.
+- **Implementation evidence:** Bounded shadow mode; no apply API; `executed=false` and hypothetical reservations validated.
 - **Blockers/limits:** none technical.
 - **References:** R10 `DEPENDENCY_AND_SEQUENCE.md`.
 
@@ -1286,6 +1332,7 @@ defined in `VALIDATION_STRATEGY.md`; no gate has passed.
 - **Acceptance:** committed actions are immutable; pending actions replace
   safely; revisions are rate-limited; no mid-graph claim.
 - **Evidence required:** revision traces and failure tests.
+- **Implementation evidence:** Replanning is planned; only the shadow plan identity and trigger fields exist.
 - **Blockers/limits:** native execution boundary.
 - **References:** R10 `GLOBAL_EXECUTION_PLANNER.md`.
 
@@ -1303,12 +1350,13 @@ defined in `VALIDATION_STRATEGY.md`; no gate has passed.
 - **Acceptance:** every executed action has a plan/action id; no subsystem
   bypasses the controller for class B/C actions.
 - **Evidence required:** end-to-end action audit.
+- **Implementation evidence:** Controller integration is planned; shadow plans are not authorized or applied.
 - **Blockers/limits:** native abort/async contracts.
 - **References:** R10 `TARGET_ARCHITECTURE.md`.
 
 ### R10-H-10 — Plan, policy and audit persistence
 
-- **Status:** planned
+- **Status:** partially_implemented
 - **Priority:** P1
 - **Phase:** R10.2
 - **Description:** Persist bounded plan revisions, policy versions, action
@@ -1321,6 +1369,7 @@ defined in `VALIDATION_STRATEGY.md`; no gate has passed.
 - **Acceptance:** round-trip/load/migration; corrupt data quarantines; retention
   bounds enforced.
 - **Evidence required:** persistence and corruption tests.
+- **Implementation evidence:** `RuntimeRegistry.shadow_plans` bounded persistence and CLI round-trip; loading never makes a plan executable.
 - **Blockers/limits:** nested schema migration policy.
 - **References:** R10 `TARGET_ARCHITECTURE.md`.
 
@@ -3691,9 +3740,10 @@ a written technical/evidence case.
 6. R9-A controlled streaming precedes R9-B out-of-core inference.
 7. R9-C coordination and R9-D residency foundations are required for R9-E.
 8. R9-E end-to-end validation requires quality evidence.
-9. R10.0/R10.1 may start in parallel with R9 correction only if they change no
-   runtime behavior; otherwise R10 implementation follows R9 correction.
-10. R10 execution authority requires FND-01..08 and the shadow planning gate.
+9. R10.0/R10.1 are implemented for shadow planning; they do not authorize or
+   apply actions. R10.2 controller integration follows this campaign.
+10. R10 execution authority requires FND-01..08, real reservations,
+    observation/reconciliation and explicit authorization.
 11. Model Studio transformations require QUAL regression gates.
 12. Multi-GPU residency requires HW-001 and R8-FUT-05.
 13. Executable MoE requires R8-FUT-06 and native expert visibility.
@@ -3770,16 +3820,18 @@ Current verification baseline:
 
 ```text
 cargo test --workspace
-963 passed; 0 failed; 59 ignored
+1002 passed; 0 failed; 61 ignored
 ```
 
 R7/R8 real hardware tests and transfer measurements are recorded in their
 correction handoffs. R9 has genuine legacy CPU out-of-core evidence; ForgeCore
 streaming, VRAM out-of-core execution and dynamic movement remain blocked. See
-`docs/handoff/R9_2026-12-07.md`.
+`docs/handoff/R9_2026-12-07.md` and
+`docs/handoff/R9_R10_2026-12-07.md`.
 
-R10 planning performed no code change and did not run the full suite again. It
-re-read the R9 evidence, independently re-executed the 1.5B out-of-core path,
-and audited the 177B model read-only. The 177B artifact is 80,086,292,992 bytes,
-`qwen4exp`, 512 experts (10 routed), and is not executable by the current
-RAMforge capability gate.
+R10.0/R10.1 implemented the canonical contracts and the shadow planner. The
+shadow planner never applies a plan, reserves a real resource or calls a native
+operation. R9's schema-2 evidence path was reproduced; 1.5B/7B shadow plans and
+a 7B 512 MiB strict abstention are recorded. The 177B artifact is
+80,086,292,992 bytes, `qwen4exp`, 512 experts (10 routed), and is not executable
+by the current RAMforge capability gate.

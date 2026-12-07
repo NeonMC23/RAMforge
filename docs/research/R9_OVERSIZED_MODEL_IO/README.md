@@ -5,8 +5,24 @@ into an explicit controlled-streaming model, and establishes that the legacy
 CPU engine performs genuine out-of-core layer streaming. The ForgeCore path
 remains mmap/demand-paged and is not reported as controlled streaming.
 
-## Implemented
+## R9 correction and stabilization (2026-12-07)
 
+- Out-of-core evidence is schema 2. It now requires hardware, device, artifact
+  identity, measurement method, generation conditions, read-accounting scope
+  and an explicit evidence class. Contradictory baselines and analytical claims
+  are rejected.
+- Baseline comparison requires matching model identity and conditions; schema-1
+  baselines remain readable but cannot produce a positive v2 match claim.
+- Streaming plans validate component consistency, budgets and reason
+  consistency.
+- Movement rows carry an execution scope and evidence class; legacy CPU layer
+  movement cannot be read as ForgeCore movement, and staging transfer overlap
+  is explicitly unvalidated.
+- The overlap pipeline now handles consumer failure by joining the reader and
+  releasing buffers; regression tests cover reader and consumer failures,
+  cancellation and buffer bounds.
+
+## Implemented
 - GGUF-derived working set:
   - model, tensor payload, persistent bytes;
   - per-layer tensor bytes and counts;
@@ -145,6 +161,8 @@ Buffer allocation stayed at `queue_depth + 2`, confirming bounded ownership.
 `results/out_of_core_7b_2g.json`, `results/resident_7b_6g.json`,
 `results/out_of_core_15b_512m.json`, `results/overlap_7b_64m.json`,
 `results/streaming_plan_7b_2g.json`, `results/streaming_plan_15b_512m.json`.
+A schema-2 evidence example is in the R10 dossier:
+`../R10_ARCHITECTURE_CONSOLIDATION/results/r9_evidence_15b_512m_schema2.json`.
 
 ## Limitations
 

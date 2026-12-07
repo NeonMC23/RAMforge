@@ -1,11 +1,40 @@
 //! R7-R9 unified runtime intelligence: scheduling, residency and I/O.
 
+pub mod capability_model;
 pub mod io;
+pub mod proposal;
 pub mod registry;
 pub mod residency;
+pub mod resource_model;
 pub mod scheduler;
+pub mod shadow_planner;
 pub mod streaming;
 pub mod unified;
+
+pub use capability_model::{
+    CapabilityCheck, CapabilityContract as OperationCapabilityContract, CapabilityOperation,
+    CapabilityRegistry, CapabilityScope, CapabilityStatus as OperationCapabilityStatus,
+    CAPABILITY_SCHEMA_VERSION,
+};
+pub use proposal::{
+    ActionKind, AutonomyClass, AutonomyPolicy, CapabilityRequirement, PlannerKind, PlannerProposal,
+    PredictionRef, ProposalMetrics, ProposalStatus, ProposedAction, QualityRequirement,
+    QualityStatus, Reversibility, AUTONOMY_POLICY_SCHEMA_VERSION, PROPOSAL_SCHEMA_VERSION,
+};
+pub use resource_model::{
+    aggregate_requirements, check_capacity, AccountingMode, AggregatedRequirements, CapacityCheck,
+    DomainCapacity, DomainUsage, LifetimeClass, MeasurementBasis, MemoryDomain,
+    ObservationIdentity, ObservationPhase, Reservation, ReservationId, ReservationLedger,
+    ReservationStatus, ResidencyState as ResourceResidencyState, ResourceBytes, ResourceId,
+    ResourceKind as CanonicalResourceKind, ResourceOwnership, ResourceRecord, ResourceRequirement,
+    ResourceSnapshot, ShadowReservation, ShadowReservationId, RESOURCE_MODEL_SCHEMA_VERSION,
+};
+pub use shadow_planner::{
+    default_planners_for, CandidateConflict, CandidateMetrics, CandidatePlan, ConflictKind,
+    ExecutionMode, Feasibility, KvFormatOption, PlannerDiagnostic, PlannerOptions, PlanningBounds,
+    PlanningContext, PlanningObjective, PlanningSnapshot, ShadowPlan, ShadowPlanner,
+    ShadowPlannerConfig, SpecializedPlanner, WorkloadDescriptor, SHADOW_PLANNER_SCHEMA_VERSION,
+};
 
 pub use io::{
     plan_io_pipeline, plan_oversized, run_read_pipeline, IoObjective, IoPipelinePlan,
@@ -15,8 +44,8 @@ pub use io::{
 };
 pub use registry::{
     IoRunRecord, RequestRunSummary, ResidencyPlanRecord, ResidencyRunRecord, RuntimeRegistry,
-    SchedulerRunRecord, MAX_IO_RUNS, MAX_RESIDENCY_PLANS, MAX_RESIDENCY_RUNS, MAX_SCHEDULER_RUNS,
-    RUNTIME_REGISTRY_SCHEMA_VERSION,
+    SchedulerRunRecord, ShadowPlanRecord, MAX_IO_RUNS, MAX_RESIDENCY_PLANS, MAX_RESIDENCY_RUNS,
+    MAX_SCHEDULER_RUNS, MAX_SHADOW_PLANS, RUNTIME_REGISTRY_SCHEMA_VERSION,
 };
 pub use residency::{
     moe_residency_advice, CapabilityContract, CapabilityMatrix, CapabilityStatus,
@@ -32,8 +61,9 @@ pub use scheduler::{
 };
 pub use streaming::{
     access_mechanisms, movement_matrix, plan_legacy_layer_streaming, run_overlap_pipeline,
-    run_overlap_pipeline_controlled, streaming_policies, AccessMechanism, AccessMechanismInfo,
-    LayerStreamRange, MovementRow, MovementSupport, OutOfCoreEvidence, OverlapConfig, OverlapMode,
-    OverlapReport, PolicyStatus, StreamingPlan, StreamingPolicyInfo, STREAMING_SCHEMA_VERSION,
+    run_overlap_pipeline_controlled, run_overlap_pipeline_with_control, streaming_policies,
+    AccessMechanism, AccessMechanismInfo, EvidenceClass, EvidenceConditions, LayerStreamRange,
+    MovementRow, MovementSupport, OutOfCoreEvidence, OverlapConfig, OverlapMode, OverlapReport,
+    PolicyStatus, ReadAccounting, StreamingPlan, StreamingPolicyInfo, STREAMING_SCHEMA_VERSION,
 };
 pub use unified::{UnifiedPlan, UnifiedPlanner, UNIFIED_SCHEMA_VERSION};

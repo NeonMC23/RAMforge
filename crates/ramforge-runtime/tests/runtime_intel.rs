@@ -18,6 +18,16 @@ fn legacy_store_without_runtime_domain_loads_with_empty_registry() {
 }
 
 #[test]
+fn runtime_registry_without_shadow_plans_loads() {
+    let registry = RuntimeRegistry::default();
+    let mut value = serde_json::to_value(&registry).unwrap();
+    value.as_object_mut().unwrap().remove("shadow_plans");
+    let parsed: RuntimeRegistry = serde_json::from_value(value).unwrap();
+    assert!(parsed.shadow_plans.is_empty());
+    assert!(parsed.validate().is_ok());
+}
+
+#[test]
 fn runtime_registry_round_trips_and_validates() {
     let mut registry = RuntimeRegistry::default();
     registry

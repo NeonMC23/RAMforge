@@ -12,7 +12,79 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::Instant;
 
-pub const STREAMING_SCHEMA_VERSION: u32 = 1;
+pub const STREAMING_SCHEMA_VERSION: u32 = 2;
+
+/// How a piece of evidence was obtained. This is deliberately explicit so a
+/// derived or analytical value can never be presented as a direct observation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum EvidenceClass {
+    DirectObserved,
+    DerivedFromObservation,
+    AnalyticalEstimate,
+    #[default]
+    Unknown,
+}
+
+impl EvidenceClass {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::DirectObserved => "direct-observed",
+            Self::DerivedFromObservation => "derived-from-observation",
+            Self::AnalyticalEstimate => "analytical-estimate",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+/// Scope and method used for the read counters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ReadAccounting {
+    /// Logical tensor reads from the engine profile plus process-wide physical
+    /// reads from `/proc/self/io` during the generation window.
+    GenerationLogicalAndProcessPhysical,
+    /// Logical tensor reads only; physical traffic was not observed.
+    LogicalOnly,
+    #[default]
+    Unknown,
+}
+
+impl ReadAccounting {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::GenerationLogicalAndProcessPhysical => "generation-logical-and-process-physical",
+            Self::LogicalOnly => "logical-only",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+/// Conditions that must match before two evidence records can be compared for
+/// output equivalence. Missing conditions mean "not comparable", not "equal".
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EvidenceConditions {
+    pub context_tokens: u64,
+    pub prompt_tokens: u64,
+    pub generated_tokens: u64,
+    pub max_tokens: u64,
+    pub temperature_bps: u16,
+}
+
+impl EvidenceConditions {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.context_tokens == 0 || self.max_tokens == 0 {
+            return Err("evidence conditions require positive context and max_tokens".to_string());
+        }
+        if self.prompt_tokens > self.context_tokens {
+            return Err("evidence prompt tokens exceed context".to_string());
+        }
+        if self.generated_tokens > self.max_tokens {
+            return Err("evidence generated tokens exceed max_tokens".to_string());
+        }
+        Ok(())
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -178,12 +250,16 @@ impl MovementSupport {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MovementRow {
     pub resource: String,
+    /// Execution scope this row describes. A legacy CPU validation must never
+    /// be read as a ForgeCore or GPU capability.
+    pub scope: String,
     pub storage_to_ram: MovementSupport,
     pub ram_to_vram: MovementSupport,
     pub vram_to_ram: MovementSupport,
     pub ram_to_storage: MovementSupport,
     pub during_execution: MovementSupport,
     pub verified_release: MovementSupport,
+    pub evidence_class: EvidenceClass,
     pub evidence: String,
 }
 
@@ -193,75 +269,89 @@ pub fn movement_matrix() -> Vec<MovementRow> {
     vec![
         MovementRow {
             resource: "weights".to_string(),
+            scope: "forgecore-static-placement".to_string(),
             storage_to_ram: MovementSupport::StaticPlacementOnly,
             ram_to_vram: MovementSupport::StaticPlacementOnly,
             vram_to_ram: MovementSupport::Unsupported,
-            ram_to_storage: MovementSupport::AdvisoryOnly,
+            ram_to_storage: MovementSupport::Unsupported,
             during_execution: MovementSupport::Unsupported,
             verified_release: MovementSupport::Unsupported,
+            evidence_class: EvidenceClass::DirectObserved,
             evidence: "ForgeCore loads mapped/static weights; no dynamic replacement".to_string(),
         },
         MovementRow {
             resource: "layers".to_string(),
+            scope: "legacy-cpu-layer-streaming".to_string(),
             storage_to_ram: MovementSupport::SupportedValidated,
             ram_to_vram: MovementSupport::StaticPlacementOnly,
             vram_to_ram: MovementSupport::Unsupported,
             ram_to_storage: MovementSupport::SupportedValidated,
             during_execution: MovementSupport::SupportedValidated,
             verified_release: MovementSupport::SupportedValidated,
+            evidence_class: EvidenceClass::DirectObserved,
             evidence:
                 "legacy CPU layer-wise streaming validated; ForgeCore layer placement is static"
                     .to_string(),
         },
         MovementRow {
             resource: "tensors".to_string(),
+            scope: "forgecore-static-placement".to_string(),
             storage_to_ram: MovementSupport::StaticPlacementOnly,
             ram_to_vram: MovementSupport::StaticPlacementOnly,
             vram_to_ram: MovementSupport::Unsupported,
             ram_to_storage: MovementSupport::Unsupported,
             during_execution: MovementSupport::Unsupported,
             verified_release: MovementSupport::Unsupported,
+            evidence_class: EvidenceClass::AnalyticalEstimate,
             evidence: "no safe per-tensor replacement in ForgeCore context".to_string(),
         },
         MovementRow {
             resource: "kv-blocks".to_string(),
+            scope: "forgecore-context-creation".to_string(),
             storage_to_ram: MovementSupport::Unsupported,
             ram_to_vram: MovementSupport::StaticPlacementOnly,
             vram_to_ram: MovementSupport::Unsupported,
             ram_to_storage: MovementSupport::Unsupported,
             during_execution: MovementSupport::Unsupported,
             verified_release: MovementSupport::Unsupported,
+            evidence_class: EvidenceClass::DirectObserved,
             evidence: "KV placement is creation-time only".to_string(),
         },
         MovementRow {
             resource: "experts".to_string(),
+            scope: "forgecore-advisory".to_string(),
             storage_to_ram: MovementSupport::AdvisoryOnly,
             ram_to_vram: MovementSupport::AdvisoryOnly,
             vram_to_ram: MovementSupport::Unsupported,
             ram_to_storage: MovementSupport::Unsupported,
             during_execution: MovementSupport::Unsupported,
             verified_release: MovementSupport::Unsupported,
+            evidence_class: EvidenceClass::AnalyticalEstimate,
             evidence: "no native expert load/unload API".to_string(),
         },
         MovementRow {
             resource: "staging-buffers".to_string(),
+            scope: "forge-staging-transfer-primitive".to_string(),
             storage_to_ram: MovementSupport::SupportedValidated,
             ram_to_vram: MovementSupport::SupportedValidated,
             vram_to_ram: MovementSupport::SupportedValidated,
             ram_to_storage: MovementSupport::Unsupported,
-            during_execution: MovementSupport::SupportedValidated,
+            during_execution: MovementSupport::SupportedUnvalidated,
             verified_release: MovementSupport::SupportedValidated,
-            evidence: "forge-staging pinned/pageable transfers with waits and verification"
+            evidence_class: EvidenceClass::DirectObserved,
+            evidence: "forge-staging transfers with waits and verification; transfer overlap is not a general contract"
                 .to_string(),
         },
         MovementRow {
             resource: "prefix-state".to_string(),
+            scope: "forgecore-state-export-import".to_string(),
             storage_to_ram: MovementSupport::RequiresContextReconstruction,
             ram_to_vram: MovementSupport::RequiresContextReconstruction,
             vram_to_ram: MovementSupport::Unsupported,
             ram_to_storage: MovementSupport::RequiresContextReconstruction,
             during_execution: MovementSupport::Unsupported,
             verified_release: MovementSupport::Unknown,
+            evidence_class: EvidenceClass::AnalyticalEstimate,
             evidence: "state export/import exists; no retention manager".to_string(),
         },
     ]
@@ -399,6 +489,56 @@ impl StreamingPlan {
         if self.feasible && !self.infeasible_reasons.is_empty() {
             return Err("feasible streaming plan has infeasible reasons".to_string());
         }
+        if !self.feasible && self.infeasible_reasons.is_empty() {
+            return Err("infeasible streaming plan has no reasons".to_string());
+        }
+        if self.chunk_bytes == 0 || self.queue_depth == 0 || self.queue_depth > 64 {
+            return Err("streaming plan has an invalid chunk/queue".to_string());
+        }
+        if self.prefetch_window == 0 {
+            return Err("streaming plan has a zero prefetch window".to_string());
+        }
+        if self.tensor_payload_bytes > self.model_bytes {
+            return Err("tensor payload exceeds total model bytes".to_string());
+        }
+        let layer_bytes = self
+            .layers
+            .iter()
+            .map(|layer| layer.tensor_bytes)
+            .fold(0u64, u64::saturating_add);
+        if self.persistent_bytes.saturating_add(layer_bytes) > self.tensor_payload_bytes {
+            return Err(
+                "persistent plus layer bytes exceed tensor payload; resource model is inconsistent"
+                    .to_string(),
+            );
+        }
+        let expected_host_peak = self
+            .persistent_bytes
+            .saturating_add(
+                self.layers
+                    .iter()
+                    .map(|layer| layer.tensor_bytes)
+                    .max()
+                    .unwrap_or(0),
+            )
+            .saturating_add(self.kv_bytes)
+            .saturating_add(self.scratch_bytes)
+            .saturating_add(self.chunk_bytes.saturating_mul(u64::from(self.queue_depth)));
+        if self.estimated_host_peak_bytes != expected_host_peak {
+            return Err("streaming host peak does not match its components".to_string());
+        }
+        if self.host_budget_bytes == 0 {
+            return Err("streaming plan has a zero host budget".to_string());
+        }
+        if self.feasible && self.estimated_host_peak_bytes > self.host_budget_bytes {
+            return Err("feasible streaming plan exceeds its host budget".to_string());
+        }
+        if self.vram_budget_bytes > 0
+            && self.estimated_vram_peak_bytes > self.vram_budget_bytes
+            && self.feasible
+        {
+            return Err("feasible streaming plan exceeds its VRAM budget".to_string());
+        }
         Ok(())
     }
 }
@@ -444,7 +584,7 @@ pub fn plan_legacy_layer_streaming(
         ));
     }
     let feasible = reasons.is_empty();
-    Ok(StreamingPlan {
+    let plan = StreamingPlan {
         schema_version: STREAMING_SCHEMA_VERSION,
         access_mechanism: AccessMechanism::ControlledLayerStreaming,
         policy: "sequential-layer".to_string(),
@@ -473,7 +613,9 @@ pub fn plan_legacy_layer_streaming(
             "host peak is analytical; observed managed peak must be recorded separately"
                 .to_string(),
         ],
-    })
+    };
+    plan.validate()?;
+    Ok(plan)
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -494,6 +636,34 @@ pub struct OutOfCoreEvidence {
     pub captured_at_unix_ms: Option<u64>,
     /// True only when the model exceeds the declared managed host budget.
     pub out_of_core: bool,
+    /// GGUF file bytes (including metadata), when known.
+    #[serde(default)]
+    pub model_file_bytes: Option<u64>,
+    /// Stable artifact identity, when the engine could derive one.
+    #[serde(default)]
+    pub artifact_identity: Option<String>,
+    #[serde(default)]
+    pub hardware_fingerprint: Option<String>,
+    #[serde(default)]
+    pub device: String,
+    #[serde(default)]
+    pub evidence_class: EvidenceClass,
+    #[serde(default)]
+    pub read_accounting: ReadAccounting,
+    #[serde(default)]
+    pub measurement_method: String,
+    #[serde(default)]
+    pub conditions: Option<EvidenceConditions>,
+    #[serde(default)]
+    pub baseline_evidence_id: Option<String>,
+    #[serde(default)]
+    pub baseline_model_bytes: Option<u64>,
+    #[serde(default)]
+    pub baseline_conditions: Option<EvidenceConditions>,
+    #[serde(default)]
+    pub baseline_model_match: Option<bool>,
+    #[serde(default)]
+    pub baseline_conditions_match: Option<bool>,
     pub limitations: Vec<String>,
 }
 
@@ -521,7 +691,119 @@ impl OutOfCoreEvidence {
                 return Err("managed peak exceeds the declared RAM budget".to_string());
             }
         }
+        if self.out_of_core {
+            if self.backend != "legacy-cpu" {
+                return Err(
+                    "out-of-core evidence is only valid for the legacy-cpu backend at this pin"
+                        .to_string(),
+                );
+            }
+            if self.evidence_class != EvidenceClass::DirectObserved {
+                return Err(
+                    "out-of-core evidence requires a directly observed evidence class".to_string(),
+                );
+            }
+            if self.managed_peak_bytes.is_none() {
+                return Err("out-of-core evidence requires an observed managed peak".to_string());
+            }
+            if self.device.is_empty() {
+                return Err("out-of-core evidence requires a device identity".to_string());
+            }
+            if self
+                .hardware_fingerprint
+                .as_deref()
+                .filter(|value| !value.is_empty())
+                .is_none()
+            {
+                return Err("out-of-core evidence requires a hardware fingerprint".to_string());
+            }
+            if self.measurement_method.trim().is_empty() {
+                return Err("out-of-core evidence requires a measurement method".to_string());
+            }
+            if self.read_accounting == ReadAccounting::Unknown {
+                return Err("out-of-core evidence requires read accounting scope".to_string());
+            }
+            if self
+                .artifact_identity
+                .as_deref()
+                .filter(|value| !value.is_empty())
+                .is_none()
+            {
+                return Err("out-of-core evidence requires an artifact identity".to_string());
+            }
+            if let Some(file_bytes) = self.model_file_bytes {
+                if file_bytes < self.model_bytes {
+                    return Err("model file bytes are smaller than model weight bytes".to_string());
+                }
+            } else {
+                return Err("out-of-core evidence requires model file bytes".to_string());
+            }
+            if self.logical_bytes_read.unwrap_or(0) == 0 {
+                return Err("out-of-core evidence requires logical bytes read".to_string());
+            }
+            if self.physical_bytes_read.unwrap_or(0) == 0 {
+                return Err("out-of-core evidence requires physical bytes read".to_string());
+            }
+            if self.generation_total_ns.unwrap_or(0) == 0 {
+                return Err("out-of-core evidence requires generation duration".to_string());
+            }
+            if self.captured_at_unix_ms.is_none() {
+                return Err("out-of-core evidence requires a capture timestamp".to_string());
+            }
+            let conditions = self
+                .conditions
+                .as_ref()
+                .ok_or_else(|| "out-of-core evidence requires conditions".to_string())?;
+            conditions.validate()?;
+        }
+        if let Some(conditions) = self.conditions.as_ref() {
+            conditions.validate()?;
+        }
+        if self.baseline_output_text.is_some() != self.output_match.is_some() {
+            return Err(
+                "baseline text and output match must be present or absent together".to_string(),
+            );
+        }
+        if self.baseline_output_text.is_some() && self.output_text.is_none() {
+            return Err("baseline comparison requires current output text".to_string());
+        }
+        if self.output_match == Some(true) {
+            if self.baseline_output_text.as_deref() != self.output_text.as_deref() {
+                return Err("output_match=true but output texts differ".to_string());
+            }
+            if self.baseline_model_match != Some(true) {
+                return Err(
+                    "output_match=true requires matching baseline model identity".to_string(),
+                );
+            }
+            if self.baseline_conditions_match != Some(true) {
+                return Err("output_match=true requires matching baseline conditions".to_string());
+            }
+            if self.baseline_conditions.is_none() {
+                return Err("output_match=true requires recorded baseline conditions".to_string());
+            }
+        }
+        if self.baseline_model_match == Some(true)
+            && self.baseline_model_bytes != Some(self.model_bytes)
+        {
+            return Err("baseline_model_match=true with different model sizes".to_string());
+        }
+        if self.baseline_conditions_match == Some(true)
+            && self.baseline_conditions.as_ref() != self.conditions.as_ref()
+        {
+            return Err("baseline_conditions_match=true with different conditions".to_string());
+        }
         Ok(())
+    }
+
+    /// Physical-read amplification relative to logical tensor reads.
+    pub fn physical_amplification_bps(&self) -> Option<u32> {
+        let logical = self.logical_bytes_read?;
+        let physical = self.physical_bytes_read?;
+        if logical == 0 {
+            return None;
+        }
+        Some(((physical.saturating_mul(10_000)) / logical).min(u64::from(u32::MAX)) as u32)
     }
 
     pub fn exceeded_tier(&self) -> &'static str {
@@ -637,6 +919,19 @@ impl OverlapReport {
         if !self.cancelled && self.logical_bytes != self.requested_bytes {
             return Err("completed overlap report did not read the requested bytes".to_string());
         }
+        if self.peak_inflight_bytes == 0 {
+            return Err("overlap report has no in-flight bound".to_string());
+        }
+        let max_buffers = u64::from(self.queue_depth) + 2;
+        if self.buffers_allocated > max_buffers {
+            return Err(format!(
+                "overlap report allocated {} buffers, above the bound {}",
+                self.buffers_allocated, max_buffers
+            ));
+        }
+        if !self.cancelled && self.buffer_reuses > self.chunks_completed {
+            return Err("overlap report reuses exceed completed chunks".to_string());
+        }
         Ok(())
     }
 }
@@ -646,13 +941,13 @@ fn hash_passes(bytes: &[u8], passes: u32) -> u64 {
     // used only to give the coordination benchmark measurable work.
     let mut hash = 0xcbf2_9ce4_8422_2325u64;
     for _ in 0..passes {
-        let mut words = bytes.chunks_exact(8);
-        for word in &mut words {
-            let value = u64::from_le_bytes(word.try_into().unwrap());
+        let (words, remainder) = bytes.as_chunks::<8>();
+        for word in words {
+            let value = u64::from_le_bytes(*word);
             hash ^= value;
             hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
         }
-        for &byte in words.remainder() {
+        for &byte in remainder {
             hash ^= u64::from(byte);
             hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
         }
@@ -756,6 +1051,20 @@ pub fn run_overlap_pipeline_controlled(
     cancel: Option<Arc<AtomicBool>>,
     fail_after_chunks: Option<u64>,
 ) -> Result<OverlapReport, String> {
+    run_overlap_pipeline_with_control(path, mode, config, cancel, fail_after_chunks, None)
+}
+
+/// Full coordination control surface. `fail_after_consumed` injects a
+/// consumer-side failure after the requested number of chunks and must still
+/// terminate the reader, recycle buffers and release the file handle.
+pub fn run_overlap_pipeline_with_control(
+    path: &Path,
+    mode: OverlapMode,
+    config: OverlapConfig,
+    cancel: Option<Arc<AtomicBool>>,
+    fail_after_chunks: Option<u64>,
+    fail_after_consumed: Option<u64>,
+) -> Result<OverlapReport, String> {
     let (file, requested) = overlap_range(path, &config)?;
     let chunks = requested.div_ceil(config.chunk_bytes);
     let chunk_bytes = config.chunk_bytes;
@@ -796,6 +1105,12 @@ pub fn run_overlap_pipeline_controlled(
                 if read < want {
                     report.short_reads = report.short_reads.saturating_add(1);
                 }
+                if fail_after_consumed == Some(report.chunks_completed) {
+                    return Err(format!(
+                        "injected consumer failure after chunk {} of {}",
+                        report.chunks_completed, chunks
+                    ));
+                }
                 let consume_started = Instant::now();
                 std::hint::black_box(hash_passes(&buffer[..read], config.consumer_passes));
                 report.consume_busy_ns = report
@@ -805,7 +1120,7 @@ pub fn run_overlap_pipeline_controlled(
                 report.chunks_completed = report.chunks_completed.saturating_add(1);
             }
             report.buffers_allocated = 1;
-            report.buffer_reuses = chunks.saturating_sub(1);
+            report.buffer_reuses = report.chunks_completed.saturating_sub(1);
         }
         OverlapMode::Pipelined => {
             let (sender, receiver) = mpsc::sync_channel::<Result<(u64, Vec<u8>, usize, u64), String>>(
@@ -840,8 +1155,7 @@ pub fn run_overlap_pipeline_controlled(
                             reused = reused.saturating_add(1);
                             buffer
                         }
-                        Err(mpsc::TryRecvError::Empty)
-                        | Err(mpsc::TryRecvError::Disconnected) => {
+                        Err(mpsc::TryRecvError::Empty) | Err(mpsc::TryRecvError::Disconnected) => {
                             allocated = allocated.saturating_add(1);
                             vec![0u8; chunk_bytes as usize]
                         }
@@ -862,6 +1176,7 @@ pub fn run_overlap_pipeline_controlled(
                 Ok((allocated, reused, short_reads))
             });
 
+            let mut consumer_error: Option<String> = None;
             for _ in 0..chunks {
                 if cancel
                     .as_ref()
@@ -875,8 +1190,21 @@ pub fn run_overlap_pipeline_controlled(
                     Ok(item) => item,
                     Err(_) => break,
                 };
-                let (_, buffer, read, read_ns) = item?;
+                let (_, buffer, read, read_ns) = match item {
+                    Ok(item) => item,
+                    Err(error) => {
+                        consumer_error = Some(error);
+                        break;
+                    }
+                };
                 report.read_busy_ns = report.read_busy_ns.saturating_add(read_ns);
+                if fail_after_consumed == Some(report.chunks_completed) {
+                    consumer_error = Some(format!(
+                        "injected consumer failure after chunk {} of {}",
+                        report.chunks_completed, chunks
+                    ));
+                    break;
+                }
                 let consume_started = Instant::now();
                 std::hint::black_box(hash_passes(&buffer[..read], config.consumer_passes));
                 report.consume_busy_ns = report
@@ -884,15 +1212,21 @@ pub fn run_overlap_pipeline_controlled(
                     .saturating_add(consume_started.elapsed().as_nanos() as u64);
                 report.logical_bytes = report.logical_bytes.saturating_add(read as u64);
                 report.chunks_completed = report.chunks_completed.saturating_add(1);
+                // A failed recycle send means the reader has already stopped;
+                // it is not an error by itself.
                 let _ = recycle_sender.send(buffer);
             }
             drop(recycle_sender);
             // Dropping the receiver releases a reader blocked on a full
             // bounded channel, so cancellation/failure cannot deadlock join.
             drop(receiver);
-            let (allocated, reused, short_reads) = reader
+            let reader_result = reader
                 .join()
-                .map_err(|_| "overlap reader thread panicked".to_string())??;
+                .map_err(|_| "overlap reader thread panicked".to_string())?;
+            if let Some(error) = consumer_error {
+                return Err(error);
+            }
+            let (allocated, reused, short_reads) = reader_result?;
             report.buffers_allocated = allocated;
             report.buffer_reuses = reused;
             report.short_reads = short_reads;
@@ -1014,16 +1348,65 @@ mod tests {
             output_match: Some(true),
             captured_at_unix_ms: Some(1),
             out_of_core: true,
+            model_file_bytes: Some(1_000),
+            artifact_identity: Some("artifact".to_string()),
+            hardware_fingerprint: Some("hw".to_string()),
+            device: "cpu".to_string(),
+            evidence_class: EvidenceClass::DirectObserved,
+            read_accounting: ReadAccounting::GenerationLogicalAndProcessPhysical,
+            measurement_method: "test".to_string(),
+            conditions: Some(EvidenceConditions {
+                context_tokens: 16,
+                prompt_tokens: 4,
+                generated_tokens: 2,
+                max_tokens: 2,
+                temperature_bps: 0,
+            }),
+            baseline_evidence_id: Some("baseline".to_string()),
+            baseline_model_bytes: Some(1_000),
+            baseline_conditions: Some(EvidenceConditions {
+                context_tokens: 16,
+                prompt_tokens: 4,
+                generated_tokens: 2,
+                max_tokens: 2,
+                temperature_bps: 0,
+            }),
+            baseline_model_match: Some(true),
+            baseline_conditions_match: Some(true),
             limitations: Vec::new(),
         };
         assert!(evidence.validate().is_ok());
         let mut resident = evidence.clone();
         resident.model_bytes = 400;
         resident.out_of_core = false;
+        resident.baseline_model_bytes = Some(400);
         assert!(resident.validate().is_ok());
         let mut inconsistent = evidence.clone();
         inconsistent.model_bytes = 400;
         assert!(inconsistent.validate().is_err());
+        let mut contradictory = evidence.clone();
+        contradictory.baseline_output_text = Some("different".to_string());
+        assert!(contradictory.validate().is_err());
+        let mut model_mismatch = evidence.clone();
+        model_mismatch.baseline_model_bytes = Some(999);
+        model_mismatch.baseline_model_match = Some(true);
+        assert!(model_mismatch.validate().is_err());
+        let mut condition_mismatch = evidence.clone();
+        condition_mismatch.baseline_conditions = Some(EvidenceConditions {
+            context_tokens: 32,
+            prompt_tokens: 4,
+            generated_tokens: 2,
+            max_tokens: 2,
+            temperature_bps: 0,
+        });
+        condition_mismatch.baseline_conditions_match = Some(true);
+        assert!(condition_mismatch.validate().is_err());
+        let mut unknown_class = evidence.clone();
+        unknown_class.evidence_class = EvidenceClass::AnalyticalEstimate;
+        assert!(unknown_class.validate().is_err());
+        let mut missing_conditions = evidence.clone();
+        missing_conditions.conditions = None;
+        assert!(missing_conditions.validate().is_err());
     }
 
     fn temp_file(name: &str, bytes: usize) -> std::path::PathBuf {
@@ -1148,6 +1531,82 @@ mod tests {
         .unwrap_err();
         assert!(error.contains("injected read failure"));
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn overlap_consumer_failure_terminates_both_modes() {
+        let path = temp_file("consumer-fail", 512 * 1024);
+        for mode in [OverlapMode::Serial, OverlapMode::Pipelined] {
+            let error = run_overlap_pipeline_with_control(
+                &path,
+                mode,
+                overlap_config(512 * 1024),
+                None,
+                None,
+                Some(2),
+            )
+            .unwrap_err();
+            assert!(
+                error.contains("injected consumer failure"),
+                "unexpected error for {mode:?}: {error}"
+            );
+        }
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn overlap_report_rejects_unbounded_buffers() {
+        let path = temp_file("bounds", 4096);
+        let report =
+            run_overlap_pipeline(&path, OverlapMode::Pipelined, overlap_config(4096)).unwrap();
+        let mut invalid = report.clone();
+        invalid.buffers_allocated = u64::from(invalid.queue_depth) + 3;
+        assert!(invalid.validate().is_err());
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn streaming_plan_rejects_inconsistent_components() {
+        let plan = plan_legacy_layer_streaming(
+            1_000,
+            100,
+            900,
+            vec![layer(0, 300)],
+            50,
+            50,
+            1_000,
+            0,
+            64,
+            2,
+        )
+        .unwrap();
+        assert!(plan.validate().is_ok());
+        let mut invalid = plan.clone();
+        invalid.persistent_bytes = 700;
+        assert!(invalid.validate().is_err());
+        let mut invalid = plan.clone();
+        invalid.estimated_host_peak_bytes += 1;
+        assert!(invalid.validate().is_err());
+        let mut invalid = plan;
+        invalid.host_budget_bytes = 0;
+        assert!(invalid.validate().is_err());
+    }
+
+    #[test]
+    fn movement_matrix_scope_prevents_cross_backend_misreading() {
+        let matrix = movement_matrix();
+        let layers = matrix.iter().find(|row| row.resource == "layers").unwrap();
+        assert_eq!(layers.scope, "legacy-cpu-layer-streaming");
+        assert_eq!(layers.during_execution, MovementSupport::SupportedValidated);
+        let staging = matrix
+            .iter()
+            .find(|row| row.resource == "staging-buffers")
+            .unwrap();
+        assert_eq!(
+            staging.during_execution,
+            MovementSupport::SupportedUnvalidated
+        );
+        assert_eq!(staging.evidence_class, EvidenceClass::DirectObserved);
     }
 
     #[test]
