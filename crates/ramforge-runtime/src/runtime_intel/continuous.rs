@@ -1,0 +1,1998 @@
+//! R10.4 continuous iteration-level execution.
+//!
+//! The session owns request lifecycle, admission, per-request sampling and
+//! observation. A [`ContinuousEngine`] owns the native batch/decode boundary.
+//! New requests are admitted at iteration boundaries while other sequences are
+//! already decoding; completed sequences are removed and their sequence slots
+//! are returned. This module never claims that logical sequence removal frees
+//! physical memory.
+
+use std::collections::{BTreeMap, VecDeque};
+use std::time::Instant;
+
+use rand::rngs::StdRng;
+use rand::SeedableRng;
+use serde::{Deserialize, Serialize};
+
+use super::controller::{ControllerState, ControllerTransition};
+use super::proposal::{ActionKind, AutonomyClass, AutonomyPolicy};
+use super::resource_model::{
+    MemoryDomain, ReservationId, ReservationLedger, ResourceId, ResourceKind,
+};
+use super::scheduler::{
+    BatchOutcome, DualAdmission, DualBudgetLimits, RequestSpec, SamplingSpec, Scheduler,
+    SchedulerConfig, SchedulerPolicy,
+};
+use crate::sampling::Sampler;
+
+pub const CONTINUOUS_SCHEMA_VERSION: u32 = 1;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContinuousRequestState {
+    Pending,
+    Queued,
+    Admitted,
+    Prefilling,
+    Decoding,
+    Completed,
+    Cancelled,
+    Expired,
+    Failed,
+    Rejected,
+    RecoveryRequired,
+}
+
+impl ContinuousRequestState {
+    pub fn terminal(self) -> bool {
+        matches!(
+            self,
+            Self::Completed
+                | Self::Cancelled
+                | Self::Expired
+                | Self::Failed
+                | Self::Rejected
+                | Self::RecoveryRequired
+        )
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Queued => "queued",
+            Self::Admitted => "admitted",
+            Self::Prefilling => "prefilling",
+            Self::Decoding => "decoding",
+            Self::Completed => "completed",
+            Self::Cancelled => "cancelled",
+            Self::Expired => "expired",
+            Self::Failed => "failed",
+            Self::Rejected => "rejected",
+            Self::RecoveryRequired => "recovery-required",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ContinuousRequest {
+    pub request_id: u64,
+    pub prompt: String,
+    pub prompt_tokens: Vec<u32>,
+    pub max_tokens: u32,
+    pub sampling: SamplingSpec,
+    pub stop_tokens: Vec<u32>,
+    pub priority: u8,
+    /// Relative deadline in milliseconds from submission to the scheduler.
+    pub deadline_ms: Option<u64>,
+    /// Deterministic arrival boundary. `None` means immediately eligible.
+    pub arrival_iteration: Option<u64>,
+    /// Wall-clock arrival offset from session start. `None` means immediately.
+    pub arrival_after_ms: Option<u64>,
+    /// Cancel at this iteration boundary, if the request is still active.
+    pub cancel_iteration: Option<u64>,
+    pub estimated_host_bytes: u64,
+    pub estimated_vram_bytes: u64,
+}
+
+impl ContinuousRequest {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.request_id == 0 {
+            return Err("continuous request id must be greater than zero".to_string());
+        }
+        if self.prompt.is_empty() || self.prompt_tokens.is_empty() {
+            return Err(format!(
+                "continuous request {} has an empty prompt",
+                self.request_id
+            ));
+        }
+        if self.max_tokens == 0 {
+            return Err(format!(
+                "continuous request {} max_tokens must be positive",
+                self.request_id
+            ));
+        }
+        if self.stop_tokens.len() > 256 {
+            return Err(format!(
+                "continuous request {} has too many stop tokens",
+                self.request_id
+            ));
+        }
+        self.sampling.validate()?;
+        if self.estimated_host_bytes == 0 && self.estimated_vram_bytes == 0 {
+            return Err(format!(
+                "continuous request {} has no resource estimate",
+                self.request_id
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContinuousConfig {
+    pub policy: SchedulerPolicy,
+    pub max_queue: usize,
+    pub max_active: usize,
+    pub max_batch_tokens: u32,
+    pub max_prefill_tokens_per_iteration: u32,
+    pub max_iterations: u64,
+    pub aging_ms: u64,
+    pub max_aging_bonus: u32,
+}
+
+impl Default for ContinuousConfig {
+    fn default() -> Self {
+        Self {
+            policy: SchedulerPolicy::Balanced,
+            max_queue: 64,
+            max_active: 4,
+            max_batch_tokens: 512,
+            max_prefill_tokens_per_iteration: 256,
+            max_iterations: 100_000,
+            aging_ms: 500,
+            max_aging_bonus: 32,
+        }
+    }
+}
+
+impl ContinuousConfig {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.max_queue == 0 || self.max_active == 0 {
+            return Err("continuous queue and active limits must be positive".to_string());
+        }
+        if self.max_active > 256 {
+            return Err("continuous max_active must be at most 256".to_string());
+        }
+        if self.max_batch_tokens == 0 || self.max_prefill_tokens_per_iteration == 0 {
+            return Err("continuous batch token limits must be positive".to_string());
+        }
+        if self.max_iterations == 0 {
+            return Err("continuous iteration budget must be positive".to_string());
+        }
+        if self.aging_ms == 0 {
+            return Err("continuous aging interval must be positive".to_string());
+        }
+        Ok(())
+    }
+}
+
+/// One native-batch contribution. A prefill step carries a prompt chunk; a
+/// decode step carries one token.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContinuousStep {
+    pub sequence: u32,
+    pub tokens: Vec<u32>,
+    pub start_position: u32,
+    pub want_logits: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ContinuousStepOutput {
+    pub sequence: u32,
+    pub logits: Option<Vec<f32>>,
+}
+
+/// Native execution boundary for the continuous session.
+pub trait ContinuousEngine {
+    fn step(
+        &mut self,
+        steps: &[ContinuousStep],
+    ) -> Result<Vec<ContinuousStepOutput>, String>;
+    fn release_sequence(&mut self, sequence: u32) -> Result<(), String>;
+    fn eos_token(&self) -> Option<u32>;
+    fn context_length_per_sequence(&self) -> u32;
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ContinuousRequestOutcome {
+    pub request_id: u64,
+    pub sequence: Option<u32>,
+    pub state: ContinuousRequestState,
+    pub prompt_tokens: u64,
+    pub generated_tokens: Vec<u32>,
+    pub text: Option<String>,
+    pub stop_reason: Option<String>,
+    pub error: Option<String>,
+    pub admitted_iteration: Option<u64>,
+    pub admitted_at_ms: Option<u64>,
+    pub first_token_iteration: Option<u64>,
+    pub first_token_at_ms: Option<u64>,
+    pub completed_iteration: Option<u64>,
+    pub completed_at_ms: Option<u64>,
+    pub queue_wait_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdaptationRecord {
+    pub iteration: u64,
+    pub decision: String,
+    pub trigger: String,
+    pub before: u32,
+    pub after: u32,
+    pub prefill_wall_ewma_ns: u64,
+    pub decode_wall_ewma_ns: u64,
+    pub backlog: usize,
+    pub rationale: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ContinuousIteration {
+    pub iteration: u64,
+    pub elapsed_ms: u64,
+    pub active_before: usize,
+    pub admitted: Vec<u64>,
+    pub queued: usize,
+    pub prefilling: usize,
+    pub decoding: usize,
+    pub completed: Vec<u64>,
+    pub cancelled: Vec<u64>,
+    pub failed: Vec<u64>,
+    pub batch_sequences: usize,
+    pub batch_tokens: u64,
+    pub prefill_tokens: u64,
+    pub decode_tokens: u64,
+    pub effective_prefill_budget: u32,
+    pub adaptation: Option<AdaptationRecord>,
+    pub wall_ns: u64,
+    pub host_reserved_bytes: u64,
+    pub vram_reserved_bytes: u64,
+    pub explanation: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContinuousObservation {
+    pub measured: bool,
+    pub source: String,
+    pub iterations: u64,
+    pub max_active: usize,
+    pub max_queued: usize,
+    pub max_batch_tokens: u64,
+    pub max_host_reserved_bytes: u64,
+    pub max_vram_reserved_bytes: u64,
+    pub sequence_slots: usize,
+    pub session_wall_ns: u64,
+    pub notes: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContinuousReconciliation {
+    pub status: String,
+    pub submitted: usize,
+    pub completed: usize,
+    pub failed: usize,
+    pub cancelled: usize,
+    pub rejected: usize,
+    pub ledger_active_bytes: u64,
+    pub sequences_remaining: usize,
+    pub checks: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ContinuousTotals {
+    pub submitted: u64,
+    pub admitted: u64,
+    pub completed: u64,
+    pub failed: u64,
+    pub cancelled: u64,
+    pub rejected: u64,
+    pub generated_tokens: u64,
+    pub prompt_tokens: u64,
+    pub iterations: u64,
+    pub wall_ns: u64,
+    pub tokens_per_second: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ContinuousSessionReport {
+    pub schema_version: u32,
+    pub session_id: String,
+    pub workload_id: String,
+    pub plan_id: String,
+    pub gep: ContinuousGepGate,
+    pub state: ControllerState,
+    pub transitions: Vec<ControllerTransition>,
+    pub config: ContinuousConfig,
+    pub policy: AutonomyPolicy,
+    pub iterations: Vec<ContinuousIteration>,
+    pub adaptations: Vec<AdaptationRecord>,
+    pub outcomes: Vec<ContinuousRequestOutcome>,
+    pub reservations: ReservationLedger,
+    pub observation: ContinuousObservation,
+    pub reconciliation: ContinuousReconciliation,
+    pub totals: ContinuousTotals,
+    pub session_error: Option<String>,
+    pub limitations: Vec<String>,
+}
+
+impl ContinuousSessionReport {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.schema_version != CONTINUOUS_SCHEMA_VERSION {
+            return Err(format!(
+                "unsupported continuous report schema {}",
+                self.schema_version
+            ));
+        }
+        if self.session_id.trim().is_empty() || self.plan_id.trim().is_empty() {
+            return Err("continuous report identity is empty".to_string());
+        }
+        self.config.validate()?;
+        self.policy.validate()?;
+        self.reservations.validate()?;
+        for outcome in &self.outcomes {
+            if !outcome.state.terminal() && self.state.terminal() {
+                // A terminal session may retain a non-terminal request only if
+                // it was explicitly marked recovery-required, which is terminal.
+                return Err(format!(
+                    "terminal continuous session has non-terminal request {}",
+                    outcome.request_id
+                ));
+            }
+        }
+        if self.observation.max_active > self.config.max_active {
+            return Err("observed active peak exceeds configuration".to_string());
+        }
+        for adaptation in &self.adaptations {
+            if adaptation.after == 0
+                || adaptation.after > self.config.max_prefill_tokens_per_iteration
+            {
+                return Err("adaptation escaped the configured prefill bound".to_string());
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Session-level result of the Global Execution Planner. The continuous loop
+/// enforces this gate before admitting any request; per-iteration admission is
+/// then delegated to the scheduler/admission planner.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContinuousGepGate {
+    pub schema_version: u32,
+    pub plan_id: String,
+    pub workload_id: String,
+    pub feasible: bool,
+    pub abstained: bool,
+    pub selected_candidate: Option<String>,
+    pub explanation: String,
+}
+
+impl ContinuousGepGate {
+    pub fn validate(&self, workload_id: &str) -> Result<(), String> {
+        if self.schema_version != super::shadow_planner::SHADOW_PLANNER_SCHEMA_VERSION {
+            return Err("continuous GEP gate schema mismatch".to_string());
+        }
+        if self.plan_id.trim().is_empty() {
+            return Err("continuous GEP gate has no plan id".to_string());
+        }
+        if self.workload_id != workload_id {
+            return Err("continuous GEP gate workload mismatch".to_string());
+        }
+        if self.abstained || !self.feasible || self.selected_candidate.is_none() {
+            return Err(format!(
+                "continuous GEP gate is not feasible: {}",
+                self.explanation
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ContinuousRunInput {
+    pub session_id: String,
+    pub workload_id: String,
+    pub plan_id: String,
+    pub gep: ContinuousGepGate,
+    pub requests: Vec<ContinuousRequest>,
+    pub config: ContinuousConfig,
+    pub policy: AutonomyPolicy,
+    pub confirmed: bool,
+    pub host_budget_bytes: u64,
+    pub vram_budget_bytes: u64,
+    pub headroom_bytes: u64,
+    pub vram_domain: MemoryDomain,
+}
+
+struct ActiveRequest {
+    request: ContinuousRequest,
+    sequence: u32,
+    state: ContinuousRequestState,
+    prefill_offset: usize,
+    generated: Vec<u32>,
+    sampler: Sampler,
+    rng: StdRng,
+    effective_limit: u32,
+    first_token_iteration: Option<u64>,
+    first_token_at_ms: Option<u64>,
+    reservations: Vec<ReservationId>,
+    cancel_iteration: Option<u64>,
+}
+
+pub fn run_continuous_session<E: ContinuousEngine>(
+    engine: &mut E,
+    input: ContinuousRunInput,
+) -> Result<ContinuousSessionReport, String> {
+    input.config.validate()?;
+    input.policy.validate()?;
+    if !input.confirmed {
+        return Err("continuous execution requires explicit confirmation".to_string());
+    }
+    if !input.policy.allows(ActionKind::RunInference, AutonomyClass::B) {
+        return Err("continuous execution is not authorized by the policy".to_string());
+    }
+    if input.host_budget_bytes == 0 {
+        return Err("continuous execution requires a positive host budget".to_string());
+    }
+    input.gep.validate(&input.workload_id)?;
+    if input.requests.is_empty() {
+        return Err("continuous execution requires at least one request".to_string());
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for request in &input.requests {
+        request.validate()?;
+        if !seen.insert(request.request_id) {
+            return Err(format!(
+                "duplicate continuous request id {}",
+                request.request_id
+            ));
+        }
+        if request.prompt_tokens.len() >= engine.context_length_per_sequence() as usize {
+            return Err(format!(
+                "request {} prompt {} tokens fills per-sequence context {}",
+                request.request_id,
+                request.prompt_tokens.len(),
+                engine.context_length_per_sequence()
+            ));
+        }
+    }
+
+    let started = Instant::now();
+    let started_ms = crate::profiling::now_unix_ms().unwrap_or(0);
+    let mut scheduler = Scheduler::new(SchedulerConfig {
+        policy: input.config.policy,
+        max_queue: input.config.max_queue,
+        max_batch_requests: input.config.max_active,
+        // Admission is slot/budget bounded; prompt chunking is bounded per
+        // iteration, so a long prompt must not be failed at admission.
+        max_batch_tokens: u32::MAX,
+        aging_ms: input.config.aging_ms,
+        max_aging_bonus: input.config.max_aging_bonus,
+    })?;
+    let limits = DualBudgetLimits::new(
+        Some(input.host_budget_bytes),
+        Some(input.vram_budget_bytes),
+    )
+    .with_headroom(
+        input.headroom_bytes,
+        if input.vram_budget_bytes > 0 {
+            input.headroom_bytes
+        } else {
+            0
+        },
+    );
+    let mut admission = DualAdmission::new(limits);
+    let mut ledger = ReservationLedger::default();
+    let request_lookup: BTreeMap<u64, ContinuousRequest> = input
+        .requests
+        .iter()
+        .cloned()
+        .map(|request| (request.request_id, request))
+        .collect();
+    let mut pending: VecDeque<ContinuousRequest> = input.requests.into_iter().collect();
+    let mut active: BTreeMap<u64, ActiveRequest> = BTreeMap::new();
+    let mut outcomes: BTreeMap<u64, ContinuousRequestOutcome> = BTreeMap::new();
+    let mut free_sequences: VecDeque<u32> = (0..input.config.max_active as u32).collect();
+    let mut iterations = Vec::new();
+    let mut adaptations = Vec::new();
+    let mut transitions = Vec::new();
+    let mut effective_prefill_budget = input.config.max_prefill_tokens_per_iteration;
+    let mut prefill_wall_ewma = 0u64;
+    let mut decode_wall_ewma = 0u64;
+    let mut prefill_samples = 0u64;
+    let mut decode_samples = 0u64;
+    let mut session_state = ControllerState::Received;
+    push_session_transition(
+        &mut transitions,
+        &mut session_state,
+        ControllerState::Validated,
+        "continuous workload validated",
+    )?;
+    push_session_transition(
+        &mut transitions,
+        &mut session_state,
+        ControllerState::Authorized,
+        "policy and confirmation authorized continuous execution",
+    )?;
+    push_session_transition(
+        &mut transitions,
+        &mut session_state,
+        ControllerState::Reserved,
+        "continuous admission budgets and reservation ledger established",
+    )?;
+    push_session_transition(
+        &mut transitions,
+        &mut session_state,
+        ControllerState::Prepared,
+        "continuous engine prepared",
+    )?;
+
+    let mut totals = ContinuousTotals {
+        submitted: 0,
+        admitted: 0,
+        completed: 0,
+        failed: 0,
+        cancelled: 0,
+        rejected: 0,
+        generated_tokens: 0,
+        prompt_tokens: 0,
+        iterations: 0,
+        wall_ns: 0,
+        tokens_per_second: 0.0,
+    };
+    let submitted_total = pending.len();
+    let mut max_active = 0usize;
+    let mut max_queued = 0usize;
+    let mut max_batch_tokens = 0u64;
+    let mut max_host_reserved = 0u64;
+    let mut max_vram_reserved = 0u64;
+    let mut executing_started = false;
+    let mut engine_error: Option<String> = None;
+
+    for iteration in 0..input.config.max_iterations {
+        let iteration_started = Instant::now();
+        let now_ms = crate::profiling::now_unix_ms().unwrap_or(started_ms);
+        let elapsed_ms = duration_ms(started.elapsed());
+        let active_before = active.len();
+
+        // Arrivals are accepted only at this safe iteration boundary.
+        let mut due = Vec::new();
+        let mut still_pending = VecDeque::new();
+        while let Some(request) = pending.pop_front() {
+            let iteration_due = request
+                .arrival_iteration
+                .is_none_or(|arrival| arrival <= iteration);
+            let time_due = request
+                .arrival_after_ms
+                .is_none_or(|arrival| arrival <= elapsed_ms);
+            if iteration_due && time_due {
+                due.push(request);
+            } else {
+                still_pending.push_back(request);
+            }
+        }
+        pending = still_pending;
+        let mut queued_now = 0usize;
+        for request in due {
+            totals.submitted += 1;
+            totals.prompt_tokens += request.prompt_tokens.len() as u64;
+            let scheduler_spec = RequestSpec {
+                request_id: request.request_id,
+                prompt: request.prompt.clone(),
+                prompt_tokens: u32::try_from(request.prompt_tokens.len()).unwrap_or(u32::MAX),
+                max_tokens: request.max_tokens,
+                priority: request.priority,
+                deadline_ms: request.deadline_ms,
+                sampling: request.sampling.clone(),
+                stop_tokens: request.stop_tokens.clone(),
+                estimated_host_bytes: request.estimated_host_bytes,
+                estimated_vram_bytes: request.estimated_vram_bytes,
+            };
+            match scheduler.submit(scheduler_spec, now_ms) {
+                Ok(_) => {
+                    queued_now += 1;
+                    outcomes.insert(
+                        request.request_id,
+                        ContinuousRequestOutcome {
+                            request_id: request.request_id,
+                            sequence: None,
+                            state: ContinuousRequestState::Queued,
+                            prompt_tokens: request.prompt_tokens.len() as u64,
+                            generated_tokens: Vec::new(),
+                            text: None,
+                            stop_reason: None,
+                            error: None,
+                            admitted_iteration: None,
+                            admitted_at_ms: None,
+                            first_token_iteration: None,
+                            first_token_at_ms: None,
+                            completed_iteration: None,
+                            completed_at_ms: None,
+                            queue_wait_ms: None,
+                        },
+                    );
+                }
+                Err(error) => {
+                    totals.rejected += 1;
+                    outcomes.insert(
+                        request.request_id,
+                        ContinuousRequestOutcome {
+                            request_id: request.request_id,
+                            sequence: None,
+                            state: ContinuousRequestState::Rejected,
+                            prompt_tokens: request.prompt_tokens.len() as u64,
+                            generated_tokens: Vec::new(),
+                            text: None,
+                            stop_reason: None,
+                            error: Some(error),
+                            admitted_iteration: None,
+                            admitted_at_ms: None,
+                            first_token_iteration: None,
+                            first_token_at_ms: None,
+                            completed_iteration: None,
+                            completed_at_ms: None,
+                            queue_wait_ms: None,
+                        },
+                    );
+                }
+            }
+        }
+
+        // Cancel active requests at a safe boundary.
+        let cancel_ids = active
+            .iter()
+            .filter(|(_, active)| {
+                active
+                    .cancel_iteration
+                    .is_some_and(|cancel| cancel <= iteration)
+            })
+            .map(|(id, _)| *id)
+            .collect::<Vec<_>>();
+        let mut cancelled_now = Vec::new();
+        for id in cancel_ids {
+            if let Some(mut active_request) = active.remove(&id) {
+                let released = engine.release_sequence(active_request.sequence);
+                let ledger_ok = release_request_reservations(&mut ledger, &mut active_request);
+                scheduler.cancel_active(id, now_ms, "cancelled at iteration boundary", &mut admission);
+                let state = if released.is_ok() && ledger_ok {
+                    ContinuousRequestState::Cancelled
+                } else {
+                    ContinuousRequestState::RecoveryRequired
+                };
+                if let Some(outcome) = outcomes.get_mut(&id) {
+                    outcome.state = state;
+                    outcome.completed_iteration = Some(iteration);
+                    outcome.completed_at_ms = Some(now_ms);
+                    outcome.stop_reason = Some("cancelled".to_string());
+                    outcome.error = match (released, ledger_ok) {
+                        (Ok(()), true) => None,
+                        (Err(error), _) => Some(error),
+                        (_, false) => Some("reservation release failed".to_string()),
+                    };
+                }
+                if state == ContinuousRequestState::Cancelled {
+                    free_sequences.push_back(active_request.sequence);
+                    totals.cancelled += 1;
+                } else {
+                    totals.failed += 1;
+                }
+                cancelled_now.push(id);
+            }
+        }
+
+        // Admit only into free sequence slots.
+        let free_slots = input.config.max_active.saturating_sub(active.len());
+        let mut admitted_now = Vec::new();
+        if free_slots > 0 {
+            if let Some(plan) = scheduler.form_continuous_admission(
+                now_ms,
+                &mut admission,
+                free_slots,
+                u32::MAX,
+            ) {
+                scheduler.start_batch(&plan, now_ms)?;
+                for spec in plan.requests {
+                    let Some(sequence) = free_sequences.pop_front() else {
+                        scheduler.fail_active(
+                            spec.request_id,
+                            now_ms,
+                            "no free sequence slot after admission",
+                            &mut admission,
+                        );
+                        continue;
+                    };
+                    let Some(request) = request_lookup.get(&spec.request_id).cloned() else {
+                        free_sequences.push_back(sequence);
+                        scheduler.fail_active(
+                            spec.request_id,
+                            now_ms,
+                            "admitted request metadata disappeared",
+                            &mut admission,
+                        );
+                        continue;
+                    };
+                    let reservations = match reserve_request(
+                        &mut ledger,
+                        &input.plan_id,
+                        &input.session_id,
+                        &request,
+                        &input.vram_domain,
+                        crate::profiling::now_unix_ms(),
+                    ) {
+                        Ok(reservations) => reservations,
+                        Err(error) => {
+                            free_sequences.push_back(sequence);
+                            scheduler.fail_active(
+                                spec.request_id,
+                                now_ms,
+                                &format!("reservation failed: {error}"),
+                                &mut admission,
+                            );
+                            if let Some(outcome) = outcomes.get_mut(&spec.request_id) {
+                                outcome.state = ContinuousRequestState::Failed;
+                                outcome.error = Some(format!("reservation failed: {error}"));
+                                outcome.completed_iteration = Some(iteration);
+                                outcome.completed_at_ms = Some(now_ms);
+                            }
+                            totals.failed += 1;
+                            continue;
+                        }
+                    };
+                    let context_limit = engine.context_length_per_sequence() as usize;
+                    let available = context_limit.saturating_sub(request.prompt_tokens.len());
+                    let effective_limit = usize::try_from(request.max_tokens)
+                        .unwrap_or(usize::MAX)
+                        .min(available)
+                        .max(1);
+                    let sampler = Sampler::new(
+                        request.sampling.temperature,
+                        request.sampling.top_k.map(|value| value as usize),
+                        request.sampling.top_p,
+                    );
+                    let rng = StdRng::seed_from_u64(request.sampling.seed);
+                    let cancel_iteration = request.cancel_iteration;
+                    let active_request = ActiveRequest {
+                        request,
+                        sequence,
+                        state: ContinuousRequestState::Prefilling,
+                        prefill_offset: 0,
+                        generated: Vec::new(),
+                        sampler,
+                        rng,
+                        effective_limit: u32::try_from(effective_limit).unwrap_or(u32::MAX),
+                        first_token_iteration: None,
+                        first_token_at_ms: None,
+                        reservations,
+                        cancel_iteration,
+                    };
+                    if let Some(outcome) = outcomes.get_mut(&spec.request_id) {
+                        outcome.state = ContinuousRequestState::Prefilling;
+                        outcome.sequence = Some(sequence);
+                        outcome.admitted_iteration = Some(iteration);
+                        outcome.admitted_at_ms = Some(now_ms);
+                    }
+                    // Record the queue wait from the scheduler's own record.
+                    if let Some(record) = scheduler.record(spec.request_id) {
+                        if let Some(outcome) = outcomes.get_mut(&spec.request_id) {
+                            outcome.queue_wait_ms = Some(record.queue_wait_ms(now_ms));
+                        }
+                    }
+                    active.insert(spec.request_id, active_request);
+                    admitted_now.push(spec.request_id);
+                    totals.admitted += 1;
+                }
+            }
+        }
+
+        // Mirror scheduler terminal transitions (expiry, cancellation, admission
+        // failure) into the continuous outcome map exactly once.
+        for outcome in outcomes.values_mut() {
+            if outcome.state.terminal() {
+                continue;
+            }
+            let Some(record) = scheduler.record(outcome.request_id) else {
+                continue;
+            };
+            match record.state {
+                super::scheduler::RequestState::Expired => {
+                    outcome.state = ContinuousRequestState::Expired;
+                    outcome.completed_iteration = Some(iteration);
+                    outcome.completed_at_ms = Some(now_ms);
+                    outcome.error = record.error.clone();
+                    totals.failed += 1;
+                }
+                super::scheduler::RequestState::Cancelled => {
+                    outcome.state = ContinuousRequestState::Cancelled;
+                    outcome.completed_iteration = Some(iteration);
+                    outcome.completed_at_ms = Some(now_ms);
+                    outcome.error = record.error.clone();
+                }
+                super::scheduler::RequestState::Failed => {
+                    outcome.state = ContinuousRequestState::Failed;
+                    outcome.completed_iteration = Some(iteration);
+                    outcome.completed_at_ms = Some(now_ms);
+                    outcome.error = record.error.clone();
+                    totals.failed += 1;
+                }
+                _ => {}
+            }
+        }
+
+        if !executing_started && !active.is_empty() {
+            push_session_transition(
+                &mut transitions,
+                &mut session_state,
+                ControllerState::Executing,
+                "first continuous native step started",
+            )?;
+            executing_started = true;
+        }
+
+        // Build one mixed native batch: new prompt chunks plus one decode
+        // token per already-decoding request.
+        let mut steps = Vec::new();
+        let mut decode_tokens = 0u32;
+        for active_request in active.values() {
+            if active_request.state == ContinuousRequestState::Decoding {
+                let position = active_request
+                    .request
+                    .prompt_tokens
+                    .len()
+                    .saturating_add(active_request.generated.len().saturating_sub(1));
+                let token = *active_request
+                    .generated
+                    .last()
+                    .ok_or_else(|| "decoding request has no generated token".to_string())?;
+                steps.push(ContinuousStep {
+                    sequence: active_request.sequence,
+                    tokens: vec![token],
+                    start_position: u32::try_from(position)
+                        .map_err(|_| "decode position exceeds u32".to_string())?,
+                    want_logits: true,
+                });
+                decode_tokens = decode_tokens.saturating_add(1);
+            }
+        }
+        let mut prefill_budget = effective_prefill_budget
+            .min(input.config.max_batch_tokens)
+            .saturating_sub(decode_tokens);
+        let mut prefill_tokens_this = 0u64;
+        // Fair-share the prefill budget across all requests that still need
+        // prompt tokens. Without this, the first request in map order can
+        // monopolize every iteration and starve later arrivals.
+        let prefilling_ids = active
+            .iter()
+            .filter(|(_, active_request)| {
+                active_request.state == ContinuousRequestState::Prefilling
+                    && active_request.prefill_offset
+                        < active_request.request.prompt_tokens.len()
+            })
+            .map(|(id, _)| *id)
+            .collect::<Vec<_>>();
+        let mut remaining_prefill_requests = prefilling_ids.len();
+        for id in prefilling_ids {
+            let Some(active_request) = active.get_mut(&id) else {
+                continue;
+            };
+            let fair_share = if remaining_prefill_requests == 0 {
+                0
+            } else {
+                prefill_budget
+                    .saturating_add(remaining_prefill_requests as u32 - 1)
+                    / remaining_prefill_requests as u32
+            };
+            let remaining = active_request
+                .request
+                .prompt_tokens
+                .len()
+                .saturating_sub(active_request.prefill_offset);
+            let take = remaining.min(fair_share as usize);
+            if take > 0 {
+                let start = active_request.prefill_offset;
+                let end = start.saturating_add(take);
+                let tokens = active_request.request.prompt_tokens[start..end].to_vec();
+                let completes_prompt = end == active_request.request.prompt_tokens.len();
+                prefill_tokens_this = prefill_tokens_this.saturating_add(take as u64);
+                steps.push(ContinuousStep {
+                    sequence: active_request.sequence,
+                    tokens,
+                    start_position: u32::try_from(start)
+                        .map_err(|_| "prefill position exceeds u32".to_string())?,
+                    want_logits: completes_prompt,
+                });
+                active_request.prefill_offset = end;
+                prefill_budget = prefill_budget.saturating_sub(take as u32);
+            }
+            remaining_prefill_requests = remaining_prefill_requests.saturating_sub(1);
+        }
+
+        if steps.is_empty() {
+            if active.is_empty() && pending.is_empty() && scheduler.queued_count() == 0 {
+                break;
+            }
+            if active.is_empty() && !pending.is_empty() {
+                // Future arrivals still exist. Advance the iteration clock
+                // without ending the session or failing work that has not
+                // arrived yet. A short sleep avoids a hot idle loop for
+                // wall-clock arrivals.
+                std::thread::sleep(std::time::Duration::from_millis(1));
+                continue;
+            }
+            // No active work could be formed. Fail queued work explicitly
+            // rather than spin silently.
+            if active.is_empty() {
+                let now = crate::profiling::now_unix_ms().unwrap_or(started_ms);
+                for id in scheduler.fail_pending(
+                    now,
+                    "no active work and queued requests could not be admitted",
+                ) {
+                    totals.failed += 1;
+                    if let Some(outcome) = outcomes.get_mut(&id) {
+                        outcome.state = ContinuousRequestState::Failed;
+                        outcome.error = Some(
+                            "no active work and queued requests could not be admitted".to_string(),
+                        );
+                        outcome.completed_iteration = Some(iteration);
+                        outcome.completed_at_ms = Some(now);
+                    }
+                }
+                break;
+            }
+            continue;
+        }
+
+        let batch_tokens = steps.iter().map(|step| step.tokens.len() as u64).sum();
+        max_batch_tokens = max_batch_tokens.max(batch_tokens);
+        let outputs = match engine.step(&steps) {
+            Ok(outputs) => outputs,
+            Err(error) => {
+                // A native batch failure is context-level, not attributable to
+                // one sequence. Release every active sequence and reservation
+                // and report the session as failed rather than leaking state.
+                let ids = active.keys().copied().collect::<Vec<_>>();
+                for id in ids {
+                    if let Some(mut active_request) = active.remove(&id) {
+                        let released = engine.release_sequence(active_request.sequence).is_ok();
+                        let _ = release_request_reservations(&mut ledger, &mut active_request);
+                        if released {
+                            free_sequences.push_back(active_request.sequence);
+                        }
+                        scheduler.fail_active(
+                            id,
+                            now_ms,
+                            &format!("native continuous step failed: {error}"),
+                            &mut admission,
+                        );
+                        if let Some(outcome) = outcomes.get_mut(&id) {
+                            outcome.state = ContinuousRequestState::Failed;
+                            outcome.error = Some(format!("native continuous step failed: {error}"));
+                            outcome.completed_iteration = Some(iteration);
+                            outcome.completed_at_ms = Some(now_ms);
+                        }
+                        totals.failed += 1;
+                    }
+                }
+                engine_error = Some(error);
+                break;
+            }
+        };
+        if outputs.len() != steps.len() {
+            engine_error = Some(format!(
+                "continuous engine returned {} outputs for {} steps",
+                outputs.len(),
+                steps.len()
+            ));
+            for id in active.keys().copied().collect::<Vec<_>>() {
+                if let Some(mut active_request) = active.remove(&id) {
+                    let released = engine.release_sequence(active_request.sequence).is_ok();
+                    let _ = release_request_reservations(&mut ledger, &mut active_request);
+                    if released {
+                        free_sequences.push_back(active_request.sequence);
+                    }
+                    scheduler.fail_active(
+                        id,
+                        now_ms,
+                        engine_error.as_deref().unwrap_or("engine output mismatch"),
+                        &mut admission,
+                    );
+                    if let Some(outcome) = outcomes.get_mut(&id) {
+                        outcome.state = ContinuousRequestState::Failed;
+                        outcome.error = engine_error.clone();
+                        outcome.completed_iteration = Some(iteration);
+                        outcome.completed_at_ms = Some(now_ms);
+                    }
+                    totals.failed += 1;
+                }
+            }
+            break;
+        }
+        let mut logits_by_sequence: BTreeMap<u32, Vec<f32>> = BTreeMap::new();
+        for (step, output) in steps.iter().zip(outputs.iter()) {
+            if step.sequence != output.sequence {
+                return Err("continuous engine output sequence mismatch".to_string());
+            }
+            if let Some(logits) = output.logits.clone() {
+                logits_by_sequence.insert(output.sequence, logits);
+            }
+        }
+        let mut completed_now = Vec::new();
+        let mut failed_now = Vec::new();
+        let active_ids = active.keys().copied().collect::<Vec<_>>();
+        for id in active_ids {
+            let sequence = match active.get(&id) {
+                Some(active_request) => active_request.sequence,
+                None => continue,
+            };
+            let Some(logits) = logits_by_sequence.get(&sequence) else {
+                continue;
+            };
+            let sampled = {
+                let active_request = active.get_mut(&id).expect("active request");
+                active_request
+                    .sampler
+                    .sample_checked_with_rng(logits, &mut active_request.rng)
+            };
+            let token = match sampled {
+                Ok(token) => token,
+                Err(error) => {
+                    if let Some(mut removed) = active.remove(&id) {
+                        let _ = engine.release_sequence(sequence);
+                        let _ = release_request_reservations(&mut ledger, &mut removed);
+                    }
+                    scheduler.fail_active(
+                        id,
+                        now_ms,
+                        &format!("sampling failed: {error}"),
+                        &mut admission,
+                    );
+                    if let Some(outcome) = outcomes.get_mut(&id) {
+                        outcome.state = ContinuousRequestState::Failed;
+                        outcome.error = Some(format!("sampling failed: {error}"));
+                        outcome.completed_iteration = Some(iteration);
+                        outcome.completed_at_ms = Some(now_ms);
+                    }
+                    totals.failed += 1;
+                    failed_now.push(id);
+                    continue;
+                }
+            };
+            let stop_reason = {
+                let active_request = active.get_mut(&id).expect("active request");
+                active_request.generated.push(token);
+                if active_request.first_token_iteration.is_none() {
+                    active_request.first_token_iteration = Some(iteration);
+                    active_request.first_token_at_ms = Some(now_ms);
+                }
+                if active_request.state == ContinuousRequestState::Prefilling {
+                    active_request.state = ContinuousRequestState::Decoding;
+                    scheduler.mark_decoding(id, now_ms);
+                }
+                let eos = engine.eos_token();
+                if eos == Some(token) {
+                    Some("eos".to_string())
+                } else if active_request.request.stop_tokens.contains(&token) {
+                    Some("stop".to_string())
+                } else if active_request.generated.len() >= active_request.effective_limit as usize {
+                    Some("length".to_string())
+                } else {
+                    None
+                }
+            };
+            if let Some(outcome) = outcomes.get_mut(&id) {
+                if outcome.first_token_iteration.is_none() {
+                    outcome.first_token_iteration = Some(iteration);
+                    outcome.first_token_at_ms = Some(now_ms);
+                }
+                if outcome.state == ContinuousRequestState::Prefilling {
+                    outcome.state = ContinuousRequestState::Decoding;
+                }
+            }
+            if let Some(stop_reason) = stop_reason {
+                completed_now.push((id, stop_reason));
+            }
+        }
+        for (id, stop_reason) in completed_now {
+            let Some(mut active_request) = active.remove(&id) else {
+                continue;
+            };
+            let release = engine.release_sequence(active_request.sequence);
+            let ledger_ok = release_request_reservations(&mut ledger, &mut active_request);
+            let mut state = ContinuousRequestState::Completed;
+            let mut error = None;
+            if let Err(release_error) = release {
+                state = ContinuousRequestState::RecoveryRequired;
+                error = Some(release_error);
+            } else if !ledger_ok {
+                state = ContinuousRequestState::RecoveryRequired;
+                error = Some("reservation release failed".to_string());
+            }
+            let text = None;
+            let outcome = BatchOutcome {
+                request_id: id,
+                tokens: active_request.generated.clone(),
+                text,
+                stop_reason: Some(stop_reason.clone()),
+                error: error.clone(),
+                first_token_ms: active_request
+                    .first_token_at_ms
+                    .map(|first| first.saturating_sub(started_ms)),
+            };
+            if state == ContinuousRequestState::Completed {
+                scheduler.complete_request(&outcome, now_ms, &mut admission);
+                free_sequences.push_back(active_request.sequence);
+                totals.completed += 1;
+                totals.generated_tokens += active_request.generated.len() as u64;
+            } else {
+                scheduler.fail_active(
+                    id,
+                    now_ms,
+                    error.as_deref().unwrap_or("completion failed"),
+                    &mut admission,
+                );
+                totals.failed += 1;
+            }
+            if let Some(record) = outcomes.get_mut(&id) {
+                record.state = state;
+                record.generated_tokens = outcome.tokens;
+                record.stop_reason = outcome.stop_reason;
+                record.error = error;
+                record.completed_iteration = Some(iteration);
+                record.completed_at_ms = Some(now_ms);
+            }
+        }
+
+        max_active = max_active.max(active.len());
+        max_queued = max_queued.max(
+            outcomes
+                .values()
+                .filter(|outcome| outcome.state == ContinuousRequestState::Queued)
+                .count(),
+        );
+        max_host_reserved = max_host_reserved.max(ledger.active_bytes(&MemoryDomain::Host));
+        max_vram_reserved = max_vram_reserved.max(ledger.active_bytes(&input.vram_domain));
+        let iteration_wall_ns = duration_ns(iteration_started.elapsed());
+        let mut adaptation_record = None;
+        if decode_tokens > 0 {
+            let per_decode = iteration_wall_ns / u64::from(decode_tokens.max(1));
+            if prefill_tokens_this > 0 {
+                prefill_wall_ewma = ewma(prefill_wall_ewma, per_decode);
+                prefill_samples += 1;
+            } else {
+                decode_wall_ewma = ewma(decode_wall_ewma, per_decode);
+                decode_samples += 1;
+            }
+        }
+        if iteration >= 1 && iteration % 2 == 1 {
+            let backlog = outcomes
+                .values()
+                .filter(|outcome| outcome.state == ContinuousRequestState::Queued)
+                .count()
+                .saturating_add(pending.len());
+            if let Some((after, decision, rationale)) = adapt_prefill_budget(
+                effective_prefill_budget,
+                input.config.max_prefill_tokens_per_iteration,
+                backlog,
+                prefill_wall_ewma,
+                decode_wall_ewma,
+                prefill_samples,
+                decode_samples,
+                prefill_tokens_this,
+            ) {
+                let record = AdaptationRecord {
+                    iteration,
+                    decision: decision.to_string(),
+                    trigger: "measured per-decode-token cost and backlog at a safe boundary"
+                        .to_string(),
+                    before: effective_prefill_budget,
+                    after,
+                    prefill_wall_ewma_ns: prefill_wall_ewma,
+                    decode_wall_ewma_ns: decode_wall_ewma,
+                    backlog,
+                    rationale: rationale.to_string(),
+                };
+                adaptations.push(record.clone());
+                adaptation_record = Some(record);
+                effective_prefill_budget = after;
+            }
+        }
+        let iteration_record = ContinuousIteration {
+            iteration,
+            elapsed_ms,
+            active_before,
+            admitted: admitted_now,
+            queued: queued_now,
+            prefilling: active
+                .values()
+                .filter(|active| active.state == ContinuousRequestState::Prefilling)
+                .count(),
+            decoding: active
+                .values()
+                .filter(|active| active.state == ContinuousRequestState::Decoding)
+                .count(),
+            completed: completed_now_ids(&active, &outcomes, iteration),
+            cancelled: cancelled_now,
+            failed: failed_now,
+            batch_sequences: steps.len(),
+            batch_tokens,
+            prefill_tokens: prefill_tokens_this,
+            decode_tokens: u64::from(decode_tokens),
+            effective_prefill_budget,
+            adaptation: adaptation_record,
+            wall_ns: iteration_wall_ns,
+            host_reserved_bytes: ledger.active_bytes(&MemoryDomain::Host),
+            vram_reserved_bytes: ledger.active_bytes(&input.vram_domain),
+            explanation: format!(
+                "iteration {iteration}: {} step(s), {batch_tokens} token(s), {} active",
+                steps.len(),
+                active.len()
+            ),
+        };
+        iterations.push(iteration_record);
+        totals.iterations += 1;
+        if active.is_empty()
+            && pending.is_empty()
+            && scheduler.active_request_ids().is_empty()
+            && scheduler.queued_count() == 0
+        {
+            break;
+        }
+    }
+
+    // Any request still active after the iteration budget is a bounded failure,
+    // not a successful completion. Sequences and reservations are released.
+    let mut remaining_ids = active.keys().copied().collect::<Vec<_>>();
+    remaining_ids.sort();
+    for id in remaining_ids {
+        if let Some(mut active_request) = active.remove(&id) {
+            let released = engine.release_sequence(active_request.sequence).is_ok();
+            let ledger_ok = release_request_reservations(&mut ledger, &mut active_request);
+            if released {
+                free_sequences.push_back(active_request.sequence);
+            }
+            scheduler.fail_active(
+                id,
+                crate::profiling::now_unix_ms().unwrap_or(started_ms),
+                "continuous iteration budget exhausted",
+                &mut admission,
+            );
+            if let Some(outcome) = outcomes.get_mut(&id) {
+                outcome.state = if ledger_ok {
+                    ContinuousRequestState::Failed
+                } else {
+                    ContinuousRequestState::RecoveryRequired
+                };
+                outcome.error = Some("continuous iteration budget exhausted".to_string());
+                outcome.completed_iteration = Some(totals.iterations);
+                outcome.completed_at_ms = crate::profiling::now_unix_ms();
+            }
+            totals.failed += 1;
+        }
+    }
+    // Pending requests that never arrived are rejected explicitly.
+    for request in pending {
+        totals.rejected += 1;
+        outcomes.insert(
+            request.request_id,
+            ContinuousRequestOutcome {
+                request_id: request.request_id,
+                sequence: None,
+                state: ContinuousRequestState::Rejected,
+                prompt_tokens: request.prompt_tokens.len() as u64,
+                generated_tokens: Vec::new(),
+                text: None,
+                stop_reason: None,
+                error: Some("arrival was not reached within the session boundary".to_string()),
+                admitted_iteration: None,
+                admitted_at_ms: None,
+                first_token_iteration: None,
+                first_token_at_ms: None,
+                completed_iteration: None,
+                completed_at_ms: None,
+                queue_wait_ms: None,
+            },
+        );
+    }
+
+    // Any request still queued after the session boundary never executed.
+    // Make that explicit instead of leaving a non-terminal record behind.
+    let now_ms = crate::profiling::now_unix_ms().unwrap_or(started_ms);
+    scheduler.fail_pending(now_ms, "continuous session ended before admission");
+    for outcome in outcomes.values_mut() {
+        if outcome.state.terminal() {
+            continue;
+        }
+        if matches!(
+            outcome.state,
+            ContinuousRequestState::Queued | ContinuousRequestState::Pending
+        ) {
+            outcome.state = ContinuousRequestState::Failed;
+            outcome.error = Some("continuous session ended before admission".to_string());
+            outcome.completed_iteration = Some(totals.iterations);
+            outcome.completed_at_ms = Some(now_ms);
+            totals.failed += 1;
+        }
+    }
+    let wall_ns = duration_ns(started.elapsed());
+    totals.submitted = submitted_total as u64;
+    totals.wall_ns = wall_ns;
+    totals.tokens_per_second = if wall_ns == 0 {
+        0.0
+    } else {
+        totals.generated_tokens as f64 * 1_000_000_000.0 / wall_ns as f64
+    };
+    let mut outcomes_vec = outcomes.into_values().collect::<Vec<_>>();
+    outcomes_vec.sort_by_key(|outcome| outcome.request_id);
+    let ledger_active_bytes = ledger.active_bytes(&MemoryDomain::Host)
+        + ledger.active_bytes(&input.vram_domain);
+    let sequences_remaining = active.len();
+    let completed = outcomes_vec
+        .iter()
+        .filter(|outcome| outcome.state == ContinuousRequestState::Completed)
+        .count();
+    let failed = outcomes_vec
+        .iter()
+        .filter(|outcome| outcome.state == ContinuousRequestState::Failed)
+        .count();
+    let cancelled = outcomes_vec
+        .iter()
+        .filter(|outcome| outcome.state == ContinuousRequestState::Cancelled)
+        .count();
+    let rejected = outcomes_vec
+        .iter()
+        .filter(|outcome| outcome.state == ContinuousRequestState::Rejected)
+        .count();
+    let recovery = outcomes_vec
+        .iter()
+        .filter(|outcome| outcome.state == ContinuousRequestState::RecoveryRequired)
+        .count();
+    let reconciliation_status = if recovery > 0 {
+        "recovery-required"
+    } else if ledger_active_bytes > 0 || sequences_remaining > 0 {
+        "mismatch"
+    } else if failed > 0 {
+        "partially-reconciled"
+    } else {
+        "reconciled"
+    };
+    let reconciliation = ContinuousReconciliation {
+        status: reconciliation_status.to_string(),
+        submitted: submitted_total,
+        completed,
+        failed,
+        cancelled,
+        rejected,
+        ledger_active_bytes,
+        sequences_remaining,
+        checks: vec![
+            format!("submitted={submitted_total}"),
+            format!("completed={completed}"),
+            format!("failed={failed}"),
+            format!("cancelled={cancelled}"),
+            format!("rejected={rejected}"),
+            format!("ledger_active_bytes={ledger_active_bytes}"),
+            format!("sequences_remaining={sequences_remaining}"),
+        ],
+    };
+    let observation = ContinuousObservation {
+        measured: true,
+        source: "continuous session direct observation".to_string(),
+        iterations: totals.iterations,
+        max_active,
+        max_queued,
+        max_batch_tokens,
+        max_host_reserved_bytes: max_host_reserved,
+        max_vram_reserved_bytes: max_vram_reserved,
+        sequence_slots: input.config.max_active,
+        session_wall_ns: wall_ns,
+        notes: vec![
+            "sequence removal is logical KV removal; physical page reclamation is not claimed"
+                .to_string(),
+            "reservations are RAMforge logical reservations, not native allocations".to_string(),
+            "per-request sampling uses an independent seeded RNG".to_string(),
+        ],
+    };
+    let mut final_state = if recovery > 0
+        || failed > 0
+        || engine_error.is_some()
+        || ledger_active_bytes > 0
+        || sequences_remaining > 0
+    {
+        ControllerState::Failed
+    } else if completed == 0 && !outcomes_vec.is_empty() {
+        ControllerState::Rejected
+    } else {
+        ControllerState::Completed
+    };
+    if executing_started {
+        push_session_transition(
+            &mut transitions,
+            &mut session_state,
+            ControllerState::Observed,
+            "continuous execution observations captured",
+        )?;
+        push_session_transition(
+            &mut transitions,
+            &mut session_state,
+            ControllerState::Reconciled,
+            "continuous session reconciled",
+        )?;
+        push_session_transition(
+            &mut transitions,
+            &mut session_state,
+            ControllerState::Evaluated,
+            "continuous session evaluated",
+        )?;
+        push_session_transition(
+            &mut transitions,
+            &mut session_state,
+            final_state,
+            if final_state == ControllerState::Completed {
+                "continuous session completed"
+            } else {
+                "continuous session ended with failures"
+            },
+        )?;
+    } else {
+        // No native step ever ran. Prepared has no direct Rejected edge, so the
+        // honest terminal state is Failed with an explicit reason.
+        push_session_transition(
+            &mut transitions,
+            &mut session_state,
+            ControllerState::Failed,
+            "no request was admitted; no continuous step ran",
+        )?;
+        final_state = ControllerState::Failed;
+    }
+    let report = ContinuousSessionReport {
+        schema_version: CONTINUOUS_SCHEMA_VERSION,
+        session_id: input.session_id,
+        workload_id: input.workload_id,
+        plan_id: input.plan_id,
+        gep: input.gep,
+        state: final_state,
+        transitions,
+        config: input.config,
+        policy: input.policy,
+        iterations,
+        adaptations,
+        outcomes: outcomes_vec,
+        reservations: ledger,
+        observation,
+        reconciliation,
+        totals,
+        session_error: engine_error,
+        limitations: vec![
+            "sequence removal releases native KV cells, not measured physical pages".to_string(),
+            "reservations are logical admission accounting, not native allocations".to_string(),
+            "arrival scenarios are supplied as iteration/time offsets; the loop accepts them at safe boundaries"
+                .to_string(),
+            "no arbitrary in-flight native interruption is claimed".to_string(),
+        ],
+    };
+    report.validate()?;
+    Ok(report)
+}
+
+fn ewma(previous: u64, sample: u64) -> u64 {
+    if previous == 0 {
+        sample
+    } else {
+        previous
+            .saturating_mul(7)
+            .saturating_add(sample)
+            / 8
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn adapt_prefill_budget(
+    current: u32,
+    max: u32,
+    backlog: usize,
+    mixed_cost_ns: u64,
+    decode_cost_ns: u64,
+    mixed_samples: u64,
+    decode_samples: u64,
+    current_prefill_tokens: u64,
+) -> Option<(u32, &'static str, &'static str)> {
+    if max == 0 {
+        return None;
+    }
+    let mixed_too_slow = mixed_samples >= 1
+        && decode_samples >= 1
+        && mixed_cost_ns > decode_cost_ns.saturating_mul(3) / 2;
+    let mixed_acceptable = mixed_samples < 1
+        || decode_samples < 1
+        || mixed_cost_ns <= decode_cost_ns.saturating_mul(5) / 4;
+    if mixed_too_slow && current > 1 && current_prefill_tokens > 0 {
+        let after = (current.saturating_mul(3) / 4).max(1);
+        return Some((
+            after,
+            "decrease",
+            "mixed prefill/decode cost exceeds decode-only cost by more than 1.5x",
+        ));
+    }
+    if backlog > 0 && current < max && mixed_acceptable {
+        let after = current
+            .saturating_mul(5)
+            .saturating_div(4)
+            .max(current.saturating_add(1))
+            .min(max);
+        return Some((
+            after,
+            "increase",
+            "backlog present while mixed prefill/decode cost stays within 1.25x of decode-only",
+        ));
+    }
+    None
+}
+
+fn push_session_transition(
+    transitions: &mut Vec<ControllerTransition>,
+    state: &mut ControllerState,
+    next: ControllerState,
+    reason: &str,
+) -> Result<(), String> {
+    if *state == next {
+        return Ok(());
+    }
+    if !state.can_transition_to(next) {
+        return Err(format!(
+            "invalid continuous session transition {} -> {}",
+            state.label(),
+            next.label()
+        ));
+    }
+    let from = *state;
+    *state = next;
+    transitions.push(ControllerTransition {
+        from,
+        to: next,
+        at_unix_ms: crate::profiling::now_unix_ms(),
+        reason: reason.to_string(),
+    });
+    Ok(())
+}
+
+fn reserve_request(
+    ledger: &mut ReservationLedger,
+    plan_id: &str,
+    session_id: &str,
+    request: &ContinuousRequest,
+    vram_domain: &MemoryDomain,
+    now_ms: Option<u64>,
+) -> Result<Vec<ReservationId>, String> {
+    let mut ids = Vec::new();
+    if request.estimated_host_bytes > 0 {
+        ids.push(ledger.request(
+            plan_id,
+            format!("continuous:{session_id}:{}", request.request_id),
+            ResourceId::new(
+                None,
+                ResourceKind::KvSequence,
+                format!("{session_id}:request:{}:host", request.request_id),
+            ),
+            MemoryDomain::Host,
+            request.estimated_host_bytes,
+            now_ms,
+            None,
+        )?);
+    }
+    if request.estimated_vram_bytes > 0 {
+        match ledger.request(
+            plan_id,
+            format!("continuous:{session_id}:{}", request.request_id),
+            ResourceId::new(
+                None,
+                ResourceKind::KvSequence,
+                format!("{session_id}:request:{}:vram", request.request_id),
+            ),
+            vram_domain.clone(),
+            request.estimated_vram_bytes,
+            now_ms,
+            None,
+        ) {
+            Ok(id) => ids.push(id),
+            Err(error) => {
+                for id in ids.drain(..) {
+                    let _ = ledger.release(&id);
+                }
+                return Err(error);
+            }
+        }
+    }
+    Ok(ids)
+}
+
+fn release_request_reservations(
+    ledger: &mut ReservationLedger,
+    active: &mut ActiveRequest,
+) -> bool {
+    let mut ok = true;
+    for id in active.reservations.drain(..) {
+        if ledger.release(&id).is_err() {
+            ok = false;
+        }
+    }
+    ok
+}
+
+fn completed_now_ids(
+    active: &BTreeMap<u64, ActiveRequest>,
+    outcomes: &BTreeMap<u64, ContinuousRequestOutcome>,
+    iteration: u64,
+) -> Vec<u64> {
+    let mut ids = outcomes
+        .values()
+        .filter(|outcome| {
+            outcome.state == ContinuousRequestState::Completed
+                && outcome.completed_iteration == Some(iteration)
+                && !active.contains_key(&outcome.request_id)
+        })
+        .map(|outcome| outcome.request_id)
+        .collect::<Vec<_>>();
+    ids.sort();
+    ids
+}
+
+fn duration_ns(duration: std::time::Duration) -> u64 {
+    u64::try_from(duration.as_nanos()).unwrap_or(u64::MAX)
+}
+
+fn duration_ms(duration: std::time::Duration) -> u64 {
+    duration_ns(duration) / 1_000_000
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct FakeEngine {
+        released: Vec<u32>,
+        context_length: u32,
+    }
+
+    impl FakeEngine {
+        fn new() -> Self {
+            Self {
+                released: Vec::new(),
+                context_length: 64,
+            }
+        }
+    }
+
+    impl ContinuousEngine for FakeEngine {
+        fn step(
+            &mut self,
+            steps: &[ContinuousStep],
+        ) -> Result<Vec<ContinuousStepOutput>, String> {
+            let mut outputs = Vec::with_capacity(steps.len());
+            for step in steps {
+                let logits = if step.want_logits {
+                    let position = step.start_position as usize;
+                    let last = *step.tokens.last().unwrap_or(&0) as usize;
+                    let mut values = vec![0.0f32; 16];
+                    let token = (step.sequence as usize * 7 + position + last) % values.len();
+                    values[token] = 1.0;
+                    Some(values)
+                } else {
+                    None
+                };
+                outputs.push(ContinuousStepOutput {
+                    sequence: step.sequence,
+                    logits,
+                });
+            }
+            Ok(outputs)
+        }
+
+        fn release_sequence(&mut self, sequence: u32) -> Result<(), String> {
+            self.released.push(sequence);
+            Ok(())
+        }
+
+        fn eos_token(&self) -> Option<u32> {
+            None
+        }
+
+        fn context_length_per_sequence(&self) -> u32 {
+            self.context_length
+        }
+    }
+
+    fn request(
+        id: u64,
+        max_tokens: u32,
+        arrival_iteration: Option<u64>,
+    ) -> ContinuousRequest {
+        ContinuousRequest {
+            request_id: id,
+            prompt: format!("prompt-{id}"),
+            prompt_tokens: vec![1, 2, 3],
+            max_tokens,
+            sampling: SamplingSpec::greedy(id),
+            stop_tokens: Vec::new(),
+            priority: 1,
+            deadline_ms: None,
+            arrival_iteration,
+            arrival_after_ms: None,
+            cancel_iteration: None,
+            estimated_host_bytes: 100,
+            estimated_vram_bytes: 0,
+        }
+    }
+
+    fn input(requests: Vec<ContinuousRequest>, host_budget: u64) -> ContinuousRunInput {
+        ContinuousRunInput {
+            session_id: "session".to_string(),
+            workload_id: "workload".to_string(),
+            plan_id: "plan".to_string(),
+            gep: ContinuousGepGate {
+                schema_version: super::super::shadow_planner::SHADOW_PLANNER_SCHEMA_VERSION,
+                plan_id: "gep-plan".to_string(),
+                workload_id: "workload".to_string(),
+                feasible: true,
+                abstained: false,
+                selected_candidate: Some("candidate-0000".to_string()),
+                explanation: "test gate".to_string(),
+            },
+            requests,
+            config: ContinuousConfig {
+                max_active: 2,
+                max_queue: 8,
+                max_batch_tokens: 64,
+                max_prefill_tokens_per_iteration: 32,
+                max_iterations: 64,
+                ..ContinuousConfig::default()
+            },
+            policy: AutonomyPolicy::default(),
+            confirmed: true,
+            host_budget_bytes: host_budget,
+            vram_budget_bytes: 0,
+            headroom_bytes: 0,
+            vram_domain: MemoryDomain::Device("gpu0".to_string()),
+        }
+    }
+
+    #[test]
+    fn arrival_during_decode_is_admitted_at_a_boundary() {
+        let mut engine = FakeEngine::new();
+        let report = run_continuous_session(
+            &mut engine,
+            input(vec![request(1, 8, Some(0)), request(2, 4, Some(2))], 1_000_000),
+        )
+        .unwrap();
+        assert_eq!(report.state, ControllerState::Completed);
+        let first = report
+            .outcomes
+            .iter()
+            .find(|outcome| outcome.request_id == 1)
+            .unwrap();
+        let second = report
+            .outcomes
+            .iter()
+            .find(|outcome| outcome.request_id == 2)
+            .unwrap();
+        assert_eq!(first.state, ContinuousRequestState::Completed);
+        assert_eq!(first.generated_tokens.len(), 8);
+        assert_eq!(second.state, ContinuousRequestState::Completed);
+        assert_eq!(second.generated_tokens.len(), 4);
+        assert_eq!(second.admitted_iteration, Some(2));
+        let boundary = report
+            .iterations
+            .iter()
+            .find(|iteration| iteration.iteration == 2)
+            .unwrap();
+        assert!(boundary.admitted.contains(&2));
+        assert!(boundary.decoding >= 1, "request 1 must already be decoding");
+        assert_eq!(report.reconciliation.ledger_active_bytes, 0);
+        assert_eq!(report.reconciliation.sequences_remaining, 0);
+        assert!(engine.released.contains(&0));
+        assert!(engine.released.contains(&1));
+        assert!(report
+            .transitions
+            .iter()
+            .any(|transition| transition.to == ControllerState::Executing));
+    }
+
+    #[test]
+    fn mixed_completion_removes_only_finished_requests() {
+        let mut engine = FakeEngine::new();
+        let report = run_continuous_session(
+            &mut engine,
+            input(vec![request(1, 2, Some(0)), request(2, 6, Some(0))], 1_000_000),
+        )
+        .unwrap();
+        let first = report
+            .outcomes
+            .iter()
+            .find(|outcome| outcome.request_id == 1)
+            .unwrap();
+        let second = report
+            .outcomes
+            .iter()
+            .find(|outcome| outcome.request_id == 2)
+            .unwrap();
+        assert_eq!(first.generated_tokens.len(), 2);
+        assert_eq!(second.generated_tokens.len(), 6);
+        assert!(first.completed_iteration.unwrap() < second.completed_iteration.unwrap());
+        assert!(
+            report
+                .iterations
+                .iter()
+                .filter(|iteration| iteration.iteration >= first.completed_iteration.unwrap())
+                .all(|iteration| !iteration.admitted.contains(&1))
+        );
+    }
+
+    #[test]
+    fn cancellation_releases_sequence_and_reservation() {
+        let mut engine = FakeEngine::new();
+        let mut cancelled = request(1, 10, Some(0));
+        cancelled.cancel_iteration = Some(2);
+        let report = run_continuous_session(
+            &mut engine,
+            input(vec![cancelled, request(2, 4, Some(0))], 1_000_000),
+        )
+        .unwrap();
+        let first = report
+            .outcomes
+            .iter()
+            .find(|outcome| outcome.request_id == 1)
+            .unwrap();
+        assert_eq!(first.state, ContinuousRequestState::Cancelled);
+        assert!(first.generated_tokens.len() < 10);
+        assert_eq!(report.reconciliation.ledger_active_bytes, 0);
+        assert!(report.reconciliation.cancelled >= 1);
+        assert!(!engine.released.is_empty());
+    }
+
+    #[test]
+    fn admission_contention_never_exceeds_the_hard_budget() {
+        let mut engine = FakeEngine::new();
+        let mut low = request(1, 4, Some(0));
+        low.estimated_host_bytes = 1_000;
+        let mut high = request(2, 4, Some(0));
+        high.estimated_host_bytes = 1_000;
+        let report = run_continuous_session(&mut engine, input(vec![low, high], 1_500)).unwrap();
+        assert!(report.observation.max_host_reserved_bytes <= 1_500);
+        let completed = report
+            .outcomes
+            .iter()
+            .filter(|outcome| outcome.state == ContinuousRequestState::Completed)
+            .count();
+        let failed = report
+            .outcomes
+            .iter()
+            .filter(|outcome| outcome.state == ContinuousRequestState::Failed)
+            .count();
+        // Contention defers the second admission until the first reservation
+        // is released; it must not be rejected or overcommit the budget.
+        assert_eq!(completed, 2);
+        assert_eq!(failed, 0);
+        assert!(report.observation.max_active <= 1);
+        assert_eq!(report.reconciliation.ledger_active_bytes, 0);
+    }
+
+    struct FailingEngine {
+        calls: u64,
+        released: Vec<u32>,
+    }
+
+    impl ContinuousEngine for FailingEngine {
+        fn step(
+            &mut self,
+            _steps: &[ContinuousStep],
+        ) -> Result<Vec<ContinuousStepOutput>, String> {
+            self.calls += 1;
+            if self.calls >= 2 {
+                return Err("injected native decode failure".to_string());
+            }
+            Ok(_steps
+                .iter()
+                .map(|step| ContinuousStepOutput {
+                    sequence: step.sequence,
+                    logits: step.want_logits.then(|| {
+                        let mut values = vec![0.0f32; 8];
+                        values[1] = 1.0;
+                        values
+                    }),
+                })
+                .collect())
+        }
+
+        fn release_sequence(&mut self, sequence: u32) -> Result<(), String> {
+            self.released.push(sequence);
+            Ok(())
+        }
+
+        fn eos_token(&self) -> Option<u32> {
+            None
+        }
+
+        fn context_length_per_sequence(&self) -> u32 {
+            64
+        }
+    }
+
+    #[test]
+    fn fair_prefill_sharing_prevents_a_long_prompt_from_starving_a_short_one() {
+        let mut long = request(1, 8, Some(0));
+        long.prompt_tokens = (0..40).map(|index| (index % 16) as u32).collect();
+        let short = request(2, 2, Some(0));
+        let mut engine = FakeEngine::new();
+        let report = run_continuous_session(&mut engine, input(vec![long, short], 1_000_000))
+            .unwrap();
+        let long = report
+            .outcomes
+            .iter()
+            .find(|outcome| outcome.request_id == 1)
+            .unwrap();
+        let short = report
+            .outcomes
+            .iter()
+            .find(|outcome| outcome.request_id == 2)
+            .unwrap();
+        assert!(short.first_token_iteration.unwrap() < long.first_token_iteration.unwrap());
+        assert!(short.completed_iteration.unwrap() < long.completed_iteration.unwrap());
+    }
+
+    #[test]
+    fn native_step_failure_releases_every_active_request() {
+        let mut engine = FailingEngine {
+            calls: 0,
+            released: Vec::new(),
+        };
+        let report = run_continuous_session(
+            &mut engine,
+            input(vec![request(1, 8, Some(0)), request(2, 8, Some(0))], 1_000_000),
+        )
+        .unwrap();
+        assert_eq!(report.state, ControllerState::Failed);
+        assert!(report.session_error.is_some());
+        assert_eq!(report.reconciliation.ledger_active_bytes, 0);
+        assert_eq!(report.reconciliation.sequences_remaining, 0);
+        assert!(report
+            .outcomes
+            .iter()
+            .all(|outcome| outcome.state.terminal()));
+    }
+
+    #[test]
+    fn adaptive_prefill_budget_stays_bounded_and_explainable() {
+        let (after, decision, _) =
+            adapt_prefill_budget(32, 64, 2, 100, 100, 2, 2, 0).unwrap();
+        assert_eq!(decision, "increase");
+        assert_eq!(after, 40);
+        assert!(after <= 64);
+        let (after, decision, _) =
+            adapt_prefill_budget(32, 64, 0, 1_000, 100, 2, 2, 8).unwrap();
+        assert_eq!(decision, "decrease");
+        assert_eq!(after, 24);
+        assert!(adapt_prefill_budget(32, 64, 0, 100, 100, 2, 2, 8).is_none());
+        let (after, _, _) = adapt_prefill_budget(63, 64, 1, 100, 100, 1, 1, 0).unwrap();
+        assert_eq!(after, 64);
+        let (after, _, _) = adapt_prefill_budget(2, 64, 0, 1_000, 100, 1, 1, 8).unwrap();
+        assert_eq!(after, 1);
+    }
+
+    #[test]
+    fn duplicate_request_ids_are_rejected_before_execution() {
+        let mut engine = FakeEngine::new();
+        let error = run_continuous_session(
+            &mut engine,
+            input(vec![request(1, 2, Some(0)), request(1, 2, Some(0))], 1_000_000),
+        )
+        .unwrap_err();
+        assert!(error.contains("duplicate"));
+    }
+}

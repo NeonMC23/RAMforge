@@ -1,0 +1,129 @@
+{
+  "date": "2026-12-09",
+  "model_continuous": "SmolLM2-135M-Instruct-Q4_K_M",
+  "model_overlap": "Qwen2.5-1.5B-Instruct-Q4_0",
+  "backend": "forgecore/legacy-cpu",
+  "continuous": [
+    {
+      "wall_ns": 83629436,
+      "tokens_per_second": 286.9802924415274,
+      "iterations": 16,
+      "adaptations": 0,
+      "state": "completed",
+      "ledger_active_bytes": 0
+    },
+    {
+      "wall_ns": 74841537,
+      "tokens_per_second": 320.67754033432,
+      "iterations": 16,
+      "adaptations": 0,
+      "state": "completed",
+      "ledger_active_bytes": 0
+    },
+    {
+      "wall_ns": 72892229,
+      "tokens_per_second": 329.253204755201,
+      "iterations": 16,
+      "adaptations": 0,
+      "state": "completed",
+      "ledger_active_bytes": 0
+    }
+  ],
+  "bounded_batch": [
+    {
+      "decode_ns": 50724524,
+      "tokens": 24,
+      "tokens_per_second": 473.14391752596833
+    },
+    {
+      "decode_ns": 50686426,
+      "tokens": 24,
+      "tokens_per_second": 473.49955193131984
+    },
+    {
+      "decode_ns": 51391829,
+      "tokens": 24,
+      "tokens_per_second": 467.00030855099556
+    }
+  ],
+  "sequential_batch": [
+    {
+      "decode_ns": 68103358,
+      "tokens": 24,
+      "tokens_per_second": 352.40553042920436
+    },
+    {
+      "decode_ns": 68664196,
+      "tokens": 24,
+      "tokens_per_second": 349.5271392968761
+    },
+    {
+      "decode_ns": 68572967,
+      "tokens": 24,
+      "tokens_per_second": 349.9921477803345
+    }
+  ],
+  "overlap": [
+    {
+      "serial_wall_ms": 518.728842,
+      "overlapped_wall_ms": 315.507964,
+      "prefetched_layers": 27,
+      "overlapped_windows": 27,
+      "overlap_ms": 217.71246,
+      "read_busy_ms": 231.139725,
+      "compute_busy_ms": 300.033313,
+      "outputs_match": true,
+      "hidden_max_abs_diff": 0.0,
+      "read_bytes": 737558528
+    },
+    {
+      "serial_wall_ms": 374.4549,
+      "overlapped_wall_ms": 341.691425,
+      "prefetched_layers": 27,
+      "overlapped_windows": 27,
+      "overlap_ms": 227.04609,
+      "read_busy_ms": 252.014718,
+      "compute_busy_ms": 314.74613,
+      "outputs_match": true,
+      "hidden_max_abs_diff": 0.0,
+      "read_bytes": 737558528
+    },
+    {
+      "serial_wall_ms": 366.607623,
+      "overlapped_wall_ms": 332.339951,
+      "prefetched_layers": 27,
+      "overlapped_windows": 27,
+      "overlap_ms": 218.993586,
+      "read_busy_ms": 235.399092,
+      "compute_busy_ms": 313.847527,
+      "outputs_match": true,
+      "hidden_max_abs_diff": 0.0,
+      "read_bytes": 737558528
+    }
+  ],
+  "soak": {
+    "requested": 24,
+    "state": "completed",
+    "completed": 24,
+    "failed": 0,
+    "iterations": 23,
+    "max_active": 3,
+    "max_queued": 12,
+    "max_batch_tokens": 11,
+    "max_host_reserved_bytes": 17694720,
+    "ledger_active_bytes": 0,
+    "sequences_remaining": 0,
+    "adaptations": 7
+  },
+  "summary": {
+    "continuous_median_wall_ms": 74.841537,
+    "continuous_median_tokens_per_second": 320.67754033432,
+    "bounded_batch_median_decode_ms": 50.724524,
+    "bounded_batch_median_tokens_per_second": 473.14391752596833,
+    "sequential_batch_median_decode_ms": 68.572967,
+    "sequential_batch_median_tokens_per_second": 349.9921477803345,
+    "overlap_median_serial_ms": 374.4549,
+    "overlap_median_overlapped_ms": 332.339951,
+    "overlap_median_overlap_ms": 218.993586
+  }
+}

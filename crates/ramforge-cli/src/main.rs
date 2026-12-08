@@ -503,6 +503,63 @@ enum ScheduleCommands {
         #[arg(long)]
         json: bool,
     },
+    /// Run a genuine iteration-level continuous session with arrivals during decode
+    Continuous {
+        model: PathBuf,
+        #[arg(long, default_value_t = 512)]
+        context: u32,
+        #[arg(long, default_value_t = 4096)]
+        batch: u32,
+        #[arg(long, default_value_t = 4096)]
+        ubatch: u32,
+        #[arg(long, default_value = "cpu")]
+        device: String,
+        #[arg(long, default_value_t = 0)]
+        gpu_layers: u32,
+        #[arg(long, default_value = "f16")]
+        kv_type_k: String,
+        #[arg(long, default_value = "f16")]
+        kv_type_v: String,
+        #[arg(long, default_value = "auto")]
+        flash_attn: String,
+        #[arg(long, default_value = "balanced")]
+        policy: String,
+        #[arg(long, default_value_t = 4)]
+        max_active: usize,
+        #[arg(long, default_value_t = 64)]
+        max_queue: usize,
+        #[arg(long, default_value_t = 512)]
+        max_batch_tokens: u32,
+        #[arg(long, default_value_t = 256)]
+        max_prefill_tokens: u32,
+        #[arg(long, default_value_t = 100_000)]
+        max_iterations: u64,
+        #[arg(long, default_value_t = 16)]
+        max_tokens: u32,
+        #[arg(long, default_value_t = 0.0)]
+        temperature: f32,
+        #[arg(long, default_value_t = 0)]
+        priority: u8,
+        #[arg(long, default_value_t = 42)]
+        seed: u64,
+        /// Simple prompt; repeat for multiple requests
+        #[arg(long)]
+        request: Vec<String>,
+        /// JSON array with prompt/max_tokens/arrival_iteration/arrival_ms/...
+        #[arg(long, value_name = "PATH")]
+        requests_json: Option<PathBuf>,
+        #[arg(long)]
+        host_budget: Option<String>,
+        #[arg(long)]
+        vram_budget: Option<String>,
+        #[arg(long, default_value = "64MiB")]
+        headroom: String,
+        /// Required to authorize the continuous session
+        #[arg(long)]
+        confirm: bool,
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -16419,7 +16476,678 @@ fn schedule_requests_from_json(
     Ok(requests)
 }
 
+#[derive(Debug, Clone)]
+struct ContinuousRequestInput {
+    prompt: String,
+    max_tokens: u32,
+    priority: u8,
+    temperature: f32,
+    top_k: Option<u32>,
+    top_p: Option<f32>,
+    seed: u64,
+    stop_tokens: Vec<u32>,
+    deadline_ms: Option<u64>,
+    arrival_iteration: Option<u64>,
+    arrival_ms: Option<u64>,
+    cancel_iteration: Option<u64>,
+    estimated_host_bytes: Option<u64>,
+    estimated_vram_bytes: Option<u64>,
+}
+
+fn continuous_requests_from_json(
+    path: &std::path::Path,
+    defaults: &ContinuousRequestInput,
+) -> anyhow::Result<Vec<ContinuousRequestInput>> {
+    let text = std::fs::read_to_string(path)
+        .map_err(|error| anyhow::anyhow!("read continuous requests JSON: {error}"))?;
+    let value: serde_json::Value = serde_json::from_str(&text)
+        .map_err(|error| anyhow::anyhow!("parse continuous requests JSON: {error}"))?;
+    let array = value
+        .as_array()
+        .ok_or_else(|| anyhow::anyhow!("continuous requests JSON must be an array"))?;
+    let mut requests = Vec::new();
+    for (index, entry) in array.iter().enumerate() {
+        let prompt = entry
+            .get("prompt")
+            .and_then(|value| value.as_str())
+            .ok_or_else(|| anyhow::anyhow!("continuous request {index} has no string prompt"))?
+            .to_string();
+        let stop_tokens = entry
+            .get("stop_tokens")
+            .and_then(|value| value.as_array())
+            .map(|values| {
+                values
+                    .iter()
+                    .filter_map(|value| value.as_u64())
+                    .map(|value| value as u32)
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_else(|| defaults.stop_tokens.clone());
+        requests.push(ContinuousRequestInput {
+            prompt,
+            max_tokens: entry
+                .get("max_tokens")
+                .and_then(|value| value.as_u64())
+                .map(|value| value as u32)
+                .unwrap_or(defaults.max_tokens),
+            priority: entry
+                .get("priority")
+                .and_then(|value| value.as_u64())
+                .map(|value| value as u8)
+                .unwrap_or(defaults.priority),
+            temperature: entry
+                .get("temperature")
+                .and_then(|value| value.as_f64())
+                .map(|value| value as f32)
+                .unwrap_or(defaults.temperature),
+            top_k: entry
+                .get("top_k")
+                .and_then(|value| value.as_u64())
+                .map(|value| value as u32)
+                .or(defaults.top_k),
+            top_p: entry
+                .get("top_p")
+                .and_then(|value| value.as_f64())
+                .map(|value| value as f32)
+                .or(defaults.top_p),
+            seed: entry
+                .get("seed")
+                .and_then(|value| value.as_u64())
+                .unwrap_or(defaults.seed),
+            stop_tokens,
+            deadline_ms: entry
+                .get("deadline_ms")
+                .and_then(|value| value.as_u64()),
+            arrival_iteration: entry
+                .get("arrival_iteration")
+                .and_then(|value| value.as_u64()),
+            arrival_ms: entry.get("arrival_ms").and_then(|value| value.as_u64()),
+            cancel_iteration: entry
+                .get("cancel_iteration")
+                .and_then(|value| value.as_u64()),
+            estimated_host_bytes: entry
+                .get("estimated_host_bytes")
+                .and_then(|value| value.as_u64()),
+            estimated_vram_bytes: entry
+                .get("estimated_vram_bytes")
+                .and_then(|value| value.as_u64()),
+        });
+    }
+    Ok(requests)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn continuous_gep_gate(
+    model: &std::path::Path,
+    context: u32,
+    max_active: usize,
+    max_prompt_tokens: u64,
+    max_tokens: u32,
+    host_budget: u64,
+    vram_budget: u64,
+    format_k: ramforge_runtime::KvCacheType,
+    format_v: ramforge_runtime::KvCacheType,
+    gpu_layers: u32,
+) -> anyhow::Result<ramforge_runtime::runtime_intel::ContinuousGepGate> {
+    let (working_set, _, profile, _) =
+        runtime_working_set(model, context, max_active as u32, format_k, format_v)?;
+    if working_set.layers.is_empty() {
+        return Err(anyhow::anyhow!("model has no layer tensors for GEP"));
+    }
+    let layer_count = u32::try_from(working_set.layers.len())
+        .map_err(|_| anyhow::anyhow!("layer count exceeds u32"))?;
+    let layer_bytes: u64 = working_set
+        .layers
+        .iter()
+        .map(|layer| layer.tensor_bytes)
+        .fold(0u64, u64::saturating_add);
+    let average_layer_bytes = layer_bytes / u64::from(layer_count);
+    let largest_layer_bytes = working_set.largest_layer_bytes();
+    let mode = if gpu_layers == 0 {
+        ramforge_runtime::runtime_intel::ExecutionMode::LegacyCpu
+    } else if u64::from(gpu_layers) >= u64::from(layer_count) {
+        ramforge_runtime::runtime_intel::ExecutionMode::ForgeCoreDevice
+    } else {
+        ramforge_runtime::runtime_intel::ExecutionMode::ForgeCoreHybrid
+    };
+    let workload_id = format!(
+        "continuous:{}:{}:{}",
+        profile.fingerprint.as_deref().unwrap_or("unknown"),
+        context,
+        max_active
+    );
+    let workload = ramforge_runtime::runtime_intel::WorkloadDescriptor {
+        schema_version: ramforge_runtime::runtime_intel::SHADOW_PLANNER_SCHEMA_VERSION,
+        workload_id: workload_id.clone(),
+        model_fingerprint: profile.fingerprint.clone(),
+        architecture: profile.architecture.clone(),
+        mode,
+        device: if matches!(
+            mode,
+            ramforge_runtime::runtime_intel::ExecutionMode::LegacyCpu
+                | ramforge_runtime::runtime_intel::ExecutionMode::ForgeCoreCpu
+        ) {
+            None
+        } else {
+            Some("device0".to_string())
+        },
+        model_bytes: working_set.model_bytes,
+        tensor_payload_bytes: working_set.tensor_payload_bytes,
+        persistent_bytes: working_set.persistent_bytes,
+        average_layer_bytes,
+        largest_layer_bytes,
+        layer_count,
+        host_streaming: matches!(
+            mode,
+            ramforge_runtime::runtime_intel::ExecutionMode::LegacyCpu
+                | ramforge_runtime::runtime_intel::ExecutionMode::ForgeCoreCpu
+        ),
+        context_tokens: u64::from(context),
+        prompt_tokens: max_prompt_tokens,
+        max_output_tokens: u64::from(max_tokens),
+        max_sequences: max_active as u32,
+        kv_bytes_per_sequence: working_set.kv_bytes / u64::from(max_active.max(1) as u32),
+        kv_domain: ramforge_runtime::runtime_intel::MemoryDomain::Host,
+        scratch_bytes: 32 * 1024 * 1024,
+        activation_bytes_per_sequence: profile.embedding_length.unwrap_or(0) * 4 * 16,
+        host_budget_bytes: host_budget,
+        vram_budget_bytes: vram_budget,
+        storage_budget_bytes: 0,
+        objective: ramforge_runtime::runtime_intel::PlanningObjective::Balanced,
+        policy: ramforge_runtime::runtime_intel::AutonomyPolicy::default(),
+    };
+    let snapshot = ramforge_runtime::runtime_intel::PlanningSnapshot {
+        schema_version: ramforge_runtime::runtime_intel::SHADOW_PLANNER_SCHEMA_VERSION,
+        captured_at_unix_ms: ramforge_runtime::profiling::now_unix_ms(),
+        resources: ramforge_runtime::runtime_intel::ResourceSnapshot {
+            schema_version: ramforge_runtime::runtime_intel::RESOURCE_MODEL_SCHEMA_VERSION,
+            captured_at_unix_ms: ramforge_runtime::profiling::now_unix_ms(),
+            resources: Vec::new(),
+            capacities: vec![
+                ramforge_runtime::runtime_intel::DomainCapacity {
+                    domain: ramforge_runtime::runtime_intel::MemoryDomain::Host,
+                    physical_bytes: Some(host_budget),
+                    budget_bytes: Some(host_budget),
+                    used_bytes: Some(0),
+                    peak_bytes: Some(0),
+                    reserved_bytes: 0,
+                    headroom_bytes: 0,
+                    provenance: vec!["continuous GEP host gate".to_string()],
+                },
+                ramforge_runtime::runtime_intel::DomainCapacity {
+                    domain: ramforge_runtime::runtime_intel::MemoryDomain::Device(
+                        "device0".to_string(),
+                    ),
+                    physical_bytes: Some(vram_budget),
+                    budget_bytes: Some(vram_budget),
+                    used_bytes: Some(0),
+                    peak_bytes: Some(0),
+                    reserved_bytes: 0,
+                    headroom_bytes: 0,
+                    provenance: vec!["continuous GEP device gate".to_string()],
+                },
+            ],
+            provenance: vec!["continuous GEP snapshot".to_string()],
+        },
+        capabilities: ramforge_runtime::runtime_intel::CapabilityRegistry::pinned(),
+        quality: ramforge_runtime::runtime_intel::QualityRequirement::not_required(),
+        prediction: None,
+        provenance: vec!["continuous GEP gate".to_string()],
+    };
+    let options = ramforge_runtime::runtime_intel::PlannerOptions::from_workload(&workload, &snapshot);
+    let planner = ramforge_runtime::runtime_intel::ShadowPlanner::new(
+        ramforge_runtime::runtime_intel::default_planners_for(&workload, &snapshot, options),
+        ramforge_runtime::runtime_intel::ShadowPlannerConfig::default(),
+    )
+    .map_err(|error| anyhow::anyhow!(error))?;
+    let plan = planner
+        .plan(&workload, &snapshot)
+        .map_err(|error| anyhow::anyhow!(error))?;
+    let selected_candidate = plan
+        .selected
+        .as_ref()
+        .map(|candidate| candidate.candidate_id.clone());
+    Ok(ramforge_runtime::runtime_intel::ContinuousGepGate {
+        schema_version: ramforge_runtime::runtime_intel::SHADOW_PLANNER_SCHEMA_VERSION,
+        plan_id: plan.plan_id.clone(),
+        workload_id: plan.workload_id.clone(),
+        feasible: selected_candidate.is_some(),
+        abstained: plan.abstained,
+        selected_candidate,
+        explanation: plan
+            .abstention_reason
+            .clone()
+            .unwrap_or_else(|| "GEP selected a feasible continuous workload".to_string()),
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_schedule_continuous(
+    model: PathBuf,
+    context: u32,
+    batch: u32,
+    ubatch: u32,
+    device: String,
+    gpu_layers: u32,
+    kv_type_k: String,
+    kv_type_v: String,
+    flash_attn: String,
+    policy: String,
+    max_active: usize,
+    max_queue: usize,
+    max_batch_tokens: u32,
+    max_prefill_tokens: u32,
+    max_iterations: u64,
+    max_tokens: u32,
+    temperature: f32,
+    priority: u8,
+    seed: u64,
+    request: Vec<String>,
+    requests_json: Option<PathBuf>,
+    host_budget: Option<String>,
+    vram_budget: Option<String>,
+    headroom: String,
+    confirm: bool,
+    json: bool,
+) -> anyhow::Result<()> {
+    if !confirm {
+        return Err(anyhow::anyhow!(
+            "schedule continuous requires --confirm to authorize a real session"
+        ));
+    }
+    if request.is_empty() && requests_json.is_none() {
+        return Err(anyhow::anyhow!(
+            "provide at least one --request or --requests-json"
+        ));
+    }
+    let policy = ramforge_runtime::runtime_intel::SchedulerPolicy::parse(&policy)
+        .ok_or_else(|| anyhow::anyhow!("unknown scheduler policy {policy:?}"))?;
+    let headroom_bytes = parse_memory_size(&headroom)
+        .map_err(|error| anyhow::anyhow!("invalid --headroom: {error}"))?;
+    let defaults = ContinuousRequestInput {
+        prompt: String::new(),
+        max_tokens,
+        priority,
+        temperature,
+        top_k: None,
+        top_p: None,
+        seed,
+        stop_tokens: Vec::new(),
+        deadline_ms: None,
+        arrival_iteration: None,
+        arrival_ms: None,
+        cancel_iteration: None,
+        estimated_host_bytes: None,
+        estimated_vram_bytes: None,
+    };
+    let mut request_inputs = Vec::new();
+    if let Some(path) = requests_json.as_ref() {
+        request_inputs.extend(continuous_requests_from_json(path, &defaults)?);
+    }
+    for (index, prompt) in request.iter().enumerate() {
+        request_inputs.push(ContinuousRequestInput {
+            prompt: prompt.clone(),
+            seed: seed.wrapping_add(index as u64),
+            ..defaults.clone()
+        });
+    }
+    if request_inputs.is_empty() {
+        return Err(anyhow::anyhow!("no continuous requests were parsed"));
+    }
+    if request_inputs.len() > 256 {
+        return Err(anyhow::anyhow!("continuous sessions support at most 256 requests"));
+    }
+    if max_active == 0 || max_active > 256 {
+        return Err(anyhow::anyhow!("--max-active must be in 1..=256"));
+    }
+    let format_k = ramforge_runtime::KvCacheType::parse(&kv_type_k)
+        .map_err(|error| anyhow::anyhow!(error))?;
+    let format_v = ramforge_runtime::KvCacheType::parse(&kv_type_v)
+        .map_err(|error| anyhow::anyhow!(error))?;
+    let flash = ramforge_runtime::FlashAttentionMode::parse(&flash_attn)
+        .map_err(|error| anyhow::anyhow!(error))?;
+    let context_config = ramforge_runtime::ContextConfig {
+        kv_type_k: Some(format_k),
+        kv_type_v: Some(format_v),
+        flash_attn: Some(flash),
+        batch_tokens: Some(batch),
+        ubatch_tokens: Some(ubatch),
+        sequence_max: Some(max_active as u32),
+        ..ramforge_runtime::ContextConfig::default()
+    };
+    context_config.validate().map_err(|error| anyhow::anyhow!(error))?;
+    let threads = resolve_thread_count(0)?;
+    let inputs = collect_adaptive_inputs(
+        &model,
+        None,
+        context,
+        batch,
+        threads,
+        &context_config,
+        None,
+    )?;
+    let architecture = kv_architecture_for(&inputs.gguf, &inputs.model)?;
+    let requirements = memory_requirements(&inputs, context, batch, &context_config)?;
+    let target_device = if gpu_layers == 0 {
+        "cpu".to_string()
+    } else {
+        device.clone()
+    };
+    let plan = RuntimePlan::resolve_with_context(
+        &inputs.machine,
+        &requirements,
+        inputs.model.path.as_deref().unwrap_or_default(),
+        RuntimeProfileKind::MaximumPerformance,
+        &ramforge_runtime::CustomRuntimeRequest {
+            context_tokens: Some(context),
+            batch_tokens: Some(batch),
+            threads: Some(threads),
+            load_mode: Some("mmap".to_string()),
+            no_repack: Some(false),
+            device: Some(target_device),
+            gpu_layers: Some(gpu_layers),
+        },
+        &context_config,
+    )
+    .map_err(|error| anyhow::anyhow!(error))?;
+    let max_request_tokens = request_inputs
+        .iter()
+        .map(|request| request.max_tokens)
+        .max()
+        .unwrap_or(1);
+    let executable = ramforge_runtime::execution_intel::ExecutableConfiguration::from_runtime_plan(
+        &plan,
+        &inputs.model,
+        &inputs.hardware,
+        max_request_tokens,
+    );
+    let store = ramforge_runtime::PerformanceProfileStore::default();
+    execution_kv_quality_allows(&store, &inputs, &executable)
+        .map_err(|error| anyhow::anyhow!("continuous quality gate: {error}"))?;
+    let mut base_config = executable.clone();
+    base_config.sequence_max = 1;
+    base_config.kv_unified = executable.kv_unified;
+    let base_estimate = estimate_for_execution_config(&inputs, &base_config)?;
+    let host_total = inputs
+        .hardware
+        .available_ram_bytes
+        .or(inputs.hardware.total_ram_bytes)
+        .ok_or_else(|| anyhow::anyhow!("host memory is unobservable"))?;
+    let vram_total = if gpu_layers > 0 {
+        inputs
+            .hardware
+            .best_executable_gpu()
+            .and_then(|gpu| gpu.free_bytes)
+            .ok_or_else(|| anyhow::anyhow!("VRAM free memory is unobservable"))?
+    } else {
+        0
+    };
+    let total_layers = inputs.model.layer_count.unwrap_or(1).max(1) as u32;
+    let layer_share_bps = if gpu_layers > 0 {
+        u64::from(gpu_layers.min(total_layers)) * 10_000 / u64::from(total_layers)
+    } else {
+        0
+    };
+    let base_kv_device = base_estimate
+        .kv_cache_bytes
+        .saturating_mul(layer_share_bps)
+        / 10_000;
+    let base_kv_host = base_estimate.kv_cache_bytes.saturating_sub(base_kv_device);
+    let base_non_kv_host = base_estimate.host_required_bytes.saturating_sub(base_kv_host);
+    let base_non_kv_vram = base_estimate.vram_required_bytes.saturating_sub(base_kv_device);
+    let host_limit = match host_budget.as_deref() {
+        Some(value) => parse_memory_size(value)
+            .map_err(|error| anyhow::anyhow!("invalid --host-budget: {error}"))?,
+        None => host_total.saturating_sub(base_non_kv_host),
+    };
+    let vram_limit = match vram_budget.as_deref() {
+        Some(value) => parse_memory_size(value)
+            .map_err(|error| anyhow::anyhow!("invalid --vram-budget: {error}"))?,
+        None => vram_total.saturating_sub(base_non_kv_vram),
+    };
+    if host_limit == 0 {
+        return Err(anyhow::anyhow!("continuous host budget is zero"));
+    }
+    let kv_total = architecture
+        .estimate(format_k, format_v, u64::from(context), u64::from(max_active as u32))
+        .map_err(|error| anyhow::anyhow!(error))?
+        .total_bytes;
+    let per_request_kv = kv_total / u64::from(max_active.max(1) as u32);
+    let vram_share = per_request_kv.saturating_mul(layer_share_bps) / 10_000;
+    let host_share = per_request_kv.saturating_sub(vram_share);
+    let tokenizer_set =
+        discover_model_set(&model).map_err(|error| anyhow::anyhow!(error))?;
+    let tokenizer = Tokenizer::from_gguf(&tokenizer_set.merged_model())
+        .map_err(|error| anyhow::anyhow!(error))?;
+    let mut requests = Vec::new();
+    for (index, input) in request_inputs.iter().enumerate() {
+        let prompt_tokens = tokenizer.encode(&input.prompt, true);
+        if prompt_tokens.is_empty() {
+            return Err(anyhow::anyhow!(
+                "continuous request {} tokenized to zero tokens",
+                index + 1
+            ));
+        }
+        requests.push(ramforge_runtime::ContinuousGenerationRequest {
+            prompt: input.prompt.clone(),
+            max_tokens: input.max_tokens,
+            temperature: input.temperature,
+            top_k: input.top_k,
+            top_p: input.top_p,
+            seed: input.seed,
+            stop_tokens: input.stop_tokens.clone(),
+            priority: input.priority,
+            deadline_ms: input.deadline_ms,
+            arrival_iteration: input.arrival_iteration,
+            arrival_after_ms: input.arrival_ms,
+            cancel_iteration: input.cancel_iteration,
+            estimated_host_bytes: input.estimated_host_bytes.unwrap_or(host_share.max(1)),
+            estimated_vram_bytes: input.estimated_vram_bytes.unwrap_or(vram_share),
+        });
+    }
+    let mut service = ramforge_runtime::InferenceService::new(plan)
+        .map_err(|error| anyhow::anyhow!(error))?;
+    service.load().map_err(|error| anyhow::anyhow!(error))?;
+    service
+        .ensure_session()
+        .map_err(|error| anyhow::anyhow!(error))?;
+    let autonomy = ramforge_runtime::runtime_intel::AutonomyPolicy {
+        policy_id: "cli-continuous".to_string(),
+        allowed_classes: vec![
+            ramforge_runtime::runtime_intel::AutonomyClass::A,
+            ramforge_runtime::runtime_intel::AutonomyClass::B,
+        ],
+        ..ramforge_runtime::runtime_intel::AutonomyPolicy::default()
+    };
+    let max_prompt_tokens = request_inputs
+        .iter()
+        .map(|request| tokenizer.encode(&request.prompt, true).len() as u64)
+        .max()
+        .unwrap_or(1);
+    let gep = continuous_gep_gate(
+        &model,
+        context,
+        max_active,
+        max_prompt_tokens,
+        max_tokens,
+        host_limit,
+        vram_limit,
+        format_k,
+        format_v,
+        gpu_layers,
+    )?;
+    let session_id = format!(
+        "continuous-{}",
+        ramforge_runtime::profiling::now_unix_ms().unwrap_or(0)
+    );
+    let generation_input = ramforge_runtime::ContinuousGenerationInput {
+        session_id: session_id.clone(),
+        workload_id: gep.workload_id.clone(),
+        plan_id: format!("continuous-plan:{session_id}"),
+        gep,
+        requests,
+        config: ramforge_runtime::runtime_intel::ContinuousConfig {
+            policy,
+            max_queue,
+            max_active,
+            max_batch_tokens,
+            max_prefill_tokens_per_iteration: max_prefill_tokens,
+            max_iterations,
+            ..ramforge_runtime::runtime_intel::ContinuousConfig::default()
+        },
+        policy: autonomy,
+        confirmed: confirm,
+        host_budget_bytes: host_limit,
+        vram_budget_bytes: vram_limit,
+        headroom_bytes,
+        vram_domain: ramforge_runtime::runtime_intel::MemoryDomain::Device(
+            if gpu_layers > 0 {
+                device.clone()
+            } else {
+                "cpu".to_string()
+            },
+        ),
+    };
+    let report = service
+        .continuous_generate(generation_input)
+        .map_err(|error| anyhow::anyhow!(error))?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    } else {
+        println!(
+            "Continuous session: id={} state={} iterations={} wall_ms={:.3} tokens={} tok/s={:.3}",
+            report.session_id,
+            report.state.label(),
+            report.totals.iterations,
+            report.totals.wall_ns as f64 / 1e6,
+            report.totals.generated_tokens,
+            report.totals.tokens_per_second
+        );
+        println!(
+            "  submitted={} admitted={} completed={} failed={} cancelled={} rejected={}",
+            report.totals.submitted,
+            report.totals.admitted,
+            report.totals.completed,
+            report.totals.failed,
+            report.totals.cancelled,
+            report.totals.rejected
+        );
+        println!(
+            "  observed: max_active={} max_queued={} max_batch_tokens={} host_peak={} vram_peak={} ledger_active={} sequences_remaining={}",
+            report.observation.max_active,
+            report.observation.max_queued,
+            report.observation.max_batch_tokens,
+            report.observation.max_host_reserved_bytes,
+            report.observation.max_vram_reserved_bytes,
+            report.reconciliation.ledger_active_bytes,
+            report.reconciliation.sequences_remaining
+        );
+        for outcome in &report.outcomes {
+            println!(
+                "  request={} state={} seq={:?} admitted_iter={:?} first_iter={:?} completed_iter={:?} tokens={} stop={:?} error={:?}",
+                outcome.request_id,
+                outcome.state.label(),
+                outcome.sequence,
+                outcome.admitted_iteration,
+                outcome.first_token_iteration,
+                outcome.completed_iteration,
+                outcome.generated_tokens.len(),
+                outcome.stop_reason,
+                outcome.error
+            );
+        }
+        for iteration in &report.iterations {
+            if !iteration.admitted.is_empty() || !iteration.completed.is_empty() || !iteration.cancelled.is_empty() {
+                println!(
+                    "  iter={} active_before={} admitted={:?} decoding={} prefilling={} completed={:?} cancelled={:?} batch_seq={} batch_tokens={}",
+                    iteration.iteration,
+                    iteration.active_before,
+                    iteration.admitted,
+                    iteration.decoding,
+                    iteration.prefilling,
+                    iteration.completed,
+                    iteration.cancelled,
+                    iteration.batch_sequences,
+                    iteration.batch_tokens
+                );
+            }
+        }
+        println!("  reconciliation={}", report.reconciliation.status);
+        for limitation in &report.limitations {
+            println!("  limitation: {limitation}");
+        }
+    }
+    if report.state != ramforge_runtime::runtime_intel::ControllerState::Completed {
+        return Err(anyhow::anyhow!(
+            "continuous session ended in state {}; inspect the report",
+            report.state.label()
+        ));
+    }
+    Ok(())
+}
+
 fn run_schedule(command: ScheduleCommands) -> anyhow::Result<()> {
+    match command {
+        ScheduleCommands::Continuous {
+            model,
+            context,
+            batch,
+            ubatch,
+            device,
+            gpu_layers,
+            kv_type_k,
+            kv_type_v,
+            flash_attn,
+            policy,
+            max_active,
+            max_queue,
+            max_batch_tokens,
+            max_prefill_tokens,
+            max_iterations,
+            max_tokens,
+            temperature,
+            priority,
+            seed,
+            request,
+            requests_json,
+            host_budget,
+            vram_budget,
+            headroom,
+            confirm,
+            json,
+        } => run_schedule_continuous(
+            model,
+            context,
+            batch,
+            ubatch,
+            device,
+            gpu_layers,
+            kv_type_k,
+            kv_type_v,
+            flash_attn,
+            policy,
+            max_active,
+            max_queue,
+            max_batch_tokens,
+            max_prefill_tokens,
+            max_iterations,
+            max_tokens,
+            temperature,
+            priority,
+            seed,
+            request,
+            requests_json,
+            host_budget,
+            vram_budget,
+            headroom,
+            confirm,
+            json,
+        ),
+        other => run_schedule_batch(other),
+    }
+}
+
+fn run_schedule_batch(command: ScheduleCommands) -> anyhow::Result<()> {
     let ScheduleCommands::Run {
         model,
         context,
@@ -16449,7 +17177,7 @@ fn run_schedule(command: ScheduleCommands) -> anyhow::Result<()> {
         headroom,
         performance_profile,
         json,
-    } = command;
+    } = command else { unreachable!("run_schedule_batch requires Run") };
     if request.is_empty() && requests_json.is_none() {
         return Err(anyhow::anyhow!(
             "provide at least one --request or --requests-json"

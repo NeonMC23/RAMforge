@@ -77,7 +77,7 @@ impl ControllerState {
 }
 
 impl ControllerState {
-    fn can_transition_to(self, next: Self) -> bool {
+    pub fn can_transition_to(self, next: Self) -> bool {
         if self.terminal() {
             return next == Self::RecoveryRequired && self != Self::RecoveryRequired;
         }
@@ -656,6 +656,34 @@ impl ExecutionController {
         }
         run.validate()?;
         Ok(run)
+    }
+}
+
+impl ExecutionController {
+    /// Run a continuous session through the controller audit boundary.
+    ///
+    /// The session owns its own per-request reservations and lifecycle; this
+    /// method merges that audit ledger into the controller's ledger so the
+    /// session is not a bypass path. It does not claim native execution
+    /// authority beyond the engine supplied by the caller.
+    pub fn execute_continuous<E: super::continuous::ContinuousEngine>(
+        &mut self,
+        input: super::continuous::ContinuousRunInput,
+        engine: &mut E,
+    ) -> Result<super::continuous::ContinuousSessionReport, String> {
+        let report = super::continuous::run_continuous_session(engine, input)?;
+        for reservation in &report.reservations.reservations {
+            match self
+                .ledger
+                .reservations
+                .iter_mut()
+                .find(|existing| existing.id == reservation.id)
+            {
+                Some(existing) => *existing = reservation.clone(),
+                None => self.ledger.reservations.push(reservation.clone()),
+            }
+        }
+        Ok(report)
     }
 }
 

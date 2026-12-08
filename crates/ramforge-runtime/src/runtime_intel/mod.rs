@@ -1,6 +1,7 @@
 //! R7-R9 unified runtime intelligence: scheduling, residency and I/O.
 
 pub mod capability_model;
+pub mod continuous;
 pub mod controller;
 pub mod io;
 pub mod proposal;
@@ -17,6 +18,13 @@ pub use capability_model::{
     CapabilityCheck, CapabilityContract as OperationCapabilityContract, CapabilityOperation,
     CapabilityRegistry, CapabilityScope, CapabilityStatus as OperationCapabilityStatus,
     CAPABILITY_SCHEMA_VERSION,
+};
+pub use continuous::{
+    run_continuous_session, ContinuousConfig, ContinuousEngine, ContinuousGepGate,
+    ContinuousIteration,
+    ContinuousObservation, ContinuousReconciliation, ContinuousRequest, ContinuousRequestOutcome,
+    ContinuousRequestState, ContinuousRunInput, ContinuousSessionReport, ContinuousStep,
+    ContinuousStepOutput, ContinuousTotals, CONTINUOUS_SCHEMA_VERSION,
 };
 pub use controller::{
     ControllerEvaluation, ControllerObservation, ControllerQuality, ControllerReconciliation,

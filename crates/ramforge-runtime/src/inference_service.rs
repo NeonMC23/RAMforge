@@ -16,8 +16,15 @@ use serde::{Deserialize, Serialize};
 
 use crate::context_config::{FlashAttentionMode, KvCacheType};
 use crate::forgecore::{
-    ForgeCoreContextOptions, ForgeCoreModel, ForgeCoreModelOptions, ForgeCoreSession,
+    ForgeCoreContextOptions, ForgeCoreContinuousStep, ForgeCoreModel, ForgeCoreModelOptions,
+    ForgeCoreSession,
 };
+use crate::runtime_intel::continuous::{
+    ContinuousConfig, ContinuousEngine, ContinuousRequest, ContinuousRunInput,
+    ContinuousSessionReport, ContinuousStep, ContinuousStepOutput,
+};
+use crate::runtime_intel::proposal::AutonomyPolicy;
+use crate::runtime_intel::resource_model::MemoryDomain;
 use crate::gpu_observability::{
     collect_observability, GpuObservability, StagingCounters, StagingObservation, StagingState,
 };
@@ -362,6 +369,40 @@ pub struct SequenceGenerationReport {
     pub generation_ns: u64,
     pub outputs: Vec<SequenceGenerationOutput>,
     pub notes: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ContinuousGenerationRequest {
+    pub prompt: String,
+    pub max_tokens: u32,
+    pub temperature: f32,
+    pub top_k: Option<u32>,
+    pub top_p: Option<f32>,
+    pub seed: u64,
+    pub stop_tokens: Vec<u32>,
+    pub priority: u8,
+    pub deadline_ms: Option<u64>,
+    pub arrival_iteration: Option<u64>,
+    pub arrival_after_ms: Option<u64>,
+    pub cancel_iteration: Option<u64>,
+    pub estimated_host_bytes: u64,
+    pub estimated_vram_bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ContinuousGenerationInput {
+    pub session_id: String,
+    pub workload_id: String,
+    pub plan_id: String,
+    pub gep: crate::runtime_intel::continuous::ContinuousGepGate,
+    pub requests: Vec<ContinuousGenerationRequest>,
+    pub config: ContinuousConfig,
+    pub policy: AutonomyPolicy,
+    pub confirmed: bool,
+    pub host_budget_bytes: u64,
+    pub vram_budget_bytes: u64,
+    pub headroom_bytes: u64,
+    pub vram_domain: MemoryDomain,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1382,6 +1423,122 @@ impl InferenceService {
                 },
             ],
         })
+    }
+
+    /// Run a genuine iteration-level continuous session.
+    ///
+    /// New requests are admitted at iteration boundaries while existing
+    /// sequences are decoding, and completed sequences are removed through
+    /// ForgeCore's owned KV memory handle. The session owns the scheduler,
+    /// admission, per-request sampling and reservation ledger; this method
+    /// only adapts the live ForgeCore context to the continuous engine trait.
+    pub fn continuous_generate(
+        &mut self,
+        input: ContinuousGenerationInput,
+    ) -> Result<ContinuousSessionReport, ServiceError> {
+        if input.requests.is_empty() {
+            return Err(ServiceError::Configuration(
+                "continuous generation requires at least one request".to_string(),
+            ));
+        }
+        self.ensure_session()?;
+        let tokenizer = self.tokenizer.as_ref().ok_or_else(|| {
+            ServiceError::Configuration(
+                "continuous generation requires a loaded tokenizer".to_string(),
+            )
+        })?;
+        let session = self.session.as_mut().ok_or_else(|| {
+            ServiceError::Configuration(
+                "continuous generation requires a created session".to_string(),
+            )
+        })?;
+        if input.config.max_active as u32 > session.effective_sequence_max() {
+            return Err(ServiceError::Configuration(format!(
+                "continuous max_active {} exceeds native n_seq_max {}",
+                input.config.max_active,
+                session.effective_sequence_max()
+            )));
+        }
+        let eos = tokenizer.eos_id;
+        let context_length = session.context_length_per_sequence();
+        let mut config = input.config;
+        config.max_batch_tokens = config.max_batch_tokens.min(session.effective_batch_tokens()).max(1);
+        config.max_prefill_tokens_per_iteration = config
+            .max_prefill_tokens_per_iteration
+            .min(config.max_batch_tokens)
+            .max(1);
+        let mut requests = Vec::with_capacity(input.requests.len());
+        for (index, request) in input.requests.iter().enumerate() {
+            let prompt_tokens = tokenizer.encode(&request.prompt, true);
+            if prompt_tokens.is_empty() {
+                return Err(ServiceError::Configuration(format!(
+                    "continuous request {index} tokenized to zero tokens"
+                )));
+            }
+            requests.push(ContinuousRequest {
+                request_id: u64::try_from(index)
+                    .ok()
+                    .and_then(|index| index.checked_add(1))
+                    .ok_or_else(|| {
+                        ServiceError::Configuration(
+                            "continuous request index exceeds u64".to_string(),
+                        )
+                    })?,
+                prompt: request.prompt.clone(),
+                prompt_tokens,
+                max_tokens: request.max_tokens,
+                sampling: crate::runtime_intel::scheduler::SamplingSpec {
+                    temperature: request.temperature,
+                    top_k: request.top_k,
+                    top_p: request.top_p,
+                    seed: request.seed,
+                },
+                stop_tokens: request.stop_tokens.clone(),
+                priority: request.priority,
+                deadline_ms: request.deadline_ms,
+                arrival_iteration: request.arrival_iteration,
+                arrival_after_ms: request.arrival_after_ms,
+                cancel_iteration: request.cancel_iteration,
+                estimated_host_bytes: request.estimated_host_bytes,
+                estimated_vram_bytes: request.estimated_vram_bytes,
+            });
+        }
+        let run_input = ContinuousRunInput {
+            session_id: input.session_id,
+            workload_id: input.workload_id,
+            plan_id: input.plan_id,
+            gep: input.gep,
+            requests,
+            config,
+            policy: input.policy,
+            confirmed: input.confirmed,
+            host_budget_bytes: input.host_budget_bytes,
+            vram_budget_bytes: input.vram_budget_bytes,
+            headroom_bytes: input.headroom_bytes,
+            vram_domain: input.vram_domain,
+        };
+        let mut engine = ForgeCoreContinuousEngine {
+            session,
+            eos,
+            context_length,
+        };
+        let mut controller = crate::runtime_intel::controller::ExecutionController::new();
+        let mut report = controller
+            .execute_continuous(run_input, &mut engine)
+            .map_err(ServiceError::Execution)?;
+        for outcome in &mut report.outcomes {
+            if !outcome.generated_tokens.is_empty() {
+                let mut decoder = tokenizer.decoder();
+                outcome.text = Some(
+                    outcome
+                        .generated_tokens
+                        .iter()
+                        .map(|token| decoder.push(*token))
+                        .collect(),
+                );
+            }
+        }
+        Ok(report)
     }
 
     pub fn status(&self) -> ServiceStatus {
@@ -3977,5 +4134,62 @@ mod tests {
         assert_eq!(output.first_token_id, 1);
         assert_eq!(output.prompt_tokens, 7);
         assert!(output.prompt_digest.contains("len=3"));
+    }
+}
+
+
+struct ForgeCoreContinuousEngine<'a> {
+    session: &'a mut ForgeCoreSession,
+    eos: Option<u32>,
+    context_length: u32,
+}
+
+impl ContinuousEngine for ForgeCoreContinuousEngine<'_> {
+    fn step(
+        &mut self,
+        steps: &[ContinuousStep],
+    ) -> Result<Vec<ContinuousStepOutput>, String> {
+        let native = steps
+            .iter()
+            .map(|step| ForgeCoreContinuousStep {
+                sequence: step.sequence,
+                tokens: step.tokens.clone(),
+                start_position: step.start_position,
+                want_logits: step.want_logits,
+            })
+            .collect::<Vec<_>>();
+        let outputs = self
+            .session
+            .decode_continuous_steps(&native)
+            .map_err(|error| error.to_string())?;
+        if outputs.len() != steps.len() {
+            return Err(format!(
+                "continuous native step returned {} outputs for {} steps",
+                outputs.len(),
+                steps.len()
+            ));
+        }
+        Ok(outputs
+            .into_iter()
+            .zip(steps.iter())
+            .map(|(logits, step)| ContinuousStepOutput {
+                sequence: step.sequence,
+                logits: logits.map(|logits| logits.values().to_vec()),
+            })
+            .collect())
+    }
+
+    fn release_sequence(&mut self, sequence: u32) -> Result<(), String> {
+        self.session
+            .remove_kv_range(sequence, 0, None)
+            .map_err(|error| error.to_string())
+    }
+
+    fn eos_token(&self) -> Option<u32> {
+        self.eos
+    }
+
+    fn context_length_per_sequence(&self) -> u32 {
+        self.context_length
     }
 }

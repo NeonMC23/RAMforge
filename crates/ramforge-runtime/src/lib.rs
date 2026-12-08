@@ -132,8 +132,9 @@ pub use crate::streaming_overlap::{
     run_forward_overlap, OverlapForwardReport, OVERLAP_MODEL_SCHEMA_VERSION,
 };
 pub use crate::forgecore::{
-    ForgeCoreAdapterError, ForgeCoreContextConfiguration, ForgeCoreContextOptions, ForgeCoreLogits,
-    ForgeCoreModel, ForgeCoreModelMetadata, ForgeCoreModelOptions, ForgeCoreSession,
+    ForgeCoreAdapterError, ForgeCoreContextConfiguration, ForgeCoreContextOptions,
+    ForgeCoreContinuousStep, ForgeCoreLogits, ForgeCoreModel, ForgeCoreModelMetadata,
+    ForgeCoreModelOptions, ForgeCoreSession,
 };
 pub use forge_core::{
     ExpertRoutingObservation, ExpertRoutingOptions, ExpertRoutingSummary, NodeDispatchBackend,
@@ -241,7 +242,8 @@ pub use runtime_measurement::{
 };
 pub use inference_service::{
     BatchedGenerationOutput, BatchedGenerationReport, BatchedGenerationRequest,
-    GenerationOptions, GenerationReport, GenerationStats, InferenceService,
+    ContinuousGenerationInput, ContinuousGenerationRequest, GenerationOptions, GenerationReport,
+    GenerationStats, InferenceService,
     PipelineCommitReport, SequenceGenerationOutput, SequenceGenerationReport,
     SequenceProbeOutput, SequenceProbeReport, ServiceCapabilities, ServiceError, ServiceState,
     ServiceStatus, StagedLayerStatus, StagingLifecycleStatus, INFERENCE_SERVICE_API_VERSION,

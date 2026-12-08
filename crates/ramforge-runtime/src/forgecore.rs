@@ -914,6 +914,18 @@ pub struct ForgeCoreSession {
     options: ForgeCoreContextOptions,
 }
 
+/// One sequence contribution to a mixed continuous batch. A prefill step
+/// carries several prompt tokens; a decode step carries the single next
+/// token. `want_logits` requests the logits of this step's last token.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ForgeCoreContinuousStep {
+    pub sequence: u32,
+    pub tokens: Vec<u32>,
+    pub start_position: u32,
+    pub want_logits: bool,
+}
+
+
 impl ForgeCoreSession {
     pub fn model(&self) -> &ForgeCoreModel {
         &self.model
@@ -1432,6 +1444,92 @@ impl ForgeCoreSession {
             let index = u32::try_from(index)
                 .map_err(|_| ForgeCoreAdapterError::Batch("logits index exceeds u32".to_string()))?;
             outputs.push(self.logits(index)?);
+        }
+        Ok(outputs)
+    }
+
+    /// Decode one native batch assembled from independent sequence steps.
+    ///
+    /// This is the continuous-batching primitive: new sequences may contribute
+    /// a prompt chunk while existing sequences contribute one decode token in
+    /// the same `llama_batch`. Logits are returned aligned with `steps`
+    /// (`Some` only where `want_logits` was set). The caller must keep total
+    /// tokens within the native `n_batch`; this method validates that bound
+    /// before reaching native code.
+    pub fn decode_continuous_steps(
+        &mut self,
+        steps: &[ForgeCoreContinuousStep],
+    ) -> Result<Vec<Option<ForgeCoreLogits>>, ForgeCoreAdapterError> {
+        if steps.is_empty() {
+            return Err(ForgeCoreAdapterError::Batch(
+                "at least one continuous step is required".to_string(),
+            ));
+        }
+        let batch_limit = self.context.n_batch();
+        let mut total_tokens = 0usize;
+        let mut builder = BatchBuilder::new(self.model.metadata.vocab_size);
+        let mut logits_indices = Vec::with_capacity(steps.len());
+        let mut batch_index = 0usize;
+        for step in steps {
+            if step.sequence >= self.context.n_seq_max() {
+                return Err(ForgeCoreAdapterError::Configuration(format!(
+                    "sequence id {} is outside n_seq_max {}",
+                    step.sequence,
+                    self.context.n_seq_max()
+                )));
+            }
+            if step.tokens.is_empty() {
+                return Err(ForgeCoreAdapterError::Batch(
+                    "each continuous step needs at least one token".to_string(),
+                ));
+            }
+            total_tokens = total_tokens
+                .checked_add(step.tokens.len())
+                .ok_or_else(|| {
+                    ForgeCoreAdapterError::Batch("continuous batch token count overflow".to_string())
+                })?;
+            if total_tokens > usize::try_from(batch_limit).unwrap_or(0) {
+                return Err(ForgeCoreAdapterError::Configuration(format!(
+                    "continuous batch has {total_tokens} tokens, above n_batch {batch_limit}"
+                )));
+            }
+            for (index, &token) in step.tokens.iter().enumerate() {
+                let position = u32::try_from(index)
+                    .ok()
+                    .and_then(|index| step.start_position.checked_add(index))
+                    .ok_or_else(|| {
+                        ForgeCoreAdapterError::Batch("token position overflows u32".to_string())
+                    })?;
+                let want_logits = step.want_logits && index + 1 == step.tokens.len();
+                builder
+                    .push_on_sequences(token, position, &[step.sequence], want_logits)
+                    .map_err(|error| ForgeCoreAdapterError::Batch(error.to_string()))?;
+                if want_logits {
+                    logits_indices.push(Some(batch_index));
+                }
+                batch_index += 1;
+            }
+            if !step.want_logits {
+                logits_indices.push(None);
+            }
+        }
+        let batch = builder
+            .build()
+            .map_err(|error| ForgeCoreAdapterError::Batch(error.to_string()))?;
+        self.context
+            .decode(&batch)
+            .map_err(|error| ForgeCoreAdapterError::Decode(error.to_string()))?;
+        let mut outputs = Vec::with_capacity(logits_indices.len());
+        for index in logits_indices {
+            match index {
+                Some(index) => {
+                    let index = u32::try_from(index).map_err(|_| {
+                        ForgeCoreAdapterError::Batch("logits index exceeds u32".to_string())
+                    })?;
+                    outputs.push(Some(self.logits(index)?));
+                }
+                None => outputs.push(None),
+            }
         }
         Ok(outputs)
     }

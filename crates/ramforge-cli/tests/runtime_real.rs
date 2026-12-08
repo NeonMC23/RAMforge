@@ -343,6 +343,180 @@ fn overlap_model_proves_real_compute_read_overlap() {
 
 #[test]
 #[ignore = "requires FORGE_TEST_MODEL and native llama.cpp libraries"]
+fn continuous_session_admits_arrival_during_active_decode() {
+    let path = std::env::temp_dir().join(format!(
+        "ramforge-continuous-{}.json",
+        std::process::id()
+    ));
+    std::fs::write(
+        &path,
+        r#"[
+          {"prompt":"The capital of France is","max_tokens":16,"arrival_iteration":0,"seed":1},
+          {"prompt":"Name three primary colors:","max_tokens":8,"arrival_iteration":2,"seed":2}
+        ]"#,
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_ramforge"))
+        .args([
+            "schedule",
+            "continuous",
+            &model(),
+            "--context",
+            "512",
+            "--batch",
+            "512",
+            "--ubatch",
+            "512",
+            "--max-active",
+            "2",
+            "--max-tokens",
+            "16",
+            "--host-budget",
+            "512MiB",
+            "--headroom",
+            "32MiB",
+            "--requests-json",
+            path.to_str().unwrap(),
+            "--confirm",
+            "--json",
+        ])
+        .output()
+        .expect("run continuous session");
+    let _ = std::fs::remove_file(path);
+    assert!(
+        output.status.success(),
+        "continuous session failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["state"], "completed");
+    assert_eq!(report["gep"]["feasible"], true);
+    assert_eq!(report["gep"]["abstained"], false);
+    assert!(report["gep"]["selected_candidate"].as_str().is_some());
+    assert!(!report["gep"]["plan_id"].as_str().unwrap().is_empty());
+    assert_eq!(report["reconciliation"]["status"], "reconciled");
+    assert_eq!(report["reconciliation"]["ledger_active_bytes"], 0);
+    assert_eq!(report["reconciliation"]["sequences_remaining"], 0);
+    let outcomes = report["outcomes"].as_array().unwrap();
+    assert_eq!(outcomes.len(), 2);
+    let first = outcomes
+        .iter()
+        .find(|outcome| outcome["request_id"] == 1)
+        .unwrap();
+    let second = outcomes
+        .iter()
+        .find(|outcome| outcome["request_id"] == 2)
+        .unwrap();
+    assert_eq!(first["state"], "completed");
+    assert_eq!(second["state"], "completed");
+    assert_eq!(second["admitted_iteration"], 2);
+    assert_eq!(first["generated_tokens"].as_array().unwrap().len(), 16);
+    assert_eq!(second["generated_tokens"].as_array().unwrap().len(), 8);
+    assert_ne!(first["generated_tokens"], second["generated_tokens"]);
+    assert!(first["text"].as_str().is_some_and(|text| !text.is_empty()));
+    assert!(second["text"].as_str().is_some_and(|text| !text.is_empty()));
+    let boundary = report["iterations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|iteration| iteration["iteration"] == 2)
+        .unwrap();
+    assert_eq!(boundary["admitted"][0], 2);
+    assert!(boundary["decoding"].as_u64().unwrap() >= 1);
+    let transitions = report["transitions"].as_array().unwrap();
+    assert!(transitions
+        .iter()
+        .any(|transition| transition["to"] == "executing"));
+    assert!(transitions
+        .iter()
+        .any(|transition| transition["to"] == "completed"));
+}
+
+#[test]
+#[ignore = "requires FORGE_TEST_MODEL and native llama.cpp libraries"]
+fn continuous_session_cancellation_does_not_corrupt_siblings() {
+    let path = std::env::temp_dir().join(format!(
+        "ramforge-continuous-cancel-{}.json",
+        std::process::id()
+    ));
+    std::fs::write(
+        &path,
+        r#"[
+          {"prompt":"The capital of France is","max_tokens":32,"arrival_iteration":0,"cancel_iteration":2,"seed":1},
+          {"prompt":"Name three primary colors:","max_tokens":4,"arrival_iteration":0,"seed":2}
+        ]"#,
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_ramforge"))
+        .args([
+            "schedule",
+            "continuous",
+            &model(),
+            "--context",
+            "512",
+            "--batch",
+            "512",
+            "--ubatch",
+            "512",
+            "--max-active",
+            "2",
+            "--max-tokens",
+            "32",
+            "--host-budget",
+            "512MiB",
+            "--headroom",
+            "32MiB",
+            "--requests-json",
+            path.to_str().unwrap(),
+            "--confirm",
+            "--json",
+        ])
+        .output()
+        .expect("run continuous cancellation");
+    let _ = std::fs::remove_file(path);
+    assert!(
+        output.status.success(),
+        "continuous cancellation failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let outcomes = report["outcomes"].as_array().unwrap();
+    let cancelled = outcomes
+        .iter()
+        .find(|outcome| outcome["request_id"] == 1)
+        .unwrap();
+    let sibling = outcomes
+        .iter()
+        .find(|outcome| outcome["request_id"] == 2)
+        .unwrap();
+    assert_eq!(cancelled["state"], "cancelled");
+    assert_eq!(sibling["state"], "completed");
+    assert_eq!(sibling["generated_tokens"].as_array().unwrap().len(), 4);
+    assert_eq!(report["reconciliation"]["ledger_active_bytes"], 0);
+    assert_eq!(report["reconciliation"]["sequences_remaining"], 0);
+}
+
+#[test]
+#[ignore = "requires FORGE_TEST_MODEL and native llama.cpp libraries"]
+fn continuous_session_requires_confirmation() {
+    let output = Command::new(env!("CARGO_BIN_EXE_ramforge"))
+        .args([
+            "schedule",
+            "continuous",
+            &model(),
+            "--request",
+            "Hello",
+            "--host-budget",
+            "512MiB",
+        ])
+        .output()
+        .expect("run unconfirmed continuous session");
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("--confirm"));
+}
+
+#[test]
+#[ignore = "requires FORGE_TEST_MODEL and native llama.cpp libraries"]
 fn orchestrate_execute_requires_confirmation() {
     let output = Command::new(env!("CARGO_BIN_EXE_ramforge"))
         .args([

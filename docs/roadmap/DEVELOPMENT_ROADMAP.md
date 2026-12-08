@@ -84,7 +84,7 @@ direction is not merely "run a model", but:
 | R7 — Core scheduler stabilization | validated | Lifecycle, bounded batching, admission, independent stopping |
 | R8 — Residency correction/stabilization | partially implemented | Supported/advisory scope corrected; native reclaim/migration absent |
 | R9 — Oversized I/O | partially implemented | Legacy CPU out-of-core execution and evidence; ForgeCore streaming and VRAM paths blocked |
-| R10 — Adaptive Runtime & Intelligent Resource Orchestration | partially implemented | R10.0/R10.1 plus R10.2 controlled execution, real R9-C legacy CPU overlap and R10.3 transition foundations implemented; dynamic migration and heterogeneous execution blocked |
+| R10 — Adaptive Runtime & Intelligent Resource Orchestration | partially implemented | R10.0–R10.4: shadow planning, controlled execution, real R9-C legacy CPU overlap, transition foundations and genuine iteration-level continuous batching with arrivals during decode; dynamic migration, native interruption and heterogeneous execution blocked |
 
 ## 2.2 Current test and evidence baseline
 
@@ -116,8 +116,16 @@ cargo test --workspace
 1019 passed; 0 failed; 64 ignored
 ```
 
-The 12 ignored `runtime_real` tests and the ignored `kv_sequences_real` test
-were re-executed with the 1.5B model and passed.
+At R10.4 implementation:
+
+```text
+cargo test --workspace
+1027 passed; 0 failed; 67 ignored
+```
+
+The 15 ignored `runtime_real` tests and the ignored `kv_sequences_real` test
+were re-executed with the 1.5B model and passed. R10.4 real sessions were also
+run on SmolLM2-135M for arrival, cancellation, adaptation and bounded soak.
 
 R7-relevant ignored tests were executed and passed. R8 real transfers were
 executed on the local RTX 3050. R9 access/movement models, bounded coordination
@@ -186,8 +194,8 @@ Current local evidence references:
 # 3. Active Development Sequence
 
 1. **R9 correction/stabilization** is implemented for the evidence contract,
-   bounded coordination, movement scope and terminology. R9-C real-model
-   overlap, ForgeCore streaming and dynamic movement remain blocked.
+   bounded coordination, movement scope and terminology. ForgeCore streaming
+   and dynamic movement remain blocked; legacy CPU overlap is now validated.
 2. **R10.0 foundations and R10.1 shadow planning** are implemented and
    validated for shadow planning. They do not authorize or apply runtime
    actions.
@@ -201,12 +209,19 @@ Current local evidence references:
 5. **R10.3 transition foundations** implement lifetime/ownership/peak/
    capability/quiescence/verification/recovery for managed releases; native
    weight/KV/expert migration remains blocked.
-6. **R10 implementation** proceeds by the dependency graph in section 7.
-7. R10 remains runtime-only; Model Studio transformations are outside R10.
-8. R7.x hardening may proceed in parallel where it does not depend on R8/R9
+6. **R10.4 continuous execution** is implemented for the legacy CPU/forgeCORE
+   context: a real iteration-level running set admits arrivals during decode,
+   removes completed/cancelled sequences through native KV sequence removal,
+   samples independently per request, bounds admission with the reservation
+   ledger and adapts the prefill budget from measured cost. GEP feasibility and
+   controller lifecycle are enforced at the session boundary. Native
+   interruption after arbitrary in-flight work remains blocked.
+7. **R10 implementation** proceeds by the dependency graph in section 7.
+8. R10 remains runtime-only; Model Studio transformations are outside R10.
+9. R7.x hardening may proceed in parallel where it does not depend on R8/R9
    native reconciliation.
-9. R7.next dynamic scheduling is blocked by forgeCORE/native execution
-   contracts and must not be represented as current functionality.
+10. R7.next dynamic scheduling is blocked by forgeCORE/native execution
+    contracts and must not be represented as current functionality.
 
 The sequence is dependency-driven, not merely numerical.
 
@@ -1028,11 +1043,14 @@ These IDs are retained for continuity and are subordinate to R9-A..E.
 R10 is the next runtime milestone after the R9 correction/stabilization pass.
 The architecture and roadmap in this section were consolidated on 2026-12-07
 from the actual R2–R9 code, the forgeCORE/native boundary and primary external
-research. R10.0 contracts, the R10.1 shadow planner and the R10.2 legacy-CPU execution
-controller are implemented. Real R9-C read/compute overlap is validated for the
-legacy CPU layer engine, and R10.3 transition foundations are implemented for
-managed releases. Dynamic weight/KV/expert migration, heterogeneous execution
-and native interruption remain blocked.
+research. R10.0 contracts, the R10.1 shadow planner, the R10.2 legacy-CPU
+execution controller and the R10.4 continuous execution path are implemented.
+Real R9-C read/compute overlap is validated for the legacy CPU layer engine, and
+R10.3 transition foundations are implemented for managed releases. Continuous
+batching admits arrivals during decode, removes terminal sequences through
+native KV sequence operations, and adapts the prefill budget from measured cost.
+Dynamic weight/KV/expert migration, heterogeneous execution and arbitrary native
+interruption remain blocked.
 
 R10 uses a **hybrid** architecture: specialized planners retain domain
 ownership; a central Global Execution Planner composes, validates, arbitrates
@@ -1516,7 +1534,7 @@ defined in `VALIDATION_STRATEGY.md`; no gate has passed.
 
 ### R10-A-06 — KV residency and sequence lifecycle
 
-- **Status:** planned
+- **Status:** partially_implemented
 - **Priority:** P1
 - **Phase:** R10.3
 - **Description:** Manage KV growth, sequence removal/copy/keep and active
@@ -1528,7 +1546,13 @@ defined in `VALIDATION_STRATEGY.md`; no gate has passed.
 - **Acceptance:** removal frees exactly the sequence's KV; refusal is explicit;
   no active sequence is removed.
 - **Evidence required:** native KV observation across dynamic lifecycle.
-- **Blockers/limits:** no KV tier migration; partial removal refusal.
+- **Implementation evidence:** continuous completion/cancellation calls
+  `ForgeCoreSession::remove_kv_range(seq, 0, None)` between native decodes.
+  Remaining siblings continue and match their standalone outputs; removed
+  sequence slots are reusable. Refusal or a failed removal becomes
+  `recovery-required`, never a success.
+- **Blockers/limits:** logical KV removal is verified; physical page
+  reclamation is not measured or claimed. No KV tier migration.
 - **References:** R10 `CURRENT_STATE_AUDIT.md`.
 
 ### R10-A-07 — Weight, tensor and expert residency
@@ -1943,7 +1967,7 @@ defined in `VALIDATION_STRATEGY.md`; no gate has passed.
 
 ### R10-D-08 — End-to-end pipeline acceptance
 
-- **Status:** planned
+- **Status:** partially_implemented
 - **Priority:** P1
 - **Phase:** R10.3
 - **Description:** Compare serial vs pipelined inference on real models with
@@ -1956,14 +1980,20 @@ defined in `VALIDATION_STRATEGY.md`; no gate has passed.
 - **Acceptance:** reproducible comparison; quality preserved; no hidden resource
   violation.
 - **Evidence required:** raw runs and statistics.
-- **Blockers/limits:** time and stable workloads.
+- **Implementation evidence:** three release trials of the real 1.5B serial vs
+  overlapped forward: median serial 374.45 ms, overlapped 332.34 ms, 219 ms
+  measured overlap, 93.0% temporal overlap, identical hidden state. A cold first
+  serial trial measured 518.73 ms, showing cache sensitivity. See
+  `docs/handoff/R10_CONTINUOUS_2026-12-09.md`.
+- **Blockers/limits:** legacy CPU only; no ForgeCore/GPU pipeline; short-run
+  variance remains workload- and cache-dependent.
 - **References:** VAL-04.
 
 ## R10-E — Continuous Adaptive Scheduling
 
 ### R10-E-01 — Iteration-level running set
 
-- **Status:** planned
+- **Status:** validated
 - **Priority:** P1
 - **Phase:** R10.4
 - **Description:** Replace one-shot batch formation with a running set that is
@@ -1976,12 +2006,16 @@ defined in `VALIDATION_STRATEGY.md`; no gate has passed.
 - **Acceptance:** per-request output identity; no native limit violation;
   terminal-state invariants preserved.
 - **Evidence required:** real batched/sequential comparison.
-- **Blockers/limits:** none for boundary scheduling.
+- **Implementation evidence:** `runtime_intel::continuous::run_continuous_session`
+  rebuilds one mixed native batch per iteration from decoding and prefilling
+  sequences. Real SmolLM2 and 1.5B sessions matched standalone/batched greedy
+  outputs; no native `n_batch`/`n_seq_max` violation was observed.
+- **Blockers/limits:** no mid-graph mutation (out of scope).
 - **References:** R10-004, R7-NEXT.
 
 ### R10-E-02 — Dynamic arrivals and waiting queue
 
-- **Status:** planned
+- **Status:** partially_implemented
 - **Priority:** P1
 - **Phase:** R10.4
 - **Description:** Admit requests arriving during execution at iteration
@@ -1992,12 +2026,19 @@ defined in `VALIDATION_STRATEGY.md`; no gate has passed.
 - **Dependencies:** E-01, R10-FND-02.
 - **Acceptance:** bounded latency/fairness; no overcommit; deferral is explicit.
 - **Evidence required:** arrival-stream benchmark.
-- **Blockers/limits:** KV capacity.
+- **Implementation evidence:** iteration- and wall-clock-offset arrivals are
+  admitted only at boundaries within free sequence slots, token budget,
+  `DualAdmission` limits and the reservation ledger. Real test:
+  request 1 admitted at iteration 0 and decoding; request 2 admitted at
+  iteration 2 while request 1 was still decoding. A bounded 24-request soak
+  completed 24/24 with max active 3 and ledger 0.
+- **Blockers/limits:** no preemption; fairness is priority/aging plus
+  fair-share prefill, not weighted cost accounting.
 - **References:** Orca/vLLM evidence.
 
 ### R10-E-03 — Sequence completion, cancellation and KV removal
 
-- **Status:** planned
+- **Status:** validated
 - **Priority:** P1
 - **Phase:** R10.4
 - **Description:** Remove completed/cancelled sequences without ending the
@@ -2009,7 +2050,12 @@ defined in `VALIDATION_STRATEGY.md`; no gate has passed.
 - **Acceptance:** remaining outputs identical; KV release verified; refusal
   handled explicitly.
 - **Evidence required:** native sequence lifecycle test.
-- **Blockers/limits:** partial removal refusal.
+- **Implementation evidence:** completing/cancelling one sequence removes only
+  its native KV range and returns its slot. Real test: request 2 completed at
+  iteration 9 while request 1 continued to iteration 15 with identical output;
+  cancellation of request 1 left its sibling completed correctly.
+- **Blockers/limits:** physical reclamation is not claimed; partial removal
+  refusal is reported as recovery-required.
 - **References:** R7N-004.
 
 ### R10-E-04 — Safe native interruption contract
@@ -2032,7 +2078,7 @@ defined in `VALIDATION_STRATEGY.md`; no gate has passed.
 
 ### R10-E-05 — Dynamic batch reconstruction and priority
 
-- **Status:** planned
+- **Status:** partially_implemented
 - **Priority:** P1
 - **Phase:** R10.4
 - **Description:** Rebuild membership after completion, arrival or priority
@@ -2044,12 +2090,16 @@ defined in `VALIDATION_STRATEGY.md`; no gate has passed.
 - **Acceptance:** deterministic membership; no request duplication/loss; trace
   explains changes.
 - **Evidence required:** transition trace.
-- **Blockers/limits:** none technical.
+- **Implementation evidence:** per-iteration records capture admitted,
+  completed, cancelled, failed, decoding, prefilling, batch sequences and batch
+  tokens. Membership is rebuilt without duplication or loss in unit, real and
+  soak runs.
+- **Blockers/limits:** no mid-decode priority preemption.
 - **References:** R7N-005.
 
 ### R10-E-06 — Per-request sampling, stop and isolation
 
-- **Status:** planned
+- **Status:** partially_implemented
 - **Priority:** P1
 - **Phase:** R10.4
 - **Description:** Preserve independent sampling, EOS/stop/max/context and
@@ -2061,12 +2111,17 @@ defined in `VALIDATION_STRATEGY.md`; no gate has passed.
 - **Acceptance:** output identity for deterministic settings; one failure does
   not change others; stop reasons correct.
 - **Evidence required:** mixed stop/EOS/failure test.
-- **Blockers/limits:** native batch limits.
+- **Implementation evidence:** each request owns its sampler and seeded RNG;
+  EOS/stop/max/context are checked independently. Sampling failure removes only
+  that request. A native `decode` failure is treated as context-level: all
+  active requests are failed and reservations released, never silently reused.
+- **Blockers/limits:** native batch failure cannot be attributed to one
+  sequence at the current API.
 - **References:** R7 correction handoff.
 
 ### R10-E-07 — Cost-aware fairness and deadlines
 
-- **Status:** planned
+- **Status:** partially_implemented
 - **Priority:** P2
 - **Phase:** R10.4
 - **Description:** Account prompt/output cost, priority, aging and deadlines in
@@ -2077,12 +2132,16 @@ defined in `VALIDATION_STRATEGY.md`; no gate has passed.
 - **Dependencies:** E-02, R7X-002/005.
 - **Acceptance:** weighted share/starvation bounds; deadline misses reported.
 - **Evidence required:** mixed workload comparison.
-- **Blockers/limits:** metric definition.
+- **Implementation evidence:** existing priority/aging policies are retained;
+  prefill tokens are fair-shared across all prefilling requests so a long
+  prompt cannot monopolize every iteration. Deadlines are carried into the
+  scheduler and expiry is mirrored into outcomes.
+- **Blockers/limits:** no weighted service/cost share or starvation proof.
 - **References:** R7X-002.
 
 ### R10-E-08 — Cancellation, backpressure and failure recovery
 
-- **Status:** planned
+- **Status:** partially_implemented
 - **Priority:** P1
 - **Phase:** R10.4
 - **Description:** Propagate cancellation, queue pressure and native/partial
@@ -2094,12 +2153,17 @@ defined in `VALIDATION_STRATEGY.md`; no gate has passed.
 - **Acceptance:** every request terminal; reservations released; no
   cross-request corruption.
 - **Evidence required:** fault injection.
-- **Blockers/limits:** abort contract.
+- **Implementation evidence:** cancellation at a boundary, reservation-release
+  failure, sampling failure, native-step failure, iteration-budget exhaustion,
+  queue pressure and duplicate completion are covered. Every terminal report
+  checks ledger active bytes and remaining sequence slots.
+- **Blockers/limits:** no arbitrary in-flight interruption; native-step failure
+  is session-level.
 - **References:** R7X-007, VAL-09.
 
 ### R10-E-09 — Continuous scheduler soak and evidence
 
-- **Status:** planned
+- **Status:** partially_implemented
 - **Priority:** P1
 - **Phase:** R10.4
 - **Description:** Run prolonged arrival streams with bounded queue, memory and
@@ -2110,7 +2174,11 @@ defined in `VALIDATION_STRATEGY.md`; no gate has passed.
 - **Dependencies:** E-01..08, R7X-001.
 - **Acceptance:** no leak/hang; bounded collections; stable percentiles.
 - **Evidence required:** time series and final audit.
-- **Blockers/limits:** runtime cost.
+- **Implementation evidence:** bounded 24-request arrival soak: 24/24 completed,
+  0 failed, 23 iterations, max active 3, max queued 12, max batch tokens 11,
+  peak logical host reservation 17.7 MB, ledger 0, sequences remaining 0,
+  7 recorded adaptations. This is a bounded soak, not a long-duration proof.
+- **Blockers/limits:** runtime cost; no multi-hour soak or production daemon.
 - **References:** R7X-001.
 
 ## R10-F — Predictive Runtime Intelligence
@@ -2533,7 +2601,7 @@ defined in `VALIDATION_STRATEGY.md`; no gate has passed.
 
 ### R10-VAL-09 — Gate 9 failure resilience
 
-- **Status:** planned
+- **Status:** partially_implemented
 - **Priority:** P0
 - **Phase:** R10.7
 - **Description:** Inject cancellation, timeout, transfer/native failure,
@@ -2544,12 +2612,17 @@ defined in `VALIDATION_STRATEGY.md`; no gate has passed.
 - **Dependencies:** FND-08, E-08, G-09.
 - **Acceptance:** terminal state, release, no cross-request corruption.
 - **Evidence required:** injection logs.
-- **Blockers/limits:** safe injection points.
+- **Implementation evidence:** controller failure/recovery tests, continuous
+  sampling/native-step/cancellation/reservation-release/iteration-budget tests,
+  and real cancellation with a surviving sibling. Ledger and sequence audits
+  close on every tested path.
+- **Blockers/limits:** safe injection is limited to application-level faults;
+  no mid-graph native fault injection.
 - **References:** Gate 9.
 
 ### R10-VAL-10 — Gate 10 end-to-end orchestration
 
-- **Status:** planned
+- **Status:** partially_implemented
 - **Priority:** P1
 - **Phase:** R10.7
 - **Description:** Run the three dossier scenarios with multiple subsystems
@@ -2561,7 +2634,12 @@ defined in `VALIDATION_STRATEGY.md`; no gate has passed.
 - **Acceptance:** explainable plan, enforced policy, refused blockers, quality/
   resource evidence.
 - **Evidence required:** scenario reports.
-- **Blockers/limits:** all prior gates.
+- **Implementation evidence:** real continuous scenario: GEP gate → controller
+  session → scheduler/admission → real forgeCORE decode → per-request sampling
+  → native sequence removal → observation → reconciliation. Request 2 arrived
+  at iteration 2 while request 1 was decoding.
+- **Blockers/limits:** GEP gates the session and initial workload; it is not
+  re-arbitrated on every iteration. Several Gate 10 scenarios remain planned.
 - **References:** EXECUTION_SCENARIOS.
 
 ## R10 Legacy Work-Item Registry
@@ -2616,7 +2694,7 @@ must not duplicate their acceptance criteria.
 
 ### R10-004 — Continuous batching and interruption integration
 
-- **Status:** blocked
+- **Status:** partially_implemented
 - **Priority:** P2
 - **Phase:** R10
 - **Description:** Integrate R7.next capabilities.
@@ -2626,7 +2704,10 @@ must not duplicate their acceptance criteria.
 - **Dependencies:** R7N-001..008, R10-E.
 - **Acceptance:** dynamic batch correctness and cancellation.
 - **Evidence required:** real dynamic scheduler.
-- **Blockers/limits:** forgeCORE execution contract.
+- **Implementation evidence:** real dynamic scheduler and continuous batching
+  are implemented (R10-E-01/02/03/05/06). Interruption remains blocked.
+- **Blockers/limits:** forgeCORE does not expose a safe arbitrary abort
+  contract; CUDA interruption is unavailable.
 - **References:** R10-E.
 
 ### R10-005 — Advanced I/O scheduling
@@ -2676,7 +2757,7 @@ must not duplicate their acceptance criteria.
 
 ### R10-008 — Workload-aware adaptive execution
 
-- **Status:** planned
+- **Status:** partially_implemented
 - **Priority:** P3
 - **Phase:** R10
 - **Description:** Dynamically adapt scheduling, residency, I/O and model
@@ -2687,7 +2768,12 @@ must not duplicate their acceptance criteria.
 - **Dependencies:** R10-001..007, R10-G/H.
 - **Acceptance:** measurable improvement without quality/resource regressions.
 - **Evidence required:** end-to-end adaptive runs.
-- **Blockers/limits:** foundation maturity.
+- **Implementation evidence:** the continuous session adapts its prefill budget
+  at safe boundaries from measured per-decode-token cost and backlog, with hard
+  bounds, hysteresis and recorded rationale. It does not yet coordinate
+  residency, I/O or model selection.
+- **Blockers/limits:** foundation maturity; prediction feedback and multi-axis
+  adaptation are not implemented.
 - **References:** R10-G/H.
 
 ## R10 ordering and phase summary

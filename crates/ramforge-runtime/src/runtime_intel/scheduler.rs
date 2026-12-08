@@ -508,7 +508,7 @@ impl Scheduler {
         self.records.get(&id)
     }
 
-    fn queued_count(&self) -> usize {
+    pub fn queued_count(&self) -> usize {
         self.records
             .values()
             .filter(|record| matches!(record.state, RequestState::Queued | RequestState::Eligible))
@@ -839,22 +839,55 @@ impl Scheduler {
     }
 
     pub fn form_batch(&mut self, now_ms: u64, admission: &mut DualAdmission) -> Option<BatchPlan> {
+        let max_requests = self.config.max_batch_requests;
+        let max_prompt_tokens = self.config.max_batch_tokens;
+        self.form_batch_with_limits(now_ms, admission, max_requests, max_prompt_tokens)
+    }
+
+    /// Admit only as many queued requests as the continuous runtime has free
+    /// sequence slots and prompt-token budget for. Existing active requests
+    /// stay untouched.
+    pub fn form_continuous_admission(
+        &mut self,
+        now_ms: u64,
+        admission: &mut DualAdmission,
+        max_requests: usize,
+        max_prompt_tokens: u32,
+    ) -> Option<BatchPlan> {
+        self.form_batch_with_limits(
+            now_ms,
+            admission,
+            max_requests.min(self.config.max_batch_requests),
+            max_prompt_tokens.min(self.config.max_batch_tokens),
+        )
+    }
+
+    fn form_batch_with_limits(
+        &mut self,
+        now_ms: u64,
+        admission: &mut DualAdmission,
+        max_requests: usize,
+        max_prompt_tokens: u32,
+    ) -> Option<BatchPlan> {
+        if max_requests == 0 || max_prompt_tokens == 0 {
+            return None;
+        }
         self.expire(now_ms);
         let candidates = self.ordered_candidates(now_ms);
         let mut selected = Vec::new();
         let mut deferred = Vec::new();
         let mut prompt_tokens = 0u32;
         for id in candidates {
-            if selected.len() >= self.config.max_batch_requests {
+            if selected.len() >= max_requests {
                 deferred.push(format!("batch request limit reached before request {id}"));
                 break;
             }
             let prompt = self.records[&id].spec.prompt_tokens;
-            if prompt > self.config.max_batch_tokens {
+            if prompt > max_prompt_tokens {
                 if let Some(record) = self.records.get_mut(&id) {
                     let reason = format!(
                         "prompt {} tokens exceeds scheduler batch limit {}",
-                        prompt, self.config.max_batch_tokens
+                        prompt, max_prompt_tokens
                     );
                     let _ = transition(
                         record,
@@ -870,11 +903,10 @@ impl Scheduler {
             }
             let record = &self.records[&id];
             if !selected.is_empty()
-                && prompt_tokens.saturating_add(prompt) > self.config.max_batch_tokens
+                && prompt_tokens.saturating_add(prompt) > max_prompt_tokens
             {
                 deferred.push(format!(
-                    "request {id} would exceed batch token limit {}",
-                    self.config.max_batch_tokens
+                    "request {id} would exceed batch token limit {max_prompt_tokens}"
                 ));
                 continue;
             }
@@ -974,6 +1006,126 @@ impl Scheduler {
         if let Some(record) = self.records.get_mut(&request_id) {
             let _ = transition(record, RequestState::Decoding, now_ms, None);
         }
+    }
+
+    /// Complete exactly one request inside a continuous session, leaving all
+    /// other active requests untouched. Terminal records are immutable.
+    pub fn complete_request(
+        &mut self,
+        outcome: &BatchOutcome,
+        now_ms: u64,
+        admission: &mut DualAdmission,
+    ) -> bool {
+        let Some(record) = self.records.get_mut(&outcome.request_id) else {
+            return false;
+        };
+        if record.state.terminal() {
+            return false;
+        }
+        let host = record.spec.estimated_host_bytes;
+        let vram = record.spec.estimated_vram_bytes;
+        if let Some(error) = &outcome.error {
+            if transition(record, RequestState::Failed, now_ms, Some(error.clone())).is_err() {
+                return false;
+            }
+            record.error = Some(error.clone());
+        } else {
+            record.output_tokens = outcome.tokens.clone();
+            record.output_text = outcome.text.clone();
+            record.stop_reason = outcome.stop_reason.clone();
+            record.first_token_ms = outcome
+                .first_token_ms
+                .map(|first| spec_first_token_at(record, first));
+            if transition(
+                record,
+                RequestState::Completed,
+                now_ms,
+                outcome.stop_reason.clone(),
+            )
+            .is_err()
+            {
+                return false;
+            }
+        }
+        record.completed_at_ms = Some(now_ms);
+        if record.reserved {
+            record.reserved = false;
+            admission.release(host, vram, 1);
+        }
+        true
+    }
+
+    /// Cancel a queued or active request at a safe scheduler boundary. Native
+    /// sequence removal is the caller's responsibility; this only owns logical
+    /// state and admission accounting.
+    pub fn cancel_active(
+        &mut self,
+        id: u64,
+        now_ms: u64,
+        reason: &str,
+        admission: &mut DualAdmission,
+    ) -> bool {
+        let Some(record) = self.records.get_mut(&id) else {
+            return false;
+        };
+        if record.state.terminal() {
+            return false;
+        }
+        let host = record.spec.estimated_host_bytes;
+        let vram = record.spec.estimated_vram_bytes;
+        if transition(record, RequestState::Cancelled, now_ms, Some(reason.to_string())).is_err() {
+            return false;
+        }
+        record.completed_at_ms = Some(now_ms);
+        record.error = Some(reason.to_string());
+        if record.reserved {
+            record.reserved = false;
+            admission.release(host, vram, 1);
+        }
+        true
+    }
+
+    /// Fail exactly one active request, leaving siblings untouched.
+    pub fn fail_active(
+        &mut self,
+        id: u64,
+        now_ms: u64,
+        reason: &str,
+        admission: &mut DualAdmission,
+    ) -> bool {
+        let Some(record) = self.records.get_mut(&id) else {
+            return false;
+        };
+        if record.state.terminal() {
+            return false;
+        }
+        let host = record.spec.estimated_host_bytes;
+        let vram = record.spec.estimated_vram_bytes;
+        if transition(record, RequestState::Failed, now_ms, Some(reason.to_string())).is_err() {
+            return false;
+        }
+        record.completed_at_ms = Some(now_ms);
+        record.error = Some(reason.to_string());
+        if record.reserved {
+            record.reserved = false;
+            admission.release(host, vram, 1);
+        }
+        true
+    }
+
+    pub fn active_request_ids(&self) -> Vec<u64> {
+        self.records
+            .values()
+            .filter(|record| {
+                matches!(
+                    record.state,
+                    RequestState::Preparing
+                        | RequestState::Prefilling
+                        | RequestState::Decoding
+                )
+            })
+            .map(|record| record.spec.request_id)
+            .collect()
     }
 
     pub fn complete_batch(
