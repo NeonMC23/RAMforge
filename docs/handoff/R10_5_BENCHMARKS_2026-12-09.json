@@ -1,0 +1,358 @@
+{
+  "date": "2026-12-09",
+  "model": "SmolLM2-135M-Instruct-Q4_K_M",
+  "overlap_model": "Qwen2.5-1.5B-Instruct-Q4_0",
+  "build": "release",
+  "promotion": [
+    {
+      "decision": "promote",
+      "quality_status": "exactvalidated",
+      "quality": {
+        "status": "exactvalidated",
+        "acceptable": true,
+        "prompts": 3,
+        "exact_matches": 3,
+        "baseline_deterministic": true,
+        "candidate_deterministic": true,
+        "mean_token_agreement_bps": 10000,
+        "mean_token_edit_similarity_bps": 10000,
+        "mean_text_similarity_bps": 10000,
+        "reasons": []
+      },
+      "baseline": {
+        "trials": 3,
+        "tokens_per_second_median": 10.621058524351843,
+        "time_to_first_token_ns_median": 682638970,
+        "completion_ns_p95": 753147013,
+        "max_active": 1,
+        "max_batch_tokens": 16,
+        "max_host_reserved_bytes": 5898240,
+        "completed": 3,
+        "failed": 0,
+        "adaptations": 0
+      },
+      "candidate": {
+        "trials": 3,
+        "tokens_per_second_median": 12.428070483676548,
+        "time_to_first_token_ns_median": 574746909,
+        "completion_ns_p95": 643627847,
+        "max_active": 1,
+        "max_batch_tokens": 128,
+        "max_host_reserved_bytes": 5898240,
+        "completed": 3,
+        "failed": 0,
+        "adaptations": 0
+      },
+      "prediction": [
+        {
+          "metric": "generation.throughput",
+          "predicted": 10.621058524351843,
+          "observed": 12.428070483676548,
+          "relative_error_bps": 1453,
+          "confidence_bps": 5500,
+          "evidence_count": 1,
+          "similarity_bps": 10000,
+          "abstained": false,
+          "interval_covered": true
+        },
+        {
+          "metric": "time-to-first-token",
+          "predicted": 682638970.0,
+          "observed": 574746909.0,
+          "relative_error_bps": 1877,
+          "confidence_bps": 5500,
+          "evidence_count": 1,
+          "similarity_bps": 10000,
+          "abstained": false,
+          "interval_covered": true
+        }
+      ],
+      "rationale": "candidate improved median throughput from 10.621 to 12.428 tok/s with acceptable quality and bounded p95 latency",
+      "optimization_overhead_ns": 72604
+    },
+    {
+      "decision": "promote",
+      "quality_status": "exactvalidated",
+      "quality": {
+        "status": "exactvalidated",
+        "acceptable": true,
+        "prompts": 3,
+        "exact_matches": 3,
+        "baseline_deterministic": true,
+        "candidate_deterministic": true,
+        "mean_token_agreement_bps": 10000,
+        "mean_token_edit_similarity_bps": 10000,
+        "mean_text_similarity_bps": 10000,
+        "reasons": []
+      },
+      "baseline": {
+        "trials": 3,
+        "tokens_per_second_median": 10.819093075106538,
+        "time_to_first_token_ns_median": 668269077,
+        "completion_ns_p95": 739371437,
+        "max_active": 1,
+        "max_batch_tokens": 16,
+        "max_host_reserved_bytes": 5898240,
+        "completed": 3,
+        "failed": 0,
+        "adaptations": 0
+      },
+      "candidate": {
+        "trials": 3,
+        "tokens_per_second_median": 12.87762214423799,
+        "time_to_first_token_ns_median": 552145956,
+        "completion_ns_p95": 621168893,
+        "max_active": 1,
+        "max_batch_tokens": 128,
+        "max_host_reserved_bytes": 5898240,
+        "completed": 3,
+        "failed": 0,
+        "adaptations": 0
+      },
+      "prediction": [
+        {
+          "metric": "generation.throughput",
+          "predicted": 10.819093075106538,
+          "observed": 12.87762214423799,
+          "relative_error_bps": 1598,
+          "confidence_bps": 7800,
+          "evidence_count": 3,
+          "similarity_bps": 10000,
+          "abstained": false,
+          "interval_covered": false
+        },
+        {
+          "metric": "time-to-first-token",
+          "predicted": 668269077.0,
+          "observed": 552145956.0,
+          "relative_error_bps": 2103,
+          "confidence_bps": 7800,
+          "evidence_count": 3,
+          "similarity_bps": 10000,
+          "abstained": false,
+          "interval_covered": false
+        }
+      ],
+      "rationale": "candidate improved median throughput from 10.819 to 12.878 tok/s with acceptable quality and bounded p95 latency",
+      "optimization_overhead_ns": 100786
+    }
+  ],
+  "rejection": {
+    "decision": "reject",
+    "quality_status": "regressiondetected",
+    "quality": {
+      "status": "regressiondetected",
+      "acceptable": false,
+      "prompts": 9,
+      "exact_matches": 6,
+      "baseline_deterministic": true,
+      "candidate_deterministic": true,
+      "mean_token_agreement_bps": 7916,
+      "mean_token_edit_similarity_bps": 9166,
+      "mean_text_similarity_bps": 9291,
+      "reasons": [
+        "one or more free-output similarity thresholds failed"
+      ]
+    },
+    "baseline": {
+      "trials": 3,
+      "tokens_per_second_median": 37.778768303501565,
+      "time_to_first_token_ns_median": 51521433,
+      "completion_ns_p95": 960349595,
+      "max_active": 2,
+      "max_batch_tokens": 16,
+      "max_host_reserved_bytes": 11796480,
+      "completed": 9,
+      "failed": 0,
+      "adaptations": 3
+    },
+    "candidate": {
+      "trials": 3,
+      "tokens_per_second_median": 43.27582516755748,
+      "time_to_first_token_ns_median": 227621913,
+      "completion_ns_p95": 699976122,
+      "max_active": 2,
+      "max_batch_tokens": 128,
+      "max_host_reserved_bytes": 11796480,
+      "completed": 9,
+      "failed": 0,
+      "adaptations": 0
+    },
+    "prediction": [
+      {
+        "metric": "generation.throughput",
+        "predicted": 37.778768303501565,
+        "observed": 43.27582516755748,
+        "relative_error_bps": 1270,
+        "confidence_bps": 5500,
+        "evidence_count": 1,
+        "similarity_bps": 10000,
+        "abstained": false,
+        "interval_covered": true
+      },
+      {
+        "metric": "time-to-first-token",
+        "predicted": 51521433.0,
+        "observed": 227621913.0,
+        "relative_error_bps": 7736,
+        "confidence_bps": 5500,
+        "evidence_count": 1,
+        "similarity_bps": 10000,
+        "abstained": false,
+        "interval_covered": false
+      }
+    ],
+    "rationale": "quality gate rejected the candidate: one or more free-output similarity thresholds failed",
+    "optimization_overhead_ns": 304225
+  },
+  "soak": [
+    {
+      "state": "completed",
+      "submitted": 64,
+      "completed": 64,
+      "failed": 0,
+      "rejected": 0,
+      "iterations": 205,
+      "max_active": 4,
+      "max_queued": 32,
+      "max_batch_tokens": 20,
+      "max_host_reserved_bytes": 23592960,
+      "ledger_active_bytes": 0,
+      "sequences_remaining": 0,
+      "adaptations": 12,
+      "event_stats": {
+        "emitted": 204,
+        "accepted": 204,
+        "coalesced": 0,
+        "dropped": 76,
+        "retained": 128
+      },
+      "queue_wait_median_ms": 551.0,
+      "queue_wait_max_ms": 1598
+    },
+    {
+      "state": "completed",
+      "submitted": 64,
+      "completed": 64,
+      "failed": 0,
+      "rejected": 0,
+      "iterations": 205,
+      "max_active": 4,
+      "max_queued": 32,
+      "max_batch_tokens": 20,
+      "max_host_reserved_bytes": 23592960,
+      "ledger_active_bytes": 0,
+      "sequences_remaining": 0,
+      "adaptations": 12,
+      "event_stats": {
+        "emitted": 204,
+        "accepted": 204,
+        "coalesced": 0,
+        "dropped": 76,
+        "retained": 128
+      },
+      "queue_wait_median_ms": 527.0,
+      "queue_wait_max_ms": 1549
+    },
+    {
+      "state": "completed",
+      "submitted": 64,
+      "completed": 64,
+      "failed": 0,
+      "rejected": 0,
+      "iterations": 199,
+      "max_active": 4,
+      "max_queued": 31,
+      "max_batch_tokens": 20,
+      "max_host_reserved_bytes": 23592960,
+      "ledger_active_bytes": 0,
+      "sequences_remaining": 0,
+      "adaptations": 12,
+      "event_stats": {
+        "emitted": 204,
+        "accepted": 204,
+        "coalesced": 0,
+        "dropped": 76,
+        "retained": 128
+      },
+      "queue_wait_median_ms": 529.5,
+      "queue_wait_max_ms": 1544
+    }
+  ],
+  "coexistence": {
+    "idle": [
+      {
+        "serial_ms": 518.728842,
+        "overlapped_ms": 315.507964,
+        "overlap_ms": 217.71246,
+        "temporal_overlap_bps": 9419,
+        "outputs_match": true,
+        "hidden_max_abs_diff": 0.0,
+        "prefetched": 27,
+        "windows": 27
+      },
+      {
+        "serial_ms": 374.4549,
+        "overlapped_ms": 341.691425,
+        "overlap_ms": 227.04609,
+        "temporal_overlap_bps": 9009,
+        "outputs_match": true,
+        "hidden_max_abs_diff": 0.0,
+        "prefetched": 27,
+        "windows": 27
+      },
+      {
+        "serial_ms": 366.607623,
+        "overlapped_ms": 332.339951,
+        "overlap_ms": 218.993586,
+        "temporal_overlap_bps": 9303,
+        "outputs_match": true,
+        "hidden_max_abs_diff": 0.0,
+        "prefetched": 27,
+        "windows": 27
+      }
+    ],
+    "under_continuous_load": [
+      {
+        "serial_ms": 2707.68355,
+        "overlapped_ms": 1561.872932,
+        "overlap_ms": 731.410745,
+        "temporal_overlap_bps": 9706,
+        "outputs_match": true,
+        "hidden_max_abs_diff": 0.0,
+        "prefetched": 27,
+        "windows": 27
+      },
+      {
+        "serial_ms": 1141.741033,
+        "overlapped_ms": 1008.505181,
+        "overlap_ms": 482.880915,
+        "temporal_overlap_bps": 9312,
+        "outputs_match": true,
+        "hidden_max_abs_diff": 0.0,
+        "prefetched": 27,
+        "windows": 27
+      },
+      {
+        "serial_ms": 1098.537325,
+        "overlapped_ms": 926.618865,
+        "overlap_ms": 451.386982,
+        "temporal_overlap_bps": 9378,
+        "outputs_match": true,
+        "hidden_max_abs_diff": 0.0,
+        "prefetched": 27,
+        "windows": 27
+      }
+    ],
+    "load_session": {
+      "state": "completed",
+      "submitted": 256,
+      "completed": 148,
+      "rejected": 108,
+      "failed": 0,
+      "iterations": 111,
+      "ledger_active_bytes": 0,
+      "sequences_remaining": 0
+    }
+  }
+}

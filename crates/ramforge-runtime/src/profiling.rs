@@ -881,6 +881,10 @@ pub struct PerformanceProfileStore {
     /// R7-R9 scheduler, residency and I/O evidence.
     #[serde(default)]
     pub runtime: crate::runtime_intel::RuntimeRegistry,
+    /// R10.5 predictive optimization experiments and the promoted continuous
+    /// configuration. Additive; old stores deserialize to an empty registry.
+    #[serde(default)]
+    pub optimization: crate::runtime_intel::optimization::OptimizationRegistry,
 }
 
 impl Default for PerformanceProfileStore {
@@ -896,6 +900,7 @@ impl Default for PerformanceProfileStore {
             execution: crate::execution_intel::ExecutionRegistry::default(),
             kv: crate::kv_intel::KvRegistry::default(),
             runtime: crate::runtime_intel::RuntimeRegistry::default(),
+            optimization: crate::runtime_intel::optimization::OptimizationRegistry::default(),
         }
     }
 }
@@ -1019,6 +1024,7 @@ impl PerformanceProfileStore {
         self.execution.validate()?;
         self.kv.validate()?;
         self.runtime.validate()?;
+        self.optimization.validate()?;
         Ok(())
     }
 

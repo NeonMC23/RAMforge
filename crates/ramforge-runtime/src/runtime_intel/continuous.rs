@@ -15,6 +15,10 @@ use rand::SeedableRng;
 use serde::{Deserialize, Serialize};
 
 use super::controller::{ControllerState, ControllerTransition};
+use super::events::{
+    decide_replan, EventQueueStats, ReplanAction, ReplanRecord, RuntimeEvent, RuntimeEventKind,
+    RuntimeEventQueue,
+};
 use super::proposal::{ActionKind, AutonomyClass, AutonomyPolicy};
 use super::resource_model::{
     MemoryDomain, ReservationId, ReservationLedger, ResourceId, ResourceKind,
@@ -215,10 +219,16 @@ pub struct ContinuousRequestOutcome {
     pub error: Option<String>,
     pub admitted_iteration: Option<u64>,
     pub admitted_at_ms: Option<u64>,
+    #[serde(default)]
+    pub admitted_at_ns: Option<u64>,
     pub first_token_iteration: Option<u64>,
     pub first_token_at_ms: Option<u64>,
+    #[serde(default)]
+    pub first_token_at_ns: Option<u64>,
     pub completed_iteration: Option<u64>,
     pub completed_at_ms: Option<u64>,
+    #[serde(default)]
+    pub completed_at_ns: Option<u64>,
     pub queue_wait_ms: Option<u64>,
 }
 
@@ -271,6 +281,7 @@ pub struct ContinuousObservation {
     pub max_vram_reserved_bytes: u64,
     pub sequence_slots: usize,
     pub session_wall_ns: u64,
+    pub event_stats: EventQueueStats,
     pub notes: Vec<String>,
 }
 
@@ -315,6 +326,8 @@ pub struct ContinuousSessionReport {
     pub policy: AutonomyPolicy,
     pub iterations: Vec<ContinuousIteration>,
     pub adaptations: Vec<AdaptationRecord>,
+    pub events: Vec<RuntimeEvent>,
+    pub replans: Vec<ReplanRecord>,
     pub outcomes: Vec<ContinuousRequestOutcome>,
     pub reservations: ReservationLedger,
     pub observation: ContinuousObservation,
@@ -504,6 +517,8 @@ pub fn run_continuous_session<E: ContinuousEngine>(
     let mut free_sequences: VecDeque<u32> = (0..input.config.max_active as u32).collect();
     let mut iterations = Vec::new();
     let mut adaptations = Vec::new();
+    let mut events = RuntimeEventQueue::new(128, 50);
+    let mut replans = Vec::new();
     let mut transitions = Vec::new();
     let mut effective_prefill_budget = input.config.max_prefill_tokens_per_iteration;
     let mut prefill_wall_ewma = 0u64;
@@ -600,6 +615,20 @@ pub fn run_continuous_session<E: ContinuousEngine>(
             match scheduler.submit(scheduler_spec, now_ms) {
                 Ok(_) => {
                     queued_now += 1;
+                    record_runtime_event(
+                        &mut events,
+                        &mut replans,
+                        continuous_event(
+                            RuntimeEventKind::RequestArrival,
+                            &input.session_id,
+                            Some(request.request_id),
+                            Some(&input.plan_id),
+                            format!("arrival:{}", request.request_id),
+                            now_ms,
+                            true,
+                        ),
+                        true,
+                    );
                     outcomes.insert(
                         request.request_id,
                         ContinuousRequestOutcome {
@@ -613,10 +642,13 @@ pub fn run_continuous_session<E: ContinuousEngine>(
                             error: None,
                             admitted_iteration: None,
                             admitted_at_ms: None,
+                            admitted_at_ns: None,
                             first_token_iteration: None,
                             first_token_at_ms: None,
+                            first_token_at_ns: None,
                             completed_iteration: None,
                             completed_at_ms: None,
+                            completed_at_ns: None,
                             queue_wait_ms: None,
                         },
                     );
@@ -636,10 +668,13 @@ pub fn run_continuous_session<E: ContinuousEngine>(
                             error: Some(error),
                             admitted_iteration: None,
                             admitted_at_ms: None,
+                            admitted_at_ns: None,
                             first_token_iteration: None,
                             first_token_at_ms: None,
+                            first_token_at_ns: None,
                             completed_iteration: None,
                             completed_at_ms: None,
+                            completed_at_ns: None,
                             queue_wait_ms: None,
                         },
                     );
@@ -662,6 +697,20 @@ pub fn run_continuous_session<E: ContinuousEngine>(
             if let Some(mut active_request) = active.remove(&id) {
                 let released = engine.release_sequence(active_request.sequence);
                 let ledger_ok = release_request_reservations(&mut ledger, &mut active_request);
+                record_runtime_event(
+                    &mut events,
+                    &mut replans,
+                    continuous_event(
+                        RuntimeEventKind::RequestCancellation,
+                        &input.session_id,
+                        Some(id),
+                        Some(&input.plan_id),
+                        format!("cancellation:{id}"),
+                        now_ms,
+                        true,
+                    ),
+                    true,
+                );
                 scheduler.cancel_active(id, now_ms, "cancelled at iteration boundary", &mut admission);
                 let state = if released.is_ok() && ledger_ok {
                     ContinuousRequestState::Cancelled
@@ -672,6 +721,7 @@ pub fn run_continuous_session<E: ContinuousEngine>(
                     outcome.state = state;
                     outcome.completed_iteration = Some(iteration);
                     outcome.completed_at_ms = Some(now_ms);
+                    outcome.completed_at_ns = Some(duration_ns(started.elapsed()));
                     outcome.stop_reason = Some("cancelled".to_string());
                     outcome.error = match (released, ledger_ok) {
                         (Ok(()), true) => None,
@@ -742,6 +792,7 @@ pub fn run_continuous_session<E: ContinuousEngine>(
                                 outcome.error = Some(format!("reservation failed: {error}"));
                                 outcome.completed_iteration = Some(iteration);
                                 outcome.completed_at_ms = Some(now_ms);
+                    outcome.completed_at_ns = Some(duration_ns(started.elapsed()));
                             }
                             totals.failed += 1;
                             continue;
@@ -779,6 +830,7 @@ pub fn run_continuous_session<E: ContinuousEngine>(
                         outcome.sequence = Some(sequence);
                         outcome.admitted_iteration = Some(iteration);
                         outcome.admitted_at_ms = Some(now_ms);
+                        outcome.admitted_at_ns = Some(duration_ns(started.elapsed()));
                     }
                     // Record the queue wait from the scheduler's own record.
                     if let Some(record) = scheduler.record(spec.request_id) {
@@ -788,6 +840,20 @@ pub fn run_continuous_session<E: ContinuousEngine>(
                     }
                     active.insert(spec.request_id, active_request);
                     admitted_now.push(spec.request_id);
+                    record_runtime_event(
+                        &mut events,
+                        &mut replans,
+                        continuous_event(
+                            RuntimeEventKind::RequestAdmission,
+                            &input.session_id,
+                            Some(spec.request_id),
+                            Some(&input.plan_id),
+                            format!("admission:{}", spec.request_id),
+                            now_ms,
+                            true,
+                        ),
+                        free_slots > 1,
+                    );
                     totals.admitted += 1;
                 }
             }
@@ -807,6 +873,7 @@ pub fn run_continuous_session<E: ContinuousEngine>(
                     outcome.state = ContinuousRequestState::Expired;
                     outcome.completed_iteration = Some(iteration);
                     outcome.completed_at_ms = Some(now_ms);
+                    outcome.completed_at_ns = Some(duration_ns(started.elapsed()));
                     outcome.error = record.error.clone();
                     totals.failed += 1;
                 }
@@ -814,12 +881,14 @@ pub fn run_continuous_session<E: ContinuousEngine>(
                     outcome.state = ContinuousRequestState::Cancelled;
                     outcome.completed_iteration = Some(iteration);
                     outcome.completed_at_ms = Some(now_ms);
+                    outcome.completed_at_ns = Some(duration_ns(started.elapsed()));
                     outcome.error = record.error.clone();
                 }
                 super::scheduler::RequestState::Failed => {
                     outcome.state = ContinuousRequestState::Failed;
                     outcome.completed_iteration = Some(iteration);
                     outcome.completed_at_ms = Some(now_ms);
+                    outcome.completed_at_ns = Some(duration_ns(started.elapsed()));
                     outcome.error = record.error.clone();
                     totals.failed += 1;
                 }
@@ -943,6 +1012,7 @@ pub fn run_continuous_session<E: ContinuousEngine>(
                         );
                         outcome.completed_iteration = Some(iteration);
                         outcome.completed_at_ms = Some(now);
+                        outcome.completed_at_ns = Some(duration_ns(started.elapsed()));
                     }
                 }
                 break;
@@ -977,6 +1047,7 @@ pub fn run_continuous_session<E: ContinuousEngine>(
                             outcome.error = Some(format!("native continuous step failed: {error}"));
                             outcome.completed_iteration = Some(iteration);
                             outcome.completed_at_ms = Some(now_ms);
+                    outcome.completed_at_ns = Some(duration_ns(started.elapsed()));
                         }
                         totals.failed += 1;
                     }
@@ -1009,6 +1080,7 @@ pub fn run_continuous_session<E: ContinuousEngine>(
                         outcome.error = engine_error.clone();
                         outcome.completed_iteration = Some(iteration);
                         outcome.completed_at_ms = Some(now_ms);
+                    outcome.completed_at_ns = Some(duration_ns(started.elapsed()));
                     }
                     totals.failed += 1;
                 }
@@ -1059,6 +1131,7 @@ pub fn run_continuous_session<E: ContinuousEngine>(
                         outcome.error = Some(format!("sampling failed: {error}"));
                         outcome.completed_iteration = Some(iteration);
                         outcome.completed_at_ms = Some(now_ms);
+                    outcome.completed_at_ns = Some(duration_ns(started.elapsed()));
                     }
                     totals.failed += 1;
                     failed_now.push(id);
@@ -1091,6 +1164,7 @@ pub fn run_continuous_session<E: ContinuousEngine>(
                 if outcome.first_token_iteration.is_none() {
                     outcome.first_token_iteration = Some(iteration);
                     outcome.first_token_at_ms = Some(now_ms);
+                    outcome.first_token_at_ns = Some(duration_ns(started.elapsed()));
                 }
                 if outcome.state == ContinuousRequestState::Prefilling {
                     outcome.state = ContinuousRequestState::Decoding;
@@ -1127,6 +1201,20 @@ pub fn run_continuous_session<E: ContinuousEngine>(
                     .map(|first| first.saturating_sub(started_ms)),
             };
             if state == ContinuousRequestState::Completed {
+                record_runtime_event(
+                    &mut events,
+                    &mut replans,
+                    continuous_event(
+                        RuntimeEventKind::RequestCompletion,
+                        &input.session_id,
+                        Some(id),
+                        Some(&input.plan_id),
+                        format!("completion:{id}"),
+                        now_ms,
+                        true,
+                    ),
+                    true,
+                );
                 scheduler.complete_request(&outcome, now_ms, &mut admission);
                 free_sequences.push_back(active_request.sequence);
                 totals.completed += 1;
@@ -1147,6 +1235,7 @@ pub fn run_continuous_session<E: ContinuousEngine>(
                 record.error = error;
                 record.completed_iteration = Some(iteration);
                 record.completed_at_ms = Some(now_ms);
+                record.completed_at_ns = Some(duration_ns(started.elapsed()));
             }
         }
 
@@ -1200,6 +1289,20 @@ pub fn run_continuous_session<E: ContinuousEngine>(
                     rationale: rationale.to_string(),
                 };
                 adaptations.push(record.clone());
+                record_runtime_event(
+                    &mut events,
+                    &mut replans,
+                    continuous_event(
+                        RuntimeEventKind::Adaptation,
+                        &input.session_id,
+                        None,
+                        Some(&input.plan_id),
+                        format!("adaptation:{iteration}"),
+                        now_ms,
+                        true,
+                    ),
+                    true,
+                );
                 adaptation_record = Some(record);
                 effective_prefill_budget = after;
             }
@@ -1293,10 +1396,13 @@ pub fn run_continuous_session<E: ContinuousEngine>(
                 error: Some("arrival was not reached within the session boundary".to_string()),
                 admitted_iteration: None,
                 admitted_at_ms: None,
+                admitted_at_ns: None,
                 first_token_iteration: None,
                 first_token_at_ms: None,
+                first_token_at_ns: None,
                 completed_iteration: None,
                 completed_at_ms: None,
+                completed_at_ns: None,
                 queue_wait_ms: None,
             },
         );
@@ -1318,6 +1424,7 @@ pub fn run_continuous_session<E: ContinuousEngine>(
             outcome.error = Some("continuous session ended before admission".to_string());
             outcome.completed_iteration = Some(totals.iterations);
             outcome.completed_at_ms = Some(now_ms);
+                    outcome.completed_at_ns = Some(duration_ns(started.elapsed()));
             totals.failed += 1;
         }
     }
@@ -1393,6 +1500,7 @@ pub fn run_continuous_session<E: ContinuousEngine>(
         max_vram_reserved_bytes: max_vram_reserved,
         sequence_slots: input.config.max_active,
         session_wall_ns: wall_ns,
+        event_stats: events.stats(),
         notes: vec![
             "sequence removal is logical KV removal; physical page reclamation is not claimed"
                 .to_string(),
@@ -1464,6 +1572,8 @@ pub fn run_continuous_session<E: ContinuousEngine>(
         policy: input.policy,
         iterations,
         adaptations,
+        events: events.events().iter().cloned().collect(),
+        replans,
         outcomes: outcomes_vec,
         reservations: ledger,
         observation,
@@ -1534,6 +1644,53 @@ fn adapt_prefill_budget(
         ));
     }
     None
+}
+
+fn continuous_event(
+    kind: RuntimeEventKind,
+    session_id: &str,
+    request_id: Option<u64>,
+    plan_id: Option<&str>,
+    dedup_key: String,
+    now_ms: u64,
+    safe_boundary: bool,
+) -> RuntimeEvent {
+    RuntimeEvent {
+        schema_version: super::events::EVENT_SCHEMA_VERSION,
+        event_id: format!("{session_id}:{dedup_key}:{now_ms}"),
+        kind,
+        at_unix_ms: Some(now_ms),
+        session_id: session_id.to_string(),
+        request_id,
+        plan_id: plan_id.map(|plan| plan.to_string()),
+        source: "continuous-session".to_string(),
+        dedup_key,
+        safe_boundary,
+        observed: std::collections::BTreeMap::new(),
+        confidence_bps: Some(10_000),
+        provenance: vec!["continuous session direct observation".to_string()],
+        occurrences: 1,
+        first_at_unix_ms: Some(now_ms),
+        last_at_unix_ms: Some(now_ms),
+    }
+}
+
+fn record_runtime_event(
+    queue: &mut RuntimeEventQueue,
+    replans: &mut Vec<ReplanRecord>,
+    event: RuntimeEvent,
+    admission_possible: bool,
+) {
+    let decision = decide_replan(&event, admission_possible);
+    if matches!(
+        queue.push(event),
+        super::events::EventPushOutcome::Dropped
+    ) {
+        return;
+    }
+    if decision.action != ReplanAction::NoOp && replans.len() < 256 {
+        replans.push(decision);
+    }
 }
 
 fn push_session_transition(
@@ -1802,6 +1959,22 @@ mod tests {
             .transitions
             .iter()
             .any(|transition| transition.to == ControllerState::Executing));
+        assert!(report
+            .events
+            .iter()
+            .any(|event| event.kind == RuntimeEventKind::RequestArrival));
+        assert!(report
+            .events
+            .iter()
+            .any(|event| event.kind == RuntimeEventKind::RequestCompletion));
+        assert!(report
+            .replans
+            .iter()
+            .any(|replan| replan.action == ReplanAction::AdmitAtBoundary));
+        assert!(report
+            .replans
+            .iter()
+            .all(|replan| replan.committed_operations_unchanged));
     }
 
     #[test]

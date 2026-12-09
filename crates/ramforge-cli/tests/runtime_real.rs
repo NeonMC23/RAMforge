@@ -498,6 +498,129 @@ fn continuous_session_cancellation_does_not_corrupt_siblings() {
 
 #[test]
 #[ignore = "requires FORGE_TEST_MODEL and native llama.cpp libraries"]
+fn optimization_cycle_predicts_compares_and_promotes_or_rejects() {
+    let requests = std::env::temp_dir().join(format!(
+        "ramforge-r105-requests-{}.json",
+        std::process::id()
+    ));
+    let store = std::env::temp_dir().join(format!(
+        "ramforge-r105-store-{}.json",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&store);
+    let long_prompt = "In the history of computing, reliable systems require careful attention to memory, scheduling, and failure handling. ".repeat(8);
+    let value = serde_json::json!([
+        {"prompt": long_prompt, "max_tokens": 4, "arrival_iteration": 0, "seed": 1}
+    ]);
+    std::fs::write(&requests, serde_json::to_vec(&value).unwrap()).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_ramforge"))
+        .args([
+            "optimize-continuous",
+            "cycle",
+            &model(),
+            "--context",
+            "512",
+            "--batch",
+            "512",
+            "--ubatch",
+            "512",
+            "--max-active",
+            "1",
+            "--max-tokens",
+            "4",
+            "--trials",
+            "2",
+            "--baseline-prefill",
+            "16",
+            "--candidate-prefill",
+            "64",
+            "--requests-json",
+            requests.to_str().unwrap(),
+            "--host-budget",
+            "512MiB",
+            "--headroom",
+            "32MiB",
+            "--performance-profile",
+            store.to_str().unwrap(),
+            "--confirm",
+            "--json",
+        ])
+        .output()
+        .expect("run optimization cycle");
+    assert!(
+        output.status.success(),
+        "optimization cycle failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let experiment: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(matches!(
+        experiment["decision"].as_str(),
+        Some("promote" | "reject" | "abstain")
+    ));
+    assert_eq!(experiment["baseline"]["trials"], 2);
+    assert_eq!(experiment["candidate"]["trials"], 2);
+    assert!(!experiment["prediction"].as_array().unwrap().is_empty());
+    assert!(experiment["quality"]["prompts"].as_u64().unwrap() >= 1);
+    let stored: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&store).unwrap()).unwrap();
+    assert_eq!(
+        stored["optimization"]["experiments"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    if experiment["decision"] == "promote" {
+        let promoted = &stored["optimization"]["promoted"];
+        assert_eq!(promoted["max_prefill_tokens"], 64);
+        let run = Command::new(env!("CARGO_BIN_EXE_ramforge"))
+            .args([
+                "schedule",
+                "continuous",
+                &model(),
+                "--context",
+                "512",
+                "--batch",
+                "512",
+                "--ubatch",
+                "512",
+                "--max-active",
+                "1",
+                "--max-tokens",
+                "4",
+                "--max-prefill-tokens",
+                "16",
+                "--host-budget",
+                "512MiB",
+                "--headroom",
+                "32MiB",
+                "--requests-json",
+                requests.to_str().unwrap(),
+                "--performance-profile",
+                store.to_str().unwrap(),
+                "--use-promoted",
+                "--confirm",
+                "--json",
+            ])
+            .output()
+            .expect("run promoted continuous session");
+        assert!(
+            run.status.success(),
+            "promoted run failed: {}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+        let report: serde_json::Value = serde_json::from_slice(&run.stdout).unwrap();
+        assert_eq!(
+            report["config"]["max_prefill_tokens_per_iteration"],
+            64
+        );
+    }
+    let _ = std::fs::remove_file(&requests);
+    let _ = std::fs::remove_file(store);
+}
+
+#[test]
+#[ignore = "requires FORGE_TEST_MODEL and native llama.cpp libraries"]
 fn continuous_session_requires_confirmation() {
     let output = Command::new(env!("CARGO_BIN_EXE_ramforge"))
         .args([

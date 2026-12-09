@@ -3,7 +3,9 @@
 pub mod capability_model;
 pub mod continuous;
 pub mod controller;
+pub mod events;
 pub mod io;
+pub mod optimization;
 pub mod proposal;
 pub mod registry;
 pub mod residency;
@@ -26,10 +28,20 @@ pub use continuous::{
     ContinuousRequestState, ContinuousRunInput, ContinuousSessionReport, ContinuousStep,
     ContinuousStepOutput, ContinuousTotals, CONTINUOUS_SCHEMA_VERSION,
 };
+pub use events::{
+    decide_replan, EventPushOutcome, EventQueueStats, ReplanAction, ReplanBoundary, ReplanRecord,
+    RuntimeEvent, RuntimeEventKind, RuntimeEventQueue, EVENT_SCHEMA_VERSION,
+};
 pub use controller::{
     ControllerEvaluation, ControllerObservation, ControllerQuality, ControllerReconciliation,
     ControllerRequest, ControllerRun, ControllerState, ControllerTransition, ExecutionController,
     ReconciliationCheck, ReconciliationStatus, CONTROLLER_SCHEMA_VERSION,
+};
+pub use optimization::{
+    continuous_identity, evaluate_optimization, ContinuousRunSummary, ContinuousWorkloadKey,
+    OptimizationDecision,
+    OptimizationExperiment, OptimizationPolicy, OptimizationRegistry, PredictionComparison,
+    PromotedContinuousConfig, QualitySummary, OPTIMIZATION_SCHEMA_VERSION,
 };
 pub use proposal::{
     ActionKind, AutonomyClass, AutonomyPolicy, CapabilityRequirement, PlannerKind, PlannerProposal,

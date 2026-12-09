@@ -554,7 +554,73 @@ enum ScheduleCommands {
         vram_budget: Option<String>,
         #[arg(long, default_value = "64MiB")]
         headroom: String,
+        /// Optional profile store for prediction evidence and promoted configs
+        #[arg(long, value_name = "PATH")]
+        performance_profile: Option<PathBuf>,
+        /// Apply the promoted continuous configuration from the profile store
+        #[arg(long)]
+        use_promoted: bool,
         /// Required to authorize the continuous session
+        #[arg(long)]
+        confirm: bool,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum OptimizeCommands {
+    /// Run a baseline/candidate continuous experiment and record the decision
+    Cycle {
+        model: PathBuf,
+        #[arg(long, default_value_t = 512)]
+        context: u32,
+        #[arg(long, default_value_t = 512)]
+        batch: u32,
+        #[arg(long, default_value_t = 512)]
+        ubatch: u32,
+        #[arg(long, default_value = "cpu")]
+        device: String,
+        #[arg(long, default_value_t = 0)]
+        gpu_layers: u32,
+        #[arg(long, default_value = "f16")]
+        kv_type_k: String,
+        #[arg(long, default_value = "f16")]
+        kv_type_v: String,
+        #[arg(long, default_value = "auto")]
+        flash_attn: String,
+        #[arg(long, default_value = "balanced")]
+        policy: String,
+        #[arg(long, default_value_t = 2)]
+        max_active: usize,
+        #[arg(long, default_value_t = 32)]
+        max_queue: usize,
+        #[arg(long, default_value_t = 512)]
+        max_batch_tokens: u32,
+        #[arg(long, default_value_t = 256)]
+        baseline_prefill: u32,
+        #[arg(long, default_value_t = 64)]
+        candidate_prefill: u32,
+        #[arg(long, default_value_t = 16)]
+        max_tokens: u32,
+        #[arg(long, default_value_t = 2)]
+        trials: u32,
+        #[arg(long, value_name = "PATH")]
+        requests_json: PathBuf,
+        #[arg(long)]
+        host_budget: Option<String>,
+        #[arg(long)]
+        vram_budget: Option<String>,
+        #[arg(long, default_value = "64MiB")]
+        headroom: String,
+        #[arg(long, value_name = "PATH")]
+        performance_profile: Option<PathBuf>,
+        /// Minimum median throughput improvement in basis points
+        #[arg(long, default_value_t = 500)]
+        min_improvement_bps: u32,
+        /// Maximum allowed p95 completion-latency regression in basis points
+        #[arg(long, default_value_t = 1000)]
+        max_latency_regression_bps: u32,
         #[arg(long)]
         confirm: bool,
         #[arg(long)]
@@ -1797,6 +1863,11 @@ enum Commands {
     Schedule {
         #[command(subcommand)]
         command: ScheduleCommands,
+    },
+    /// R10.5 prediction, quality-gated experiments and promotion
+    OptimizeContinuous {
+        #[command(subcommand)]
+        command: OptimizeCommands,
     },
     /// R8 residency capability, planning and real transfer diagnostics
     Residency {
@@ -3100,6 +3171,12 @@ fn main() {
         }
         Commands::Schedule { command } => {
             if let Err(error) = run_schedule(command) {
+                eprintln!("Error: {error}");
+                std::process::exit(1);
+            }
+        }
+        Commands::OptimizeContinuous { command } => {
+            if let Err(error) = run_optimize(command) {
                 eprintln!("Error: {error}");
                 std::process::exit(1);
             }
@@ -16747,6 +16824,8 @@ fn run_schedule_continuous(
     host_budget: Option<String>,
     vram_budget: Option<String>,
     headroom: String,
+    performance_profile: Option<PathBuf>,
+    use_promoted: bool,
     confirm: bool,
     json: bool,
 ) -> anyhow::Result<()> {
@@ -16755,13 +16834,31 @@ fn run_schedule_continuous(
             "schedule continuous requires --confirm to authorize a real session"
         ));
     }
+    let mut policy = ramforge_runtime::runtime_intel::SchedulerPolicy::parse(&policy)
+        .ok_or_else(|| anyhow::anyhow!("unknown scheduler policy {policy:?}"))?;
+    let mut max_active = max_active;
+    let mut max_batch_tokens = max_batch_tokens;
+    let mut max_prefill_tokens = max_prefill_tokens;
+    if use_promoted {
+        let path = performance_profile.as_ref().ok_or_else(|| {
+            anyhow::anyhow!("--use-promoted requires --performance-profile")
+        })?;
+        let store = ramforge_runtime::PerformanceProfileStore::load(path)
+            .map_err(|error| anyhow::anyhow!(error))?;
+        let promoted = store.optimization.promoted.ok_or_else(|| {
+            anyhow::anyhow!("no promoted continuous configuration is stored")
+        })?;
+        max_active = promoted.max_active;
+        max_batch_tokens = promoted.max_batch_tokens;
+        max_prefill_tokens = promoted.max_prefill_tokens;
+        policy = ramforge_runtime::runtime_intel::SchedulerPolicy::parse(&promoted.policy)
+            .ok_or_else(|| anyhow::anyhow!("promoted policy {} is unknown", promoted.policy))?;
+    }
     if request.is_empty() && requests_json.is_none() {
         return Err(anyhow::anyhow!(
             "provide at least one --request or --requests-json"
         ));
     }
-    let policy = ramforge_runtime::runtime_intel::SchedulerPolicy::parse(&policy)
-        .ok_or_else(|| anyhow::anyhow!("unknown scheduler policy {policy:?}"))?;
     let headroom_bytes = parse_memory_size(&headroom)
         .map_err(|error| anyhow::anyhow!("invalid --headroom: {error}"))?;
     let defaults = ContinuousRequestInput {
@@ -17086,6 +17183,578 @@ fn run_schedule_continuous(
     Ok(())
 }
 
+fn run_optimize(command: OptimizeCommands) -> anyhow::Result<()> {
+    match command {
+        OptimizeCommands::Cycle {
+            model,
+            context,
+            batch,
+            ubatch,
+            device,
+            gpu_layers,
+            kv_type_k,
+            kv_type_v,
+            flash_attn,
+            policy,
+            max_active,
+            max_queue,
+            max_batch_tokens,
+            baseline_prefill,
+            candidate_prefill,
+            max_tokens,
+            trials,
+            requests_json,
+            host_budget,
+            vram_budget,
+            headroom,
+            performance_profile,
+            min_improvement_bps,
+            max_latency_regression_bps,
+            confirm,
+            json,
+        } => run_optimize_cycle(
+            model,
+            context,
+            batch,
+            ubatch,
+            device,
+            gpu_layers,
+            kv_type_k,
+            kv_type_v,
+            flash_attn,
+            policy,
+            max_active,
+            max_queue,
+            max_batch_tokens,
+            baseline_prefill,
+            candidate_prefill,
+            max_tokens,
+            trials,
+            requests_json,
+            host_budget,
+            vram_budget,
+            headroom,
+            performance_profile,
+            min_improvement_bps,
+            max_latency_regression_bps,
+            confirm,
+            json,
+        ),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn continuous_child_run(
+    model: &std::path::Path,
+    context: u32,
+    batch: u32,
+    ubatch: u32,
+    device: &str,
+    gpu_layers: u32,
+    kv_type_k: &str,
+    kv_type_v: &str,
+    flash_attn: &str,
+    policy: &str,
+    max_active: usize,
+    max_queue: usize,
+    max_batch_tokens: u32,
+    prefill: u32,
+    max_tokens: u32,
+    requests_json: &std::path::Path,
+    host_budget: Option<&str>,
+    vram_budget: Option<&str>,
+    headroom: &str,
+) -> anyhow::Result<ramforge_runtime::runtime_intel::ContinuousSessionReport> {
+    let exe = std::env::current_exe()
+        .map_err(|error| anyhow::anyhow!("resolve current executable: {error}"))?;
+    let mut command = std::process::Command::new(exe);
+    command.args([
+        "schedule",
+        "continuous",
+        &model.to_string_lossy(),
+        "--context",
+        &context.to_string(),
+        "--batch",
+        &batch.to_string(),
+        "--ubatch",
+        &ubatch.to_string(),
+        "--device",
+        device,
+        "--gpu-layers",
+        &gpu_layers.to_string(),
+        "--kv-type-k",
+        kv_type_k,
+        "--kv-type-v",
+        kv_type_v,
+        "--flash-attn",
+        flash_attn,
+        "--policy",
+        policy,
+        "--max-active",
+        &max_active.to_string(),
+        "--max-queue",
+        &max_queue.to_string(),
+        "--max-batch-tokens",
+        &max_batch_tokens.to_string(),
+        "--max-prefill-tokens",
+        &prefill.to_string(),
+        "--max-tokens",
+        &max_tokens.to_string(),
+        "--headroom",
+        headroom,
+        "--requests-json",
+        &requests_json.to_string_lossy(),
+        "--confirm",
+        "--json",
+    ]);
+    if let Some(host) = host_budget {
+        command.args(["--host-budget", host]);
+    }
+    if let Some(vram) = vram_budget {
+        command.args(["--vram-budget", vram]);
+    }
+    let output = command
+        .output()
+        .map_err(|error| anyhow::anyhow!("run continuous child: {error}"))?;
+    if !output.status.success() {
+        return Err(anyhow::anyhow!(
+            "continuous child failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    serde_json::from_slice(&output.stdout)
+        .map_err(|error| anyhow::anyhow!("parse continuous child report: {error}"))
+}
+
+fn quality_groups(
+    reports: &[ramforge_runtime::runtime_intel::ContinuousSessionReport],
+) -> Vec<Vec<ramforge_runtime::intelligence::quality::OutputSample>> {
+    let request_count = reports
+        .iter()
+        .map(|report| report.outcomes.len())
+        .min()
+        .unwrap_or(0);
+    let mut groups = Vec::with_capacity(request_count);
+    for index in 0..request_count {
+        let request_id = index as u64 + 1;
+        let mut samples = Vec::new();
+        for report in reports {
+            if let Some(outcome) = report
+                .outcomes
+                .iter()
+                .find(|outcome| outcome.request_id == request_id)
+            {
+                samples.push(ramforge_runtime::intelligence::quality::OutputSample {
+                    token_ids: outcome.generated_tokens.clone(),
+                    text: outcome.text.clone(),
+                    stop_reason: outcome.stop_reason.clone().unwrap_or_default(),
+                });
+            }
+        }
+        groups.push(samples);
+    }
+    groups
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_optimize_cycle(
+    model: PathBuf,
+    context: u32,
+    batch: u32,
+    ubatch: u32,
+    device: String,
+    gpu_layers: u32,
+    kv_type_k: String,
+    kv_type_v: String,
+    flash_attn: String,
+    policy: String,
+    max_active: usize,
+    max_queue: usize,
+    max_batch_tokens: u32,
+    baseline_prefill: u32,
+    candidate_prefill: u32,
+    max_tokens: u32,
+    trials: u32,
+    requests_json: PathBuf,
+    host_budget: Option<String>,
+    vram_budget: Option<String>,
+    headroom: String,
+    performance_profile: Option<PathBuf>,
+    min_improvement_bps: u32,
+    max_latency_regression_bps: u32,
+    confirm: bool,
+    json: bool,
+) -> anyhow::Result<()> {
+    if !confirm {
+        return Err(anyhow::anyhow!(
+            "optimize cycle requires --confirm to authorize real experiments"
+        ));
+    }
+    if trials < 2 {
+        return Err(anyhow::anyhow!("--trials must be at least 2"));
+    }
+    if baseline_prefill == 0 || candidate_prefill == 0 {
+        return Err(anyhow::anyhow!("prefill budgets must be positive"));
+    }
+    let policy = ramforge_runtime::runtime_intel::SchedulerPolicy::parse(&policy)
+        .ok_or_else(|| anyhow::anyhow!("unknown scheduler policy {policy:?}"))?;
+    let host_arg = host_budget.as_deref();
+    let vram_arg = vram_budget.as_deref();
+    // Warm page cache and model load before measured baseline trials.
+    let _ = continuous_child_run(
+        &model,
+        context,
+        batch,
+        ubatch,
+        &device,
+        gpu_layers,
+        &kv_type_k,
+        &kv_type_v,
+        &flash_attn,
+        policy.label(),
+        max_active,
+        max_queue,
+        max_batch_tokens,
+        baseline_prefill,
+        max_tokens,
+        &requests_json,
+        host_arg,
+        vram_arg,
+        &headroom,
+    )?;
+    let mut baseline_reports = Vec::new();
+    for _ in 0..trials {
+        baseline_reports.push(continuous_child_run(
+            &model,
+            context,
+            batch,
+            ubatch,
+            &device,
+            gpu_layers,
+            &kv_type_k,
+            &kv_type_v,
+            &flash_attn,
+            policy.label(),
+            max_active,
+            max_queue,
+            max_batch_tokens,
+            baseline_prefill,
+            max_tokens,
+            &requests_json,
+            host_arg,
+            vram_arg,
+            &headroom,
+        )?);
+    }
+    let baseline_summary =
+        ramforge_runtime::runtime_intel::ContinuousRunSummary::from_reports(&baseline_reports)
+            .map_err(|error| anyhow::anyhow!(error))?;
+    let candidate_config = ramforge_runtime::runtime_intel::ContinuousConfig {
+        policy,
+        max_queue,
+        max_active,
+        max_batch_tokens,
+        max_prefill_tokens_per_iteration: candidate_prefill,
+        ..ramforge_runtime::runtime_intel::ContinuousConfig::default()
+    };
+    let baseline_config = ramforge_runtime::runtime_intel::ContinuousConfig {
+        policy,
+        max_queue,
+        max_active,
+        max_batch_tokens,
+        max_prefill_tokens_per_iteration: baseline_prefill,
+        ..ramforge_runtime::runtime_intel::ContinuousConfig::default()
+    };
+    let prompt_tokens = baseline_reports
+        .first()
+        .map(|report| report.totals.prompt_tokens)
+        .unwrap_or(0);
+    let baseline_key = ramforge_runtime::runtime_intel::ContinuousWorkloadKey::from_config(
+        &baseline_config,
+        max_tokens,
+        prompt_tokens,
+        "scheduled",
+    );
+    let candidate_key = ramforge_runtime::runtime_intel::ContinuousWorkloadKey::from_config(
+        &candidate_config,
+        max_tokens,
+        prompt_tokens,
+        "scheduled",
+    );
+    let threads = resolve_thread_count(0)?;
+    let format_k = ramforge_runtime::KvCacheType::parse(&kv_type_k)
+        .map_err(|error| anyhow::anyhow!(error))?;
+    let format_v = ramforge_runtime::KvCacheType::parse(&kv_type_v)
+        .map_err(|error| anyhow::anyhow!(error))?;
+    let flash = ramforge_runtime::FlashAttentionMode::parse(&flash_attn)
+        .map_err(|error| anyhow::anyhow!(error))?;
+    let context_config = ramforge_runtime::ContextConfig {
+        kv_type_k: Some(format_k),
+        kv_type_v: Some(format_v),
+        flash_attn: Some(flash),
+        batch_tokens: Some(batch),
+        ubatch_tokens: Some(ubatch),
+        sequence_max: Some(max_active as u32),
+        ..ramforge_runtime::ContextConfig::default()
+    };
+    let inputs = collect_adaptive_inputs(
+        &model,
+        None,
+        context,
+        batch,
+        threads,
+        &context_config,
+        None,
+    )?;
+    let workload = ramforge_runtime::profiling::WorkloadProfile {
+        context_tokens: context,
+        batch_tokens: batch,
+        ubatch_tokens: ubatch,
+        sequence_max: max_active as u32,
+        threads,
+        gpu_layers,
+        kv_type_k: kv_type_k.clone(),
+        kv_type_v: kv_type_v.clone(),
+        load_mode: "mmap".to_string(),
+        no_repack: false,
+        backend: if gpu_layers == 0 { "cpu".to_string() } else { "forgecore".to_string() },
+        device_id: device.clone(),
+        residency: "continuous".to_string(),
+        draft_model_fingerprint: None,
+        draft_tokens: None,
+        max_tokens: Some(max_tokens),
+        ram_budget_bytes: host_budget.as_deref().and_then(|value| parse_memory_size(value).ok()),
+    };
+    let base_identity =
+        ramforge_runtime::profiling::performance_identity(&inputs.model, &inputs.hardware, &workload);
+    let baseline_identity =
+        ramforge_runtime::runtime_intel::continuous_identity(base_identity.clone(), &baseline_key);
+    let candidate_identity =
+        ramforge_runtime::runtime_intel::continuous_identity(base_identity, &candidate_key);
+    let quality_config = ramforge_runtime::intelligence::quality::QualityGateConfig::default();
+    let baseline_groups = quality_groups(&baseline_reports);
+    let (mut store, warnings) = match performance_profile.as_ref() {
+        Some(path) => ramforge_runtime::PerformanceProfileStore::load_recovering(path),
+        None => (ramforge_runtime::PerformanceProfileStore::default(), Vec::new()),
+    };
+    for warning in warnings {
+        eprintln!("Profile warning: {warning}");
+    }
+    let baseline_quality_evidence = ramforge_runtime::profiling::QualityEvidence {
+        status: "not-evaluated".to_string(),
+        prompts: baseline_groups.len() as u32,
+        exact_matches: 0,
+        detail: vec!["quality is evaluated comparatively after the candidate runs".to_string()],
+    };
+    let baseline_record = ramforge_runtime::runtime_intel::optimization::performance_record(
+        baseline_identity,
+        &baseline_summary,
+        Some(baseline_quality_evidence),
+    )
+    .map_err(|error| anyhow::anyhow!(error))?;
+    store.records.push(baseline_record);
+    let prediction_started = std::time::Instant::now();
+    let predictor = ramforge_runtime::intelligence::predict::Predictor::with_context(
+        &store,
+        &inputs.model,
+        &inputs.hardware,
+    );
+    let throughput_prediction = predictor.predict(
+        &candidate_identity,
+        ramforge_runtime::intelligence::predict::PredictionMetric::GenerationTokensPerSecond,
+    );
+    let ttft_prediction = predictor.predict(
+        &candidate_identity,
+        ramforge_runtime::intelligence::predict::PredictionMetric::TimeToFirstTokenNs,
+    );
+    let mut optimization_overhead_ns = prediction_started.elapsed().as_nanos() as u64;
+    let mut candidate_reports = Vec::new();
+    for _ in 0..trials {
+        candidate_reports.push(continuous_child_run(
+            &model,
+            context,
+            batch,
+            ubatch,
+            &device,
+            gpu_layers,
+            &kv_type_k,
+            &kv_type_v,
+            &flash_attn,
+            policy.label(),
+            max_active,
+            max_queue,
+            max_batch_tokens,
+            candidate_prefill,
+            max_tokens,
+            &requests_json,
+            host_arg,
+            vram_arg,
+            &headroom,
+        )?);
+    }
+    let candidate_summary =
+        ramforge_runtime::runtime_intel::ContinuousRunSummary::from_reports(&candidate_reports)
+            .map_err(|error| anyhow::anyhow!(error))?;
+    let evaluation_started = std::time::Instant::now();
+    let candidate_groups = quality_groups(&candidate_reports);
+    let quality_report = ramforge_runtime::intelligence::quality::evaluate_quality_groups(
+        &baseline_groups,
+        &candidate_groups,
+        &quality_config,
+    );
+    let quality_summary =
+        ramforge_runtime::runtime_intel::QualitySummary::from_report(&quality_report);
+    let mut predictions = vec![
+        ramforge_runtime::runtime_intel::PredictionComparison::from_prediction(
+            &throughput_prediction,
+            candidate_summary.tokens_per_second_median,
+        ),
+    ];
+    if let Some(ttft) = candidate_summary.time_to_first_token_ns_median {
+        predictions.push(
+            ramforge_runtime::runtime_intel::PredictionComparison::from_prediction(
+                &ttft_prediction,
+                ttft as f64,
+            ),
+        );
+    }
+    let optimization_policy = ramforge_runtime::runtime_intel::OptimizationPolicy {
+        min_improvement_bps,
+        max_latency_regression_bps,
+        min_trials: trials,
+    };
+    let (decision, rationale) = ramforge_runtime::runtime_intel::evaluate_optimization(
+        &baseline_summary,
+        &candidate_summary,
+        &quality_summary,
+        &optimization_policy,
+    );
+    optimization_overhead_ns = optimization_overhead_ns
+        .saturating_add(evaluation_started.elapsed().as_nanos() as u64);
+    let experiment_id = format!(
+        "continuous-opt-{}",
+        ramforge_runtime::profiling::now_unix_ms().unwrap_or(0)
+    );
+    let quality_evidence = ramforge_runtime::profiling::QualityEvidence {
+        status: quality_summary.status.clone(),
+        prompts: quality_summary.prompts,
+        exact_matches: quality_summary.exact_matches,
+        detail: quality_summary.reasons.clone(),
+    };
+    let candidate_record = ramforge_runtime::runtime_intel::optimization::performance_record(
+        candidate_identity,
+        &candidate_summary,
+        Some(quality_evidence.clone()),
+    )
+    .map_err(|error| anyhow::anyhow!(error))?;
+    store.records.push(candidate_record);
+    let experiment = ramforge_runtime::runtime_intel::OptimizationExperiment {
+        schema_version: ramforge_runtime::runtime_intel::OPTIMIZATION_SCHEMA_VERSION,
+        experiment_id: experiment_id.clone(),
+        workload_key: candidate_key,
+        baseline: baseline_summary.clone(),
+        candidate: candidate_summary.clone(),
+        prediction: predictions,
+        quality: quality_summary.clone(),
+        decision,
+        rationale: rationale.clone(),
+        min_improvement_bps,
+        max_latency_regression_bps,
+        min_trials: trials,
+        policy_id: "cli-optimize".to_string(),
+        optimization_overhead_ns,
+        created_at_unix_ms: ramforge_runtime::profiling::now_unix_ms(),
+        limitations: vec![
+            "experiments run as separate processes with fresh model contexts".to_string(),
+            "prediction evidence is scoped by the continuous context key".to_string(),
+        ],
+    };
+    experiment.validate().map_err(|error| anyhow::anyhow!(error))?;
+    store
+        .optimization
+        .record(experiment.clone())
+        .map_err(|error| anyhow::anyhow!(error))?;
+    let persistence_started = std::time::Instant::now();
+    if let Some(path) = performance_profile.as_ref() {
+        store.save(path).map_err(|error| anyhow::anyhow!(error))?;
+    }
+    optimization_overhead_ns = optimization_overhead_ns
+        .saturating_add(persistence_started.elapsed().as_nanos() as u64);
+    if json {
+        println!("{}", serde_json::to_string_pretty(&experiment)?);
+    } else {
+        println!(
+            "Optimize cycle: id={} decision={} quality={}",
+            experiment_id,
+            decision.label(),
+            quality_summary.status
+        );
+        println!(
+            "  baseline: trials={} tok/s={:.3} ttft_ms={:?} p95_ms={:?} prefill={} active={}",
+            baseline_summary.trials,
+            baseline_summary.tokens_per_second_median,
+            baseline_summary.time_to_first_token_ns_median.map(|value| value as f64 / 1e6),
+            baseline_summary.completion_ns_p95.map(|value| value as f64 / 1e6),
+            baseline_summary.config.max_prefill_tokens,
+            baseline_summary.config.max_active
+        );
+        println!(
+            "  candidate: trials={} tok/s={:.3} ttft_ms={:?} p95_ms={:?} prefill={} active={}",
+            candidate_summary.trials,
+            candidate_summary.tokens_per_second_median,
+            candidate_summary.time_to_first_token_ns_median.map(|value| value as f64 / 1e6),
+            candidate_summary.completion_ns_p95.map(|value| value as f64 / 1e6),
+            candidate_summary.config.max_prefill_tokens,
+            candidate_summary.config.max_active
+        );
+        for comparison in &experiment.prediction {
+            println!(
+                "  prediction {}: predicted={:?} observed={:.3} error_bps={:?} confidence={} abstained={}",
+                comparison.metric,
+                comparison.predicted,
+                comparison.observed,
+                comparison.relative_error_bps,
+                comparison.confidence_bps,
+                comparison.abstained
+            );
+        }
+        println!(
+            "  quality: status={} prompts={} exact={} agreement_bps={} edit_bps={} deterministic={}/{}",
+            quality_summary.status,
+            quality_summary.prompts,
+            quality_summary.exact_matches,
+            quality_summary.mean_token_agreement_bps,
+            quality_summary.mean_token_edit_similarity_bps,
+            quality_summary.baseline_deterministic,
+            quality_summary.candidate_deterministic
+        );
+        let execution_ns = baseline_summary
+            .wall_ns_median
+            .saturating_add(candidate_summary.wall_ns_median);
+        println!(
+            "  overhead: decision={:.3}ms execution={:.3}ms ratio={}bps",
+            optimization_overhead_ns as f64 / 1e6,
+            execution_ns as f64 / 1e6,
+            optimization_overhead_ns
+                .saturating_mul(10_000)
+                .checked_div(execution_ns)
+                .unwrap_or(0)
+        );
+        println!("  rationale: {rationale}");
+        if let Some(promoted) = &store.optimization.promoted {
+            println!(
+                "  promoted: experiment={} prefill={} batch={} active={} policy={}",
+                promoted.experiment_id,
+                promoted.max_prefill_tokens,
+                promoted.max_batch_tokens,
+                promoted.max_active,
+                promoted.policy
+            );
+        }
+    }
+    Ok(())
+}
+
 fn run_schedule(command: ScheduleCommands) -> anyhow::Result<()> {
     match command {
         ScheduleCommands::Continuous {
@@ -17113,6 +17782,8 @@ fn run_schedule(command: ScheduleCommands) -> anyhow::Result<()> {
             host_budget,
             vram_budget,
             headroom,
+            performance_profile,
+            use_promoted,
             confirm,
             json,
         } => run_schedule_continuous(
@@ -17140,6 +17811,8 @@ fn run_schedule(command: ScheduleCommands) -> anyhow::Result<()> {
             host_budget,
             vram_budget,
             headroom,
+            performance_profile,
+            use_promoted,
             confirm,
             json,
         ),
