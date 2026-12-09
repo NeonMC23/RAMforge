@@ -621,6 +621,192 @@ fn optimization_cycle_predicts_compares_and_promotes_or_rejects() {
 
 #[test]
 #[ignore = "requires FORGE_TEST_MODEL and native llama.cpp libraries"]
+fn interaction_experiment_evaluates_multiple_dimensions() {
+    let requests = std::env::temp_dir().join(format!(
+        "ramforge-r106-interaction-{}.json",
+        std::process::id()
+    ));
+    let store = std::env::temp_dir().join(format!(
+        "ramforge-r106-interaction-store-{}.json",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&store);
+    std::fs::write(
+        &requests,
+        r#"[
+          {"prompt":"The capital of France is","max_tokens":4,"arrival_iteration":0,"seed":1},
+          {"prompt":"Name three primary colors:","max_tokens":4,"arrival_iteration":1,"seed":2}
+        ]"#,
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_ramforge"))
+        .args([
+            "optimize-continuous",
+            "interaction",
+            &model(),
+            "--context",
+            "512",
+            "--batch",
+            "512",
+            "--ubatch",
+            "512",
+            "--baseline-active",
+            "1",
+            "--candidate-active",
+            "2",
+            "--baseline-prefill",
+            "8",
+            "--candidate-prefill",
+            "32",
+            "--max-batch-tokens",
+            "512",
+            "--max-tokens",
+            "4",
+            "--trials",
+            "2",
+            "--requests-json",
+            requests.to_str().unwrap(),
+            "--host-budget",
+            "512MiB",
+            "--headroom",
+            "32MiB",
+            "--performance-profile",
+            store.to_str().unwrap(),
+            "--confirm",
+            "--json",
+        ])
+        .output()
+        .expect("run interaction experiment");
+    let _ = std::fs::remove_file(requests);
+    assert!(
+        output.status.success(),
+        "interaction experiment failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let experiment: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(matches!(
+        experiment["decision"].as_str(),
+        Some("promote" | "reject" | "abstain")
+    ));
+    assert!(experiment["interaction"].is_object());
+    assert!(experiment["interaction"]["detected"].is_boolean());
+    assert!(experiment["changes"].as_array().unwrap().len() >= 2);
+    assert!(experiment["components"].as_array().unwrap().len() >= 2);
+    let stored: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&store).unwrap()).unwrap();
+    assert_eq!(
+        stored["optimization"]["experiments"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let _ = std::fs::remove_file(store);
+}
+
+#[test]
+#[ignore = "requires FORGE_TEST_MODEL and native llama.cpp libraries"]
+fn rollback_restores_and_verifies_the_parent_configuration() {
+    let requests = std::env::temp_dir().join(format!(
+        "ramforge-r106-rollback-{}.json",
+        std::process::id()
+    ));
+    let store = std::env::temp_dir().join(format!(
+        "ramforge-r106-rollback-store-{}.json",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&store);
+    let long_prompt = "In the history of computing, reliable systems require careful attention to memory, scheduling, and failure handling. ".repeat(4);
+    let value = serde_json::json!([
+        {"prompt": long_prompt, "max_tokens": 4, "arrival_iteration": 0, "seed": 1}
+    ]);
+    std::fs::write(&requests, serde_json::to_vec(&value).unwrap()).unwrap();
+    let cycle = Command::new(env!("CARGO_BIN_EXE_ramforge"))
+        .args([
+            "optimize-continuous",
+            "cycle",
+            &model(),
+            "--context",
+            "512",
+            "--batch",
+            "512",
+            "--ubatch",
+            "512",
+            "--max-active",
+            "1",
+            "--max-tokens",
+            "4",
+            "--trials",
+            "2",
+            "--baseline-prefill",
+            "16",
+            "--candidate-prefill",
+            "128",
+            "--min-improvement-bps",
+            "0",
+            "--requests-json",
+            requests.to_str().unwrap(),
+            "--host-budget",
+            "512MiB",
+            "--headroom",
+            "32MiB",
+            "--performance-profile",
+            store.to_str().unwrap(),
+            "--confirm",
+            "--json",
+        ])
+        .output()
+        .expect("run rollback setup cycle");
+    assert!(
+        cycle.status.success(),
+        "rollback setup failed: {}",
+        String::from_utf8_lossy(&cycle.stderr)
+    );
+    let experiment: serde_json::Value = serde_json::from_slice(&cycle.stdout).unwrap();
+    assert_eq!(experiment["decision"], "promote");
+    let rollback = Command::new(env!("CARGO_BIN_EXE_ramforge"))
+        .args([
+            "optimize-continuous",
+            "rollback",
+            &model(),
+            "--context",
+            "512",
+            "--batch",
+            "512",
+            "--ubatch",
+            "512",
+            "--max-tokens",
+            "4",
+            "--requests-json",
+            requests.to_str().unwrap(),
+            "--host-budget",
+            "512MiB",
+            "--headroom",
+            "32MiB",
+            "--performance-profile",
+            store.to_str().unwrap(),
+            "--reason",
+            "test regression recovery",
+            "--confirm",
+            "--json",
+        ])
+        .output()
+        .expect("run rollback");
+    let _ = std::fs::remove_file(requests);
+    assert!(
+        rollback.status.success(),
+        "rollback failed: {}",
+        String::from_utf8_lossy(&rollback.stderr)
+    );
+    let record: serde_json::Value = serde_json::from_slice(&rollback.stdout).unwrap();
+    assert_eq!(record["state"], "verified");
+    assert_eq!(record["verified"], true);
+    assert_eq!(record["observed_config"]["max_prefill_tokens"], 16);
+    let _ = std::fs::remove_file(store);
+}
+
+#[test]
+#[ignore = "requires FORGE_TEST_MODEL and native llama.cpp libraries"]
 fn continuous_session_requires_confirmation() {
     let output = Command::new(env!("CARGO_BIN_EXE_ramforge"))
         .args([

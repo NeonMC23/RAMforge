@@ -1,0 +1,1193 @@
+{
+  "date": "2026-12-09",
+  "model": "SmolLM2-135M-Instruct-Q4_K_M",
+  "build": "release",
+  "interaction": {
+    "decision": "reject",
+    "quality_status": "exactvalidated",
+    "quality": {
+      "status": "exactvalidated",
+      "acceptable": true,
+      "prompts": 9,
+      "exact_matches": 9,
+      "baseline_deterministic": true,
+      "candidate_deterministic": true,
+      "mean_token_agreement_bps": 10000,
+      "mean_token_edit_similarity_bps": 10000,
+      "mean_text_similarity_bps": 10000,
+      "reasons": []
+    },
+    "baseline": {
+      "trials": 3,
+      "tokens_per_second_median": 131.11230573360078,
+      "time_to_first_token_ns_median": 13438352,
+      "completion_ns_p95": 263814365,
+      "max_active": 2,
+      "max_batch_tokens": 16,
+      "max_host_reserved_bytes": 11796480,
+      "completed": 9,
+      "failed": 0
+    },
+    "candidate": {
+      "trials": 3,
+      "tokens_per_second_median": 176.72816251501212,
+      "time_to_first_token_ns_median": 56855030,
+      "completion_ns_p95": 193320567,
+      "max_active": 3,
+      "max_batch_tokens": 128,
+      "max_host_reserved_bytes": 17694720,
+      "completed": 9,
+      "failed": 0
+    },
+    "changes": [
+      {
+        "parameter": "max_prefill_tokens",
+        "from": 16,
+        "to": 128
+      },
+      {
+        "parameter": "max_active_sequences",
+        "from": 2,
+        "to": 3
+      }
+    ],
+    "objectives": {
+      "hard_constraints": [
+        {
+          "name": "quality",
+          "passed": true,
+          "detail": "exactvalidated"
+        },
+        {
+          "name": "comparable-completion",
+          "passed": true,
+          "detail": "baseline completed=9 failed=0; candidate completed=9 failed=0"
+        },
+        {
+          "name": "p95-latency-bound",
+          "passed": true,
+          "detail": "candidate p95 must stay within 10% of baseline"
+        },
+        {
+          "name": "memory-bound",
+          "passed": false,
+          "detail": "baseline peak=11796480 candidate peak=17694720"
+        }
+      ],
+      "hard_constraints_passed": false,
+      "pareto": "tradeoff",
+      "throughput_delta_bps": 3479,
+      "ttft_improvement_bps": -32308,
+      "p95_improvement_bps": 2672,
+      "memory_improvement_bps": -5000,
+      "tradeoffs": [
+        "throughput +3479bps but memory +5000bps"
+      ]
+    },
+    "prediction": [],
+    "rationale": "hard constraint vetoed the combined candidate",
+    "optimization_overhead_ns": 0,
+    "interaction": {
+      "baseline_tps": 131.11230573360078,
+      "prefill_only_tps": 148.4354036398365,
+      "active_only_tps": 145.5630211351757,
+      "combined_tps": 176.72816251501212,
+      "prefill_effect_bps": 1321,
+      "active_effect_bps": 1102,
+      "combined_effect_bps": 3479,
+      "interaction_bps": 1056,
+      "detected": true,
+      "explanation": "combined effect 3479bps differs from additive expectation 2423bps by 1056bps"
+    },
+    "components": [
+      {
+        "name": "prefill-only",
+        "changes": [
+          {
+            "parameter": "max_prefill_tokens",
+            "from": 16,
+            "to": 128
+          }
+        ],
+        "summary": {
+          "config": {
+            "max_active": 2,
+            "max_batch_tokens": 512,
+            "max_prefill_tokens": 128,
+            "policy": "balanced"
+          },
+          "trials": 3,
+          "wall_ns_median": 269477490,
+          "tokens_per_second_median": 148.4354036398365,
+          "time_to_first_token_ns_median": 56912147,
+          "completion_ns_median": 155750259,
+          "completion_ns_p95": 187430625,
+          "max_active": 2,
+          "max_batch_tokens": 128,
+          "max_host_reserved_bytes": 11796480,
+          "completed": 9,
+          "failed": 0,
+          "generated_tokens": 40,
+          "prompt_tokens": 210,
+          "adaptations": 0,
+          "raw_tokens_per_second": [
+            120.13641934921856,
+            150.58452715899426,
+            148.4354036398365
+          ],
+          "raw_generated_tokens": [
+            40,
+            40,
+            40
+          ],
+          "raw_wall_ns": [
+            332954821,
+            265631541,
+            269477490
+          ]
+        },
+        "quality": {
+          "status": "regressiondetected",
+          "acceptable": false,
+          "prompts": 9,
+          "exact_matches": 6,
+          "baseline_deterministic": true,
+          "candidate_deterministic": true,
+          "mean_token_agreement_bps": 7916,
+          "mean_token_edit_similarity_bps": 9166,
+          "mean_text_similarity_bps": 9291,
+          "reasons": [
+            "one or more free-output similarity thresholds failed"
+          ]
+        }
+      },
+      {
+        "name": "active-only",
+        "changes": [
+          {
+            "parameter": "max_active_sequences",
+            "from": 2,
+            "to": 3
+          }
+        ],
+        "summary": {
+          "config": {
+            "max_active": 3,
+            "max_batch_tokens": 512,
+            "max_prefill_tokens": 16,
+            "policy": "balanced"
+          },
+          "trials": 3,
+          "wall_ns_median": 274795066,
+          "tokens_per_second_median": 145.5630211351757,
+          "time_to_first_token_ns_median": 15284784,
+          "completion_ns_median": 261965265,
+          "completion_ns_p95": 274769291,
+          "max_active": 3,
+          "max_batch_tokens": 16,
+          "max_host_reserved_bytes": 17694720,
+          "completed": 9,
+          "failed": 0,
+          "generated_tokens": 40,
+          "prompt_tokens": 210,
+          "adaptations": 0,
+          "raw_tokens_per_second": [
+            145.9997270170104,
+            129.3782606070961,
+            145.5630211351757
+          ],
+          "raw_generated_tokens": [
+            40,
+            40,
+            40
+          ],
+          "raw_wall_ns": [
+            273973115,
+            309170952,
+            274795066
+          ]
+        },
+        "quality": {
+          "status": "exactvalidated",
+          "acceptable": true,
+          "prompts": 9,
+          "exact_matches": 9,
+          "baseline_deterministic": true,
+          "candidate_deterministic": true,
+          "mean_token_agreement_bps": 10000,
+          "mean_token_edit_similarity_bps": 10000,
+          "mean_text_similarity_bps": 10000,
+          "reasons": []
+        }
+      }
+    ]
+  },
+  "multidimensional": {
+    "decision": "reject",
+    "quality_status": "exactvalidated",
+    "quality": {
+      "status": "exactvalidated",
+      "acceptable": true,
+      "prompts": 6,
+      "exact_matches": 6,
+      "baseline_deterministic": true,
+      "candidate_deterministic": true,
+      "mean_token_agreement_bps": 10000,
+      "mean_token_edit_similarity_bps": 10000,
+      "mean_text_similarity_bps": 10000,
+      "reasons": []
+    },
+    "baseline": {
+      "trials": 2,
+      "tokens_per_second_median": 122.46548306532758,
+      "time_to_first_token_ns_median": 16249172,
+      "completion_ns_p95": 282737564,
+      "max_active": 2,
+      "max_batch_tokens": 16,
+      "max_host_reserved_bytes": 11796480,
+      "completed": 6,
+      "failed": 0
+    },
+    "candidate": {
+      "trials": 2,
+      "tokens_per_second_median": 168.1396936857963,
+      "time_to_first_token_ns_median": 73588231,
+      "completion_ns_p95": 202699996,
+      "max_active": 3,
+      "max_batch_tokens": 128,
+      "max_host_reserved_bytes": 17694720,
+      "completed": 6,
+      "failed": 0
+    },
+    "changes": [
+      {
+        "parameter": "max_prefill_tokens",
+        "from": 16,
+        "to": 128
+      },
+      {
+        "parameter": "max_active_sequences",
+        "from": 2,
+        "to": 3
+      }
+    ],
+    "objectives": {
+      "hard_constraints": [
+        {
+          "name": "quality",
+          "passed": true,
+          "detail": "exactvalidated"
+        },
+        {
+          "name": "comparable-completion",
+          "passed": true,
+          "detail": "baseline completed=6 failed=0; candidate completed=6 failed=0"
+        },
+        {
+          "name": "p95-latency-bound",
+          "passed": true,
+          "detail": "candidate p95 must stay within 10% of baseline"
+        },
+        {
+          "name": "memory-bound",
+          "passed": false,
+          "detail": "baseline peak=11796480 candidate peak=17694720"
+        }
+      ],
+      "hard_constraints_passed": false,
+      "pareto": "tradeoff",
+      "throughput_delta_bps": 3729,
+      "ttft_improvement_bps": -35287,
+      "p95_improvement_bps": 2830,
+      "memory_improvement_bps": -5000,
+      "tradeoffs": [
+        "throughput +3729bps but memory +5000bps"
+      ]
+    },
+    "prediction": [
+      {
+        "metric": "generation.throughput",
+        "predicted": 122.46548306532758,
+        "corrected_predicted": 122.46548306532758,
+        "observed": 168.1396936857963,
+        "relative_error_bps": 2716,
+        "correction_bps": 0,
+        "correction_samples": 0,
+        "correction_applied": false,
+        "confidence_bps": 5500,
+        "evidence_count": 1,
+        "abstained": false
+      },
+      {
+        "metric": "time-to-first-token",
+        "predicted": 16249172.0,
+        "corrected_predicted": 16249172.0,
+        "observed": 73588231.0,
+        "relative_error_bps": 7791,
+        "correction_bps": 0,
+        "correction_samples": 0,
+        "correction_applied": false,
+        "confidence_bps": 5500,
+        "evidence_count": 1,
+        "abstained": false
+      }
+    ],
+    "rationale": "hard constraint vetoed promotion: memory-bound (baseline peak=11796480 candidate peak=17694720)",
+    "optimization_overhead_ns": 82669
+  },
+  "prediction_cycles": [
+    {
+      "decision": "promote",
+      "quality_status": "exactvalidated",
+      "quality": {
+        "status": "exactvalidated",
+        "acceptable": true,
+        "prompts": 2,
+        "exact_matches": 2,
+        "baseline_deterministic": true,
+        "candidate_deterministic": true,
+        "mean_token_agreement_bps": 10000,
+        "mean_token_edit_similarity_bps": 10000,
+        "mean_text_similarity_bps": 10000,
+        "reasons": []
+      },
+      "baseline": {
+        "trials": 2,
+        "tokens_per_second_median": 42.507511967365666,
+        "time_to_first_token_ns_median": 183857736,
+        "completion_ns_p95": 188174940,
+        "max_active": 1,
+        "max_batch_tokens": 16,
+        "max_host_reserved_bytes": 5898240,
+        "completed": 2,
+        "failed": 0
+      },
+      "candidate": {
+        "trials": 2,
+        "tokens_per_second_median": 48.68801471789997,
+        "time_to_first_token_ns_median": 144860923,
+        "completion_ns_p95": 164289263,
+        "max_active": 1,
+        "max_batch_tokens": 128,
+        "max_host_reserved_bytes": 5898240,
+        "completed": 2,
+        "failed": 0
+      },
+      "changes": [
+        {
+          "parameter": "max_prefill_tokens",
+          "from": 16,
+          "to": 128
+        }
+      ],
+      "objectives": {
+        "hard_constraints": [
+          {
+            "name": "quality",
+            "passed": true,
+            "detail": "exactvalidated"
+          },
+          {
+            "name": "comparable-completion",
+            "passed": true,
+            "detail": "baseline completed=2 failed=0; candidate completed=2 failed=0"
+          },
+          {
+            "name": "p95-latency-bound",
+            "passed": true,
+            "detail": "candidate p95 must stay within 10% of baseline"
+          },
+          {
+            "name": "memory-bound",
+            "passed": true,
+            "detail": "baseline peak=5898240 candidate peak=5898240"
+          }
+        ],
+        "hard_constraints_passed": true,
+        "pareto": "candidate_dominates",
+        "throughput_delta_bps": 1453,
+        "ttft_improvement_bps": 2121,
+        "p95_improvement_bps": 1269,
+        "memory_improvement_bps": 0,
+        "tradeoffs": []
+      },
+      "prediction": [
+        {
+          "metric": "generation.throughput",
+          "predicted": 42.507511967365666,
+          "corrected_predicted": 42.507511967365666,
+          "observed": 48.68801471789997,
+          "relative_error_bps": 1269,
+          "correction_bps": 0,
+          "correction_samples": 0,
+          "correction_applied": false,
+          "confidence_bps": 5500,
+          "evidence_count": 1,
+          "abstained": false
+        },
+        {
+          "metric": "time-to-first-token",
+          "predicted": 183857736.0,
+          "corrected_predicted": 183857736.0,
+          "observed": 144860923.0,
+          "relative_error_bps": 2692,
+          "correction_bps": 0,
+          "correction_samples": 0,
+          "correction_applied": false,
+          "confidence_bps": 5500,
+          "evidence_count": 1,
+          "abstained": false
+        }
+      ],
+      "rationale": "candidate improved median throughput from 42.508 to 48.688 tok/s with acceptable quality and bounded p95 latency",
+      "optimization_overhead_ns": 47353
+    },
+    {
+      "decision": "promote",
+      "quality_status": "exactvalidated",
+      "quality": {
+        "status": "exactvalidated",
+        "acceptable": true,
+        "prompts": 2,
+        "exact_matches": 2,
+        "baseline_deterministic": true,
+        "candidate_deterministic": true,
+        "mean_token_agreement_bps": 10000,
+        "mean_token_edit_similarity_bps": 10000,
+        "mean_text_similarity_bps": 10000,
+        "reasons": []
+      },
+      "baseline": {
+        "trials": 2,
+        "tokens_per_second_median": 40.30776611896356,
+        "time_to_first_token_ns_median": 178032668,
+        "completion_ns_p95": 198446755,
+        "max_active": 1,
+        "max_batch_tokens": 16,
+        "max_host_reserved_bytes": 5898240,
+        "completed": 2,
+        "failed": 0
+      },
+      "candidate": {
+        "trials": 2,
+        "tokens_per_second_median": 48.27499270293313,
+        "time_to_first_token_ns_median": 152152590,
+        "completion_ns_p95": 165690489,
+        "max_active": 1,
+        "max_batch_tokens": 128,
+        "max_host_reserved_bytes": 5898240,
+        "completed": 2,
+        "failed": 0
+      },
+      "changes": [
+        {
+          "parameter": "max_prefill_tokens",
+          "from": 16,
+          "to": 128
+        }
+      ],
+      "objectives": {
+        "hard_constraints": [
+          {
+            "name": "quality",
+            "passed": true,
+            "detail": "exactvalidated"
+          },
+          {
+            "name": "comparable-completion",
+            "passed": true,
+            "detail": "baseline completed=2 failed=0; candidate completed=2 failed=0"
+          },
+          {
+            "name": "p95-latency-bound",
+            "passed": true,
+            "detail": "candidate p95 must stay within 10% of baseline"
+          },
+          {
+            "name": "memory-bound",
+            "passed": true,
+            "detail": "baseline peak=5898240 candidate peak=5898240"
+          }
+        ],
+        "hard_constraints_passed": true,
+        "pareto": "candidate_dominates",
+        "throughput_delta_bps": 1976,
+        "ttft_improvement_bps": 1453,
+        "p95_improvement_bps": 1650,
+        "memory_improvement_bps": 0,
+        "tradeoffs": []
+      },
+      "prediction": [
+        {
+          "metric": "generation.throughput",
+          "predicted": 42.507511967365666,
+          "corrected_predicted": 42.507511967365666,
+          "observed": 48.27499270293313,
+          "relative_error_bps": 1194,
+          "correction_bps": 0,
+          "correction_samples": 1,
+          "correction_applied": false,
+          "confidence_bps": 7800,
+          "evidence_count": 3,
+          "abstained": false
+        },
+        {
+          "metric": "time-to-first-token",
+          "predicted": 178032668.0,
+          "corrected_predicted": 178032668.0,
+          "observed": 152152590.0,
+          "relative_error_bps": 1700,
+          "correction_bps": 0,
+          "correction_samples": 1,
+          "correction_applied": false,
+          "confidence_bps": 7800,
+          "evidence_count": 3,
+          "abstained": false
+        }
+      ],
+      "rationale": "candidate improved median throughput from 40.308 to 48.275 tok/s with acceptable quality and bounded p95 latency",
+      "optimization_overhead_ns": 44738
+    },
+    {
+      "decision": "promote",
+      "quality_status": "exactvalidated",
+      "quality": {
+        "status": "exactvalidated",
+        "acceptable": true,
+        "prompts": 2,
+        "exact_matches": 2,
+        "baseline_deterministic": true,
+        "candidate_deterministic": true,
+        "mean_token_agreement_bps": 10000,
+        "mean_token_edit_similarity_bps": 10000,
+        "mean_text_similarity_bps": 10000,
+        "reasons": []
+      },
+      "baseline": {
+        "trials": 2,
+        "tokens_per_second_median": 42.48549604910112,
+        "time_to_first_token_ns_median": 185330244,
+        "completion_ns_p95": 188274243,
+        "max_active": 1,
+        "max_batch_tokens": 16,
+        "max_host_reserved_bytes": 5898240,
+        "completed": 2,
+        "failed": 0
+      },
+      "candidate": {
+        "trials": 2,
+        "tokens_per_second_median": 48.38101812845216,
+        "time_to_first_token_ns_median": 159095225,
+        "completion_ns_p95": 165328760,
+        "max_active": 1,
+        "max_batch_tokens": 128,
+        "max_host_reserved_bytes": 5898240,
+        "completed": 2,
+        "failed": 0
+      },
+      "changes": [
+        {
+          "parameter": "max_prefill_tokens",
+          "from": 16,
+          "to": 128
+        }
+      ],
+      "objectives": {
+        "hard_constraints": [
+          {
+            "name": "quality",
+            "passed": true,
+            "detail": "exactvalidated"
+          },
+          {
+            "name": "comparable-completion",
+            "passed": true,
+            "detail": "baseline completed=2 failed=0; candidate completed=2 failed=0"
+          },
+          {
+            "name": "p95-latency-bound",
+            "passed": true,
+            "detail": "candidate p95 must stay within 10% of baseline"
+          },
+          {
+            "name": "memory-bound",
+            "passed": true,
+            "detail": "baseline peak=5898240 candidate peak=5898240"
+          }
+        ],
+        "hard_constraints_passed": true,
+        "pareto": "candidate_dominates",
+        "throughput_delta_bps": 1387,
+        "ttft_improvement_bps": 1415,
+        "p95_improvement_bps": 1218,
+        "memory_improvement_bps": 0,
+        "tradeoffs": []
+      },
+      "prediction": [
+        {
+          "metric": "generation.throughput",
+          "predicted": 42.507511967365666,
+          "corrected_predicted": 42.507511967365666,
+          "observed": 48.38101812845216,
+          "relative_error_bps": 1214,
+          "correction_bps": 0,
+          "correction_samples": 2,
+          "correction_applied": false,
+          "confidence_bps": 9500,
+          "evidence_count": 5,
+          "abstained": false
+        },
+        {
+          "metric": "time-to-first-token",
+          "predicted": 178032668.0,
+          "corrected_predicted": 178032668.0,
+          "observed": 159095225.0,
+          "relative_error_bps": 1190,
+          "correction_bps": 0,
+          "correction_samples": 2,
+          "correction_applied": false,
+          "confidence_bps": 9143,
+          "evidence_count": 5,
+          "abstained": false
+        }
+      ],
+      "rationale": "candidate improved median throughput from 42.485 to 48.381 tok/s with acceptable quality and bounded p95 latency",
+      "optimization_overhead_ns": 58887
+    },
+    {
+      "decision": "promote",
+      "quality_status": "exactvalidated",
+      "quality": {
+        "status": "exactvalidated",
+        "acceptable": true,
+        "prompts": 2,
+        "exact_matches": 2,
+        "baseline_deterministic": true,
+        "candidate_deterministic": true,
+        "mean_token_agreement_bps": 10000,
+        "mean_token_edit_similarity_bps": 10000,
+        "mean_text_similarity_bps": 10000,
+        "reasons": []
+      },
+      "baseline": {
+        "trials": 2,
+        "tokens_per_second_median": 43.132447642667515,
+        "time_to_first_token_ns_median": 178056267,
+        "completion_ns_p95": 185449896,
+        "max_active": 1,
+        "max_batch_tokens": 16,
+        "max_host_reserved_bytes": 5898240,
+        "completed": 2,
+        "failed": 0
+      },
+      "candidate": {
+        "trials": 2,
+        "tokens_per_second_median": 48.29242803703836,
+        "time_to_first_token_ns_median": 152462404,
+        "completion_ns_p95": 165608107,
+        "max_active": 1,
+        "max_batch_tokens": 128,
+        "max_host_reserved_bytes": 5898240,
+        "completed": 2,
+        "failed": 0
+      },
+      "changes": [
+        {
+          "parameter": "max_prefill_tokens",
+          "from": 16,
+          "to": 128
+        }
+      ],
+      "objectives": {
+        "hard_constraints": [
+          {
+            "name": "quality",
+            "passed": true,
+            "detail": "exactvalidated"
+          },
+          {
+            "name": "comparable-completion",
+            "passed": true,
+            "detail": "baseline completed=2 failed=0; candidate completed=2 failed=0"
+          },
+          {
+            "name": "p95-latency-bound",
+            "passed": true,
+            "detail": "candidate p95 must stay within 10% of baseline"
+          },
+          {
+            "name": "memory-bound",
+            "passed": true,
+            "detail": "baseline peak=5898240 candidate peak=5898240"
+          }
+        ],
+        "hard_constraints_passed": true,
+        "pareto": "candidate_dominates",
+        "throughput_delta_bps": 1196,
+        "ttft_improvement_bps": 1437,
+        "p95_improvement_bps": 1069,
+        "memory_improvement_bps": 0,
+        "tradeoffs": []
+      },
+      "prediction": [
+        {
+          "metric": "generation.throughput",
+          "predicted": 43.132447642667515,
+          "corrected_predicted": 46.14309248812571,
+          "observed": 48.29242803703836,
+          "relative_error_bps": 1068,
+          "correction_bps": 698,
+          "correction_samples": 3,
+          "correction_applied": true,
+          "confidence_bps": 9500,
+          "evidence_count": 7,
+          "abstained": false
+        },
+        {
+          "metric": "time-to-first-token",
+          "predicted": 178032668.0,
+          "corrected_predicted": 164288546.03039998,
+          "observed": 152462404.0,
+          "relative_error_bps": 1677,
+          "correction_bps": -772,
+          "correction_samples": 3,
+          "correction_applied": true,
+          "confidence_bps": 9143,
+          "evidence_count": 7,
+          "abstained": false
+        }
+      ],
+      "rationale": "candidate improved median throughput from 43.132 to 48.292 tok/s with acceptable quality and bounded p95 latency",
+      "optimization_overhead_ns": 55573
+    },
+    {
+      "decision": "reject",
+      "quality_status": "exactvalidated",
+      "quality": {
+        "status": "exactvalidated",
+        "acceptable": true,
+        "prompts": 2,
+        "exact_matches": 2,
+        "baseline_deterministic": true,
+        "candidate_deterministic": true,
+        "mean_token_agreement_bps": 10000,
+        "mean_token_edit_similarity_bps": 10000,
+        "mean_text_similarity_bps": 10000,
+        "reasons": []
+      },
+      "baseline": {
+        "trials": 2,
+        "tokens_per_second_median": 48.55835347169648,
+        "time_to_first_token_ns_median": 147615030,
+        "completion_ns_p95": 164724394,
+        "max_active": 1,
+        "max_batch_tokens": 128,
+        "max_host_reserved_bytes": 5898240,
+        "completed": 2,
+        "failed": 0
+      },
+      "candidate": {
+        "trials": 2,
+        "tokens_per_second_median": 50.7591004436688,
+        "time_to_first_token_ns_median": 130069290,
+        "completion_ns_p95": 157581401,
+        "max_active": 1,
+        "max_batch_tokens": 200,
+        "max_host_reserved_bytes": 5898240,
+        "completed": 2,
+        "failed": 0
+      },
+      "changes": [
+        {
+          "parameter": "max_prefill_tokens",
+          "from": 128,
+          "to": 256
+        }
+      ],
+      "objectives": {
+        "hard_constraints": [
+          {
+            "name": "quality",
+            "passed": true,
+            "detail": "exactvalidated"
+          },
+          {
+            "name": "comparable-completion",
+            "passed": true,
+            "detail": "baseline completed=2 failed=0; candidate completed=2 failed=0"
+          },
+          {
+            "name": "p95-latency-bound",
+            "passed": true,
+            "detail": "candidate p95 must stay within 10% of baseline"
+          },
+          {
+            "name": "memory-bound",
+            "passed": true,
+            "detail": "baseline peak=5898240 candidate peak=5898240"
+          }
+        ],
+        "hard_constraints_passed": true,
+        "pareto": "candidate_dominates",
+        "throughput_delta_bps": 453,
+        "ttft_improvement_bps": 1188,
+        "p95_improvement_bps": 433,
+        "memory_improvement_bps": 0,
+        "tradeoffs": []
+      },
+      "prediction": [
+        {
+          "metric": "generation.throughput",
+          "predicted": 48.27499270293313,
+          "corrected_predicted": 51.98733964178869,
+          "observed": 50.7591004436688,
+          "relative_error_bps": 489,
+          "correction_bps": 769,
+          "correction_samples": 4,
+          "correction_applied": true,
+          "confidence_bps": 9322,
+          "evidence_count": 9,
+          "abstained": false
+        },
+        {
+          "metric": "time-to-first-token",
+          "predicted": 159095225.0,
+          "corrected_predicted": 145317578.515,
+          "observed": 130069290.0,
+          "relative_error_bps": 2231,
+          "correction_bps": -866,
+          "correction_samples": 4,
+          "correction_applied": true,
+          "confidence_bps": 9052,
+          "evidence_count": 9,
+          "abstained": false
+        }
+      ],
+      "rationale": "no repeatable improvement: baseline 48.558 tok/s, candidate 50.759 tok/s, required 50.986 tok/s",
+      "optimization_overhead_ns": 61573
+    }
+  ],
+  "rollback": {
+    "schema_version": 1,
+    "from_version": "cfg-1-continuous-opt-1796856198762",
+    "to_version": "cfg-baseline-continuous-opt-1796856198762",
+    "reason": "verified regression recovery",
+    "state": "verified",
+    "verified": true,
+    "observed_config": {
+      "max_active": 2,
+      "max_batch_tokens": 512,
+      "max_prefill_tokens": 64,
+      "policy": "balanced"
+    },
+    "session_id": "continuous-1796856199037",
+    "created_at_unix_ms": 1796856198784
+  },
+  "regression": {
+    "decision": "reject",
+    "quality_status": "exactvalidated",
+    "quality": {
+      "status": "exactvalidated",
+      "acceptable": true,
+      "prompts": 2,
+      "exact_matches": 2,
+      "baseline_deterministic": true,
+      "candidate_deterministic": true,
+      "mean_token_agreement_bps": 10000,
+      "mean_token_edit_similarity_bps": 10000,
+      "mean_text_similarity_bps": 10000,
+      "reasons": []
+    },
+    "baseline": {
+      "trials": 2,
+      "tokens_per_second_median": 48.11381457556531,
+      "time_to_first_token_ns_median": 140763868,
+      "completion_ns_p95": 166246921,
+      "max_active": 1,
+      "max_batch_tokens": 128,
+      "max_host_reserved_bytes": 5898240,
+      "completed": 2,
+      "failed": 0
+    },
+    "candidate": {
+      "trials": 2,
+      "tokens_per_second_median": 42.88274814606087,
+      "time_to_first_token_ns_median": 162815171,
+      "completion_ns_p95": 186528327,
+      "max_active": 1,
+      "max_batch_tokens": 16,
+      "max_host_reserved_bytes": 5898240,
+      "completed": 2,
+      "failed": 0
+    },
+    "changes": [
+      {
+        "parameter": "max_prefill_tokens",
+        "from": 128,
+        "to": 16
+      }
+    ],
+    "objectives": {
+      "hard_constraints": [
+        {
+          "name": "quality",
+          "passed": true,
+          "detail": "exactvalidated"
+        },
+        {
+          "name": "comparable-completion",
+          "passed": true,
+          "detail": "baseline completed=2 failed=0; candidate completed=2 failed=0"
+        },
+        {
+          "name": "p95-latency-bound",
+          "passed": false,
+          "detail": "candidate p95 must stay within 10% of baseline"
+        },
+        {
+          "name": "memory-bound",
+          "passed": true,
+          "detail": "baseline peak=5898240 candidate peak=5898240"
+        }
+      ],
+      "hard_constraints_passed": false,
+      "pareto": "baseline_dominates",
+      "throughput_delta_bps": -1087,
+      "ttft_improvement_bps": -1566,
+      "p95_improvement_bps": -1219,
+      "memory_improvement_bps": 0,
+      "tradeoffs": []
+    },
+    "prediction": [
+      {
+        "metric": "generation.throughput",
+        "predicted": 48.11381457556531,
+        "corrected_predicted": 48.11381457556531,
+        "observed": 42.88274814606087,
+        "relative_error_bps": 1219,
+        "correction_bps": 0,
+        "correction_samples": 0,
+        "correction_applied": false,
+        "confidence_bps": 5500,
+        "evidence_count": 1,
+        "abstained": false
+      },
+      {
+        "metric": "time-to-first-token",
+        "predicted": 140763868.0,
+        "corrected_predicted": 140763868.0,
+        "observed": 162815171.0,
+        "relative_error_bps": 1354,
+        "correction_bps": 0,
+        "correction_samples": 0,
+        "correction_applied": false,
+        "confidence_bps": 5500,
+        "evidence_count": 1,
+        "abstained": false
+      }
+    ],
+    "rationale": "no repeatable improvement: baseline 48.114 tok/s, candidate 42.883 tok/s, required 48.114 tok/s",
+    "optimization_overhead_ns": 45854,
+    "signals": [
+      {
+        "version_id": "continuous-opt-1796856212265",
+        "metric": "generation.throughput",
+        "expected": 48.11381457556531,
+        "observed": 42.88274814606087,
+        "delta_bps": -1087,
+        "reason": "candidate throughput regressed by more than 5%",
+        "detected_at_unix_ms": 1796856212265
+      }
+    ]
+  },
+  "soak": [
+    {
+      "state": "completed",
+      "submitted": 128,
+      "completed": 128,
+      "failed": 0,
+      "rejected": 0,
+      "iterations": 630,
+      "max_active": 4,
+      "max_queued": 101,
+      "ledger_active_bytes": 0,
+      "sequences_remaining": 0,
+      "adaptations": 12,
+      "queue_wait_median_ms": 1007.0,
+      "queue_wait_max_ms": 2011,
+      "event_stats": {
+        "emitted": 396,
+        "accepted": 396,
+        "coalesced": 0,
+        "dropped": 268,
+        "retained": 128
+      }
+    },
+    {
+      "state": "completed",
+      "submitted": 128,
+      "completed": 128,
+      "failed": 0,
+      "rejected": 0,
+      "iterations": 712,
+      "max_active": 4,
+      "max_queued": 101,
+      "ledger_active_bytes": 0,
+      "sequences_remaining": 0,
+      "adaptations": 12,
+      "queue_wait_median_ms": 1012.0,
+      "queue_wait_max_ms": 2039,
+      "event_stats": {
+        "emitted": 396,
+        "accepted": 396,
+        "coalesced": 0,
+        "dropped": 268,
+        "retained": 128
+      }
+    }
+  ],
+  "fairness": [
+    {
+      "priority": 0,
+      "n": 32,
+      "queue_wait_median_ms": 1767.5,
+      "queue_wait_max_ms": 2011
+    },
+    {
+      "priority": 1,
+      "n": 32,
+      "queue_wait_median_ms": 1199.5,
+      "queue_wait_max_ms": 1522
+    },
+    {
+      "priority": 2,
+      "n": 32,
+      "queue_wait_median_ms": 650.0,
+      "queue_wait_max_ms": 1016
+    },
+    {
+      "priority": 3,
+      "n": 32,
+      "queue_wait_median_ms": 0.0,
+      "queue_wait_max_ms": 300
+    }
+  ],
+  "versions": [
+    {
+      "version_id": "cfg-baseline-continuous-opt-1796856168437",
+      "parent_version": null,
+      "config": {
+        "max_active": 2,
+        "max_batch_tokens": 512,
+        "max_prefill_tokens": 16,
+        "policy": "balanced"
+      },
+      "status": "superseded",
+      "experiment_ids": [
+        "continuous-opt-1796856168437"
+      ],
+      "quality_status": "exactvalidated",
+      "throughput_tps": 42.507511967365666,
+      "time_to_first_token_ns": 183857736,
+      "completion_ns_p95": 188174940,
+      "created_at_unix_ms": 1796856168437,
+      "rationale": "baseline captured by the first optimization experiment"
+    },
+    {
+      "version_id": "cfg-1-continuous-opt-1796856168437",
+      "parent_version": "cfg-baseline-continuous-opt-1796856168437",
+      "config": {
+        "max_active": 2,
+        "max_batch_tokens": 512,
+        "max_prefill_tokens": 128,
+        "policy": "balanced"
+      },
+      "status": "superseded",
+      "experiment_ids": [
+        "continuous-opt-1796856168437"
+      ],
+      "quality_status": "exactvalidated",
+      "throughput_tps": 48.68801471789997,
+      "time_to_first_token_ns": 144860923,
+      "completion_ns_p95": 164289263,
+      "created_at_unix_ms": 1796856168437,
+      "rationale": "candidate improved median throughput from 42.508 to 48.688 tok/s with acceptable quality and bounded p95 latency"
+    },
+    {
+      "version_id": "cfg-2-continuous-opt-1796856170666",
+      "parent_version": "cfg-1-continuous-opt-1796856168437",
+      "config": {
+        "max_active": 2,
+        "max_batch_tokens": 512,
+        "max_prefill_tokens": 128,
+        "policy": "balanced"
+      },
+      "status": "superseded",
+      "experiment_ids": [
+        "continuous-opt-1796856170666"
+      ],
+      "quality_status": "exactvalidated",
+      "throughput_tps": 48.27499270293313,
+      "time_to_first_token_ns": 152152590,
+      "completion_ns_p95": 165690489,
+      "created_at_unix_ms": 1796856170666,
+      "rationale": "candidate improved median throughput from 40.308 to 48.275 tok/s with acceptable quality and bounded p95 latency"
+    },
+    {
+      "version_id": "cfg-3-continuous-opt-1796856172848",
+      "parent_version": "cfg-2-continuous-opt-1796856170666",
+      "config": {
+        "max_active": 2,
+        "max_batch_tokens": 512,
+        "max_prefill_tokens": 128,
+        "policy": "balanced"
+      },
+      "status": "superseded",
+      "experiment_ids": [
+        "continuous-opt-1796856172848"
+      ],
+      "quality_status": "exactvalidated",
+      "throughput_tps": 48.38101812845216,
+      "time_to_first_token_ns": 159095225,
+      "completion_ns_p95": 165328760,
+      "created_at_unix_ms": 1796856172848,
+      "rationale": "candidate improved median throughput from 42.485 to 48.381 tok/s with acceptable quality and bounded p95 latency"
+    },
+    {
+      "version_id": "cfg-4-continuous-opt-1796856175078",
+      "parent_version": "cfg-3-continuous-opt-1796856172848",
+      "config": {
+        "max_active": 2,
+        "max_batch_tokens": 512,
+        "max_prefill_tokens": 128,
+        "policy": "balanced"
+      },
+      "status": "promoted",
+      "experiment_ids": [
+        "continuous-opt-1796856175078"
+      ],
+      "quality_status": "exactvalidated",
+      "throughput_tps": 48.29242803703836,
+      "time_to_first_token_ns": 152462404,
+      "completion_ns_p95": 165608107,
+      "created_at_unix_ms": 1796856175078,
+      "rationale": "candidate improved median throughput from 43.132 to 48.292 tok/s with acceptable quality and bounded p95 latency"
+    }
+  ],
+  "corrections": [
+    {
+      "scope": "generation.throughput|max_prefill_tokens_per_iteration",
+      "metric": "generation.throughput",
+      "bias_bps": 1179,
+      "sample_count": 5,
+      "updated_at_unix_ms": 1796856183795
+    },
+    {
+      "scope": "time-to-first-token|max_prefill_tokens_per_iteration",
+      "metric": "time-to-first-token",
+      "bias_bps": -1578,
+      "sample_count": 5,
+      "updated_at_unix_ms": 1796856183795
+    }
+  ]
+}

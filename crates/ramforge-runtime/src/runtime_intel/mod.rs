@@ -38,10 +38,17 @@ pub use controller::{
     ReconciliationCheck, ReconciliationStatus, CONTROLLER_SCHEMA_VERSION,
 };
 pub use optimization::{
-    continuous_identity, evaluate_optimization, ContinuousRunSummary, ContinuousWorkloadKey,
-    OptimizationDecision,
-    OptimizationExperiment, OptimizationPolicy, OptimizationRegistry, PredictionComparison,
-    PromotedContinuousConfig, QualitySummary, OPTIMIZATION_SCHEMA_VERSION,
+    candidate_signature, continuous_identity, correction_scope, evaluate_interaction,
+    evaluate_objectives, evaluate_optimization, generate_candidates, parameter_descriptors,
+    update_correction, CandidateBudget, CandidateProposal, ComponentExperiment,
+    ConfigurationStatus, ContinuousConfigSummary, ContinuousRunSummary, ContinuousWorkloadKey,
+    HardConstraintResult,
+    InteractionResult, ObjectiveSummary, OptimizationCandidate, OptimizationDecision,
+    OptimizationExperiment, OptimizationGuards, OptimizationParameter, OptimizationPolicy,
+    OptimizationRegistry, ParameterChange, ParameterDescriptor, ParetoStatus,
+    PredictionComparison, PredictionCorrection, PromotedContinuousConfig, QualitySummary,
+    RegressionSignal, RejectedCandidate, RollbackRecord, RollbackState, RuntimeConfigValues,
+    VersionedConfiguration, OPTIMIZATION_SCHEMA_VERSION,
 };
 pub use proposal::{
     ActionKind, AutonomyClass, AutonomyPolicy, CapabilityRequirement, PlannerKind, PlannerProposal,

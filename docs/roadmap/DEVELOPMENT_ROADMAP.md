@@ -84,7 +84,7 @@ direction is not merely "run a model", but:
 | R7 — Core scheduler stabilization | validated | Lifecycle, bounded batching, admission, independent stopping |
 | R8 — Residency correction/stabilization | partially implemented | Supported/advisory scope corrected; native reclaim/migration absent |
 | R9 — Oversized I/O | partially implemented | Legacy CPU out-of-core execution and evidence; ForgeCore streaming and VRAM paths blocked |
-| R10 — Adaptive Runtime & Intelligent Resource Orchestration | partially implemented | R10.0–R10.5: shadow planning, controlled execution, real R9-C overlap, continuous batching, and a real prediction→experiment→quality-gated promotion loop; dynamic migration, native interruption, rollback and heterogeneous execution blocked |
+| R10 — Adaptive Runtime & Intelligent Resource Orchestration | partially implemented | R10.0–R10.6: continuous batching, prediction/quality-gated optimization, multi-dimensional interaction experiments, versioned promotion and verified rollback; dynamic migration, native interruption, full search and heterogeneous execution blocked |
 
 ## 2.2 Current test and evidence baseline
 
@@ -130,10 +130,18 @@ cargo test --workspace
 1041 passed; 0 failed; 68 ignored
 ```
 
-The 16 ignored `runtime_real` tests and the ignored `kv_sequences_real` test
-were re-executed with the 1.5B model and passed. R10.5 real experiments were
-also run on SmolLM2-135M for prediction, promotion, quality rejection, event
-replanning, repeated soak and process-level R9-C coexistence.
+At R10.6 implementation:
+
+```text
+cargo test --workspace
+1049 passed; 0 failed; 70 ignored
+```
+
+The 18 ignored `runtime_real` tests and the ignored `kv_sequences_real` test
+were re-executed with the 1.5B model and passed. R10.6 real experiments were
+also run on SmolLM2-135M for multi-dimensional interaction, prediction
+correction, promotion, verified rollback, regression signals and a 128-request
+mixed soak.
 
 R7-relevant ignored tests were executed and passed. R8 real transfers were
 executed on the local RTX 3050. R9 access/movement models, bounded coordination
@@ -228,13 +236,18 @@ Current local evidence references:
    candidate axis: continuous workload identity, prediction-versus-observation
    comparison, quality-gated baseline/candidate experiments, persisted
    promotion and later use of the promoted config. A faster candidate was
-   rejected for output regression; rollback and per-event GEP re-arbitration
-   remain unimplemented.
-8. **R10 implementation** proceeds by the dependency graph in section 7.
-9. R10 remains runtime-only; Model Studio transformations are outside R10.
-10. R7.x hardening may proceed in parallel where it does not depend on R8/R9
+   rejected for output regression. Versioned rollback was added in R10.6;
+   per-event GEP re-arbitration remains unimplemented.
+8. **R10.6 multi-dimensional optimization** is implemented for three typed
+   parameters and pairwise interaction experiments, with conservative
+   prediction correction, Pareto/hard-constraint decisions, versioned promotion,
+   verified rollback, regression signals and cooldowns. Full multi-step search,
+   automatic regression rollback and per-event GEP arbitration remain partial.
+9. **R10 implementation** proceeds by the dependency graph in section 7.
+10. R10 remains runtime-only; Model Studio transformations are outside R10.
+11. R7.x hardening may proceed in parallel where it does not depend on R8/R9
     native reconciliation.
-11. R7.next dynamic scheduling is blocked by forgeCORE/native execution
+12. R7.next dynamic scheduling is blocked by forgeCORE/native execution
     contracts and must not be represented as current functionality.
 
 The sequence is dependency-driven, not merely numerical.
@@ -1058,8 +1071,9 @@ R10 is the next runtime milestone after the R9 correction/stabilization pass.
 The architecture and roadmap in this section were consolidated on 2026-12-07
 from the actual R2–R9 code, the forgeCORE/native boundary and primary external
 research. R10.0 contracts, the R10.1 shadow planner, the R10.2 legacy-CPU
-execution controller, the R10.4 continuous execution path and the R10.5
-prediction/optimization loop are implemented.
+execution controller, the R10.4 continuous execution path, the R10.5
+prediction/optimization loop and the R10.6 multi-dimensional/reversible
+optimizer are implemented.
 Real R9-C read/compute overlap is validated for the legacy CPU layer engine, and
 R10.3 transition foundations are implemented for managed releases. Continuous
 batching admits arrivals during decode, removes terminal sequences through
@@ -1400,11 +1414,11 @@ defined in `VALIDATION_STRATEGY.md`; no gate has passed.
   safely; revisions are rate-limited; no mid-graph claim.
 - **Evidence required:** revision traces and failure tests.
 - **Implementation evidence:** bounded typed event queue with dedup/coalescing
-  and explicit drops; replan records for admission/reservation/adaptation at
-  safe boundaries, all marked `committed_operations_unchanged`. Real continuous
-  session produced 6 events and 4 replans.
-- **Blockers/limits:** GEP is not re-run per event; no per-event global
-  re-arbitration.
+  and explicit drops; replan records at safe boundaries. Optimization
+  experiments persist GEP plan IDs, replan counts and event drops from their
+  continuous sessions.
+- **Blockers/limits:** GEP is not re-run per event; optimization proposals are
+  not yet full GEP proposals.
 - **References:** R10 `GLOBAL_EXECUTION_PLANNER.md`.
 
 ### R10-H-09 — Controller and planner integration
@@ -2197,10 +2211,10 @@ defined in `VALIDATION_STRATEGY.md`; no gate has passed.
 - **Dependencies:** E-01..08, R7X-001.
 - **Acceptance:** no leak/hang; bounded collections; stable percentiles.
 - **Evidence required:** time series and final audit.
-- **Implementation evidence:** R10.4 24-request soak plus R10.5 three repeated
-  64-request sessions: 64/64 completed each, 0 failed, 199–205 iterations,
-  active peak 4, queue peak 31–32, ledger 0, sequences 0, 12 adaptations,
-  bounded event drops. Still a bounded soak, not a multi-hour proof.
+- **Implementation evidence:** R10.4/R10.5 soaks plus R10.6 two 128-request
+  mixed sessions: 128/128 completed each, 0 failed, 0 rejected, active peak 4,
+  queue peak 101, ledger 0, sequences 0, 12 adaptations; priority queue-wait
+  medians 1767.5/1199.5/650/0 ms. Still bounded, not multi-hour.
 - **Blockers/limits:** runtime cost; no multi-hour soak or production daemon.
 - **References:** R7X-001.
 
@@ -2244,9 +2258,10 @@ defined in `VALIDATION_STRATEGY.md`; no gate has passed.
   invalidation conditions stated.
 - **Evidence required:** repeated-run calibration report.
 - **Implementation evidence:** existing predictor intervals/confidence were
-  used and interval coverage was recorded in `PredictionComparison`; no new
-  conformal calibration was implemented. More evidence raised confidence from
-  5500 to 7800 without reducing candidate throughput error in one comparison.
+  used and interval coverage recorded. R10.6 added conservative bias correction
+  after 3 observations; in the fourth cycle throughput raw 43.13→corrected
+  46.14 tok/s vs observed 48.29 (raw error 10.68%, corrected ~4.45%). No formal
+  conformal calibration was implemented.
 - **Blockers/limits:** sample count; candidate-specific bias.
 - **References:** conformal prediction.
 
@@ -2284,10 +2299,10 @@ defined in `VALIDATION_STRATEGY.md`; no gate has passed.
 - **Dependencies:** F-01/02, H-10.
 - **Acceptance:** error distributions per metric/identity; stale records pruned.
 - **Evidence required:** real run comparison.
-- **Implementation evidence:** real predicted/observed throughput and TTFT
-  errors, confidence, evidence count and interval coverage are persisted in
-  optimization experiments. Sustained per-metric time series/pruning is not
-  implemented.
+- **Implementation evidence:** real raw/corrected predicted and observed
+  throughput/TTFT values, error, confidence, evidence count and interval
+  coverage are persisted. Correction activation improved error in the tested
+  scope; sustained per-metric time series/pruning remains incomplete.
 - **Blockers/limits:** observation granularity; bounded retention.
 - **References:** R5 observe/reconcile.
 
@@ -2322,10 +2337,10 @@ defined in `VALIDATION_STRATEGY.md`; no gate has passed.
 - **Acceptance:** low-confidence predictions cannot authorize; hard constraints
   still dominate.
 - **Evidence required:** A/B planner comparison.
-- **Implementation evidence:** prediction is recorded before candidate
-  execution and promotes the candidate configuration that a later
-  `schedule continuous --use-promoted` run applies. It is not yet a GEP
-  candidate score and low-confidence prediction does not block promotion.
+- **Implementation evidence:** raw and corrected predictions are recorded before
+  candidate execution and used in experiment reporting; promotion remains
+  evidence/quality/constraint driven. It is not yet a GEP candidate score and
+  low-confidence prediction does not block promotion.
 - **Blockers/limits:** calibration; confidence thresholds.
 - **References:** R10 `GLOBAL_EXECUTION_PLANNER.md`.
 
@@ -2361,12 +2376,16 @@ defined in `VALIDATION_STRATEGY.md`; no gate has passed.
 - **Dependencies:** FND-05, F-04.
 - **Acceptance:** diagnosis cites evidence and confidence; unknown stays unknown.
 - **Evidence required:** diagnosis fixtures/real runs.
-- **Blockers/limits:** observability.
+- **Implementation evidence:** optimization records include raw/corrected
+  prediction error, quality, hard constraints, Pareto status, throughput/TTFT/
+  p95/memory deltas, interaction effects, regression signals and rejection
+  rationale.
+- **Blockers/limits:** observability and candidate-specific bias diagnosis.
 - **References:** R5 observe/reconcile.
 
 ### R10-G-02 — Bounded alternative generation
 
-- **Status:** partially_implemented
+- **Status:** validated
 - **Priority:** P2
 - **Phase:** R10.6
 - **Description:** Generate a bounded, explainable set of alternative strategies
@@ -2378,9 +2397,12 @@ defined in `VALIDATION_STRATEGY.md`; no gate has passed.
 - **Acceptance:** alternatives are feasible candidates with expected effects;
   cap enforced.
 - **Evidence required:** portfolio fixtures.
-- **Implementation evidence:** one bounded candidate dimension (prefill budget)
-  is generated and evaluated; no combinatorial search.
-- **Blockers/limits:** multi-dimensional candidate generation remains planned.
+- **Implementation evidence:** typed descriptors for prefill, batch and active
+  limits; deterministic single- and pairwise candidates; deduplication and
+  rejected-candidate suppression; real prefill×active interaction experiment
+  detected a +10.56% super-additive effect. Scope is three parameters and one
+  pairwise interaction per experiment; no exhaustive search.
+- **Blockers/limits:** multi-step search and learned interaction models remain.
 - **References:** R5 adaptive candidates.
 
 ### R10-G-03 — Experiment policy and budgets
@@ -2397,10 +2419,10 @@ defined in `VALIDATION_STRATEGY.md`; no gate has passed.
 - **Acceptance:** no experiment without a budget; abort/cleanup works; results
   bounded.
 - **Evidence required:** budget enforcement tests.
-- **Implementation evidence:** explicit trial count, minimum improvement,
-  maximum p95 regression, bounded experiment history, one baseline/candidate,
-  explicit `--confirm`; no background experimentation.
-- **Blockers/limits:** no experiment cooldown/rate limit or abort cleanup.
+- **Implementation evidence:** explicit trial count, improvement/p95/memory
+  constraints, bounded experiment/version/rollback history, cooldown guards,
+  rejected-candidate memory and explicit `--confirm`; no background work.
+- **Blockers/limits:** no abort/cleanup for a running experiment.
 - **References:** R10 `CONTROLLED_AUTONOMY.md`.
 
 ### R10-G-04 — Baseline selection and statistical comparison
@@ -2417,9 +2439,10 @@ defined in `VALIDATION_STRATEGY.md`; no gate has passed.
 - **Acceptance:** sample sufficiency; confidence intervals; no promotion from
   incompatible/noisy evidence.
 - **Evidence required:** repeated A/B runs.
-- **Implementation evidence:** three measured trials per side after warmup,
-  medians, p95 completion latency, maximum resource peaks and raw trial values.
-  Real promotion required a 5% median gain; single-run promotion is impossible.
+- **Implementation evidence:** repeated trials per config after warmup, medians,
+  TTFT, p95, resource peaks and raw values. Interaction runs baseline,
+  prefill-only, active-only and combined configs under the same workload.
+- **Blockers/limits:** no formal confidence intervals/power analysis.
 - **Blockers/limits:** no formal confidence intervals/power analysis.
 - **References:** QUAL-012.
 
@@ -2445,7 +2468,7 @@ defined in `VALIDATION_STRATEGY.md`; no gate has passed.
 
 ### R10-G-06 — Authorization, promotion and rollback
 
-- **Status:** partially_implemented
+- **Status:** validated
 - **Priority:** P1
 - **Phase:** R10.6
 - **Description:** Class C authorization for persistent promotion; retain
@@ -2457,11 +2480,13 @@ defined in `VALIDATION_STRATEGY.md`; no gate has passed.
 - **Acceptance:** promotion confirmed; rollback restores a valid baseline;
   audit complete.
 - **Evidence required:** promotion/rollback test.
-- **Implementation evidence:** promotion persists experiment/config/quality and
-  is applied by `schedule continuous --use-promoted`; explicit confirmation is
-  required. Rollback is not implemented; a later promotion replaces the
-  previous one.
-- **Blockers/limits:** rollback lifecycle.
+- **Implementation evidence:** versioned promotion retains parent/config/quality
+  and is applied by `--use-promoted`; verified rollback prepares the parent,
+  executes a real verification session, confirms the observed config and only
+  then marks `RolledBack/Promoted`. Real config-changing rollback 128→64 was
+  verified. Scope: explicit authorized rollback, not automatic regression
+  rollback.
+- **Blockers/limits:** automatic regression-triggered rollback remains.
 - **References:** R10 `CONTROLLED_AUTONOMY.md`.
 
 ### R10-G-07 — Hysteresis, cooldowns and oscillation prevention
@@ -2477,10 +2502,12 @@ defined in `VALIDATION_STRATEGY.md`; no gate has passed.
 - **Dependencies:** G-04/06, H-08.
 - **Acceptance:** oscillation fixtures are blocked; decisions explain hysteresis.
 - **Evidence required:** repeated workload trace.
-- **Implementation evidence:** prefill adaptation uses bounds, 25% steps,
-  minimum evidence and a hysteresis guard against stale evidence. Optimization
-  experiments require 5% improvement and p95 bounds.
-- **Blockers/limits:** no experiment dwell-time/cooldown or flip-flop detector.
+- **Implementation evidence:** prefill adaptation uses bounds/hysteresis;
+  optimization adds experiment/promotion/rollback cooldown guards, rejected
+  candidate suppression by evidence epoch, regression signals and bounded
+  history. Real regression candidate (-10.87%) was rejected and signalled.
+- **Blockers/limits:** no automatic flip-flop detector or sustained-window
+  regression rollback.
 - **References:** RFC 5681 analogy.
 
 ### R10-G-08 — Decision provenance and strategy evidence
@@ -2496,16 +2523,17 @@ defined in `VALIDATION_STRATEGY.md`; no gate has passed.
 - **Dependencies:** H-10, G-06.
 - **Acceptance:** round-trip; retention; no orphan evidence.
 - **Evidence required:** persistence tests.
-- **Implementation evidence:** `OptimizationExperiment` and
-  `PromotedContinuousConfig` are persisted in the existing store with bounded
-  history and round-trip tests. Baseline/candidate configs, predictions,
-  quality, thresholds, decision and rationale are retained.
-- **Blockers/limits:** no rollback/authorization audit chain yet.
+- **Implementation evidence:** experiments, versioned configs, parent links,
+  corrections, rejected candidates, regression signals and rollback records are
+  persisted with bounded history and round-trip tests. Promotion/rollback
+  provenance is retained.
+- **Blockers/limits:** authorization audit is CLI confirmation, not a full
+  signed autonomy chain.
 - **References:** R2 store.
 
 ### R10-G-09 — Repeated failure handling
 
-- **Status:** planned
+- **Status:** partially_implemented
 - **Priority:** P1
 - **Phase:** R10.6
 - **Description:** Disable a repeatedly failing strategy, back off, require
@@ -2516,7 +2544,10 @@ defined in `VALIDATION_STRATEGY.md`; no gate has passed.
 - **Dependencies:** G-06/07, VAL-09.
 - **Acceptance:** bounded attempts; permanent failure visible; no retry storm.
 - **Evidence required:** fault injection.
-- **Blockers/limits:** none technical.
+- **Implementation evidence:** rejected-candidate signatures are suppressed until
+  new evidence, regression signals are persisted and cooldowns bound repeated
+  changes. No strategy-disable/backoff state machine yet.
+- **Blockers/limits:** repeated-failure strategy suppression.
 - **References:** R10 `CONTROLLED_AUTONOMY.md`.
 
 ### R10-G-10 — Reproducible improvement demonstration
@@ -2841,10 +2872,11 @@ must not duplicate their acceptance criteria.
 - **Dependencies:** R10-001..007, R10-G/H.
 - **Acceptance:** measurable improvement without quality/resource regressions.
 - **Evidence required:** end-to-end adaptive runs.
-- **Implementation evidence:** continuous prefill adaptation plus a R10.5
-  quality-gated baseline/candidate loop that promoted prefill 16→128
-  (+17.0% throughput, exact outputs) and rejected a faster candidate for output
-  regression. It does not yet coordinate residency, I/O or model selection.
+- **Implementation evidence:** R10.6 adds multi-dimensional prefill×active
+  interaction (+10.56% super-additive), prediction correction, Pareto/hard
+  constraints, versioned promotion and verified rollback. High-throughput
+  candidates were rejected for memory/quality trade-offs; residency/I/O/model
+  selection remain outside the loop.
 - **Blockers/limits:** foundation maturity; prediction feedback and multi-axis
   adaptation are not implemented.
 - **References:** R10-G/H.

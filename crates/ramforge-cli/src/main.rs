@@ -601,6 +601,10 @@ enum OptimizeCommands {
         baseline_prefill: u32,
         #[arg(long, default_value_t = 64)]
         candidate_prefill: u32,
+        #[arg(long)]
+        candidate_active: Option<usize>,
+        #[arg(long)]
+        candidate_batch: Option<u32>,
         #[arg(long, default_value_t = 16)]
         max_tokens: u32,
         #[arg(long, default_value_t = 2)]
@@ -621,6 +625,137 @@ enum OptimizeCommands {
         /// Maximum allowed p95 completion-latency regression in basis points
         #[arg(long, default_value_t = 1000)]
         max_latency_regression_bps: u32,
+        #[arg(long, default_value_t = 0)]
+        min_promotion_interval_ms: u64,
+        #[arg(long, default_value_t = 0)]
+        min_experiment_interval_ms: u64,
+        #[arg(long, default_value_t = 0)]
+        min_rollback_interval_ms: u64,
+        #[arg(long)]
+        confirm: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Inspect the supported optimization parameter descriptors
+    Dimensions {
+        #[arg(long, default_value_t = 512)]
+        native_batch: u32,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Preview bounded multi-dimensional candidates without executing them
+    Candidates {
+        #[arg(long, default_value_t = 2)]
+        max_active: usize,
+        #[arg(long, default_value_t = 512)]
+        max_batch_tokens: u32,
+        #[arg(long, default_value_t = 256)]
+        max_prefill_tokens: u32,
+        #[arg(long, default_value = "balanced")]
+        policy: String,
+        #[arg(long, default_value_t = 6)]
+        max_candidates: usize,
+        #[arg(long, value_name = "PATH")]
+        performance_profile: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Run a baseline/prefill-only/active-only/combined interaction experiment
+    Interaction {
+        model: PathBuf,
+        #[arg(long, default_value_t = 512)]
+        context: u32,
+        #[arg(long, default_value_t = 512)]
+        batch: u32,
+        #[arg(long, default_value_t = 512)]
+        ubatch: u32,
+        #[arg(long, default_value = "cpu")]
+        device: String,
+        #[arg(long, default_value_t = 0)]
+        gpu_layers: u32,
+        #[arg(long, default_value = "f16")]
+        kv_type_k: String,
+        #[arg(long, default_value = "f16")]
+        kv_type_v: String,
+        #[arg(long, default_value = "auto")]
+        flash_attn: String,
+        #[arg(long, default_value = "balanced")]
+        policy: String,
+        #[arg(long, default_value_t = 2)]
+        baseline_active: usize,
+        #[arg(long, default_value_t = 3)]
+        candidate_active: usize,
+        #[arg(long, default_value_t = 16)]
+        baseline_prefill: u32,
+        #[arg(long, default_value_t = 128)]
+        candidate_prefill: u32,
+        #[arg(long, default_value_t = 512)]
+        max_batch_tokens: u32,
+        #[arg(long, default_value_t = 8)]
+        max_tokens: u32,
+        #[arg(long, default_value_t = 2)]
+        trials: u32,
+        #[arg(long, value_name = "PATH")]
+        requests_json: PathBuf,
+        #[arg(long)]
+        host_budget: Option<String>,
+        #[arg(long)]
+        vram_budget: Option<String>,
+        #[arg(long, default_value = "64MiB")]
+        headroom: String,
+        #[arg(long, value_name = "PATH")]
+        performance_profile: Option<PathBuf>,
+        #[arg(long, default_value_t = 500)]
+        min_improvement_bps: u32,
+        #[arg(long, default_value_t = 1000)]
+        max_latency_regression_bps: u32,
+        #[arg(long)]
+        confirm: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Inspect optimization versions, corrections, regressions and rollbacks
+    History {
+        #[arg(long, value_name = "PATH")]
+        performance_profile: PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Roll back to the active version's parent and verify it through execution
+    Rollback {
+        model: PathBuf,
+        #[arg(long, default_value_t = 512)]
+        context: u32,
+        #[arg(long, default_value_t = 512)]
+        batch: u32,
+        #[arg(long, default_value_t = 512)]
+        ubatch: u32,
+        #[arg(long, default_value = "cpu")]
+        device: String,
+        #[arg(long, default_value_t = 0)]
+        gpu_layers: u32,
+        #[arg(long, default_value = "f16")]
+        kv_type_k: String,
+        #[arg(long, default_value = "f16")]
+        kv_type_v: String,
+        #[arg(long, default_value = "auto")]
+        flash_attn: String,
+        #[arg(long, default_value_t = 8)]
+        max_tokens: u32,
+        #[arg(long, value_name = "PATH")]
+        requests_json: PathBuf,
+        #[arg(long)]
+        host_budget: Option<String>,
+        #[arg(long)]
+        vram_budget: Option<String>,
+        #[arg(long, default_value = "64MiB")]
+        headroom: String,
+        #[arg(long, value_name = "PATH")]
+        performance_profile: PathBuf,
+        #[arg(long, default_value = "regression or explicit rollback")]
+        reason: String,
+        #[arg(long, default_value_t = 0)]
+        min_rollback_interval_ms: u64,
         #[arg(long)]
         confirm: bool,
         #[arg(long)]
@@ -17183,6 +17318,568 @@ fn run_schedule_continuous(
     Ok(())
 }
 
+fn run_optimize_dimensions(native_batch: u32, json: bool) -> anyhow::Result<()> {
+    let descriptors = ramforge_runtime::runtime_intel::parameter_descriptors(native_batch);
+    if json {
+        println!("{}", serde_json::to_string_pretty(&descriptors)?);
+    } else {
+        for descriptor in &descriptors {
+            println!(
+                "{} unit={} range={}..={} step={} default={} runtime_changeable={} new_session={} reversible={}",
+                descriptor.parameter.label(),
+                descriptor.unit,
+                descriptor.min,
+                descriptor.max,
+                descriptor.step,
+                descriptor.default,
+                descriptor.runtime_changeable,
+                descriptor.requires_new_session,
+                descriptor.reversible
+            );
+            println!("  resource: {}", descriptor.resource_implication);
+            println!("  workload: {}", descriptor.workload_applicability);
+        }
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_optimize_candidates(
+    max_active: usize,
+    max_batch_tokens: u32,
+    max_prefill_tokens: u32,
+    policy: String,
+    max_candidates: usize,
+    performance_profile: Option<PathBuf>,
+    json: bool,
+) -> anyhow::Result<()> {
+    let store = match performance_profile.as_ref() {
+        Some(path) => ramforge_runtime::PerformanceProfileStore::load(path)
+            .map_err(|error| anyhow::anyhow!(error))?,
+        None => ramforge_runtime::PerformanceProfileStore::default(),
+    };
+    let base = store
+        .optimization
+        .active_config()
+        .unwrap_or(ramforge_runtime::runtime_intel::RuntimeConfigValues {
+            max_active,
+            max_batch_tokens,
+            max_prefill_tokens,
+            policy,
+        });
+    let descriptors = ramforge_runtime::runtime_intel::parameter_descriptors(max_batch_tokens);
+    let candidates = ramforge_runtime::runtime_intel::generate_candidates(
+        &base,
+        &descriptors,
+        &ramforge_runtime::runtime_intel::CandidateBudget {
+            max_candidates,
+            max_experiments: 4,
+            max_trials: 5,
+        },
+        &store.optimization.rejected_candidates,
+        store.optimization.evidence_epoch(),
+    );
+    if json {
+        println!("{}", serde_json::to_string_pretty(&serde_json::json!({
+            "base": base,
+            "candidates": candidates,
+            "rejected_candidates": store.optimization.rejected_candidates,
+        }))?);
+    } else {
+        println!(
+            "Candidate preview: base active={} batch={} prefill={} policy={}",
+            base.max_active, base.max_batch_tokens, base.max_prefill_tokens, base.policy
+        );
+        for candidate in &candidates {
+            let changes = candidate
+                .changes
+                .iter()
+                .map(|change| format!("{} {}->{}", change.parameter.label(), change.from, change.to))
+                .collect::<Vec<_>>()
+                .join(", ");
+            println!(
+                "  {} dims={} changes=[{}] rationale={}",
+                candidate.candidate_id, candidate.dimensions, changes, candidate.rationale
+            );
+        }
+    }
+    Ok(())
+}
+
+fn run_optimize_history(performance_profile: PathBuf, json: bool) -> anyhow::Result<()> {
+    let store = ramforge_runtime::PerformanceProfileStore::load(&performance_profile)
+        .map_err(|error| anyhow::anyhow!(error))?;
+    let guards = ramforge_runtime::runtime_intel::OptimizationGuards::default();
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&serde_json::json!({
+                "optimization": store.optimization,
+                "can_experiment": store.optimization.can_experiment(&guards),
+                "can_promote": store.optimization.can_promote(&guards),
+                "can_rollback": store.optimization.can_rollback(&guards),
+            }))?
+        );
+    } else {
+        println!(
+            "Optimization history: experiments={} versions={} active={:?} can_experiment={} can_promote={} can_rollback={}",
+            store.optimization.experiments.len(),
+            store.optimization.versions.len(),
+            store.optimization.active_version,
+            store.optimization.can_experiment(&guards),
+            store.optimization.can_promote(&guards),
+            store.optimization.can_rollback(&guards)
+        );
+        for version in &store.optimization.versions {
+            println!(
+                "  version={} parent={:?} status={:?} active={} batch={} prefill={} tps={:?}",
+                version.version_id,
+                version.parent_version,
+                version.status,
+                version.config.max_active,
+                version.config.max_batch_tokens,
+                version.config.max_prefill_tokens,
+                version.throughput_tps
+            );
+        }
+        for correction in &store.optimization.corrections {
+            println!(
+                "  correction metric={} scope={} bias_bps={} samples={} applied_bps={}",
+                correction.metric,
+                correction.scope,
+                correction.bias_bps,
+                correction.sample_count,
+                correction.applied_bps()
+            );
+        }
+        for signal in &store.optimization.regression_signals {
+            println!(
+                "  regression version={} metric={} delta_bps={} reason={}",
+                signal.version_id, signal.metric, signal.delta_bps, signal.reason
+            );
+        }
+        for rollback in &store.optimization.rollbacks {
+            println!(
+                "  rollback {} -> {} state={:?} verified={} reason={}",
+                rollback.from_version,
+                rollback.to_version,
+                rollback.state,
+                rollback.verified,
+                rollback.reason
+            );
+        }
+        if store.optimization.experiments.is_empty() {
+            println!("  no optimization experiments recorded");
+        }
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_optimize_interaction(
+    model: PathBuf,
+    context: u32,
+    batch: u32,
+    ubatch: u32,
+    device: String,
+    gpu_layers: u32,
+    kv_type_k: String,
+    kv_type_v: String,
+    flash_attn: String,
+    policy: String,
+    baseline_active: usize,
+    candidate_active: usize,
+    baseline_prefill: u32,
+    candidate_prefill: u32,
+    max_batch_tokens: u32,
+    max_tokens: u32,
+    trials: u32,
+    requests_json: PathBuf,
+    host_budget: Option<String>,
+    vram_budget: Option<String>,
+    headroom: String,
+    performance_profile: Option<PathBuf>,
+    min_improvement_bps: u32,
+    max_latency_regression_bps: u32,
+    confirm: bool,
+    json: bool,
+) -> anyhow::Result<()> {
+    if !confirm {
+        return Err(anyhow::anyhow!(
+            "optimize interaction requires --confirm to authorize real experiments"
+        ));
+    }
+    if trials < 2 {
+        return Err(anyhow::anyhow!("--trials must be at least 2"));
+    }
+    let policy = ramforge_runtime::runtime_intel::SchedulerPolicy::parse(&policy)
+        .ok_or_else(|| anyhow::anyhow!("unknown scheduler policy {policy:?}"))?;
+    let host_arg = host_budget.as_deref();
+    let vram_arg = vram_budget.as_deref();
+    let run_config = |active: usize, prefill: u32| -> anyhow::Result<Vec<ramforge_runtime::runtime_intel::ContinuousSessionReport>> {
+        let mut reports = Vec::new();
+        for _ in 0..trials {
+            reports.push(continuous_child_run(
+                &model,
+                context,
+                batch,
+                ubatch,
+                &device,
+                gpu_layers,
+                &kv_type_k,
+                &kv_type_v,
+                &flash_attn,
+                policy.label(),
+                active,
+                32,
+                max_batch_tokens,
+                prefill,
+                max_tokens,
+                &requests_json,
+                host_arg,
+                vram_arg,
+                &headroom,
+            )?);
+        }
+        Ok(reports)
+    };
+    // Warmup baseline.
+    let _ = run_config(baseline_active, baseline_prefill)?;
+    let baseline_reports = run_config(baseline_active, baseline_prefill)?;
+    let prefill_reports = run_config(baseline_active, candidate_prefill)?;
+    let active_reports = run_config(candidate_active, baseline_prefill)?;
+    let combined_reports = run_config(candidate_active, candidate_prefill)?;
+    let baseline_summary =
+        ramforge_runtime::runtime_intel::ContinuousRunSummary::from_reports(&baseline_reports)
+            .map_err(|error| anyhow::anyhow!(error))?;
+    let prefill_summary =
+        ramforge_runtime::runtime_intel::ContinuousRunSummary::from_reports(&prefill_reports)
+            .map_err(|error| anyhow::anyhow!(error))?;
+    let active_summary =
+        ramforge_runtime::runtime_intel::ContinuousRunSummary::from_reports(&active_reports)
+            .map_err(|error| anyhow::anyhow!(error))?;
+    let combined_summary =
+        ramforge_runtime::runtime_intel::ContinuousRunSummary::from_reports(&combined_reports)
+            .map_err(|error| anyhow::anyhow!(error))?;
+    let quality_config = ramforge_runtime::intelligence::quality::QualityGateConfig::default();
+    let baseline_groups = quality_groups(&baseline_reports);
+    let prefill_quality = ramforge_runtime::runtime_intel::QualitySummary::from_report(
+        &ramforge_runtime::intelligence::quality::evaluate_quality_groups(
+            &baseline_groups,
+            &quality_groups(&prefill_reports),
+            &quality_config,
+        ),
+    );
+    let active_quality = ramforge_runtime::runtime_intel::QualitySummary::from_report(
+        &ramforge_runtime::intelligence::quality::evaluate_quality_groups(
+            &baseline_groups,
+            &quality_groups(&active_reports),
+            &quality_config,
+        ),
+    );
+    let combined_quality = ramforge_runtime::runtime_intel::QualitySummary::from_report(
+        &ramforge_runtime::intelligence::quality::evaluate_quality_groups(
+            &baseline_groups,
+            &quality_groups(&combined_reports),
+            &quality_config,
+        ),
+    );
+    let interaction = ramforge_runtime::runtime_intel::evaluate_interaction(
+        &baseline_summary,
+        &prefill_summary,
+        &active_summary,
+        &combined_summary,
+    );
+    let objectives = ramforge_runtime::runtime_intel::evaluate_objectives(
+        &baseline_summary,
+        &combined_summary,
+        &combined_quality,
+    );
+    let optimization_policy = ramforge_runtime::runtime_intel::OptimizationPolicy {
+        min_improvement_bps,
+        max_latency_regression_bps,
+        min_trials: trials,
+    };
+    let (mut decision, mut rationale) = ramforge_runtime::runtime_intel::evaluate_optimization(
+        &baseline_summary,
+        &combined_summary,
+        &combined_quality,
+        &optimization_policy,
+    );
+    if decision == ramforge_runtime::runtime_intel::OptimizationDecision::Promote
+        && !objectives.hard_constraints_passed
+    {
+        decision = ramforge_runtime::runtime_intel::OptimizationDecision::Reject;
+        rationale = "hard constraint vetoed the combined candidate".to_string();
+    }
+    let mut changes = Vec::new();
+    if candidate_prefill != baseline_prefill {
+        changes.push(ramforge_runtime::runtime_intel::ParameterChange {
+            parameter: ramforge_runtime::runtime_intel::OptimizationParameter::MaxPrefillTokens,
+            from: u64::from(baseline_prefill),
+            to: u64::from(candidate_prefill),
+        });
+    }
+    if candidate_active != baseline_active {
+        changes.push(ramforge_runtime::runtime_intel::ParameterChange {
+            parameter: ramforge_runtime::runtime_intel::OptimizationParameter::MaxActiveSequences,
+            from: u64::try_from(baseline_active).unwrap_or(u64::MAX),
+            to: u64::try_from(candidate_active).unwrap_or(u64::MAX),
+        });
+    }
+    let candidate_id = format!(
+        "cand-{}",
+        ramforge_runtime::runtime_intel::candidate_signature(&changes)
+    );
+    let workload_key = ramforge_runtime::runtime_intel::ContinuousWorkloadKey::from_config(
+        &combined_summary_config(&combined_summary, policy),
+        max_tokens,
+        baseline_summary.prompt_tokens,
+        "scheduled",
+    );
+    let experiment_id = format!(
+        "continuous-interaction-{}",
+        ramforge_runtime::profiling::now_unix_ms().unwrap_or(0)
+    );
+    let experiment = ramforge_runtime::runtime_intel::OptimizationExperiment {
+        schema_version: ramforge_runtime::runtime_intel::OPTIMIZATION_SCHEMA_VERSION,
+        experiment_id: experiment_id.clone(),
+        workload_key,
+        baseline: baseline_summary.clone(),
+        candidate: combined_summary.clone(),
+        prediction: Vec::new(),
+        quality: combined_quality.clone(),
+        decision,
+        rationale: rationale.clone(),
+        candidate_id,
+        changes: changes.clone(),
+        objectives: Some(objectives.clone()),
+        interaction: Some(interaction.clone()),
+        components: vec![
+            ramforge_runtime::runtime_intel::ComponentExperiment {
+                name: "prefill-only".to_string(),
+                changes: changes
+                    .iter()
+                    .filter(|change| change.parameter == ramforge_runtime::runtime_intel::OptimizationParameter::MaxPrefillTokens)
+                    .cloned()
+                    .collect(),
+                summary: prefill_summary,
+                quality: prefill_quality,
+            },
+            ramforge_runtime::runtime_intel::ComponentExperiment {
+                name: "active-only".to_string(),
+                changes: changes
+                    .iter()
+                    .filter(|change| change.parameter == ramforge_runtime::runtime_intel::OptimizationParameter::MaxActiveSequences)
+                    .cloned()
+                    .collect(),
+                summary: active_summary,
+                quality: active_quality,
+            },
+        ],
+        gep_plan_ids: combined_reports
+            .iter()
+            .map(|report| report.gep.plan_id.clone())
+            .collect(),
+        replan_count: combined_reports
+            .iter()
+            .map(|report| report.replans.len() as u64)
+            .sum(),
+        event_drops: combined_reports
+            .iter()
+            .map(|report| report.observation.event_stats.dropped)
+            .sum(),
+        config_version: None,
+        parent_version: None,
+        regression_signal: None,
+        min_improvement_bps,
+        max_latency_regression_bps,
+        min_trials: trials,
+        policy_id: "cli-optimize-interaction".to_string(),
+        optimization_overhead_ns: 0,
+        created_at_unix_ms: ramforge_runtime::profiling::now_unix_ms(),
+        limitations: vec![
+            "interaction experiment evaluates one pairwise combination".to_string(),
+            "prediction comparison is reported by the single-candidate cycle".to_string(),
+        ],
+    };
+    let (mut store, warnings) = match performance_profile.as_ref() {
+        Some(path) => ramforge_runtime::PerformanceProfileStore::load_recovering(path),
+        None => (ramforge_runtime::PerformanceProfileStore::default(), Vec::new()),
+    };
+    for warning in warnings {
+        eprintln!("Profile warning: {warning}");
+    }
+    store
+        .optimization
+        .record(experiment.clone())
+        .map_err(|error| anyhow::anyhow!(error))?;
+    if let Some(path) = performance_profile.as_ref() {
+        store.save(path).map_err(|error| anyhow::anyhow!(error))?;
+    }
+    if json {
+        println!("{}", serde_json::to_string_pretty(&experiment)?);
+    } else {
+        println!(
+            "Interaction experiment: id={} decision={} interaction_detected={} interaction_bps={}",
+            experiment_id, decision.label(), interaction.detected, interaction.interaction_bps
+        );
+        println!(
+            "  baseline_tps={:.3} prefill_only={:.3} active_only={:.3} combined={:.3}",
+            interaction.baseline_tps,
+            interaction.prefill_only_tps,
+            interaction.active_only_tps,
+            interaction.combined_tps
+        );
+        println!(
+            "  effects_bps: prefill={} active={} combined={} interaction={}",
+            interaction.prefill_effect_bps,
+            interaction.active_effect_bps,
+            interaction.combined_effect_bps,
+            interaction.interaction_bps
+        );
+        println!(
+            "  objectives: pareto={} hard_pass={} throughput_delta_bps={} p95_improvement_bps={}",
+            objectives.pareto.label(),
+            objectives.hard_constraints_passed,
+            objectives.throughput_delta_bps,
+            objectives.p95_improvement_bps
+        );
+        println!("  quality={} rationale={}", combined_quality.status, rationale);
+    }
+    Ok(())
+}
+
+fn combined_summary_config(
+    summary: &ramforge_runtime::runtime_intel::ContinuousRunSummary,
+    policy: ramforge_runtime::runtime_intel::SchedulerPolicy,
+) -> ramforge_runtime::runtime_intel::ContinuousConfig {
+    ramforge_runtime::runtime_intel::ContinuousConfig {
+        policy,
+        max_active: summary.config.max_active,
+        max_batch_tokens: summary.config.max_batch_tokens,
+        max_prefill_tokens_per_iteration: summary.config.max_prefill_tokens,
+        ..ramforge_runtime::runtime_intel::ContinuousConfig::default()
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_optimize_rollback(
+    model: PathBuf,
+    context: u32,
+    batch: u32,
+    ubatch: u32,
+    device: String,
+    gpu_layers: u32,
+    kv_type_k: String,
+    kv_type_v: String,
+    flash_attn: String,
+    max_tokens: u32,
+    requests_json: PathBuf,
+    host_budget: Option<String>,
+    vram_budget: Option<String>,
+    headroom: String,
+    performance_profile: PathBuf,
+    reason: String,
+    min_rollback_interval_ms: u64,
+    confirm: bool,
+    json: bool,
+) -> anyhow::Result<()> {
+    if !confirm {
+        return Err(anyhow::anyhow!(
+            "rollback requires --confirm to authorize a verified rollback"
+        ));
+    }
+    let mut store = ramforge_runtime::PerformanceProfileStore::load(&performance_profile)
+        .map_err(|error| anyhow::anyhow!(error))?;
+    let guards = ramforge_runtime::runtime_intel::OptimizationGuards {
+        min_rollback_interval_ms,
+        ..ramforge_runtime::runtime_intel::OptimizationGuards::default()
+    };
+    let record = store
+        .optimization
+        .prepare_rollback(reason, &guards)
+        .map_err(|error| anyhow::anyhow!(error))?;
+    let target = store
+        .optimization
+        .versions
+        .iter()
+        .find(|version| version.version_id == record.to_version)
+        .map(|version| version.config.clone())
+        .ok_or_else(|| anyhow::anyhow!("rollback target config is missing"))?;
+    let policy = ramforge_runtime::runtime_intel::SchedulerPolicy::parse(&target.policy)
+        .ok_or_else(|| anyhow::anyhow!("rollback target policy is unknown"))?;
+    let host_arg = host_budget.as_deref();
+    let vram_arg = vram_budget.as_deref();
+    let verification = continuous_child_run(
+        &model,
+        context,
+        batch,
+        ubatch,
+        &device,
+        gpu_layers,
+        &kv_type_k,
+        &kv_type_v,
+        &flash_attn,
+        policy.label(),
+        target.max_active,
+        32,
+        target.max_batch_tokens,
+        target.max_prefill_tokens,
+        max_tokens,
+        &requests_json,
+        host_arg,
+        vram_arg,
+        &headroom,
+    );
+    let (verified, observed, session) = match verification {
+        Ok(report) => {
+            let observed = ramforge_runtime::runtime_intel::RuntimeConfigValues::from(
+                &ramforge_runtime::runtime_intel::ContinuousConfigSummary::from(&report.config),
+            );
+            (
+                report.state == ramforge_runtime::runtime_intel::ControllerState::Completed,
+                Some(observed),
+                Some(report.session_id),
+            )
+        }
+        Err(error) => {
+            eprintln!("Rollback verification failed to execute: {error}");
+            (false, None, None)
+        }
+    };
+    let completed = store
+        .optimization
+        .complete_rollback(&record.from_version, verified, observed, session)
+        .map_err(|error| anyhow::anyhow!(error))?;
+    store
+        .save(&performance_profile)
+        .map_err(|error| anyhow::anyhow!(error))?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&completed)?);
+    } else {
+        println!(
+            "Rollback: {} -> {} state={:?} verified={} reason={}",
+            completed.from_version,
+            completed.to_version,
+            completed.state,
+            completed.verified,
+            completed.reason
+        );
+        println!(
+            "  observed_config={:?} session={:?}",
+            completed.observed_config, completed.session_id
+        );
+    }
+    if !completed.verified {
+        return Err(anyhow::anyhow!(
+            "rollback was not verified; state is {:?}",
+            completed.state
+        ));
+    }
+    Ok(())
+}
+
 fn run_optimize(command: OptimizeCommands) -> anyhow::Result<()> {
     match command {
         OptimizeCommands::Cycle {
@@ -17201,6 +17898,8 @@ fn run_optimize(command: OptimizeCommands) -> anyhow::Result<()> {
             max_batch_tokens,
             baseline_prefill,
             candidate_prefill,
+            candidate_active,
+            candidate_batch,
             max_tokens,
             trials,
             requests_json,
@@ -17210,6 +17909,9 @@ fn run_optimize(command: OptimizeCommands) -> anyhow::Result<()> {
             performance_profile,
             min_improvement_bps,
             max_latency_regression_bps,
+            min_promotion_interval_ms,
+            min_experiment_interval_ms,
+            min_rollback_interval_ms,
             confirm,
             json,
         } => run_optimize_cycle(
@@ -17228,6 +17930,8 @@ fn run_optimize(command: OptimizeCommands) -> anyhow::Result<()> {
             max_batch_tokens,
             baseline_prefill,
             candidate_prefill,
+            candidate_active,
+            candidate_batch,
             max_tokens,
             trials,
             requests_json,
@@ -17237,6 +17941,129 @@ fn run_optimize(command: OptimizeCommands) -> anyhow::Result<()> {
             performance_profile,
             min_improvement_bps,
             max_latency_regression_bps,
+            min_promotion_interval_ms,
+            min_experiment_interval_ms,
+            min_rollback_interval_ms,
+            confirm,
+            json,
+        ),
+        OptimizeCommands::Dimensions { native_batch, json } => {
+            run_optimize_dimensions(native_batch, json)
+        }
+        OptimizeCommands::Candidates {
+            max_active,
+            max_batch_tokens,
+            max_prefill_tokens,
+            policy,
+            max_candidates,
+            performance_profile,
+            json,
+        } => run_optimize_candidates(
+            max_active,
+            max_batch_tokens,
+            max_prefill_tokens,
+            policy,
+            max_candidates,
+            performance_profile,
+            json,
+        ),
+        OptimizeCommands::Interaction {
+            model,
+            context,
+            batch,
+            ubatch,
+            device,
+            gpu_layers,
+            kv_type_k,
+            kv_type_v,
+            flash_attn,
+            policy,
+            baseline_active,
+            candidate_active,
+            baseline_prefill,
+            candidate_prefill,
+            max_batch_tokens,
+            max_tokens,
+            trials,
+            requests_json,
+            host_budget,
+            vram_budget,
+            headroom,
+            performance_profile,
+            min_improvement_bps,
+            max_latency_regression_bps,
+            confirm,
+            json,
+        } => run_optimize_interaction(
+            model,
+            context,
+            batch,
+            ubatch,
+            device,
+            gpu_layers,
+            kv_type_k,
+            kv_type_v,
+            flash_attn,
+            policy,
+            baseline_active,
+            candidate_active,
+            baseline_prefill,
+            candidate_prefill,
+            max_batch_tokens,
+            max_tokens,
+            trials,
+            requests_json,
+            host_budget,
+            vram_budget,
+            headroom,
+            performance_profile,
+            min_improvement_bps,
+            max_latency_regression_bps,
+            confirm,
+            json,
+        ),
+        OptimizeCommands::History {
+            performance_profile,
+            json,
+        } => run_optimize_history(performance_profile, json),
+        OptimizeCommands::Rollback {
+            model,
+            context,
+            batch,
+            ubatch,
+            device,
+            gpu_layers,
+            kv_type_k,
+            kv_type_v,
+            flash_attn,
+            max_tokens,
+            requests_json,
+            host_budget,
+            vram_budget,
+            headroom,
+            performance_profile,
+            reason,
+            min_rollback_interval_ms,
+            confirm,
+            json,
+        } => run_optimize_rollback(
+            model,
+            context,
+            batch,
+            ubatch,
+            device,
+            gpu_layers,
+            kv_type_k,
+            kv_type_v,
+            flash_attn,
+            max_tokens,
+            requests_json,
+            host_budget,
+            vram_budget,
+            headroom,
+            performance_profile,
+            reason,
+            min_rollback_interval_ms,
             confirm,
             json,
         ),
@@ -17373,6 +18200,8 @@ fn run_optimize_cycle(
     max_batch_tokens: u32,
     baseline_prefill: u32,
     candidate_prefill: u32,
+    candidate_active: Option<usize>,
+    candidate_batch: Option<u32>,
     max_tokens: u32,
     trials: u32,
     requests_json: PathBuf,
@@ -17382,6 +18211,9 @@ fn run_optimize_cycle(
     performance_profile: Option<PathBuf>,
     min_improvement_bps: u32,
     max_latency_regression_bps: u32,
+    min_promotion_interval_ms: u64,
+    min_experiment_interval_ms: u64,
+    min_rollback_interval_ms: u64,
     confirm: bool,
     json: bool,
 ) -> anyhow::Result<()> {
@@ -17449,11 +18281,21 @@ fn run_optimize_cycle(
     let baseline_summary =
         ramforge_runtime::runtime_intel::ContinuousRunSummary::from_reports(&baseline_reports)
             .map_err(|error| anyhow::anyhow!(error))?;
+    let candidate_active = candidate_active.unwrap_or(max_active);
+    let candidate_batch = candidate_batch.unwrap_or(max_batch_tokens);
+    if candidate_active == 0 || candidate_active > 32 {
+        return Err(anyhow::anyhow!("--candidate-active must be in 1..=32"));
+    }
+    if candidate_batch == 0 || candidate_batch > max_batch_tokens {
+        return Err(anyhow::anyhow!(
+            "--candidate-batch must be in 1..=max_batch_tokens"
+        ));
+    }
     let candidate_config = ramforge_runtime::runtime_intel::ContinuousConfig {
         policy,
         max_queue,
-        max_active,
-        max_batch_tokens,
+        max_active: candidate_active,
+        max_batch_tokens: candidate_batch,
         max_prefill_tokens_per_iteration: candidate_prefill,
         ..ramforge_runtime::runtime_intel::ContinuousConfig::default()
     };
@@ -17480,6 +18322,32 @@ fn run_optimize_cycle(
         max_tokens,
         prompt_tokens,
         "scheduled",
+    );
+    let mut changes = Vec::new();
+    if candidate_prefill != baseline_prefill {
+        changes.push(ramforge_runtime::runtime_intel::ParameterChange {
+            parameter: ramforge_runtime::runtime_intel::OptimizationParameter::MaxPrefillTokens,
+            from: u64::from(baseline_prefill),
+            to: u64::from(candidate_prefill),
+        });
+    }
+    if candidate_active != max_active {
+        changes.push(ramforge_runtime::runtime_intel::ParameterChange {
+            parameter: ramforge_runtime::runtime_intel::OptimizationParameter::MaxActiveSequences,
+            from: u64::try_from(max_active).unwrap_or(u64::MAX),
+            to: u64::try_from(candidate_active).unwrap_or(u64::MAX),
+        });
+    }
+    if candidate_batch != max_batch_tokens {
+        changes.push(ramforge_runtime::runtime_intel::ParameterChange {
+            parameter: ramforge_runtime::runtime_intel::OptimizationParameter::MaxBatchTokens,
+            from: u64::from(max_batch_tokens),
+            to: u64::from(candidate_batch),
+        });
+    }
+    let candidate_id = format!(
+        "cand-{}",
+        ramforge_runtime::runtime_intel::candidate_signature(&changes)
     );
     let threads = resolve_thread_count(0)?;
     let format_k = ramforge_runtime::KvCacheType::parse(&kv_type_k)
@@ -17581,9 +18449,9 @@ fn run_optimize_cycle(
             &kv_type_v,
             &flash_attn,
             policy.label(),
-            max_active,
+            candidate_active,
             max_queue,
-            max_batch_tokens,
+            candidate_batch,
             candidate_prefill,
             max_tokens,
             &requests_json,
@@ -17604,31 +18472,115 @@ fn run_optimize_cycle(
     );
     let quality_summary =
         ramforge_runtime::runtime_intel::QualitySummary::from_report(&quality_report);
+    let throughput_scope = ramforge_runtime::runtime_intel::correction_scope(
+        "generation.throughput",
+        &changes,
+    );
+    let ttft_scope = ramforge_runtime::runtime_intel::correction_scope(
+        "time-to-first-token",
+        &changes,
+    );
+    let throughput_correction = store
+        .optimization
+        .correction_for(&throughput_scope, "generation.throughput")
+        .cloned();
+    let ttft_correction = store
+        .optimization
+        .correction_for(&ttft_scope, "time-to-first-token")
+        .cloned();
     let mut predictions = vec![
         ramforge_runtime::runtime_intel::PredictionComparison::from_prediction(
             &throughput_prediction,
             candidate_summary.tokens_per_second_median,
-        ),
+        )
+        .with_correction_optional(throughput_correction.as_ref()),
     ];
     if let Some(ttft) = candidate_summary.time_to_first_token_ns_median {
         predictions.push(
             ramforge_runtime::runtime_intel::PredictionComparison::from_prediction(
                 &ttft_prediction,
                 ttft as f64,
-            ),
+            )
+            .with_correction_optional(ttft_correction.as_ref()),
         );
+    }
+    let now_ms = ramforge_runtime::profiling::now_unix_ms();
+    for comparison in &predictions {
+        let Some(predicted) = comparison.predicted else {
+            continue;
+        };
+        if comparison.abstained {
+            continue;
+        }
+        let scope = ramforge_runtime::runtime_intel::correction_scope(
+            &comparison.metric,
+            &changes,
+        );
+        let existing = store
+            .optimization
+            .correction_for(&scope, &comparison.metric)
+            .cloned();
+        let updated = ramforge_runtime::runtime_intel::update_correction(
+            existing.as_ref(),
+            scope,
+            comparison.metric.clone(),
+            predicted,
+            comparison.observed,
+            now_ms,
+        );
+        store.optimization.record_correction(updated);
     }
     let optimization_policy = ramforge_runtime::runtime_intel::OptimizationPolicy {
         min_improvement_bps,
         max_latency_regression_bps,
         min_trials: trials,
     };
-    let (decision, rationale) = ramforge_runtime::runtime_intel::evaluate_optimization(
+    let (mut decision, mut rationale) = ramforge_runtime::runtime_intel::evaluate_optimization(
         &baseline_summary,
         &candidate_summary,
         &quality_summary,
         &optimization_policy,
     );
+    let objectives = ramforge_runtime::runtime_intel::evaluate_objectives(
+        &baseline_summary,
+        &candidate_summary,
+        &quality_summary,
+    );
+    if decision == ramforge_runtime::runtime_intel::OptimizationDecision::Promote
+        && !objectives.hard_constraints_passed
+    {
+        decision = ramforge_runtime::runtime_intel::OptimizationDecision::Reject;
+        rationale = format!(
+            "hard constraint vetoed promotion: {}",
+            objectives
+                .hard_constraints
+                .iter()
+                .filter(|check| !check.passed)
+                .map(|check| format!("{} ({})", check.name, check.detail))
+                .collect::<Vec<_>>()
+                .join("; ")
+        );
+    }
+    let guards = ramforge_runtime::runtime_intel::OptimizationGuards {
+        min_experiment_interval_ms,
+        min_promotion_interval_ms,
+        min_rollback_interval_ms,
+        ..ramforge_runtime::runtime_intel::OptimizationGuards::default()
+    };
+    if !store.optimization.can_experiment(&guards) {
+        return Err(anyhow::anyhow!(
+            "experiment cooldown is active; wait before running another optimization cycle"
+        ));
+    }
+    if decision == ramforge_runtime::runtime_intel::OptimizationDecision::Promote
+        && !store.optimization.can_promote(&guards)
+    {
+        decision = ramforge_runtime::runtime_intel::OptimizationDecision::Abstain;
+        rationale = format!(
+            "{}; promotion cooldown prevented applying the candidate",
+            rationale
+        );
+    }
     optimization_overhead_ns = optimization_overhead_ns
         .saturating_add(evaluation_started.elapsed().as_nanos() as u64);
     let experiment_id = format!(
@@ -17658,6 +18610,29 @@ fn run_optimize_cycle(
         quality: quality_summary.clone(),
         decision,
         rationale: rationale.clone(),
+        candidate_id,
+        changes: changes.clone(),
+        objectives: Some(objectives.clone()),
+        interaction: None,
+        components: Vec::new(),
+        gep_plan_ids: baseline_reports
+            .iter()
+            .chain(candidate_reports.iter())
+            .map(|report| report.gep.plan_id.clone())
+            .collect(),
+        replan_count: baseline_reports
+            .iter()
+            .chain(candidate_reports.iter())
+            .map(|report| report.replans.len() as u64)
+            .sum(),
+        event_drops: baseline_reports
+            .iter()
+            .chain(candidate_reports.iter())
+            .map(|report| report.observation.event_stats.dropped)
+            .sum(),
+        config_version: None,
+        parent_version: None,
+        regression_signal: None,
         min_improvement_bps,
         max_latency_regression_bps,
         min_trials: trials,
@@ -17672,7 +18647,7 @@ fn run_optimize_cycle(
     experiment.validate().map_err(|error| anyhow::anyhow!(error))?;
     store
         .optimization
-        .record(experiment.clone())
+        .record_with_guards(experiment.clone(), &guards)
         .map_err(|error| anyhow::anyhow!(error))?;
     let persistence_started = std::time::Instant::now();
     if let Some(path) = performance_profile.as_ref() {
@@ -17717,6 +18692,30 @@ fn run_optimize_cycle(
                 comparison.confidence_bps,
                 comparison.abstained
             );
+        }
+        println!(
+            "  objectives: pareto={} hard_pass={} throughput_delta_bps={} ttft_improvement_bps={} p95_improvement_bps={} memory_improvement_bps={}",
+            objectives.pareto.label(),
+            objectives.hard_constraints_passed,
+            objectives.throughput_delta_bps,
+            objectives.ttft_improvement_bps,
+            objectives.p95_improvement_bps,
+            objectives.memory_improvement_bps
+        );
+        for tradeoff in &objectives.tradeoffs {
+            println!("  tradeoff: {tradeoff}");
+        }
+        for comparison in &experiment.prediction {
+            if comparison.correction_applied {
+                println!(
+                    "  correction {}: raw={:?} corrected={:?} bias_bps={} samples={}",
+                    comparison.metric,
+                    comparison.predicted,
+                    comparison.corrected_predicted,
+                    comparison.correction_bps,
+                    comparison.correction_samples
+                );
+            }
         }
         println!(
             "  quality: status={} prompts={} exact={} agreement_bps={} edit_bps={} deterministic={}/{}",
