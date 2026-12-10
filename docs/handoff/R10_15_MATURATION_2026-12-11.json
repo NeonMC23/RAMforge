@@ -1,0 +1,604 @@
+{
+  "date": "2026-12-11",
+  "campaign": "R10.15",
+  "mutability": [
+    {
+      "parameter": "prefill_budget_tokens",
+      "mutability": "execution_start_mutable",
+      "owner": "continuous scheduler",
+      "live_mutation_supported": false,
+      "reason": "read from the session config each iteration but no live transition protocol exists; applies at execution start"
+    },
+    {
+      "parameter": "decode_batch_tokens",
+      "mutability": "execution_start_mutable",
+      "owner": "continuous scheduler / native batch",
+      "live_mutation_supported": false,
+      "reason": "session config bounds native batch; changes require a new session config"
+    },
+    {
+      "parameter": "active_sequences",
+      "mutability": "execution_start_mutable",
+      "owner": "continuous scheduler / native context",
+      "live_mutation_supported": false,
+      "reason": "bounded by native context sequence capacity; not safely resized in flight"
+    },
+    {
+      "parameter": "admission_slots",
+      "mutability": "execution_start_mutable",
+      "owner": "continuous scheduler",
+      "live_mutation_supported": false,
+      "reason": "session admission bound; applies at execution start"
+    },
+    {
+      "parameter": "pipeline_concurrency",
+      "mutability": "unsupported",
+      "owner": "none (no shared native pipeline)",
+      "live_mutation_supported": false,
+      "reason": "no verified shared asynchronous pipeline exists"
+    },
+    {
+      "parameter": "staging_bytes",
+      "mutability": "unsupported",
+      "owner": "none (streaming path is process-level)",
+      "live_mutation_supported": false,
+      "reason": "staging is not owned by the continuous scheduler"
+    },
+    {
+      "parameter": "prefetch_depth",
+      "mutability": "unsupported",
+      "owner": "none (streaming path is process-level)",
+      "live_mutation_supported": false,
+      "reason": "no continuous-runtime prefetch depth control"
+    }
+  ],
+  "feedback": {
+    "promote": {
+      "applied": {
+        "applied_version": 3,
+        "baseline_version": 2,
+        "conflicts": [],
+        "detail": "selected 1 compatible adaptation(s); rejected 0 candidate(s)",
+        "effective": {
+          "config": {
+            "max_active": 2,
+            "max_batch_tokens": 512,
+            "max_prefill_tokens": 48,
+            "policy": "balanced"
+          },
+          "schema_version": 1,
+          "updated_at_unix_ms": 1796944392922,
+          "version": 3
+        },
+        "operation_id": "fb-op1",
+        "planning_ns": 69676,
+        "proposal_id": "fb1",
+        "rejected_changes": [],
+        "schema_version": 1,
+        "selected_changes": [
+          "fb1-PrefillBudgetTokens"
+        ],
+        "state": "applied",
+        "verification": "effective readback matched the applied configuration"
+      },
+      "baseline": {
+        "configuration_version": 0,
+        "failed": 0,
+        "p95_latency_ms": 1452.104555,
+        "quality_bps": 10000,
+        "samples": 256,
+        "throughput_tokens_per_second": 233.2875344346586
+      },
+      "candidate": {
+        "configuration_version": 0,
+        "failed": 0,
+        "p95_latency_ms": 1012.070152,
+        "quality_bps": 10000,
+        "samples": 256,
+        "throughput_tokens_per_second": 269.1308365721618
+      },
+      "decision": {
+        "autonomy": "operator-authorized",
+        "baseline_version": 0,
+        "candidate_version": 0,
+        "evaluated_at_unix_ms": 1796944392921,
+        "improvement_bps": 1536,
+        "latency_regression_bps": -3030,
+        "reason": "improvement 1536 bps with bounded regression",
+        "schema_version": 1,
+        "verdict": "promote"
+      },
+      "state": {
+        "active_configuration_version": 3,
+        "consecutive_changes": 1,
+        "last_change_unix_ms": 1796944392921,
+        "last_decision_unix_ms": 1796944392921,
+        "rollbacks": 0,
+        "schema_version": 1,
+        "status": "promoted"
+      }
+    },
+    "reject": {
+      "applied": null,
+      "baseline": {
+        "configuration_version": 0,
+        "failed": 0,
+        "p95_latency_ms": 1012.070152,
+        "quality_bps": 10000,
+        "samples": 256,
+        "throughput_tokens_per_second": 269.1308365721618
+      },
+      "candidate": {
+        "configuration_version": 0,
+        "failed": 0,
+        "p95_latency_ms": 1452.104555,
+        "quality_bps": 10000,
+        "samples": 256,
+        "throughput_tokens_per_second": 233.2875344346586
+      },
+      "decision": {
+        "autonomy": "operator-authorized",
+        "baseline_version": 0,
+        "candidate_version": 0,
+        "evaluated_at_unix_ms": 1796944404529,
+        "improvement_bps": -1331,
+        "latency_regression_bps": 4347,
+        "reason": "latency regression 4347 bps",
+        "schema_version": 1,
+        "verdict": "reject"
+      },
+      "state": {
+        "active_configuration_version": null,
+        "consecutive_changes": 0,
+        "last_change_unix_ms": null,
+        "last_decision_unix_ms": 1796944404529,
+        "rollbacks": 0,
+        "schema_version": 1,
+        "status": "idle"
+      }
+    },
+    "abstain": {
+      "applied": null,
+      "baseline": {
+        "configuration_version": 1,
+        "failed": 0,
+        "p95_latency_ms": 106.977832,
+        "quality_bps": 10000,
+        "samples": 1,
+        "throughput_tokens_per_second": 74.61126133881328
+      },
+      "candidate": {
+        "configuration_version": 1,
+        "failed": 0,
+        "p95_latency_ms": 106.977832,
+        "quality_bps": 10000,
+        "samples": 1,
+        "throughput_tokens_per_second": 74.61126133881328
+      },
+      "decision": {
+        "autonomy": "operator-authorized",
+        "baseline_version": 1,
+        "candidate_version": 1,
+        "evaluated_at_unix_ms": 1796944399869,
+        "improvement_bps": 0,
+        "latency_regression_bps": 0,
+        "reason": "insufficient observations",
+        "schema_version": 1,
+        "verdict": "abstain"
+      },
+      "state": {
+        "active_configuration_version": null,
+        "consecutive_changes": 0,
+        "last_change_unix_ms": null,
+        "last_decision_unix_ms": 1796944399869,
+        "rollbacks": 0,
+        "schema_version": 1,
+        "status": "idle"
+      }
+    },
+    "cooldown": {
+      "applied": null,
+      "baseline": {
+        "configuration_version": 0,
+        "failed": 0,
+        "p95_latency_ms": 1452.104555,
+        "quality_bps": 10000,
+        "samples": 256,
+        "throughput_tokens_per_second": 233.2875344346586
+      },
+      "candidate": {
+        "configuration_version": 0,
+        "failed": 0,
+        "p95_latency_ms": 1012.070152,
+        "quality_bps": 10000,
+        "samples": 256,
+        "throughput_tokens_per_second": 269.1308365721618
+      },
+      "decision": {
+        "autonomy": "operator-authorized",
+        "baseline_version": 0,
+        "candidate_version": 0,
+        "evaluated_at_unix_ms": 1796944400258,
+        "improvement_bps": 1536,
+        "latency_regression_bps": -3030,
+        "reason": "cooldown remaining 52663 ms",
+        "schema_version": 1,
+        "verdict": "cooldown"
+      },
+      "state": {
+        "active_configuration_version": 3,
+        "consecutive_changes": 1,
+        "last_change_unix_ms": 1796944392921,
+        "last_decision_unix_ms": 1796944400258,
+        "rollbacks": 0,
+        "schema_version": 1,
+        "status": "promoted"
+      }
+    },
+    "state": {
+      "schema_version": 1,
+      "last_decision_unix_ms": 1796944400258,
+      "last_change_unix_ms": 1796944392921,
+      "consecutive_changes": 1,
+      "rollbacks": 0,
+      "active_configuration_version": 3,
+      "status": "promoted"
+    },
+    "operations": {
+      "active": [],
+      "journal_sequence": 4,
+      "operations": [
+        {
+          "authorization": "feedback",
+          "created_sequence": 1,
+          "decision": "admit",
+          "detail": "selected 1 compatible adaptation(s); rejected 0 candidate(s)",
+          "expiry_unix_ms": null,
+          "kind": "recovery_intervene",
+          "operation_id": "fb-op1",
+          "proposal_id": "fb1",
+          "schema_version": 1,
+          "source": "adaptation.controller",
+          "state": "completed",
+          "updated_sequence": 4,
+          "workload_id": "smollm2"
+        }
+      ],
+      "problems": [],
+      "reconstruction_ns": 258682,
+      "replayed_records": 4,
+      "snapshot_error": null,
+      "snapshot_generation": null,
+      "snapshot_previous_generation": null,
+      "snapshot_sequence": null
+    }
+  },
+  "policy_conditioning": null,
+  "calibration": {
+    "samples": 38,
+    "mae_ns": 312942.94736842107,
+    "mape_bps": 1617,
+    "coverage_bps": 8421,
+    "mean_width_bps": 4142,
+    "underpredictions": 19,
+    "overpredictions": 19,
+    "insufficient_evidence": false
+  },
+  "registry_fault_windows": [
+    "registry-before-generation",
+    "registry-after-generation",
+    "registry-before-manifest",
+    "registry-after-manifest",
+    "registry-before-primary",
+    "registry-after-primary"
+  ],
+  "soak_r10_14": {
+    "sessions": 26,
+    "elapsed_seconds": 662,
+    "all_completed": true,
+    "total_tokens": 345040,
+    "wall_median_s": 61.9895677245,
+    "wall_range_s": [
+      48.463759496,
+      103.415952229
+    ],
+    "decode_us_median": 4726.584,
+    "decode_us_range": [
+      2781.475,
+      6286.243
+    ],
+    "runs": [
+      {
+        "completed": 256,
+        "failed": 0,
+        "rejected": 0,
+        "tokens": 13280,
+        "wall_s": 78.88301968,
+        "ledger": 0,
+        "seq": 0,
+        "decode_us": 4758.038,
+        "prefill_us": 2572.862
+      },
+      {
+        "completed": 256,
+        "failed": 0,
+        "rejected": 0,
+        "tokens": 13232,
+        "wall_s": 103.415952229,
+        "ledger": 0,
+        "seq": 0,
+        "decode_us": 6211.652,
+        "prefill_us": 2846.212
+      },
+      {
+        "completed": 256,
+        "failed": 0,
+        "rejected": 0,
+        "tokens": 13280,
+        "wall_s": 82.317972578,
+        "ledger": 0,
+        "seq": 0,
+        "decode_us": 4009.368,
+        "prefill_us": 2570.512
+      },
+      {
+        "completed": 256,
+        "failed": 0,
+        "rejected": 0,
+        "tokens": 13280,
+        "wall_s": 56.709441774,
+        "ledger": 0,
+        "seq": 0,
+        "decode_us": 4949.37,
+        "prefill_us": 1924.477
+      },
+      {
+        "completed": 256,
+        "failed": 0,
+        "rejected": 0,
+        "tokens": 13280,
+        "wall_s": 72.045762779,
+        "ledger": 0,
+        "seq": 0,
+        "decode_us": 5891.582,
+        "prefill_us": 2058.134
+      },
+      {
+        "completed": 256,
+        "failed": 0,
+        "rejected": 0,
+        "tokens": 13280,
+        "wall_s": 60.789419369,
+        "ledger": 0,
+        "seq": 0,
+        "decode_us": 4342.84,
+        "prefill_us": 1893.38
+      },
+      {
+        "completed": 256,
+        "failed": 0,
+        "rejected": 0,
+        "tokens": 13280,
+        "wall_s": 90.111007965,
+        "ledger": 0,
+        "seq": 0,
+        "decode_us": 5464.845,
+        "prefill_us": 2489.712
+      },
+      {
+        "completed": 256,
+        "failed": 0,
+        "rejected": 0,
+        "tokens": 13280,
+        "wall_s": 80.27554764,
+        "ledger": 0,
+        "seq": 0,
+        "decode_us": 6286.243,
+        "prefill_us": 2399.618
+      },
+      {
+        "completed": 256,
+        "failed": 0,
+        "rejected": 0,
+        "tokens": 13264,
+        "wall_s": 60.913801269,
+        "ledger": 0,
+        "seq": 0,
+        "decode_us": 2956.804,
+        "prefill_us": 1916.34
+      },
+      {
+        "completed": 256,
+        "failed": 0,
+        "rejected": 0,
+        "tokens": 13216,
+        "wall_s": 63.06533418,
+        "ledger": 0,
+        "seq": 0,
+        "decode_us": 5696.714,
+        "prefill_us": 1871.765
+      },
+      {
+        "completed": 256,
+        "failed": 0,
+        "rejected": 0,
+        "tokens": 13216,
+        "wall_s": 59.724127853,
+        "ledger": 0,
+        "seq": 0,
+        "decode_us": 4610.883,
+        "prefill_us": 1790.565
+      },
+      {
+        "completed": 256,
+        "failed": 0,
+        "rejected": 0,
+        "tokens": 13280,
+        "wall_s": 53.897051814,
+        "ledger": 0,
+        "seq": 0,
+        "decode_us": 3361.166,
+        "prefill_us": 1845.741
+      },
+      {
+        "completed": 256,
+        "failed": 0,
+        "rejected": 0,
+        "tokens": 13280,
+        "wall_s": 63.817012151,
+        "ledger": 0,
+        "seq": 0,
+        "decode_us": 4481.006,
+        "prefill_us": 1821.172
+      },
+      {
+        "completed": 256,
+        "failed": 0,
+        "rejected": 0,
+        "tokens": 13280,
+        "wall_s": 49.344029726,
+        "ledger": 0,
+        "seq": 0,
+        "decode_us": 4416.952,
+        "prefill_us": 1533.025
+      },
+      {
+        "completed": 256,
+        "failed": 0,
+        "rejected": 0,
+        "tokens": 13280,
+        "wall_s": 56.9254591,
+        "ledger": 0,
+        "seq": 0,
+        "decode_us": 5793.68,
+        "prefill_us": 1932.705
+      },
+      {
+        "completed": 256,
+        "failed": 0,
+        "rejected": 0,
+        "tokens": 13280,
+        "wall_s": 69.802271522,
+        "ledger": 0,
+        "seq": 0,
+        "decode_us": 5561.693,
+        "prefill_us": 2009.129
+      },
+      {
+        "completed": 256,
+        "failed": 0,
+        "rejected": 0,
+        "tokens": 13232,
+        "wall_s": 68.035212733,
+        "ledger": 0,
+        "seq": 0,
+        "decode_us": 5636.592,
+        "prefill_us": 2079.686
+      },
+      {
+        "completed": 256,
+        "failed": 0,
+        "rejected": 0,
+        "tokens": 13280,
+        "wall_s": 67.096097809,
+        "ledger": 0,
+        "seq": 0,
+        "decode_us": 4695.13,
+        "prefill_us": 1770.589
+      },
+      {
+        "completed": 256,
+        "failed": 0,
+        "rejected": 0,
+        "tokens": 13280,
+        "wall_s": 50.889774008,
+        "ledger": 0,
+        "seq": 0,
+        "decode_us": 4569.776,
+        "prefill_us": 1600.323
+      },
+      {
+        "completed": 256,
+        "failed": 0,
+        "rejected": 0,
+        "tokens": 13280,
+        "wall_s": 51.701510949,
+        "ledger": 0,
+        "seq": 0,
+        "decode_us": 2781.475,
+        "prefill_us": 1718.117
+      },
+      {
+        "completed": 256,
+        "failed": 0,
+        "rejected": 0,
+        "tokens": 13280,
+        "wall_s": 48.463759496,
+        "ledger": 0,
+        "seq": 0,
+        "decode_us": 4562.536,
+        "prefill_us": 1484.895
+      },
+      {
+        "completed": 256,
+        "failed": 0,
+        "rejected": 0,
+        "tokens": 13280,
+        "wall_s": 48.726956433,
+        "ledger": 0,
+        "seq": 0,
+        "decode_us": 3027.415,
+        "prefill_us": 1631.632
+      },
+      {
+        "completed": 256,
+        "failed": 0,
+        "rejected": 0,
+        "tokens": 13280,
+        "wall_s": 65.817648041,
+        "ledger": 0,
+        "seq": 0,
+        "decode_us": 5270.775,
+        "prefill_us": 1841.915
+      },
+      {
+        "completed": 256,
+        "failed": 0,
+        "rejected": 0,
+        "tokens": 13280,
+        "wall_s": 66.956835053,
+        "ledger": 0,
+        "seq": 0,
+        "decode_us": 5572.383,
+        "prefill_us": 1871.386
+      },
+      {
+        "completed": 256,
+        "failed": 0,
+        "rejected": 0,
+        "tokens": 13280,
+        "wall_s": 60.838420013,
+        "ledger": 0,
+        "seq": 0,
+        "decode_us": 4926.341,
+        "prefill_us": 1762.718
+      },
+      {
+        "completed": 256,
+        "failed": 0,
+        "rejected": 0,
+        "tokens": 13280,
+        "wall_s": 59.995878729,
+        "ledger": 0,
+        "seq": 0,
+        "decode_us": 4619.563,
+        "prefill_us": 1743.542
+      }
+    ]
+  },
+  "tests": {
+    "workspace": "1105 passed; 0 failed; 79 ignored",
+    "runtime_real_ignored": "27 passed; 0 failed",
+    "kv_sequences_real_ignored": "1 passed; 0 failed"
+  }
+}

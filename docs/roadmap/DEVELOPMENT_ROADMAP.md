@@ -84,7 +84,7 @@ direction is not merely "run a model", but:
 | R7 — Core scheduler stabilization | validated | Lifecycle, bounded batching, admission, independent stopping |
 | R8 — Residency correction/stabilization | partially implemented | Supported/advisory scope corrected; native reclaim/migration absent |
 | R9 — Oversized I/O | partially implemented | Legacy CPU out-of-core execution and evidence; ForgeCore streaming and VRAM paths blocked |
-| R10 — Adaptive Runtime & Intelligent Resource Orchestration | partially implemented | R10.0–R10.14: live versioned runtime config with attribution, multi-generation operation registry, empirical interval coverage, robust cost scheduling and crash-tested persistence; native migration, exact resume, shared streaming and heterogeneous execution blocked |
+| R10 — Adaptive Runtime & Intelligent Resource Orchestration | partially implemented | R10.0–R10.15: versioned runtime config with per-request identity, multi-generation registry fault tests, bounded feedback, empirical interval coverage and crash-tested persistence; mid-session mutation, exact resume, shared streaming and heterogeneous execution blocked |
 
 ## 2.2 Current test and evidence baseline
 
@@ -191,6 +191,13 @@ At R10.14 implementation:
 ```text
 cargo test --workspace
 1100 passed; 0 failed; 79 ignored
+```
+
+At R10.15 implementation:
+
+```text
+cargo test --workspace
+1105 passed; 0 failed; 79 ignored
 ```
 
 R10.13 adds atomic adaptation bundles, operation-registry snapshots, robust
@@ -3998,6 +4005,111 @@ must not duplicate their acceptance criteria.
 - **Blockers/limits:** missing native abstraction; protected native state.
 - **References:** R10_14 report.
 
+### R10-H-33 — Safe-boundary live configuration transition
+
+- **Status:** blocked
+- **Priority:** P1
+- **Phase:** R10.15
+- **Description:** Change proven-mutable runtime parameters at an execution boundary
+  while preserving active request identity.
+- **Rationale:** Execution-start-only config cannot adapt a running session.
+- **Dependencies:** H-30.
+- **Acceptance:** mutability proof; active-request migration rules; transaction;
+  verified rollback; subsequent execution evidence.
+- **Implementation evidence:** mutability inventory classifies all current
+  parameters as execution-start mutable or unsupported; `validate_live_transition`
+  rejects all with explicit reasons.
+- **Blockers/limits:** native context/batch/sequence bounds and session config are
+  fixed at creation; no safe resize/transition contract exists.
+- **References:** R10_15 report.
+
+### R10-H-34 — Parameter mutability inventory and per-request configuration identity
+
+- **Status:** validated
+- **Priority:** P1
+- **Phase:** R10.15
+- **Description:** Conservative mutability classification and durable per-request
+  configuration version/identity/policy attribution.
+- **Rationale:** Requests must not silently inherit a newer configuration.
+- **Dependencies:** H-30.
+- **Acceptance:** inventory command; explicit rejection of unsupported live
+  changes; every outcome carries version/identity; in-flight immutability.
+- **Implementation evidence:** `optimize-continuous mutability`; outcome fields
+  `configuration_version`, `configuration_identity`, `request_configuration_version`,
+  `policy_version`; real in-flight v1 session while v2 applied.
+- **Blockers/limits:** no live transition; identity is session-level, not a
+  separately persisted per-request record.
+- **References:** R10_15 report.
+
+### R10-H-35 — Bounded autonomous feedback loop
+
+- **Status:** partially_implemented
+- **Priority:** P1
+- **Phase:** R10.15
+- **Description:** Evidence/quality/latency/cooldown/rollback-budget gates over
+  baseline and candidate execution reports, with optional transactional apply.
+- **Rationale:** Autonomous adaptation must be bounded, explainable and durable.
+- **Dependencies:** E-29, H-27, H-30.
+- **Acceptance:** promote/reject/abstain/cooldown; durable state; cooldown;
+  rollback budget; real application; quality/latency protection.
+- **Implementation evidence:** real promote (+1536 bps, applied v3), reject
+  (latency regression 4347 bps), abstain (single sample), cooldown; operation
+  completed.
+- **Blockers/limits:** candidate bundle is operator-supplied; no automatic
+  candidate search or failure memory beyond cooldown/rollback counters.
+- **References:** R10_15 report.
+
+### R10-H-36 — Registry snapshot fault matrix
+
+- **Status:** validated
+- **Priority:** P1
+- **Phase:** R10.15
+- **Description:** Child-process termination across generation, manifest and
+  primary write phases with recovery selection.
+- **Rationale:** Multi-generation snapshots need failure evidence.
+- **Dependencies:** H-31.
+- **Acceptance:** real exits; valid generation selected; no replay; no terminal
+  mutation; fallback diagnosed.
+- **Implementation evidence:** six windows (before/after generation, before/after
+  manifest, before/after primary), all exit 137 and recover with a valid generation
+  and no problems.
+- **Blockers/limits:** retention-cleanup and combined journal+registry faults not
+  yet injected.
+- **References:** R10_15 report.
+
+### R10-H-37 — Unified runtime diagnostics
+
+- **Status:** partially_implemented
+- **Priority:** P2
+- **Phase:** R10.15
+- **Description:** Coherent inspection of configuration version/mutability,
+  feedback state, operations, registry health and recovery state.
+- **Rationale:** Operators need to distinguish observed, applied and proposed state.
+- **Dependencies:** H-34, H-35, H-36.
+- **Acceptance:** bounded JSON and human output; no misleading active labels.
+- **Implementation evidence:** `mutability`, `feedback`, `operations`,
+  `operations-snapshot`, supervisor health/status.
+- **Blockers/limits:** no single consolidated `runtime status` view; commands are
+  related but separate.
+- **References:** R10_15 report.
+
+### R10-E-31 — Multi-hour reliability campaign
+
+- **Status:** partially_implemented
+- **Priority:** P1
+- **Phase:** R10.15
+- **Description:** Two-hour sustained operation with adaptation, registry growth
+  and controlled failures.
+- **Rationale:** 29.2 minutes is insufficient for long-term durability.
+- **Dependencies:** E-30, H-35.
+- **Acceptance:** actual duration ≥2 h or explicit limiting condition; no leaks;
+  degradation analysis.
+- **Implementation evidence:** R10.14 29.2-minute, 26-session soak (345,040
+  tokens, 256/256 each, zero leaks) remains the longest evidence; R10.15 did not
+  extend it.
+- **Blockers/limits:** campaign window/workstation time; no two-hour run.
+- **References:** R10_15 report.
+
 ## R10 ordering and phase summary
 
 1. R10.0 foundations (FND-01..08) precede any execution authority.
@@ -4029,6 +4141,9 @@ must not duplicate their acceptance criteria.
 13. R10.14 (H-30/31/32, E-29/30, D-13) adds live versioned config, multi-generation
     registry snapshots and empirical interval coverage. It must not claim
     mid-session mutation, formal calibration or shared native streaming.
+14. R10.15 (H-33/34/35/36/37, E-31) matures identity, mutability, feedback and
+    registry fault coverage. Mid-session mutation and a two-hour soak remain
+    incomplete.
 
 No R10 objective may be marked validated from a plan, ledger, interface or
 advisory model alone.
