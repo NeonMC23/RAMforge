@@ -124,6 +124,7 @@ pub use transition::{
     TransitionResource, TransitionState, TransitionVerification, TRANSITION_SCHEMA_VERSION,
 };
 pub use unified::{
-    SupervisionArbitration, SupervisionDecision, SupervisionProposal, SupervisionSnapshot,
-    SupervisionVerdict, UnifiedPlan, UnifiedPlanner, UNIFIED_SCHEMA_VERSION,
+    GlobalOperationArbitration, GlobalOperationKind, GlobalOperationProposal,
+    GlobalOperationSnapshot, SupervisionArbitration, SupervisionDecision, SupervisionProposal,
+    SupervisionSnapshot, SupervisionVerdict, UnifiedPlan, UnifiedPlanner, UNIFIED_SCHEMA_VERSION,
 };

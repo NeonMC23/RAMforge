@@ -377,6 +377,9 @@ mod tests {
                 estimated_host_bytes: 1_000,
                 estimated_vram_bytes: 0,
                 quality_ready: true,
+                streaming: false,
+                estimated_cost_ns: 0,
+                deadline_ms: None,
             },
             SupervisionProposal {
                 workload_id: "high".to_string(),
@@ -386,6 +389,9 @@ mod tests {
                 estimated_host_bytes: 1_000,
                 estimated_vram_bytes: 0,
                 quality_ready: true,
+                streaming: false,
+                estimated_cost_ns: 0,
+                deadline_ms: None,
             },
         ];
         let snapshot = SupervisionSnapshot {
@@ -397,6 +403,8 @@ mod tests {
             active: 0,
             safe_boundary: true,
             rollback_pending: false,
+            decode_active: 0,
+            decode_latency_ok: true,
         };
         let arbitration = planner.arbitrate_supervision(&proposals, &snapshot);
         assert_eq!(arbitration.selected, vec!["high".to_string()]);
@@ -406,6 +414,93 @@ mod tests {
         assert!(arbitration.abstained);
         assert!(arbitration.selected.is_empty());
         assert!(arbitration.committed_operations_unchanged);
+    }
+
+    #[test]
+    fn streaming_admission_defers_under_degraded_decode() {
+        let planner = UnifiedPlanner::new(CapabilityMatrix::pinned());
+        let proposals = vec![SupervisionProposal {
+            workload_id: "stream".to_string(),
+            priority: 1,
+            weight: 4,
+            served_tokens: 0,
+            estimated_host_bytes: 1_000,
+            estimated_vram_bytes: 0,
+            quality_ready: true,
+            streaming: true,
+            estimated_cost_ns: 0,
+            deadline_ms: None,
+        }];
+        let mut snapshot = SupervisionSnapshot {
+            host_budget_bytes: 10_000,
+            host_used_bytes: 0,
+            vram_budget_bytes: 0,
+            vram_used_bytes: 0,
+            max_active: 2,
+            active: 0,
+            safe_boundary: true,
+            rollback_pending: false,
+            decode_active: 1,
+            decode_latency_ok: false,
+        };
+        let arbitration = planner.arbitrate_supervision(&proposals, &snapshot);
+        assert!(arbitration.selected.is_empty());
+        assert!(arbitration.decisions[0].reason.contains("streaming deferred"));
+        snapshot.decode_latency_ok = true;
+        let arbitration = planner.arbitrate_supervision(&proposals, &snapshot);
+        assert_eq!(arbitration.selected, vec!["stream".to_string()]);
+    }
+
+    #[test]
+    fn global_operations_enforce_authorization_and_resources() {
+        let planner = UnifiedPlanner::new(CapabilityMatrix::pinned());
+        let mut snapshot = GlobalOperationSnapshot {
+            safe_boundary: true,
+            rollback_pending: false,
+            journal_degraded: false,
+            workload_in_recovery: true,
+            host_budget_bytes: 10_000,
+            host_used_bytes: 0,
+            vram_budget_bytes: 0,
+            vram_used_bytes: 0,
+            decode_active: 0,
+            decode_latency_ok: true,
+            streaming_active: false,
+        };
+        let proposal = GlobalOperationProposal {
+            operation_id: "op-1".to_string(),
+            workload_id: "w1".to_string(),
+            kind: GlobalOperationKind::RecoveryRestart,
+            authorized: true,
+            reversible: true,
+            estimated_host_bytes: 1_000,
+            estimated_vram_bytes: 0,
+        };
+        assert_eq!(
+            planner.arbitrate_global_operation(&proposal, &snapshot).verdict,
+            SupervisionVerdict::Admit
+        );
+        let mut unauthorized = proposal.clone();
+        unauthorized.authorized = false;
+        assert_eq!(
+            planner
+                .arbitrate_global_operation(&unauthorized, &snapshot)
+                .verdict,
+            SupervisionVerdict::Reject
+        );
+        let mut resume = proposal.clone();
+        resume.kind = GlobalOperationKind::RecoveryResume;
+        assert_eq!(
+            planner.arbitrate_global_operation(&resume, &snapshot).verdict,
+            SupervisionVerdict::Reject
+        );
+        snapshot.journal_degraded = true;
+        assert_eq!(
+            planner
+                .arbitrate_global_operation(&proposal, &snapshot)
+                .verdict,
+            SupervisionVerdict::Abstain
+        );
     }
 }
 
@@ -427,11 +522,22 @@ pub struct SupervisionProposal {
     pub estimated_host_bytes: u64,
     pub estimated_vram_bytes: u64,
     pub quality_ready: bool,
+    #[serde(default)]
+    pub streaming: bool,
+    #[serde(default)]
+    pub estimated_cost_ns: u64,
+    #[serde(default)]
+    pub deadline_ms: Option<u64>,
 }
 
 impl SupervisionProposal {
     pub fn fair_score(&self) -> u128 {
-        u128::from(self.served_tokens) / u128::from(self.weight.max(1))
+        let service = if self.estimated_cost_ns > 0 {
+            u128::from(self.estimated_cost_ns)
+        } else {
+            u128::from(self.served_tokens)
+        };
+        service / u128::from(self.weight.max(1))
     }
 }
 
@@ -445,6 +551,14 @@ pub struct SupervisionSnapshot {
     pub active: usize,
     pub safe_boundary: bool,
     pub rollback_pending: bool,
+    #[serde(default)]
+    pub decode_active: usize,
+    #[serde(default = "default_true")]
+    pub decode_latency_ok: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -468,7 +582,177 @@ pub struct SupervisionArbitration {
     pub committed_operations_unchanged: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GlobalOperationKind {
+    RecoveryRestart,
+    RecoveryAbandon,
+    RecoveryIntervene,
+    RecoveryResume,
+    StreamingAdmit,
+    StreamingPause,
+    StreamingCancel,
+}
+
+impl GlobalOperationKind {
+    pub fn mutating(self) -> bool {
+        !matches!(self, Self::StreamingPause | Self::StreamingCancel)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GlobalOperationProposal {
+    pub operation_id: String,
+    pub workload_id: String,
+    pub kind: GlobalOperationKind,
+    pub authorized: bool,
+    pub reversible: bool,
+    pub estimated_host_bytes: u64,
+    pub estimated_vram_bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GlobalOperationSnapshot {
+    pub safe_boundary: bool,
+    pub rollback_pending: bool,
+    pub journal_degraded: bool,
+    pub workload_in_recovery: bool,
+    pub host_budget_bytes: u64,
+    pub host_used_bytes: u64,
+    pub vram_budget_bytes: u64,
+    pub vram_used_bytes: u64,
+    pub decode_active: usize,
+    pub decode_latency_ok: bool,
+    pub streaming_active: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GlobalOperationArbitration {
+    pub schema_version: u32,
+    pub arbitration_id: String,
+    pub operation_id: String,
+    pub verdict: SupervisionVerdict,
+    pub reason: String,
+    pub planning_ns: u64,
+    pub committed_operations_unchanged: bool,
+}
+
 impl UnifiedPlanner {
+    /// GEP arbitration for recovery and streaming operations. The controller
+    /// remains responsible for authorization and execution; this decision only
+    /// permits or blocks the operation at the current safe boundary.
+    pub fn arbitrate_global_operation(
+        &self,
+        proposal: &GlobalOperationProposal,
+        snapshot: &GlobalOperationSnapshot,
+    ) -> GlobalOperationArbitration {
+        let started = std::time::Instant::now();
+        let arbitration_id = format!(
+            "global-op-arb-{}",
+            crate::profiling::now_unix_ms().unwrap_or(0)
+        );
+        let decide = |verdict: SupervisionVerdict, reason: &str| GlobalOperationArbitration {
+            schema_version: UNIFIED_SCHEMA_VERSION,
+            arbitration_id: arbitration_id.clone(),
+            operation_id: proposal.operation_id.clone(),
+            verdict,
+            reason: reason.to_string(),
+            planning_ns: started.elapsed().as_nanos() as u64,
+            committed_operations_unchanged: true,
+        };
+        if proposal.kind == GlobalOperationKind::RecoveryResume {
+            return decide(
+                SupervisionVerdict::Reject,
+                "recovery resume is unsupported without a durable native checkpoint",
+            );
+        }
+        if !snapshot.safe_boundary {
+            return decide(
+                SupervisionVerdict::Abstain,
+                "not at a safe global operation boundary",
+            );
+        }
+        if snapshot.rollback_pending {
+            return decide(
+                SupervisionVerdict::Abstain,
+                "rollback is pending; no mutating operation is allowed",
+            );
+        }
+        if snapshot.journal_degraded && proposal.kind.mutating() {
+            return decide(
+                SupervisionVerdict::Abstain,
+                "journal is degraded; mutating operations are blocked",
+            );
+        }
+        if !proposal.authorized {
+            return decide(
+                SupervisionVerdict::Reject,
+                "operation lacks explicit authorization",
+            );
+        }
+        match proposal.kind {
+            GlobalOperationKind::RecoveryRestart
+            | GlobalOperationKind::RecoveryAbandon
+            | GlobalOperationKind::RecoveryIntervene => {
+                if !snapshot.workload_in_recovery {
+                    return decide(
+                        SupervisionVerdict::Reject,
+                        "workload is not in recovery-required state",
+                    );
+                }
+                decide(
+                    SupervisionVerdict::Admit,
+                    "authorized recovery operation at a safe boundary",
+                )
+            }
+            GlobalOperationKind::RecoveryResume => unreachable!("handled above"),
+            GlobalOperationKind::StreamingAdmit => {
+                if snapshot.decode_active > 0 && !snapshot.decode_latency_ok {
+                    return decide(
+                        SupervisionVerdict::Defer,
+                        "streaming admission deferred: active decode latency is degraded",
+                    );
+                }
+                let host_ok = snapshot
+                    .host_used_bytes
+                    .saturating_add(proposal.estimated_host_bytes)
+                    <= snapshot.host_budget_bytes;
+                let vram_ok = snapshot
+                    .vram_used_bytes
+                    .saturating_add(proposal.estimated_vram_bytes)
+                    <= snapshot.vram_budget_bytes;
+                if !host_ok || !vram_ok {
+                    return decide(
+                        SupervisionVerdict::Reject,
+                        "streaming admission would exceed a hard resource budget",
+                    );
+                }
+                if !proposal.reversible {
+                    return decide(
+                        SupervisionVerdict::Reject,
+                        "streaming admission must be reversible and scope-limited",
+                    );
+                }
+                decide(
+                    SupervisionVerdict::Admit,
+                    "streaming admission fits resources and decode backpressure",
+                )
+            }
+            GlobalOperationKind::StreamingPause | GlobalOperationKind::StreamingCancel => {
+                if !snapshot.streaming_active {
+                    return decide(
+                        SupervisionVerdict::Reject,
+                        "no active streaming operation to control",
+                    );
+                }
+                decide(
+                    SupervisionVerdict::Admit,
+                    "streaming control operation is authorized and bounded",
+                )
+            }
+        }
+    }
+
     /// GEP arbitration for workload admission at a supervisor safe boundary.
     /// It selects at most the available slots and feasible resource budget; it
     /// does not execute the workloads.
@@ -532,6 +816,18 @@ impl UnifiedPlanner {
                 });
                 continue;
             }
+            if proposal.streaming
+                && snapshot.decode_active > 0
+                && !snapshot.decode_latency_ok
+            {
+                decisions.push(SupervisionDecision {
+                    workload_id,
+                    verdict: SupervisionVerdict::Defer,
+                    reason: "streaming deferred: active decode latency is degraded".to_string(),
+                    fair_score,
+                });
+                continue;
+            }
             let host_ok = used_host.saturating_add(proposal.estimated_host_bytes)
                 <= snapshot.host_budget_bytes;
             let vram_ok = used_vram.saturating_add(proposal.estimated_vram_bytes)
@@ -582,6 +878,4 @@ impl UnifiedPlanner {
             committed_operations_unchanged: true,
         }
     }
-
-
 }

@@ -19293,7 +19293,7 @@ fn run_supervisor(command: SupervisorCommands) -> anyhow::Result<()> {
             if !confirm {
                 return Err(anyhow::anyhow!("fault-inject requires --confirm"));
             }
-            const WINDOWS: [&str; 9] = [
+            const WINDOWS: [&str; 13] = [
                 "before-intent",
                 "after-admission",
                 "after-intent",
@@ -19303,6 +19303,10 @@ fn run_supervisor(command: SupervisorCommands) -> anyhow::Result<()> {
                 "snapshot-after-generation",
                 "snapshot-after-manifest",
                 "snapshot-after-primary",
+                "compaction-before-temp",
+                "compaction-after-temp-sync",
+                "compaction-after-rename",
+                "compaction-after-directory-sync",
             ];
             let target = if window == "random" {
                 let mut state = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
@@ -19339,6 +19343,31 @@ fn run_supervisor(command: SupervisorCommands) -> anyhow::Result<()> {
                 state.to_string_lossy()
             ));
             std::fs::write(&fault_path, serde_json::to_vec_pretty(&fault_metadata)?)?;
+            if target.starts_with("compaction-") {
+                let mut hit = false;
+                let safe_sequence = supervisor.snapshot().sequence;
+                let mut hook = |phase: &str| {
+                    if phase == target {
+                        hit = true;
+                        std::process::exit(137);
+                    }
+                };
+                let dropped = supervisor
+                    .compact_journal_with_hook(safe_sequence, &mut hook)
+                    .map_err(|error| anyhow::anyhow!(error))?;
+                if json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&serde_json::json!({
+                            "fault": fault_metadata,
+                            "safe_sequence": safe_sequence,
+                            "dropped": dropped,
+                            "hit": hit,
+                        }))?
+                    );
+                }
+                return Ok(());
+            }
             if target.starts_with("snapshot-") {
                 let mut hit = false;
                 let mut hook = |phase: &str| {

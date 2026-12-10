@@ -84,7 +84,7 @@ direction is not merely "run a model", but:
 | R7 — Core scheduler stabilization | validated | Lifecycle, bounded batching, admission, independent stopping |
 | R8 — Residency correction/stabilization | partially implemented | Supported/advisory scope corrected; native reclaim/migration absent |
 | R9 — Oversized I/O | partially implemented | Legacy CPU out-of-core execution and evidence; ForgeCore streaming and VRAM paths blocked |
-| R10 — Adaptive Runtime & Intelligent Resource Orchestration | partially implemented | R10.0–R10.10: continuous batching, GEP-arbitrated optimization, persistent supervisor, multi-generation snapshots, output provenance, weighted prefill/decode and seeded fault injection; native migration, exact resume, per-token GEP and heterogeneous execution blocked |
+| R10 — Adaptive Runtime & Intelligent Resource Orchestration | partially implemented | R10.0–R10.11: continuous batching, GEP-arbitrated optimization/recovery/streaming, persistent supervisor, multi-generation snapshots, output provenance, measured stage costs, deadlines and crash-tested compaction; native migration, exact resume, shared streaming and heterogeneous execution blocked |
 
 ## 2.2 Current test and evidence baseline
 
@@ -164,6 +164,18 @@ At R10.10 implementation:
 cargo test --workspace
 1078 passed; 0 failed; 75 ignored
 ```
+
+At R10.11 implementation:
+
+```text
+cargo test --workspace
+1082 passed; 0 failed; 76 ignored
+```
+
+The 24 ignored `runtime_real` tests and the ignored `kv_sequences_real` test were
+re-executed with the 1.5B model and passed. R10.11 adds compaction crash windows,
+measured stage costs, deadline states, GEP-arbitrated recovery/streaming and a
+23.41 s soak.
 
 The 23 ignored `runtime_real` tests and the ignored `kv_sequences_real` test
 were re-executed with the 1.5B model and passed. R10.10 adds multi-generation
@@ -3456,6 +3468,164 @@ must not duplicate their acceptance criteria.
   cancellation token, I/O priority or GPU overlap.
 - **References:** R10_10 report; R9-C evidence.
 
+### R10-H-22 — Compaction crash consistency
+
+- **Status:** validated
+- **Priority:** P0
+- **Phase:** R10.11
+- **Description:** Child-process termination at compaction temp creation, temp
+  sync, journal rename and directory sync, with restart verification.
+- **Rationale:** Snapshot transitions were crash-tested in R10.10; compaction was not.
+- **Dependencies:** H-19.
+- **Acceptance:** real child kills; pre-rename original journal intact;
+  post-rename compacted journal plus durable snapshot reconstruct state; no
+  corruption; no replay.
+- **Implementation evidence:** `compact_to_with_hook`, four compaction windows,
+  real exits 137. Pre-rename runs retained 2 records; post-rename runs retained 0
+  while the snapshot preserved the registered workload; recovery replayed 0.
+- **Blockers/limits:** journal append/sync, manifest directory sync, lock
+  lifecycle and recovery reconciliation are not injectable yet.
+- **References:** R10_11 report.
+
+### R10-H-23 — Complete persistence transition fault matrix
+
+- **Status:** partially_implemented
+- **Priority:** P1
+- **Phase:** R10.11
+- **Description:** Uniform fault hooks for journal append/sync, snapshot
+  serialization/sync, manifest/rename, compaction, lock acquisition/release and
+  recovery reconciliation.
+- **Rationale:** Remaining transitions still lack actual child-process evidence.
+- **Dependencies:** H-22.
+- **Acceptance:** every listed transition has a seeded/deterministic kill test and
+  invariant report.
+- **Implementation evidence:** snapshot and compaction transitions covered;
+  before-intent/after-intent/after-execution/after-completion retained.
+- **Blockers/limits:** missing hooks for journal sync, manifest directory sync,
+  lock release and reconciliation.
+- **References:** R10_11 report.
+
+### R10-E-18 — Measured stage-cost estimator
+
+- **Status:** validated
+- **Priority:** P1
+- **Phase:** R10.11
+- **Description:** Separate pure-prefill and pure-decode per-token EWMA costs with
+  sample counts and a decode/prefill ratio exposed in observations.
+- **Rationale:** Tokens are not equivalent units of compute work.
+- **Dependencies:** E-15.
+- **Acceptance:** independent stage estimates; sample counts; per-request service
+  cost; unknown represented as zero samples; no mixed-iteration double counting.
+- **Implementation evidence:** `StageCostEstimate`; real runs measured prefill
+  0.98–2.06 µs/token and decode 3.94–4.27 µs/token, ratio 2.06–4.02×; soak
+  exposed 47 prefill and 2980 decode samples.
+- **Blockers/limits:** pure-stage proxy only; mixed iterations excluded; no
+  native per-kernel timing or uncertainty interval.
+- **References:** R10_11 report.
+
+### R10-E-19 — Deadline-aware execution
+
+- **Status:** validated
+- **Priority:** P1
+- **Phase:** R10.11
+- **Description:** Best-effort relative deadlines with met/missed/expired/not
+  evaluated states and aggregate counters.
+- **Rationale:** Deadline behavior must be observable without promising real-time
+  guarantees.
+- **Dependencies:** E-18.
+- **Acceptance:** explicit states; expiration before admission; miss reporting;
+  hard budgets unaffected.
+- **Implementation evidence:** real 60 s deadline completed as `met`; 0 ms deadline
+  expired; `deadline_expired=1`, `deadline_misses=0`.
+- **Blockers/limits:** best-effort only; no admission feasibility forecast or
+  priority inversion prevention.
+- **References:** R10_11 report.
+
+### R10-E-20 — Cost-normalized weighted scheduling
+
+- **Status:** partially_implemented
+- **Priority:** P1
+- **Phase:** R10.11
+- **Description:** Use measured stage costs in allocation and supervision scoring.
+- **Rationale:** Cost-aware service is more meaningful than token-only service.
+- **Dependencies:** E-18, E-15.
+- **Acceptance:** weights influence normalized cost service; stage costs affect
+  allocation; comparison against R10.10.
+- **Implementation evidence:** per-request `service_cost_ns`; supervision fair
+  score uses cost when available; weighted prefill 26/6 retained; stage costs
+  exposed. Allocation itself still uses weighted tokens/deficit.
+- **Blockers/limits:** no cost-normalized deficit/virtual-runtime allocation; no
+  formal fairness proof.
+- **References:** R10_11 report.
+
+### R10-D-10 — Unified resource-aware streaming pipeline
+
+- **Status:** blocked
+- **Priority:** P1
+- **Phase:** R10.11
+- **Description:** A shared streaming pipeline with bounded buffers, ownership,
+  cancellation and scheduler integration.
+- **Rationale:** Process-level overlap is not shared-runtime execution.
+- **Dependencies:** R9-C, R10-009, D-09.
+- **Acceptance:** common resource model; cancellation; backpressure; decode-aware
+  control; measured benefit.
+- **Implementation evidence:** GEP streaming proposals and decode-aware deferral
+  are implemented and unit-tested. R10.11 repeated interference measurement:
+  process-level 1.5B overlap reduced SmolLM2 throughput 316.3→227.5 tok/s and
+  raised p50 202.3→281.3 ms.
+- **Blockers/limits:** forgeCORE exposes no verified shared asynchronous
+  tensor/IO pipeline or cancellation primitive; no GPU overlap.
+- **References:** R10_11 report; R9-C evidence.
+
+### R10-H-24 — GEP-arbitrated recovery and streaming operations
+
+- **Status:** partially_implemented
+- **Priority:** P1
+- **Phase:** R10.11
+- **Description:** Typed global operation proposals for recovery and streaming with
+  authorization, resource, health, reversibility and backpressure checks.
+- **Rationale:** Recovery and pipeline actions must not bypass global arbitration.
+- **Dependencies:** H-18, D-10, H-15.
+- **Acceptance:** proposals through GEP; controller authorization retained;
+  decisions journaled; unsupported operations rejected.
+- **Implementation evidence:** `GlobalOperationProposal`/`arbitrate_global_operation`;
+  unauthorized restart rejected; restart authorized and journaled as
+  `operation_arbitrated`; resume rejected; streaming deferral tests.
+- **Blockers/limits:** no separate durable proposal registry; streaming arbitration
+  is unit-tested, not exercised under concurrent runtime streaming.
+- **References:** R10_11 report.
+
+### R10-E-21 — Coordinated adaptation and conflict detection
+
+- **Status:** partially_implemented
+- **Priority:** P2
+- **Phase:** R10.11
+- **Description:** One resource view and conflict-aware arbitration across
+  prefill, decode, admission, streaming and optimization parameters.
+- **Rationale:** Independent adaptation can overcommit shared resources.
+- **Dependencies:** E-14, E-20, H-24.
+- **Acceptance:** shared accounting; conflict detection; GEP arbitration; hard
+  budgets authoritative.
+- **Implementation evidence:** supervisor health, GEP resource checks and
+  stage-cost accounting share the same snapshot values.
+- **Blockers/limits:** no unified multi-parameter proposal set or conflict matrix.
+- **References:** R10_11 report.
+
+### R10-E-22 — Extended fault and soak matrix
+
+- **Status:** partially_implemented
+- **Priority:** P1
+- **Phase:** R10.11
+- **Description:** Longer mixed workloads and a broader deterministic/seeded crash
+  matrix with invariant checks.
+- **Rationale:** Seconds-scale runs do not establish long-duration reliability.
+- **Dependencies:** E-16/17, H-23.
+- **Acceptance:** longer duration; reproducible seeds; no leaks; explicit limits.
+- **Implementation evidence:** 256/256 completed, 5120 tokens, 23.41 s, 218.7 tok/s,
+  ledger 0, sequences 0, queue peak 218; compaction and snapshot kills.
+- **Blockers/limits:** seconds not hours; no restart storm during load.
+- **References:** R10_11 report.
+
 ## R10 ordering and phase summary
 
 1. R10.0 foundations (FND-01..08) precede any execution authority.
@@ -3473,6 +3643,10 @@ must not duplicate their acceptance criteria.
 9. R10.10 integrity consolidation (H-19/20/21, E-15/16/17, D-09) follows R10.9
    and must not claim exact resume, compaction crash consistency, cost-normalized
    fairness or shared-runtime streaming without the stated evidence.
+10. R10.11 coordination (H-22/23/24, E-18/19/20/21/22, D-10) adds compaction
+    crash tests, measured stage costs, deadlines and GEP recovery/streaming
+    arbitration. It must not claim a shared native pipeline or full
+    cost-normalized service allocation.
 
 No R10 objective may be marked validated from a plan, ledger, interface or
 advisory model alone.

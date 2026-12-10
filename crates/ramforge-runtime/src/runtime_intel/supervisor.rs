@@ -366,6 +366,7 @@ pub enum JournalKind {
     WorkloadCancelled,
     WorkloadRecoveryRequired,
     WorkloadRecoveryAuthorized,
+    OperationArbitrated,
     OutputExposed,
     OutputAcknowledged,
     RecoveryClassification,
@@ -676,6 +677,17 @@ impl DurableJournal {
     /// snapshot that already covers this sequence; otherwise recovery would
     /// lose the only copy of required state.
     pub fn compact_to(&mut self, safe_sequence: u64) -> Result<usize, String> {
+        self.compact_to_with_hook(safe_sequence, &mut |_| {})
+    }
+
+    /// Compact records at or before `safe_sequence`. The caller must have a
+    /// snapshot that already covers this sequence. Hooks expose each durable
+    /// phase for child-process crash injection.
+    pub fn compact_to_with_hook(
+        &mut self,
+        safe_sequence: u64,
+        hook: &mut dyn FnMut(&str),
+    ) -> Result<usize, String> {
         let drop_count = self
             .records
             .iter()
@@ -684,10 +696,12 @@ impl DurableJournal {
         if drop_count == 0 {
             return Ok(0);
         }
-        self.records.drain(0..drop_count);
+        hook("compaction-before-temp");
+        let mut compacted = self.records.clone();
+        compacted.drain(0..drop_count);
         let temp = self.path.with_extension("compact.tmp");
         let mut file = File::create(&temp).map_err(|error| error.to_string())?;
-        for record in &self.records {
+        for record in &compacted {
             let checksum = record_checksum(record)?;
             let line = serde_json::to_vec(&JournalLine {
                 payload: record.clone(),
@@ -699,7 +713,9 @@ impl DurableJournal {
                 .map_err(|error| error.to_string())?;
         }
         file.sync_all().map_err(|error| error.to_string())?;
+        hook("compaction-after-temp-sync");
         std::fs::rename(&temp, &self.path).map_err(|error| error.to_string())?;
+        hook("compaction-after-rename");
         if let Some(parent) = self.path.parent() {
             if !parent.as_os_str().is_empty() {
                 if let Ok(directory) = File::open(parent) {
@@ -707,6 +723,8 @@ impl DurableJournal {
                 }
             }
         }
+        hook("compaction-after-directory-sync");
+        self.records = compacted;
         self.health.retained = self.records.len() as u64;
         Ok(drop_count)
     }
@@ -1417,6 +1435,17 @@ impl RuntimeSupervisor {
                 estimated_host_bytes: workload.estimated_host_bytes,
                 estimated_vram_bytes: workload.estimated_vram_bytes,
                 quality_ready: true,
+                streaming: workload
+                    .execution
+                    .as_ref()
+                    .map(|execution| execution.execution_kind == "streaming-overlap")
+                    .unwrap_or(false),
+                estimated_cost_ns: workload
+                    .provenance
+                    .as_ref()
+                    .map(|provenance| provenance.persisted_tokens)
+                    .unwrap_or(0),
+                deadline_ms: None,
             })
             .collect::<Vec<_>>();
         let supervision_snapshot = super::unified::SupervisionSnapshot {
@@ -1428,6 +1457,21 @@ impl RuntimeSupervisor {
             active: active_count,
             safe_boundary: true,
             rollback_pending: self.snapshot.state == SupervisorState::RecoveryRequired,
+            decode_active: self
+                .snapshot
+                .workloads
+                .iter()
+                .filter(|workload| {
+                    workload.state == WorkloadState::Running
+                        && workload
+                            .execution
+                            .as_ref()
+                            .map(|execution| execution.execution_kind != "streaming-overlap")
+                            .unwrap_or(true)
+                })
+                .count(),
+            decode_latency_ok: self.snapshot.state != SupervisorState::Degraded
+                && self.snapshot.pending_recovery.is_empty(),
         };
         let gep = super::unified::UnifiedPlanner::new(
             super::residency::CapabilityMatrix::pinned(),
@@ -1695,6 +1739,103 @@ impl RuntimeSupervisor {
                 workload.state.label()
             ));
         }
+        if mode != RecoveryMode::Inspect {
+            let kind = match mode {
+                RecoveryMode::RestartFromBeginning => {
+                    super::unified::GlobalOperationKind::RecoveryRestart
+                }
+                RecoveryMode::Abandon => super::unified::GlobalOperationKind::RecoveryAbandon,
+                RecoveryMode::RequireIntervention => {
+                    super::unified::GlobalOperationKind::RecoveryIntervene
+                }
+                RecoveryMode::Resume => super::unified::GlobalOperationKind::RecoveryResume,
+                RecoveryMode::Inspect => unreachable!(),
+            };
+            let used_host = self
+                .snapshot
+                .workloads
+                .iter()
+                .filter(|workload| {
+                    matches!(
+                        workload.state,
+                        WorkloadState::Admitted | WorkloadState::Running
+                    )
+                })
+                .map(|workload| workload.estimated_host_bytes)
+                .fold(0u64, u64::saturating_add);
+            let used_vram = self
+                .snapshot
+                .workloads
+                .iter()
+                .filter(|workload| {
+                    matches!(
+                        workload.state,
+                        WorkloadState::Admitted | WorkloadState::Running
+                    )
+                })
+                .map(|workload| workload.estimated_vram_bytes)
+                .fold(0u64, u64::saturating_add);
+            let proposal = super::unified::GlobalOperationProposal {
+                operation_id: format!("{workload_id}:recovery:{}", mode.label()),
+                workload_id: workload_id.to_string(),
+                kind,
+                authorized: !authorization.trim().is_empty(),
+                reversible: mode != RecoveryMode::Abandon,
+                estimated_host_bytes: workload.estimated_host_bytes,
+                estimated_vram_bytes: workload.estimated_vram_bytes,
+            };
+            let snapshot = super::unified::GlobalOperationSnapshot {
+                safe_boundary: true,
+                rollback_pending: false,
+                journal_degraded: self.journal.health().degraded(),
+                workload_in_recovery: workload.state == WorkloadState::RecoveryRequired,
+                host_budget_bytes: self.snapshot.policy.host_budget_bytes,
+                host_used_bytes: used_host,
+                vram_budget_bytes: self.snapshot.policy.vram_budget_bytes,
+                vram_used_bytes: used_vram,
+                decode_active: self
+                    .snapshot
+                    .workloads
+                    .iter()
+                    .filter(|workload| workload.state == WorkloadState::Running)
+                    .count(),
+                decode_latency_ok: true,
+                streaming_active: self.snapshot.workloads.iter().any(|workload| {
+                    workload.state == WorkloadState::Running
+                        && workload
+                            .execution
+                            .as_ref()
+                            .map(|execution| execution.execution_kind == "streaming-overlap")
+                            .unwrap_or(false)
+                }),
+            };
+            let planner = super::unified::UnifiedPlanner::new(
+                super::residency::CapabilityMatrix::pinned(),
+            );
+            let arbitration = planner.arbitrate_global_operation(&proposal, &snapshot);
+            let record = self.journal.append(
+                &self.snapshot.supervisor_id,
+                JournalKind::OperationArbitrated,
+                Some(workload_id.to_string()),
+                None,
+                Some(arbitration.arbitration_id.clone()),
+                Some(format!("{:?}", arbitration.verdict).to_lowercase()),
+                Some(format!(
+                    "operation={} kind={:?} reason={} planning_ns={}",
+                    proposal.operation_id,
+                    proposal.kind,
+                    arbitration.reason,
+                    arbitration.planning_ns
+                )),
+            )?;
+            self.snapshot.sequence = record.sequence;
+            if arbitration.verdict != super::unified::SupervisionVerdict::Admit {
+                return Err(format!(
+                    "GEP rejected recovery operation: {}",
+                    arbitration.reason
+                ));
+            }
+        }
         let mut result = RecoveryAuthorization {
             workload_id: workload_id.to_string(),
             mode,
@@ -1795,6 +1936,16 @@ impl RuntimeSupervisor {
     #[cfg(test)]
     fn snapshot_mut(&mut self) -> &mut SupervisorSnapshot {
         &mut self.snapshot
+    }
+
+    pub fn compact_journal_with_hook(
+        &mut self,
+        safe_sequence: u64,
+        hook: &mut dyn FnMut(&str),
+    ) -> Result<usize, String> {
+        let dropped = self.journal.compact_to_with_hook(safe_sequence, hook)?;
+        self.persist()?;
+        Ok(dropped)
     }
 
     pub fn record_output_exposure(
@@ -2600,7 +2751,45 @@ mod tests {
         let error = supervisor
             .authorize_recovery("w1", RecoveryMode::Resume, "manual")
             .unwrap_err();
-        assert!(error.contains("no durable native checkpoint"));
+        assert!(error.contains("native checkpoint"));
+        let _ = std::fs::remove_file(&state);
+        let _ = std::fs::remove_file(&journal);
+        let _ = std::fs::remove_file(journal.with_extension("lock"));
+        let _ = std::fs::remove_file(manifest_path(&state));
+        for generation in snapshot_generations(&state).unwrap_or_default() {
+            let _ = std::fs::remove_file(generation_path(&state, generation));
+        }
+    }
+
+    #[test]
+    fn recovery_authorization_passes_through_gep() {
+        let (state, journal) = temp_paths("recovery-gep");
+        {
+            let mut supervisor =
+                RuntimeSupervisor::start(&state, &journal, policy(1, 10_000), 64).unwrap();
+            supervisor
+                .register_workloads(vec![workload("w1", 0, 1, 128)])
+                .unwrap();
+            let _ = supervisor.tick(None).unwrap();
+        }
+        let _ = RuntimeSupervisor::recover(&state, &journal, 64).unwrap();
+        let mut supervisor = RuntimeSupervisor::load(&state, &journal, 64).unwrap();
+        let error = supervisor
+            .authorize_recovery("w1", RecoveryMode::RestartFromBeginning, "  ")
+            .unwrap_err();
+        assert!(error.contains("lacks explicit authorization"));
+        let applied = supervisor
+            .authorize_recovery("w1", RecoveryMode::RestartFromBeginning, "manual")
+            .unwrap();
+        assert!(applied.applied);
+        let arbitrated = supervisor
+            .journal()
+            .records()
+            .iter()
+            .filter(|record| record.kind == JournalKind::OperationArbitrated)
+            .count();
+        assert_eq!(arbitrated, 2);
+        drop(supervisor);
         let _ = std::fs::remove_file(&state);
         let _ = std::fs::remove_file(&journal);
         let _ = std::fs::remove_file(journal.with_extension("lock"));

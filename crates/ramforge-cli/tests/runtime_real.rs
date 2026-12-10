@@ -1686,3 +1686,124 @@ fn supervisor_snapshot_and_random_fault_windows_recover() {
         let _ = std::fs::remove_file(path);
     }
 }
+
+#[test]
+#[ignore = "requires FORGE_TEST_MODEL and native llama.cpp libraries"]
+fn supervisor_compaction_fault_windows_preserve_snapshot_state() {
+    let base = std::env::temp_dir().join(format!("ramforge-r111-compact-{}", std::process::id()));
+    let requests = base.with_extension("requests.json");
+    let workloads = base.with_extension("workloads.json");
+    std::fs::write(&requests, r#"[{"prompt":"Hello","max_tokens":2,"seed":1}]"#).unwrap();
+    let workload = serde_json::json!([
+        {
+            "workload_id": "w1",
+            "model_path": model(),
+            "requests_json": requests.to_str().unwrap(),
+            "priority": 1,
+            "weight": 4,
+            "estimated_host_bytes": 8388608,
+            "headroom_bytes": 33554432
+        }
+    ]);
+    std::fs::write(&workloads, serde_json::to_vec(&workload).unwrap()).unwrap();
+
+    for (index, window) in [
+        "compaction-before-temp",
+        "compaction-after-temp-sync",
+        "compaction-after-rename",
+        "compaction-after-directory-sync",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let state = base.with_extension(format!("compact-{index}-state.json"));
+        let journal = base.with_extension(format!("compact-{index}-journal.jsonl"));
+        let _ = std::fs::remove_file(&state);
+        let _ = std::fs::remove_file(&journal);
+        let killed = Command::new(env!("CARGO_BIN_EXE_ramforge"))
+            .args([
+                "supervisor",
+                "fault-inject",
+                "--state",
+                state.to_str().unwrap(),
+                "--journal",
+                journal.to_str().unwrap(),
+                "--workloads",
+                workloads.to_str().unwrap(),
+                "--host-budget",
+                "512MiB",
+                "--max-active",
+                "1",
+                "--window",
+                window,
+                "--confirm",
+            ])
+            .output()
+            .expect("compaction fault injection");
+        assert_eq!(killed.status.code(), Some(137), "window {window}");
+        let verify = Command::new(env!("CARGO_BIN_EXE_ramforge"))
+            .args([
+                "supervisor",
+                "journal-verify",
+                "--journal",
+                journal.to_str().unwrap(),
+                "--json",
+            ])
+            .output()
+            .expect("journal verify");
+        assert!(verify.status.success(), "window {window}");
+        let health: serde_json::Value = serde_json::from_slice(&verify.stdout).unwrap();
+        assert_eq!(health["corrupt_records"], 0, "window {window}");
+        assert_eq!(health["duplicate_records"], 0, "window {window}");
+        let expected_records =
+            if window.contains("rename") || window.contains("directory-sync") {
+                0
+            } else {
+                2
+            };
+        assert_eq!(health["records"], expected_records, "window {window}");
+        let recover = Command::new(env!("CARGO_BIN_EXE_ramforge"))
+            .args([
+                "supervisor",
+                "recover",
+                "--state",
+                state.to_str().unwrap(),
+                "--journal",
+                journal.to_str().unwrap(),
+                "--json",
+            ])
+            .output()
+            .expect("recover compaction fault");
+        assert!(
+            recover.status.success(),
+            "window {window}: {}",
+            String::from_utf8_lossy(&recover.stderr)
+        );
+        let report: serde_json::Value = serde_json::from_slice(&recover.stdout).unwrap();
+        assert_eq!(report["replayed_operations"], 0, "window {window}");
+        let status = Command::new(env!("CARGO_BIN_EXE_ramforge"))
+            .args([
+                "supervisor",
+                "status",
+                "--state",
+                state.to_str().unwrap(),
+                "--journal",
+                journal.to_str().unwrap(),
+                "--json",
+            ])
+            .output()
+            .expect("status after compaction fault");
+        assert!(status.status.success(), "window {window}");
+        let status: serde_json::Value = serde_json::from_slice(&status.stdout).unwrap();
+        assert_eq!(status["snapshot"]["workloads"][0]["workload_id"], "w1");
+        assert_eq!(status["snapshot"]["workloads"][0]["state"], "registered");
+        assert!(
+            status["snapshot"]["sequence"].as_u64().unwrap() > 0,
+            "window {window}"
+        );
+    }
+
+    for path in [requests, workloads] {
+        let _ = std::fs::remove_file(path);
+    }
+}

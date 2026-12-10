@@ -250,6 +250,16 @@ pub struct ContinuousRequestOutcome {
     #[serde(default)]
     pub completed_at_ns: Option<u64>,
     pub queue_wait_ms: Option<u64>,
+    #[serde(default)]
+    pub service_cost_ns: u64,
+    #[serde(default)]
+    pub deadline_ms: Option<u64>,
+    #[serde(default = "default_deadline_state")]
+    pub deadline_state: String,
+}
+
+fn default_deadline_state() -> String {
+    "unknown".to_string()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -294,6 +304,16 @@ pub struct ContinuousIteration {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StageCostEstimate {
+    pub prefill_ns_per_token: u64,
+    pub decode_ns_per_token: u64,
+    pub prefill_samples: u64,
+    pub decode_samples: u64,
+    pub decode_to_prefill_bps: u64,
+    pub source: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContinuousObservation {
     pub measured: bool,
     pub source: String,
@@ -305,6 +325,8 @@ pub struct ContinuousObservation {
     pub max_vram_reserved_bytes: u64,
     pub sequence_slots: usize,
     pub session_wall_ns: u64,
+    #[serde(default)]
+    pub stage_cost: Option<StageCostEstimate>,
     pub event_stats: EventQueueStats,
     pub notes: Vec<String>,
 }
@@ -336,6 +358,10 @@ pub struct ContinuousTotals {
     pub prefill_tokens: u64,
     #[serde(default)]
     pub decode_tokens: u64,
+    #[serde(default)]
+    pub deadline_misses: u64,
+    #[serde(default)]
+    pub deadline_expired: u64,
     pub iterations: u64,
     pub wall_ns: u64,
     pub tokens_per_second: f64,
@@ -594,6 +620,8 @@ pub fn run_continuous_session<E: ContinuousEngine>(
         prompt_tokens: 0,
         prefill_tokens: 0,
         decode_tokens: 0,
+        deadline_misses: 0,
+        deadline_expired: 0,
         iterations: 0,
         wall_ns: 0,
         tokens_per_second: 0.0,
@@ -687,6 +715,9 @@ pub fn run_continuous_session<E: ContinuousEngine>(
                             completed_at_ms: None,
                             completed_at_ns: None,
                             queue_wait_ms: None,
+                            service_cost_ns: 0,
+                            deadline_ms: request.deadline_ms,
+                            deadline_state: "pending".to_string(),
                         },
                     );
                 }
@@ -716,6 +747,9 @@ pub fn run_continuous_session<E: ContinuousEngine>(
                             completed_at_ms: None,
                             completed_at_ns: None,
                             queue_wait_ms: None,
+                            service_cost_ns: 0,
+                            deadline_ms: request.deadline_ms,
+                            deadline_state: "pending".to_string(),
                         },
                     );
                 }
@@ -1348,15 +1382,14 @@ pub fn run_continuous_session<E: ContinuousEngine>(
         max_vram_reserved = max_vram_reserved.max(ledger.active_bytes(&input.vram_domain));
         let iteration_wall_ns = duration_ns(iteration_started.elapsed());
         let mut adaptation_record = None;
-        if decode_tokens > 0 {
+        if prefill_tokens_this > 0 && decode_tokens == 0 {
+            let per_prefill = iteration_wall_ns / prefill_tokens_this.max(1);
+            prefill_wall_ewma = ewma(prefill_wall_ewma, per_prefill);
+            prefill_samples += 1;
+        } else if decode_tokens > 0 && prefill_tokens_this == 0 {
             let per_decode = iteration_wall_ns / u64::from(decode_tokens.max(1));
-            if prefill_tokens_this > 0 {
-                prefill_wall_ewma = ewma(prefill_wall_ewma, per_decode);
-                prefill_samples += 1;
-            } else {
-                decode_wall_ewma = ewma(decode_wall_ewma, per_decode);
-                decode_samples += 1;
-            }
+            decode_wall_ewma = ewma(decode_wall_ewma, per_decode);
+            decode_samples += 1;
         }
         if iteration >= 1 && iteration % 2 == 1 {
             let backlog = outcomes
@@ -1509,6 +1542,13 @@ pub fn run_continuous_session<E: ContinuousEngine>(
                 completed_at_ms: None,
                 completed_at_ns: None,
                 queue_wait_ms: None,
+                service_cost_ns: 0,
+                deadline_ms: request.deadline_ms,
+                deadline_state: if request.deadline_ms.is_some() {
+                    "expired".to_string()
+                } else {
+                    "none".to_string()
+                },
             },
         );
     }
@@ -1594,6 +1634,58 @@ pub fn run_continuous_session<E: ContinuousEngine>(
             format!("sequences_remaining={sequences_remaining}"),
         ],
     };
+    for outcome in outcomes_vec.iter_mut() {
+        outcome.service_cost_ns = outcome
+            .prefill_tokens
+            .saturating_mul(prefill_wall_ewma)
+            .saturating_add(outcome.decode_tokens.saturating_mul(decode_wall_ewma));
+        outcome.deadline_state = match outcome.deadline_ms {
+            None => "none".to_string(),
+            Some(deadline) => match outcome.state {
+                ContinuousRequestState::Completed => match (
+                    outcome.admitted_at_ms,
+                    outcome.completed_at_ms,
+                ) {
+                    (Some(admitted), Some(completed))
+                        if completed.saturating_sub(admitted) <= deadline =>
+                    {
+                        "met".to_string()
+                    }
+                    (Some(_), Some(_)) => "missed".to_string(),
+                    _ => "unknown".to_string(),
+                },
+                ContinuousRequestState::Rejected | ContinuousRequestState::Expired => {
+                    "expired".to_string()
+                }
+                ContinuousRequestState::Failed
+                | ContinuousRequestState::Cancelled
+                | ContinuousRequestState::RecoveryRequired => "not_evaluated".to_string(),
+                _ => "pending".to_string(),
+            },
+        };
+        if outcome.deadline_state == "missed" {
+            totals.deadline_misses = totals.deadline_misses.saturating_add(1);
+        }
+        if outcome.deadline_state == "expired" {
+            totals.deadline_expired = totals.deadline_expired.saturating_add(1);
+        }
+    }
+    let stage_cost = if prefill_samples > 0 || decode_samples > 0 {
+        Some(StageCostEstimate {
+            prefill_ns_per_token: prefill_wall_ewma,
+            decode_ns_per_token: decode_wall_ewma,
+            prefill_samples,
+            decode_samples,
+            decode_to_prefill_bps: decode_wall_ewma
+                .saturating_mul(10_000)
+                .checked_div(prefill_wall_ewma)
+                .unwrap_or(0),
+            source: "ewma of pure-stage iteration wall time per token at safe boundaries"
+                .to_string(),
+        })
+    } else {
+        None
+    };
     let observation = ContinuousObservation {
         measured: true,
         source: "continuous session direct observation".to_string(),
@@ -1605,6 +1697,7 @@ pub fn run_continuous_session<E: ContinuousEngine>(
         max_vram_reserved_bytes: max_vram_reserved,
         sequence_slots: input.config.max_active,
         session_wall_ns: wall_ns,
+        stage_cost,
         event_stats: events.stats(),
         notes: vec![
             "sequence removal is logical KV removal; physical page reclamation is not claimed"
@@ -2374,5 +2467,36 @@ mod tests {
         }
         assert_eq!(report.totals.prefill_tokens, 96);
         assert!(report.totals.decode_tokens >= 6);
+    }
+
+    #[test]
+    fn stage_cost_and_deadline_states_are_observable() {
+        let met = request(1, 4, Some(0));
+        let mut met = met;
+        met.deadline_ms = Some(60_000);
+        let mut expired = request(2, 4, Some(0));
+        expired.deadline_ms = Some(0);
+        let mut engine = FakeEngine::new();
+        let report = run_continuous_session(&mut engine, input(vec![met, expired], 1_000_000))
+            .unwrap();
+        let cost = report.observation.stage_cost.expect("stage cost");
+        assert!(cost.decode_ns_per_token > 0);
+        assert!(cost.prefill_ns_per_token > 0);
+        let met = report
+            .outcomes
+            .iter()
+            .find(|outcome| outcome.request_id == 1)
+            .unwrap();
+        let expired = report
+            .outcomes
+            .iter()
+            .find(|outcome| outcome.request_id == 2)
+            .unwrap();
+        assert_eq!(met.deadline_state, "met");
+        assert!(met.service_cost_ns > 0);
+        assert_eq!(expired.state, ContinuousRequestState::Expired);
+        assert_eq!(expired.deadline_state, "expired");
+        assert_eq!(report.totals.deadline_expired, 1);
+        assert_eq!(report.totals.deadline_misses, 0);
     }
 }

@@ -1,0 +1,554 @@
+{
+  "date": "2026-12-10",
+  "campaign": "R10.11",
+  "model": {
+    "small": "SmolLM2-135M-Instruct-Q4_K_M",
+    "large": "Qwen2.5-1.5B-Instruct-Q4_0"
+  },
+  "compaction_faults": {
+    "compaction-before-temp": {
+      "exit": 137,
+      "journal": {
+        "records": 2,
+        "trailing_incomplete": 0,
+        "corrupt_records": 0,
+        "duplicate_records": 0,
+        "out_of_order_records": 0,
+        "last_sequence": 2,
+        "retained": 2,
+        "max_records": 4096
+      },
+      "recovery": {
+        "supervisor_id": "supervisor-1796917350282",
+        "interrupted": true,
+        "state": "active",
+        "journal_health": {
+          "records": 3,
+          "trailing_incomplete": 0,
+          "corrupt_records": 0,
+          "duplicate_records": 0,
+          "out_of_order_records": 0,
+          "last_sequence": 3,
+          "retained": 3,
+          "max_records": 4096
+        },
+        "classifications": [],
+        "recovery_required": [],
+        "replayed_operations": 0
+      },
+      "workload_state": "registered",
+      "snapshot_sequence": 3
+    },
+    "compaction-after-temp-sync": {
+      "exit": 137,
+      "journal": {
+        "records": 2,
+        "trailing_incomplete": 0,
+        "corrupt_records": 0,
+        "duplicate_records": 0,
+        "out_of_order_records": 0,
+        "last_sequence": 2,
+        "retained": 2,
+        "max_records": 4096
+      },
+      "recovery": {
+        "supervisor_id": "supervisor-1796917350320",
+        "interrupted": true,
+        "state": "active",
+        "journal_health": {
+          "records": 3,
+          "trailing_incomplete": 0,
+          "corrupt_records": 0,
+          "duplicate_records": 0,
+          "out_of_order_records": 0,
+          "last_sequence": 3,
+          "retained": 3,
+          "max_records": 4096
+        },
+        "classifications": [],
+        "recovery_required": [],
+        "replayed_operations": 0
+      },
+      "workload_state": "registered",
+      "snapshot_sequence": 3
+    },
+    "compaction-after-rename": {
+      "exit": 137,
+      "journal": {
+        "records": 0,
+        "trailing_incomplete": 0,
+        "corrupt_records": 0,
+        "duplicate_records": 0,
+        "out_of_order_records": 0,
+        "last_sequence": 0,
+        "retained": 0,
+        "max_records": 4096
+      },
+      "recovery": {
+        "supervisor_id": "supervisor-1796917350357",
+        "interrupted": true,
+        "state": "active",
+        "journal_health": {
+          "records": 1,
+          "trailing_incomplete": 0,
+          "corrupt_records": 0,
+          "duplicate_records": 0,
+          "out_of_order_records": 0,
+          "last_sequence": 1,
+          "retained": 1,
+          "max_records": 4096
+        },
+        "classifications": [],
+        "recovery_required": [],
+        "replayed_operations": 0
+      },
+      "workload_state": "registered",
+      "snapshot_sequence": 1
+    },
+    "compaction-after-directory-sync": {
+      "exit": 137,
+      "journal": {
+        "records": 0,
+        "trailing_incomplete": 0,
+        "corrupt_records": 0,
+        "duplicate_records": 0,
+        "out_of_order_records": 0,
+        "last_sequence": 0,
+        "retained": 0,
+        "max_records": 4096
+      },
+      "recovery": {
+        "supervisor_id": "supervisor-1796917350389",
+        "interrupted": true,
+        "state": "active",
+        "journal_health": {
+          "records": 1,
+          "trailing_incomplete": 0,
+          "corrupt_records": 0,
+          "duplicate_records": 0,
+          "out_of_order_records": 0,
+          "last_sequence": 1,
+          "retained": 1,
+          "max_records": 4096
+        },
+        "classifications": [],
+        "recovery_required": [],
+        "replayed_operations": 0
+      },
+      "workload_state": "registered",
+      "snapshot_sequence": 1
+    }
+  },
+  "gep_recovery": {
+    "recovery": {
+      "supervisor_id": "supervisor-1796917350423",
+      "interrupted": true,
+      "state": "recovery_required",
+      "journal_health": {
+        "records": 8,
+        "trailing_incomplete": 0,
+        "corrupt_records": 0,
+        "duplicate_records": 0,
+        "out_of_order_records": 0,
+        "last_sequence": 8,
+        "retained": 8,
+        "max_records": 4096
+      },
+      "classifications": [
+        {
+          "workload_id": "w1",
+          "previous_state": "admitted",
+          "classification": "unknown-outcome",
+          "terminal_state": "recovery_required",
+          "replayed": false
+        }
+      ],
+      "recovery_required": [
+        "w1"
+      ],
+      "replayed_operations": 0
+    },
+    "authorize": {
+      "workload_id": "w1",
+      "mode": "restart_from_beginning",
+      "authorization": "evidence",
+      "attempts": 1,
+      "operation_id": "w1:attempt-2",
+      "parent_operation_id": "w1:attempt-1",
+      "applied": true,
+      "reason": "workload reset to registered for a new logical attempt at Some(1796917350443)"
+    },
+    "recent_journal": {
+      "health": {
+        "corrupt_records": 0,
+        "duplicate_records": 0,
+        "last_sequence": 10,
+        "max_records": 4096,
+        "out_of_order_records": 0,
+        "records": 10,
+        "retained": 10,
+        "trailing_incomplete": 0
+      },
+      "records": [
+        {
+          "at_unix_ms": 1796917350443,
+          "detail": "authorization=evidence attempts=1 operation_id=Some(\"w1:attempt-2\")",
+          "kind": "workload_recovery_authorized",
+          "outcome": "restart-from-beginning",
+          "plan_id": null,
+          "record_id": "supervisor-1796917350423-10",
+          "schema_version": 1,
+          "sequence": 10,
+          "session_id": null,
+          "supervisor_id": "supervisor-1796917350423",
+          "workload_id": "w1"
+        },
+        {
+          "at_unix_ms": 1796917350443,
+          "detail": "operation=w1:recovery:restart-from-beginning kind=RecoveryRestart reason=authorized recovery operation at a safe boundary planning_ns=2242",
+          "kind": "operation_arbitrated",
+          "outcome": "admit",
+          "plan_id": "global-op-arb-1796917350443",
+          "record_id": "supervisor-1796917350423-9",
+          "schema_version": 1,
+          "sequence": 9,
+          "session_id": null,
+          "supervisor_id": "supervisor-1796917350423",
+          "workload_id": "w1"
+        },
+        {
+          "at_unix_ms": 1796917350433,
+          "detail": "interrupted=true classifications=1",
+          "kind": "supervisor_recovered",
+          "outcome": "recovery-required",
+          "plan_id": null,
+          "record_id": "supervisor-1796917350423-8",
+          "schema_version": 1,
+          "sequence": 8,
+          "session_id": null,
+          "supervisor_id": "supervisor-1796917350423",
+          "workload_id": null
+        },
+        {
+          "at_unix_ms": 1796917350433,
+          "detail": "no terminal journal record; operation is not replayed",
+          "kind": "workload_recovery_required",
+          "outcome": "recovery-required",
+          "plan_id": null,
+          "record_id": "supervisor-1796917350423-7",
+          "schema_version": 1,
+          "sequence": 7,
+          "session_id": null,
+          "supervisor_id": "supervisor-1796917350423",
+          "workload_id": "w1"
+        },
+        {
+          "at_unix_ms": 1796917350425,
+          "detail": "durable intent before execution; operation_id=Some(\"w1:attempt-1\") attempt=0",
+          "kind": "workload_intent",
+          "outcome": "started",
+          "plan_id": null,
+          "record_id": "supervisor-1796917350423-6",
+          "schema_version": 1,
+          "sequence": 6,
+          "session_id": null,
+          "supervisor_id": "supervisor-1796917350423",
+          "workload_id": "w1"
+        },
+        {
+          "at_unix_ms": 1796917350425,
+          "detail": "admitted=[\"w1\"] deferred=[] planning_ns=8838",
+          "kind": "decision",
+          "outcome": "admitted 1 workload(s) at the supervision boundary",
+          "plan_id": "supervision-arb-1796917350425",
+          "record_id": "supervisor-1796917350423-5",
+          "schema_version": 1,
+          "sequence": 5,
+          "session_id": null,
+          "supervisor_id": "supervisor-1796917350423",
+          "workload_id": null
+        }
+      ]
+    }
+  },
+  "stage_cost_deadline": {
+    "totals": {
+      "submitted": 2,
+      "admitted": 1,
+      "completed": 1,
+      "failed": 1,
+      "cancelled": 0,
+      "rejected": 0,
+      "generated_tokens": 8,
+      "prompt_tokens": 10,
+      "prefill_tokens": 5,
+      "decode_tokens": 7,
+      "deadline_misses": 0,
+      "deadline_expired": 1,
+      "iterations": 8,
+      "wall_ns": 38506455,
+      "tokens_per_second": 207.75737470509816
+    },
+    "stage_cost": {
+      "prefill_ns_per_token": 2060917,
+      "decode_ns_per_token": 4253044,
+      "prefill_samples": 1,
+      "decode_samples": 7,
+      "decode_to_prefill_bps": 20636,
+      "source": "ewma of pure-stage iteration wall time per token at safe boundaries"
+    },
+    "outcomes": [
+      {
+        "request_id": 1,
+        "state": "completed",
+        "deadline_ms": 60000,
+        "deadline_state": "met",
+        "service_cost_ns": 40075893,
+        "prefill_tokens": 5,
+        "decode_tokens": 7
+      },
+      {
+        "request_id": 2,
+        "state": "expired",
+        "deadline_ms": 0,
+        "deadline_state": "expired",
+        "service_cost_ns": 0,
+        "prefill_tokens": 0,
+        "decode_tokens": 0
+      }
+    ]
+  },
+  "weighted_prefill": {
+    "totals": {
+      "submitted": 2,
+      "admitted": 2,
+      "completed": 2,
+      "failed": 0,
+      "cancelled": 0,
+      "rejected": 0,
+      "generated_tokens": 16,
+      "prompt_tokens": 400,
+      "prefill_tokens": 400,
+      "decode_tokens": 14,
+      "deadline_misses": 0,
+      "deadline_expired": 0,
+      "iterations": 21,
+      "wall_ns": 438946523,
+      "tokens_per_second": 36.45090953368823
+    },
+    "stage_cost": {
+      "prefill_ns_per_token": 979079,
+      "decode_ns_per_token": 3935818,
+      "prefill_samples": 8,
+      "decode_samples": 8,
+      "decode_to_prefill_bps": 40199,
+      "source": "ewma of pure-stage iteration wall time per token at safe boundaries"
+    },
+    "first_iterations": [
+      {
+        "iteration": 0,
+        "prefill_by_request": {
+          "1": 26,
+          "2": 6
+        },
+        "decode_by_request": {}
+      },
+      {
+        "iteration": 1,
+        "prefill_by_request": {
+          "1": 25,
+          "2": 7
+        },
+        "decode_by_request": {}
+      },
+      {
+        "iteration": 2,
+        "prefill_by_request": {
+          "1": 26,
+          "2": 6
+        },
+        "decode_by_request": {}
+      }
+    ],
+    "outcomes": [
+      {
+        "request_id": 1,
+        "weight": 4,
+        "prefill_tokens": 200,
+        "decode_tokens": 7,
+        "service_cost_ns": 223366526,
+        "completed_iteration": 14,
+        "state": "completed"
+      },
+      {
+        "request_id": 2,
+        "weight": 1,
+        "prefill_tokens": 200,
+        "decode_tokens": 7,
+        "service_cost_ns": 223366526,
+        "completed_iteration": 36,
+        "state": "completed"
+      }
+    ]
+  },
+  "soak_256": {
+    "totals": {
+      "submitted": 256,
+      "admitted": 256,
+      "completed": 256,
+      "failed": 0,
+      "cancelled": 0,
+      "rejected": 0,
+      "generated_tokens": 5120,
+      "prompt_tokens": 1152,
+      "prefill_tokens": 1152,
+      "decode_tokens": 4864,
+      "deadline_misses": 0,
+      "deadline_expired": 0,
+      "iterations": 3222,
+      "wall_ns": 23409681283,
+      "tokens_per_second": 218.71293069325637
+    },
+    "reconciliation": {
+      "status": "reconciled",
+      "submitted": 256,
+      "completed": 256,
+      "failed": 0,
+      "cancelled": 0,
+      "rejected": 0,
+      "ledger_active_bytes": 0,
+      "sequences_remaining": 0,
+      "checks": [
+        "submitted=256",
+        "completed=256",
+        "failed=0",
+        "cancelled=0",
+        "rejected=0",
+        "ledger_active_bytes=0",
+        "sequences_remaining=0"
+      ]
+    },
+    "queue_wait_median_ms": 7513.5,
+    "queue_wait_max_ms": 21522,
+    "observation": {
+      "measured": true,
+      "source": "continuous session direct observation",
+      "iterations": 3222,
+      "max_active": 4,
+      "max_queued": 218,
+      "max_batch_tokens": 12,
+      "max_host_reserved_bytes": 23592960,
+      "max_vram_reserved_bytes": 0,
+      "sequence_slots": 4,
+      "session_wall_ns": 23409681283,
+      "stage_cost": {
+        "prefill_ns_per_token": 1621676,
+        "decode_ns_per_token": 4270827,
+        "prefill_samples": 47,
+        "decode_samples": 2980,
+        "decode_to_prefill_bps": 26335,
+        "source": "ewma of pure-stage iteration wall time per token at safe boundaries"
+      },
+      "event_stats": {
+        "emitted": 768,
+        "accepted": 643,
+        "coalesced": 0,
+        "dropped": 640,
+        "retained": 128
+      },
+      "notes": [
+        "sequence removal is logical KV removal; physical page reclamation is not claimed",
+        "reservations are RAMforge logical reservations, not native allocations",
+        "per-request sampling uses an independent seeded RNG"
+      ]
+    },
+    "adaptations": 0
+  },
+  "decode_interference": {
+    "baseline": {
+      "totals": {
+        "submitted": 8,
+        "admitted": 8,
+        "completed": 8,
+        "failed": 0,
+        "cancelled": 0,
+        "rejected": 0,
+        "generated_tokens": 128,
+        "prompt_tokens": 36,
+        "prefill_tokens": 36,
+        "decode_tokens": 120,
+        "deadline_misses": 0,
+        "deadline_expired": 0,
+        "iterations": 32,
+        "wall_ns": 404718741,
+        "tokens_per_second": 316.26902100883933
+      },
+      "latency_p50_ms": 202.3172095,
+      "latency_max_ms": 204.921082,
+      "reconciliation": {
+        "status": "reconciled",
+        "submitted": 8,
+        "completed": 8,
+        "failed": 0,
+        "cancelled": 0,
+        "rejected": 0,
+        "ledger_active_bytes": 0,
+        "sequences_remaining": 0,
+        "checks": [
+          "submitted=8",
+          "completed=8",
+          "failed=0",
+          "cancelled=0",
+          "rejected=0",
+          "ledger_active_bytes=0",
+          "sequences_remaining=0"
+        ]
+      }
+    },
+    "with_background_overlap": {
+      "totals": {
+        "submitted": 8,
+        "admitted": 8,
+        "completed": 8,
+        "failed": 0,
+        "cancelled": 0,
+        "rejected": 0,
+        "generated_tokens": 128,
+        "prompt_tokens": 36,
+        "prefill_tokens": 36,
+        "decode_tokens": 120,
+        "deadline_misses": 0,
+        "deadline_expired": 0,
+        "iterations": 32,
+        "wall_ns": 562715946,
+        "tokens_per_second": 227.46822959234214
+      },
+      "latency_p50_ms": 281.286025,
+      "latency_max_ms": 291.381768,
+      "reconciliation": {
+        "status": "reconciled",
+        "submitted": 8,
+        "completed": 8,
+        "failed": 0,
+        "cancelled": 0,
+        "rejected": 0,
+        "ledger_active_bytes": 0,
+        "sequences_remaining": 0,
+        "checks": [
+          "submitted=8",
+          "completed=8",
+          "failed=0",
+          "cancelled=0",
+          "rejected=0",
+          "ledger_active_bytes=0",
+          "sequences_remaining=0"
+        ]
+      }
+    }
+  },
+  "tests": {
+    "workspace": "1082 passed; 0 failed; 76 ignored",
+    "runtime_real_ignored": "24 passed; 0 failed",
+    "kv_sequences_real_ignored": "1 passed; 0 failed"
+  }
+}
