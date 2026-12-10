@@ -598,7 +598,7 @@
   },
   "tests": {
     "workspace": "1105 passed; 0 failed; 79 ignored",
-    "runtime_real_ignored": "27 passed; 0 failed",
+    "runtime_real_ignored": "27 passed; 0 failed (197.5 s serial)",
     "kv_sequences_real_ignored": "1 passed; 0 failed"
   }
 }
