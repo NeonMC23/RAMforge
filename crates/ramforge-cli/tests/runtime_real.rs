@@ -1316,6 +1316,26 @@ fn supervisor_executes_supported_streaming_workload_under_lifecycle() {
         .as_str()
         .unwrap()
         .contains("streaming overlap"));
+    let operations = Command::new(env!("CARGO_BIN_EXE_ramforge"))
+        .args([
+            "supervisor",
+            "operations",
+            "--journal",
+            journal.to_str().unwrap(),
+            "--json",
+        ])
+        .output()
+        .expect("streaming operations");
+    assert!(operations.status.success());
+    let registry: serde_json::Value = serde_json::from_slice(&operations.stdout).unwrap();
+    let streaming = registry["operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|operation| operation["kind"] == "streaming_admit")
+        .expect("streaming operation");
+    assert_eq!(streaming["state"], "completed");
+    assert!(registry["problems"].as_array().unwrap().is_empty());
     let lock = journal.with_extension("lock");
     for path in [requests, workloads, state, journal, lock] {
         let _ = std::fs::remove_file(path);
@@ -2002,5 +2022,168 @@ fn supervisor_extended_fault_matrix_and_operation_registry() {
 
     for path in [requests, workloads] {
         let _ = std::fs::remove_file(path);
+    }
+}
+
+#[test]
+#[ignore = "requires FORGE_TEST_MODEL and native llama.cpp libraries"]
+fn adaptation_bundle_applies_rejects_rolls_back_and_snapshots_registry() {
+    let base = std::env::temp_dir().join(format!("ramforge-r113-adapt-{}", std::process::id()));
+    let config = base.with_extension("config.json");
+    let journal = base.with_extension("ops.jsonl");
+    for path in [&config, &journal] {
+        let _ = std::fs::remove_file(path);
+        let _ = std::fs::remove_file(format!("{}.ops.json", path.to_string_lossy()));
+        let _ = std::fs::remove_file(format!("{}.ops.manifest", path.to_string_lossy()));
+    }
+    let _ = std::fs::remove_file(journal.with_extension("lock"));
+    let make_bundle = |name: &str, version: u64, changes: serde_json::Value| {
+        let path = base.with_extension(format!("{name}.json"));
+        let bundle = serde_json::json!({
+            "schema_version": 1,
+            "proposal_id": format!("p-{name}"),
+            "operation_id": format!("op-{name}"),
+            "base_version": version,
+            "workload_scope": "smollm2",
+            "authorization": "test",
+            "reversible": true,
+            "expiry_unix_ms": null,
+            "changes": changes,
+        });
+        std::fs::write(&path, serde_json::to_vec(&bundle).unwrap()).unwrap();
+        path
+    };
+    let change = |parameter: &str, from: u64, to: u64, min: u64, max: u64| {
+        serde_json::json!({
+            "parameter": parameter,
+            "from": from,
+            "to": to,
+            "min_value": min,
+            "max_value": max,
+            "confidence_bps": 9000,
+            "evidence_count": 6,
+            "stale": false,
+            "resource_delta_host_bytes": 0,
+            "resource_delta_vram_bytes": 0,
+        })
+    };
+    let run_bundle = |file: &std::path::Path, fail: bool| {
+        let mut args = vec![
+            "optimize-continuous".to_string(),
+            "bundle".to_string(),
+            "--file".to_string(),
+            file.to_str().unwrap().to_string(),
+            "--config".to_string(),
+            config.to_str().unwrap().to_string(),
+            "--journal".to_string(),
+            journal.to_str().unwrap().to_string(),
+            "--host-budget".to_string(),
+            "10000000".to_string(),
+            "--confirm".to_string(),
+            "--json".to_string(),
+        ];
+        if fail {
+            args.push("--fail-after-apply".to_string());
+        }
+        Command::new(env!("CARGO_BIN_EXE_ramforge"))
+            .args(args)
+            .output()
+            .expect("adaptation bundle")
+    };
+    let applied = run_bundle(
+        &make_bundle(
+            "apply",
+            0,
+            serde_json::json!([change("prefill_budget_tokens", 256, 128, 1, 4096)]),
+        ),
+        false,
+    );
+    assert!(applied.status.success(), "{}", String::from_utf8_lossy(&applied.stderr));
+    let applied: serde_json::Value = serde_json::from_slice(&applied.stdout).unwrap();
+    assert_eq!(applied["state"], "applied");
+    assert_eq!(applied["applied_version"], 1);
+    assert!(applied["verification"]
+        .as_str()
+        .unwrap()
+        .contains("readback matched"));
+    let rejected = run_bundle(
+        &make_bundle(
+            "reject",
+            1,
+            serde_json::json!([
+                change("prefill_budget_tokens", 128, 192, 1, 4096),
+                change("decode_batch_tokens", 512, 640, 1, 8192)
+            ]),
+        ),
+        false,
+    );
+    assert!(rejected.status.success(), "{}", String::from_utf8_lossy(&rejected.stderr));
+    let rejected: serde_json::Value = serde_json::from_slice(&rejected.stdout).unwrap();
+    assert_eq!(rejected["state"], "rejected");
+    assert!(!rejected["rejected_changes"].as_array().unwrap().is_empty());
+    let rollback = run_bundle(
+        &make_bundle(
+            "rollback",
+            1,
+            serde_json::json!([change("active_sequences", 4, 2, 1, 64)]),
+        ),
+        true,
+    );
+    assert!(rollback.status.success(), "{}", String::from_utf8_lossy(&rollback.stderr));
+    let rollback: serde_json::Value = serde_json::from_slice(&rollback.stdout).unwrap();
+    assert_eq!(rollback["state"], "rolled_back");
+    assert!(rollback["verification"]
+        .as_str()
+        .unwrap()
+        .contains("matched baseline"));
+
+    let snapshot = Command::new(env!("CARGO_BIN_EXE_ramforge"))
+        .args([
+            "supervisor",
+            "operations-snapshot",
+            "--journal",
+            journal.to_str().unwrap(),
+            "--json",
+        ])
+        .output()
+        .expect("operations snapshot");
+    assert!(snapshot.status.success(), "{}", String::from_utf8_lossy(&snapshot.stderr));
+    let snapshot: serde_json::Value = serde_json::from_slice(&snapshot.stdout).unwrap();
+    assert_eq!(snapshot["operations"], 3);
+    let operations = Command::new(env!("CARGO_BIN_EXE_ramforge"))
+        .args([
+            "supervisor",
+            "operations",
+            "--journal",
+            journal.to_str().unwrap(),
+            "--json",
+        ])
+        .output()
+        .expect("operations after snapshot");
+    assert!(operations.status.success(), "{}", String::from_utf8_lossy(&operations.stderr));
+    let operations: serde_json::Value = serde_json::from_slice(&operations.stdout).unwrap();
+    assert_eq!(operations["snapshot_sequence"], snapshot["journal_sequence"]);
+    assert_eq!(operations["replayed_records"], 0);
+    assert!(operations["problems"].as_array().unwrap().is_empty());
+    let ops_path = format!("{}.ops.json", journal.to_string_lossy());
+    std::fs::write(&ops_path, b"{corrupt").unwrap();
+    let fallback = Command::new(env!("CARGO_BIN_EXE_ramforge"))
+        .args([
+            "supervisor",
+            "operations",
+            "--journal",
+            journal.to_str().unwrap(),
+            "--json",
+        ])
+        .output()
+        .expect("operations snapshot fallback");
+    assert!(fallback.status.success(), "{}", String::from_utf8_lossy(&fallback.stderr));
+    let fallback: serde_json::Value = serde_json::from_slice(&fallback.stdout).unwrap();
+    assert!(fallback["snapshot_error"].as_str().is_some());
+    assert_eq!(fallback["operations"].as_array().unwrap().len(), 3);
+    for path in [config, journal] {
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(format!("{}.ops.json", path.to_string_lossy()));
+        let _ = std::fs::remove_file(format!("{}.ops.manifest", path.to_string_lossy()));
     }
 }

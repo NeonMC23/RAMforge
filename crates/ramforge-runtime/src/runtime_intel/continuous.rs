@@ -41,6 +41,50 @@ fn default_weight() -> u32 {
     DECODE_WEIGHT_SCALE
 }
 
+pub const MAX_STAGE_COST_SAMPLES: usize = 64;
+
+fn median_u64(values: &mut [u64]) -> u64 {
+    if values.is_empty() {
+        return 0;
+    }
+    values.sort_unstable();
+    values[values.len() / 2]
+}
+
+/// Returns (median, MAD in bps, drift in bps). Drift compares the first and
+/// second halves of the bounded sample window.
+fn robust_stage_stats(samples: &std::collections::VecDeque<u64>) -> (u64, u64, u64) {
+    if samples.is_empty() {
+        return (0, 10_000, 0);
+    }
+    let mut values = samples.iter().copied().collect::<Vec<_>>();
+    let median = median_u64(&mut values);
+    let mut deviations = values
+        .iter()
+        .map(|value| value.abs_diff(median))
+        .collect::<Vec<_>>();
+    let mad = median_u64(&mut deviations);
+    let mad_bps = mad
+        .saturating_mul(10_000)
+        .checked_div(median)
+        .unwrap_or(10_000);
+    let split = values.len() / 2;
+    let drift_bps = if values.len() >= 4 {
+        let mut first = values[..split].to_vec();
+        let mut second = values[split..].to_vec();
+        let first_med = median_u64(&mut first);
+        let second_med = median_u64(&mut second);
+        first_med
+            .abs_diff(second_med)
+            .saturating_mul(10_000)
+            .checked_div(first_med)
+            .unwrap_or(0)
+    } else {
+        0
+    };
+    (median, mad_bps, drift_bps)
+}
+
 /// Convert a token capacity into a remaining prefill token budget after decode
 /// consumed its measured cost. Units are nanoseconds per token; a 1:1 fallback
 /// is used when estimates are unavailable.
@@ -331,6 +375,18 @@ pub struct StageCostEstimate {
     pub prefill_samples: u64,
     pub decode_samples: u64,
     pub decode_to_prefill_bps: u64,
+    #[serde(default)]
+    pub prefill_median_ns_per_token: u64,
+    #[serde(default)]
+    pub decode_median_ns_per_token: u64,
+    #[serde(default)]
+    pub prefill_mad_bps: u64,
+    #[serde(default)]
+    pub decode_mad_bps: u64,
+    #[serde(default)]
+    pub prefill_drift_bps: u64,
+    #[serde(default)]
+    pub decode_drift_bps: u64,
     pub prefill_uncertainty_bps: u16,
     pub decode_uncertainty_bps: u16,
     pub prefill_stale: bool,
@@ -611,6 +667,16 @@ pub fn run_continuous_session<E: ContinuousEngine>(
     let mut prefill_samples = 0u64;
     let mut last_prefill_iteration = 0u64;
     let mut last_decode_iteration = 0u64;
+    let mut prefill_cost_window: std::collections::VecDeque<u64> =
+        std::collections::VecDeque::with_capacity(MAX_STAGE_COST_SAMPLES);
+    let mut decode_cost_window: std::collections::VecDeque<u64> =
+        std::collections::VecDeque::with_capacity(MAX_STAGE_COST_SAMPLES);
+    let mut prefill_median = 0u64;
+    let mut decode_median = 0u64;
+    let mut prefill_mad_bps = 10_000u64;
+    let mut decode_mad_bps = 10_000u64;
+    let mut prefill_drift_bps = 0u64;
+    let mut decode_drift_bps = 0u64;
     let mut decode_samples = 0u64;
     let mut session_state = ControllerState::Received;
     push_session_transition(
@@ -1023,14 +1089,22 @@ pub fn run_continuous_session<E: ContinuousEngine>(
         let mut steps = Vec::new();
         let mut decode_tokens = 0u32;
         let mut decode_by_request: BTreeMap<u64, u64> = BTreeMap::new();
-        let prefill_unit_ns = if prefill_wall_ewma > 0 {
+        (prefill_median, prefill_mad_bps, prefill_drift_bps) =
+            robust_stage_stats(&prefill_cost_window);
+        (decode_median, decode_mad_bps, decode_drift_bps) =
+            robust_stage_stats(&decode_cost_window);
+        let prefill_unit_ns = if prefill_median > 0 {
+            prefill_median
+        } else if prefill_wall_ewma > 0 {
             prefill_wall_ewma
         } else if decode_wall_ewma > 0 {
             decode_wall_ewma
         } else {
             1
         };
-        let decode_unit_ns = if decode_wall_ewma > 0 {
+        let decode_unit_ns = if decode_median > 0 {
+            decode_median
+        } else if decode_wall_ewma > 0 {
             decode_wall_ewma
         } else {
             prefill_unit_ns
@@ -1454,11 +1528,19 @@ pub fn run_continuous_session<E: ContinuousEngine>(
             let per_prefill = iteration_wall_ns / prefill_tokens_this.max(1);
             prefill_wall_ewma = ewma(prefill_wall_ewma, per_prefill);
             prefill_samples += 1;
+            prefill_cost_window.push_back(per_prefill);
+            if prefill_cost_window.len() > MAX_STAGE_COST_SAMPLES {
+                prefill_cost_window.pop_front();
+            }
             last_prefill_iteration = iteration;
         } else if decode_tokens > 0 && prefill_tokens_this == 0 {
             let per_decode = iteration_wall_ns / u64::from(decode_tokens.max(1));
             decode_wall_ewma = ewma(decode_wall_ewma, per_decode);
             decode_samples += 1;
+            decode_cost_window.push_back(per_decode);
+            if decode_cost_window.len() > MAX_STAGE_COST_SAMPLES {
+                decode_cost_window.pop_front();
+            }
             last_decode_iteration = iteration;
         }
         if iteration >= 1 && iteration % 2 == 1 {
@@ -1748,6 +1830,12 @@ pub fn run_continuous_session<E: ContinuousEngine>(
                 .saturating_mul(10_000)
                 .checked_div(prefill_wall_ewma)
                 .unwrap_or(0),
+            prefill_median_ns_per_token: prefill_median,
+            decode_median_ns_per_token: decode_median,
+            prefill_mad_bps,
+            decode_mad_bps,
+            prefill_drift_bps,
+            decode_drift_bps,
             prefill_uncertainty_bps: if prefill_samples == 0 {
                 10_000
             } else {
@@ -2593,5 +2681,18 @@ mod tests {
         assert_eq!(cost_normalized_prefill_budget(32, 1_000, 4_000, 8), 0);
         // Unknown estimates fall back to token-equivalent accounting.
         assert_eq!(cost_normalized_prefill_budget(32, 1, 1, 2), 30);
+    }
+
+    #[test]
+    fn robust_stage_stats_ignore_single_outlier() {
+        let samples = std::collections::VecDeque::from(vec![1_000, 1_000, 1_000, 1_000, 100_000]);
+        let (median, mad_bps, _drift) = robust_stage_stats(&samples);
+        assert_eq!(median, 1_000);
+        assert_eq!(mad_bps, 0);
+        let samples = std::collections::VecDeque::from(vec![1_000, 1_100, 900, 1_200, 1_000]);
+        let (median, mad_bps, drift_bps) = robust_stage_stats(&samples);
+        assert_eq!(median, 1_000);
+        assert!(mad_bps > 0);
+        assert!(drift_bps > 0);
     }
 }

@@ -1605,6 +1605,130 @@ impl RuntimeSupervisor {
                     .find(|workload| workload.workload_id == workload_id)
                     .cloned()
                     .ok_or_else(|| "admitted workload disappeared".to_string())?;
+                let mut streaming_operation: Option<super::operations::GlobalOperationRecord> = None;
+                if snapshot
+                    .execution
+                    .as_ref()
+                    .map(|execution| execution.execution_kind == "streaming-overlap")
+                    .unwrap_or(false)
+                {
+                    let operation_id = format!(
+                        "{workload_id}:streaming:attempt-{}",
+                        snapshot.attempts.saturating_add(1)
+                    );
+                    let mut operation = super::operations::GlobalOperationRecord::proposal(
+                        operation_id.clone(),
+                        format!("{workload_id}:streaming-proposal"),
+                        workload_id.clone(),
+                        super::unified::GlobalOperationKind::StreamingAdmit,
+                        "supervisor.streaming",
+                        self.journal.last_sequence().saturating_add(1),
+                        None,
+                    );
+                    operation.authorization = Some("supervisor.streaming".to_string());
+                    let record = self.journal.append(
+                        &self.snapshot.supervisor_id,
+                        JournalKind::OperationProposed,
+                        Some(workload_id.clone()),
+                        None,
+                        Some(operation_id.clone()),
+                        Some("proposed".to_string()),
+                        Some(serde_json::to_string(&operation).map_err(|error| error.to_string())?),
+                    )?;
+                    self.snapshot.sequence = record.sequence;
+                    let proposal = super::unified::GlobalOperationProposal {
+                        operation_id: operation_id.clone(),
+                        workload_id: workload_id.clone(),
+                        kind: super::unified::GlobalOperationKind::StreamingAdmit,
+                        authorized: true,
+                        reversible: true,
+                        estimated_host_bytes: snapshot.estimated_host_bytes,
+                        estimated_vram_bytes: snapshot.estimated_vram_bytes,
+                    };
+                    let gsnap = super::unified::GlobalOperationSnapshot {
+                        safe_boundary: true,
+                        rollback_pending: false,
+                        journal_degraded: self.journal.health().degraded(),
+                        workload_in_recovery: false,
+                        host_budget_bytes: self.snapshot.policy.host_budget_bytes,
+                        host_used_bytes: self
+                            .snapshot
+                            .workloads
+                            .iter()
+                            .filter(|workload| {
+                                matches!(
+                                    workload.state,
+                                    WorkloadState::Admitted | WorkloadState::Running
+                                )
+                            })
+                            .map(|workload| workload.estimated_host_bytes)
+                            .fold(0u64, u64::saturating_add),
+                        vram_budget_bytes: self.snapshot.policy.vram_budget_bytes,
+                        vram_used_bytes: self
+                            .snapshot
+                            .workloads
+                            .iter()
+                            .filter(|workload| {
+                                matches!(
+                                    workload.state,
+                                    WorkloadState::Admitted | WorkloadState::Running
+                                )
+                            })
+                            .map(|workload| workload.estimated_vram_bytes)
+                            .fold(0u64, u64::saturating_add),
+                        decode_active: self
+                            .snapshot
+                            .workloads
+                            .iter()
+                            .filter(|workload| workload.state == WorkloadState::Running)
+                            .count(),
+                        decode_latency_ok: self.snapshot.state != SupervisorState::Degraded,
+                        streaming_active: true,
+                    };
+                    let planner = super::unified::UnifiedPlanner::new(
+                        super::residency::CapabilityMatrix::pinned(),
+                    );
+                    let arbitration = planner.arbitrate_global_operation(&proposal, &gsnap);
+                    operation.transition(
+                        super::operations::verdict_state(arbitration.verdict),
+                        self.journal.last_sequence().saturating_add(1),
+                        Some(arbitration.verdict),
+                        Some("supervisor.streaming".to_string()),
+                        Some(arbitration.reason.clone()),
+                    )?;
+                    let record = self.journal.append(
+                        &self.snapshot.supervisor_id,
+                        JournalKind::OperationArbitrated,
+                        Some(workload_id.clone()),
+                        None,
+                        Some(operation_id.clone()),
+                        Some(arbitration.verdict.label().to_string()),
+                        Some(serde_json::to_string(&operation).map_err(|error| error.to_string())?),
+                    )?;
+                    self.snapshot.sequence = record.sequence;
+                    if arbitration.verdict != super::unified::SupervisionVerdict::Admit {
+                        hook("after-admission");
+                        continue;
+                    }
+                    operation.transition(
+                        super::operations::GlobalOperationState::Authorized,
+                        self.journal.last_sequence().saturating_add(1),
+                        Some(super::unified::SupervisionVerdict::Admit),
+                        Some("supervisor.streaming".to_string()),
+                        Some("streaming admission authorized".to_string()),
+                    )?;
+                    let record = self.journal.append(
+                        &self.snapshot.supervisor_id,
+                        JournalKind::OperationAuthorized,
+                        Some(workload_id.clone()),
+                        None,
+                        Some(operation_id.clone()),
+                        Some("authorized".to_string()),
+                        Some(serde_json::to_string(&operation).map_err(|error| error.to_string())?),
+                    )?;
+                    self.snapshot.sequence = record.sequence;
+                    streaming_operation = Some(operation);
+                }
                 hook("before-intent");
                 let intent = self.journal.append(
                     &self.snapshot.supervisor_id,
@@ -1702,6 +1826,37 @@ impl RuntimeSupervisor {
                         )?;
                         self.snapshot.sequence = record.sequence;
                         hook("after-completion");
+                        if let Some(mut operation) = streaming_operation.take() {
+                            let terminal = if state == WorkloadState::Completed {
+                                super::operations::GlobalOperationState::Completed
+                            } else {
+                                super::operations::GlobalOperationState::Failed
+                            };
+                            operation.transition(
+                                terminal,
+                                self.journal.last_sequence().saturating_add(1),
+                                Some(super::unified::SupervisionVerdict::Admit),
+                                Some("supervisor.streaming".to_string()),
+                                Some(result.detail.clone()),
+                            )?;
+                            let kind = if terminal
+                                == super::operations::GlobalOperationState::Completed
+                            {
+                                JournalKind::OperationCompleted
+                            } else {
+                                JournalKind::OperationFailed
+                            };
+                            let record = self.journal.append(
+                                &self.snapshot.supervisor_id,
+                                kind,
+                                Some(workload_id.clone()),
+                                None,
+                                Some(operation.operation_id.clone()),
+                                Some(terminal.label().to_string()),
+                                Some(serde_json::to_string(&operation).map_err(|error| error.to_string())?),
+                            )?;
+                            self.snapshot.sequence = record.sequence;
+                        }
                         if state == WorkloadState::Completed {
                             completed.push(workload_id);
                         } else {
@@ -1726,10 +1881,29 @@ impl RuntimeSupervisor {
                             None,
                             None,
                             Some("failed".to_string()),
-                            Some(error),
+                            Some(error.clone()),
                         )?;
                         self.snapshot.sequence = record.sequence;
                         hook("after-completion");
+                        if let Some(mut operation) = streaming_operation.take() {
+                            operation.transition(
+                                super::operations::GlobalOperationState::Failed,
+                                self.journal.last_sequence().saturating_add(1),
+                                Some(super::unified::SupervisionVerdict::Admit),
+                                Some("supervisor.streaming".to_string()),
+                                Some(error.clone()),
+                            )?;
+                            let record = self.journal.append(
+                                &self.snapshot.supervisor_id,
+                                JournalKind::OperationFailed,
+                                Some(workload_id.clone()),
+                                None,
+                                Some(operation.operation_id.clone()),
+                                Some("failed".to_string()),
+                                Some(serde_json::to_string(&operation).map_err(|error| error.to_string())?),
+                            )?;
+                            self.snapshot.sequence = record.sequence;
+                        }
                         failed.push(workload_id);
                     }
                 }

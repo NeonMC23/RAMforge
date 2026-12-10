@@ -818,6 +818,32 @@ enum OptimizeCommands {
         #[arg(long)]
         json: bool,
     },
+    /// Atomically apply an arbitrated multi-parameter adaptation bundle
+    Bundle {
+        #[arg(long, value_name = "PATH")]
+        file: PathBuf,
+        #[arg(long, value_name = "PATH")]
+        config: PathBuf,
+        #[arg(long, value_name = "PATH")]
+        journal: Option<PathBuf>,
+        #[arg(long, default_value_t = 10_000_000_000)]
+        host_budget: u64,
+        #[arg(long, default_value_t = 0)]
+        vram_budget: u64,
+        #[arg(long, default_value_t = 0)]
+        host_used: u64,
+        #[arg(long, default_value_t = 0)]
+        vram_used: u64,
+        #[arg(long)]
+        decode_latency_degraded: bool,
+        /// Inject a failure after apply to verify bounded rollback
+        #[arg(long)]
+        fail_after_apply: bool,
+        #[arg(long)]
+        confirm: bool,
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -920,6 +946,13 @@ enum SupervisorCommands {
     AdaptationCheck {
         #[arg(long, value_name = "PATH")]
         file: PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Materialize a compacted operation-registry snapshot at the journal boundary
+    OperationsSnapshot {
+        #[arg(long, value_name = "PATH")]
+        journal: PathBuf,
         #[arg(long)]
         json: bool,
     },
@@ -19576,14 +19609,23 @@ fn run_supervisor(command: SupervisorCommands) -> anyhow::Result<()> {
             Ok(())
         }
         SupervisorCommands::Operations { journal, json } => {
+            let journal_path = journal.clone();
             let journal = ramforge_runtime::runtime_intel::DurableJournal::open(
-                &journal,
+                &journal_path,
                 ramforge_runtime::runtime_intel::DEFAULT_JOURNAL_CAPACITY,
             )
             .map_err(|error| anyhow::anyhow!(error))?;
-            let registry = ramforge_runtime::runtime_intel::GlobalOperationRegistry::from_journal(
+            let started = std::time::Instant::now();
+            let (snapshot, snapshot_error) =
+                match ramforge_runtime::runtime_intel::load_registry_snapshot(&journal_path) {
+                    Ok(snapshot) => (snapshot, None),
+                    Err(error) => (None, Some(error)),
+                };
+            let registry = ramforge_runtime::runtime_intel::GlobalOperationRegistry::from_snapshot_and_journal(
+                snapshot.as_ref(),
                 journal.records(),
             );
+            let reconstruction_ns = started.elapsed().as_nanos() as u64;
             let problems = registry.verify();
             if json {
                 println!(
@@ -19592,6 +19634,11 @@ fn run_supervisor(command: SupervisorCommands) -> anyhow::Result<()> {
                         "operations": registry.operations.values().collect::<Vec<_>>(),
                         "active": registry.active(),
                         "problems": problems,
+                        "snapshot_sequence": snapshot.as_ref().map(|snapshot| snapshot.journal_sequence),
+                        "journal_sequence": journal.last_sequence(),
+                        "replayed_records": journal.records().iter().filter(|record| snapshot.as_ref().map(|snapshot| record.sequence > snapshot.journal_sequence).unwrap_or(true)).count(),
+                        "reconstruction_ns": reconstruction_ns,
+                        "snapshot_error": snapshot_error,
                     }))?
                 );
             } else {
@@ -19641,17 +19688,63 @@ fn run_supervisor(command: SupervisorCommands) -> anyhow::Result<()> {
             }
             Ok(())
         }
+        SupervisorCommands::OperationsSnapshot { journal, json } => {
+            let journal_path = journal.clone();
+            let journal = ramforge_runtime::runtime_intel::DurableJournal::open(
+                &journal_path,
+                ramforge_runtime::runtime_intel::DEFAULT_JOURNAL_CAPACITY,
+            )
+            .map_err(|error| anyhow::anyhow!(error))?;
+            let registry = ramforge_runtime::runtime_intel::GlobalOperationRegistry::from_journal(
+                journal.records(),
+            );
+            let problems = registry.verify();
+            if !problems.is_empty() {
+                return Err(anyhow::anyhow!(
+                    "operation registry is inconsistent: {problems:?}"
+                ));
+            }
+            let snapshot = ramforge_runtime::runtime_intel::save_registry_snapshot(
+                &journal_path,
+                &registry,
+                journal.last_sequence(),
+            )
+            .map_err(|error| anyhow::anyhow!(error))?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "schema_version": snapshot.schema_version,
+                        "journal_sequence": snapshot.journal_sequence,
+                        "operations": snapshot.operations.len(),
+                        "checksum": snapshot.checksum,
+                    }))?
+                );
+            } else {
+                println!(
+                    "operations snapshot: sequence={} operations={} checksum={}",
+                    snapshot.journal_sequence,
+                    snapshot.operations.len(),
+                    snapshot.checksum
+                );
+            }
+            Ok(())
+        }
         SupervisorCommands::OperationInspect {
             journal,
             operation,
             json,
         } => {
+            let journal_path = journal.clone();
             let journal = ramforge_runtime::runtime_intel::DurableJournal::open(
-                &journal,
+                &journal_path,
                 ramforge_runtime::runtime_intel::DEFAULT_JOURNAL_CAPACITY,
             )
             .map_err(|error| anyhow::anyhow!(error))?;
-            let registry = ramforge_runtime::runtime_intel::GlobalOperationRegistry::from_journal(
+            let snapshot = ramforge_runtime::runtime_intel::load_registry_snapshot(&journal_path)
+                .map_err(|error| anyhow::anyhow!(error))?;
+            let registry = ramforge_runtime::runtime_intel::GlobalOperationRegistry::from_snapshot_and_journal(
+                snapshot.as_ref(),
                 journal.records(),
             );
             let record = registry
@@ -20022,6 +20115,72 @@ fn run_supervisor(command: SupervisorCommands) -> anyhow::Result<()> {
 
 fn run_optimize(command: OptimizeCommands) -> anyhow::Result<()> {
     match command {
+        OptimizeCommands::Bundle {
+            file,
+            config,
+            journal,
+            host_budget,
+            vram_budget,
+            host_used,
+            vram_used,
+            decode_latency_degraded,
+            fail_after_apply,
+            confirm,
+            json,
+        } => {
+            if !confirm {
+                return Err(anyhow::anyhow!("optimize bundle requires --confirm"));
+            }
+            let text = std::fs::read_to_string(&file)
+                .map_err(|error| anyhow::anyhow!("read adaptation bundle: {error}"))?;
+            let bundle: ramforge_runtime::runtime_intel::AdaptationBundle = serde_json::from_str(&text)
+                .map_err(|error| anyhow::anyhow!("parse adaptation bundle: {error}"))?;
+            let store = ramforge_runtime::runtime_intel::ConfigStore::new(config);
+            let snapshot = ramforge_runtime::runtime_intel::AdaptationSnapshot {
+                host_budget_bytes: host_budget,
+                host_used_bytes: host_used,
+                vram_budget_bytes: vram_budget,
+                vram_used_bytes: vram_used,
+                decode_latency_ok: !decode_latency_degraded,
+                recovery_pending: false,
+                min_confidence_bps: 6_000,
+                min_evidence_count: 3,
+            };
+            let outcome = ramforge_runtime::runtime_intel::execute_adaptation(
+                &bundle,
+                &store,
+                &snapshot,
+                fail_after_apply,
+            )
+            .map_err(|error| anyhow::anyhow!(error))?;
+            if let Some(journal) = journal.as_ref() {
+                ramforge_runtime::runtime_intel::record_adaptation_operation(
+                    journal, &bundle, &outcome,
+                )
+                .map_err(|error| anyhow::anyhow!(error))?;
+            }
+            if json {
+                println!("{}", serde_json::to_string_pretty(&outcome)?);
+            } else {
+                println!(
+                    "adaptation bundle: operation={} state={:?} version={:?} verification={}",
+                    outcome.operation_id,
+                    outcome.state,
+                    outcome.applied_version,
+                    outcome.verification
+                );
+                println!("  selected={:?}", outcome.selected_changes);
+                println!("  rejected={:?}", outcome.rejected_changes);
+            }
+            if outcome.state
+                == ramforge_runtime::runtime_intel::AdaptationOutcomeState::RecoveryRequired
+            {
+                return Err(anyhow::anyhow!(
+                    "adaptation rollback could not be verified; recovery required"
+                ));
+            }
+            Ok(())
+        }
         OptimizeCommands::Cycle {
             model,
             context,

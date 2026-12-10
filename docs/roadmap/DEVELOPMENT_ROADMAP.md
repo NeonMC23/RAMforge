@@ -84,7 +84,7 @@ direction is not merely "run a model", but:
 | R7 — Core scheduler stabilization | validated | Lifecycle, bounded batching, admission, independent stopping |
 | R8 — Residency correction/stabilization | partially implemented | Supported/advisory scope corrected; native reclaim/migration absent |
 | R9 — Oversized I/O | partially implemented | Legacy CPU out-of-core execution and evidence; ForgeCore streaming and VRAM paths blocked |
-| R10 — Adaptive Runtime & Intelligent Resource Orchestration | partially implemented | R10.0–R10.12: cost-normalized prefill/decode budgeting, durable operation registry, conflict arbitration, measured stage costs, deadlines, crash-tested persistence and GEP recovery/streaming; native migration, exact resume, shared streaming and heterogeneous execution blocked |
+| R10 — Adaptive Runtime & Intelligent Resource Orchestration | partially implemented | R10.0–R10.13: atomic multi-parameter adaptation, compacted operation registry, robust stage costs, durable streaming operations, conflict arbitration and crash-tested persistence; native migration, exact resume, shared streaming and heterogeneous execution blocked |
 
 ## 2.2 Current test and evidence baseline
 
@@ -178,6 +178,16 @@ At R10.12 implementation:
 cargo test --workspace
 1089 passed; 0 failed; 77 ignored
 ```
+
+At R10.13 implementation:
+
+```text
+cargo test --workspace
+1097 passed; 0 failed; 78 ignored
+```
+
+R10.13 adds atomic adaptation bundles, operation-registry snapshots, robust
+stage-cost estimation, durable streaming operations and restart-storm evidence.
 
 R10.12 adds a durable operation registry, cost-normalized stage budgeting,
 multi-parameter conflict arbitration and child-process fault coverage for
@@ -3767,6 +3777,114 @@ must not duplicate their acceptance criteria.
   window; no statistical confidence.
 - **References:** R10_12 report.
 
+### R10-H-27 — Atomic multi-parameter adaptation and verified rollback
+
+- **Status:** validated
+- **Priority:** P0
+- **Phase:** R10.13
+- **Description:** Transactional adaptation bundle over a versioned configuration
+  document with GEP arbitration, authorization, atomic replace, effective
+  readback, bounded rollback and durable operation records.
+- **Rationale:** Arbitration without application cannot change the runtime.
+- **Dependencies:** E-25, H-26.
+- **Acceptance:** feasible apply; joint rejection before mutation; failure rollback
+  with readback; unobservable parameters rejected; durable lifecycle.
+- **Implementation evidence:** `AdaptationBundle`/`execute_adaptation`/`ConfigStore`;
+  real CLI applied version 1, rejected a prefill+decode bundle, rolled back an
+  injected failure to the baseline and recorded completed/rejected/failed
+  operations.
+- **Blockers/limits:** file-level transaction, not hardware atomicity; not yet
+  wired to live scheduler/pipeline fields beyond the config document.
+- **References:** R10_13 report.
+
+### R10-H-28 — Compacted global-operation registry snapshot
+
+- **Status:** validated
+- **Priority:** P1
+- **Phase:** R10.13
+- **Description:** Materialized registry projection with schema, journal sequence
+  boundary, checksum, atomic write and journal-tail replay.
+- **Rationale:** Full-journal registry reconstruction does not scale.
+- **Dependencies:** H-26.
+- **Acceptance:** snapshot round-trip; corrupt checksum explicit; journal-tail
+  replay; CLI generation/sequence/reconstruction diagnostics.
+- **Implementation evidence:** `OperationRegistrySnapshot`, save/load,
+  `from_snapshot_and_journal`, CLI `operations-snapshot`; real snapshot sequence
+  10 with 3 operations, zero tail replay and corrupt-snapshot fallback.
+- **Blockers/limits:** single snapshot file plus manifest; no multi-generation
+  retention or process-kill snapshot matrix.
+- **References:** R10_13 report.
+
+### R10-E-27 — Robust stage-cost estimator
+
+- **Status:** validated
+- **Priority:** P1
+- **Phase:** R10.13
+- **Description:** Bounded median/MAD/drift estimator with EWMA provenance and
+  explicit fallback, feeding cost-normalized stage budgeting.
+- **Rationale:** Sample-count uncertainty is not calibrated dispersion.
+- **Dependencies:** E-23, E-24.
+- **Acceptance:** outlier resistance; dispersion/drift exposed; fallback; scheduler
+  integration.
+- **Implementation evidence:** 64-sample windows, robust median/MAD; real soak
+  prefill 1.316 µs (MAD 608 bps) and decode 2.287 µs (MAD 480 bps); unit outlier
+  test.
+- **Blockers/limits:** uncertainty is dispersion-based, not a calibrated interval;
+  no long-run drift campaign.
+- **References:** R10_13 report.
+
+### R10-H-29 — Durable streaming operation lifecycle
+
+- **Status:** partially_implemented
+- **Priority:** P1
+- **Phase:** R10.13
+- **Description:** Supported streaming executions pass through GEP streaming
+  admission and the operation registry.
+- **Rationale:** Streaming must share the durable operation lifecycle.
+- **Dependencies:** H-24, D-11.
+- **Acceptance:** proposed/arbitrated/authorized/completed records; resource and
+  decode checks; honest cancellation limits.
+- **Implementation evidence:** supervisor records `streaming_admit` operation and
+  real streaming run yields a completed registry entry.
+- **Blockers/limits:** process-level execution only; no native cancellation or
+  shared buffer ownership.
+- **References:** R10_13 report.
+
+### R10-E-28 — Restart storms and longer mixed soak
+
+- **Status:** partially_implemented
+- **Priority:** P1
+- **Phase:** R10.13
+- **Description:** Repeated crash/recover/authorize/execute cycles and a longer
+  mixed weighted soak with registry growth.
+- **Rationale:** Single short runs do not establish restart stability.
+- **Dependencies:** H-25, E-26.
+- **Acceptance:** no duplicate execution, registry integrity, no leaks, duration
+  and failures reported.
+- **Implementation evidence:** 10 cycles all served exactly 2 tokens, 10 completed
+  operations, journal 190, no problems; 43.15 s soak 256/256, 13,280 tokens,
+  ledger/sequences zero.
+- **Blockers/limits:** 43 s not tens of minutes; no long-run estimator drift or
+  adaptation campaign.
+- **References:** R10_13 report.
+
+### R10-D-12 — Shared native streaming capability
+
+- **Status:** blocked
+- **Priority:** P1
+- **Phase:** R10.13
+- **Description:** Shared asynchronous buffer/cancellation pipeline inside
+  continuous decode.
+- **Rationale:** Process-level overlap is not shared-runtime execution.
+- **Dependencies:** D-11.
+- **Acceptance:** verified bounded ownership, cancellation and decode-aware
+  backpressure with measured benefit.
+- **Implementation evidence:** capability audit found no exposed verified shared
+  async pipeline or cancellation primitive; no forgeCORE change was justified.
+- **Blockers/limits:** missing safe native abstraction; protected native state
+  must remain unchanged.
+- **References:** R10_13 report.
+
 ## R10 ordering and phase summary
 
 1. R10.0 foundations (FND-01..08) precede any execution authority.
@@ -3792,6 +3910,9 @@ must not duplicate their acceptance criteria.
     operation registry, cost-normalized stage budgeting and multi-parameter
     conflict arbitration. It must not claim automatic multi-parameter
     application, shared streaming or statistical significance.
+12. R10.13 (H-27/28/29, E-27/28, D-12) adds atomic adaptation, registry snapshots,
+    robust stage costs and durable streaming operations. It must not claim
+    hardware-level atomicity, calibrated uncertainty or shared native streaming.
 
 No R10 objective may be marked validated from a plan, ledger, interface or
 advisory model alone.

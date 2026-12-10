@@ -312,6 +312,152 @@ pub fn verdict_state(verdict: SupervisionVerdict) -> GlobalOperationState {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OperationRegistrySnapshot {
+    pub schema_version: u32,
+    pub journal_sequence: u64,
+    pub checksum: u64,
+    pub created_at_unix_ms: u64,
+    pub operations: BTreeMap<String, GlobalOperationRecord>,
+}
+
+fn fnv1a(bytes: &[u8]) -> u64 {
+    let mut hash = 0xcbf29ce484222325u64;
+    for byte in bytes {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
+}
+
+fn snapshot_files(journal_path: &std::path::Path) -> (std::path::PathBuf, std::path::PathBuf) {
+    (
+        std::path::PathBuf::from(format!("{}.ops.json", journal_path.to_string_lossy())),
+        std::path::PathBuf::from(format!("{}.ops.manifest", journal_path.to_string_lossy())),
+    )
+}
+
+fn write_atomic(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+        }
+    }
+    let temp = std::path::PathBuf::from(format!(
+        "{}.tmp.{}",
+        path.to_string_lossy(),
+        std::process::id()
+    ));
+    use std::io::Write;
+    let mut file = std::fs::File::create(&temp).map_err(|error| error.to_string())?;
+    file.write_all(bytes)
+        .and_then(|_| file.sync_all())
+        .map_err(|error| error.to_string())?;
+    std::fs::rename(&temp, path).map_err(|error| error.to_string())?;
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            if let Ok(directory) = std::fs::File::open(parent) {
+                let _ = directory.sync_all();
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn save_registry_snapshot(
+    journal_path: &std::path::Path,
+    registry: &GlobalOperationRegistry,
+    journal_sequence: u64,
+) -> Result<OperationRegistrySnapshot, String> {
+    let mut snapshot = OperationRegistrySnapshot {
+        schema_version: OPERATION_SCHEMA_VERSION,
+        journal_sequence,
+        checksum: 0,
+        created_at_unix_ms: crate::profiling::now_unix_ms().unwrap_or(0),
+        operations: registry.operations.clone(),
+    };
+    let body = serde_json::to_vec(&snapshot).map_err(|error| error.to_string())?;
+    snapshot.checksum = fnv1a(&body);
+    let (path, manifest) = snapshot_files(journal_path);
+    let bytes = serde_json::to_vec(&snapshot).map_err(|error| error.to_string())?;
+    write_atomic(&path, &bytes)?;
+    let manifest_body = serde_json::json!({
+        "schema_version": snapshot.schema_version,
+        "journal_sequence": snapshot.journal_sequence,
+        "checksum": snapshot.checksum,
+        "operations": snapshot.operations.len(),
+    });
+    write_atomic(
+        &manifest,
+        format!("{}\n", manifest_body).as_bytes(),
+    )?;
+    Ok(snapshot)
+}
+
+pub fn load_registry_snapshot(
+    journal_path: &std::path::Path,
+) -> Result<Option<OperationRegistrySnapshot>, String> {
+    let (path, _) = snapshot_files(journal_path);
+    if !path.exists() {
+        return Ok(None);
+    }
+    let bytes = std::fs::read(&path).map_err(|error| error.to_string())?;
+    let snapshot: OperationRegistrySnapshot =
+        serde_json::from_slice(&bytes).map_err(|error| format!("operation snapshot: {error}"))?;
+    if snapshot.schema_version != OPERATION_SCHEMA_VERSION {
+        return Err(format!(
+            "unsupported operation snapshot schema {}",
+            snapshot.schema_version
+        ));
+    }
+    let mut check = snapshot.clone();
+    check.checksum = 0;
+    let body = serde_json::to_vec(&check).map_err(|error| error.to_string())?;
+    if fnv1a(&body) != snapshot.checksum {
+        return Err("operation snapshot checksum mismatch".to_string());
+    }
+    Ok(Some(snapshot))
+}
+
+impl GlobalOperationRegistry {
+    pub fn from_snapshot_and_journal(
+        snapshot: Option<&OperationRegistrySnapshot>,
+        records: &[JournalRecord],
+    ) -> Self {
+        let mut registry = match snapshot {
+            Some(snapshot) => Self {
+                operations: snapshot.operations.clone(),
+                conflicts: Vec::new(),
+            },
+            None => Self::default(),
+        };
+        let boundary = snapshot.map(|snapshot| snapshot.journal_sequence).unwrap_or(0);
+        for record in records.iter().filter(|record| record.sequence > boundary) {
+            if !operation_record_kind(record.kind) {
+                continue;
+            }
+            let Some(detail) = record.detail.as_deref() else {
+                registry
+                    .conflicts
+                    .push(format!("operation record {} missing detail", record.sequence));
+                continue;
+            };
+            match serde_json::from_str::<GlobalOperationRecord>(detail) {
+                Ok(operation) => {
+                    if let Err(error) = registry.ingest(operation) {
+                        registry.conflicts.push(error);
+                    }
+                }
+                Err(error) => registry.conflicts.push(format!(
+                    "operation record {} is not decodable: {error}",
+                    record.sequence
+                )),
+            }
+        }
+        registry
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -426,5 +572,110 @@ mod tests {
             registry.get("w1:restart:1").unwrap().state,
             GlobalOperationState::Proposed
         );
+    }
+
+    #[test]
+    fn snapshot_round_trips_and_replays_journal_tail() {
+        let journal_path = std::env::temp_dir().join(format!(
+            "ramforge-ops-snapshot-{}.jsonl",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&journal_path);
+        let _ = std::fs::remove_file(format!("{}.ops.json", journal_path.to_string_lossy()));
+        let _ = std::fs::remove_file(format!("{}.ops.manifest", journal_path.to_string_lossy()));
+        let mut operation = proposed();
+        let mut records = vec![journal_record(1, JournalKind::OperationProposed, &operation)];
+        operation
+            .transition(
+                GlobalOperationState::Selected,
+                2,
+                Some(SupervisionVerdict::Admit),
+                Some("manual".to_string()),
+                None,
+            )
+            .unwrap();
+        records.push(journal_record(2, JournalKind::OperationArbitrated, &operation));
+        operation
+            .transition(
+                GlobalOperationState::Authorized,
+                3,
+                Some(SupervisionVerdict::Admit),
+                Some("manual".to_string()),
+                None,
+            )
+            .unwrap();
+        records.push(journal_record(3, JournalKind::OperationAuthorized, &operation));
+        operation
+            .transition(
+                GlobalOperationState::Completed,
+                4,
+                Some(SupervisionVerdict::Admit),
+                None,
+                None,
+            )
+            .unwrap();
+        records.push(journal_record(4, JournalKind::OperationCompleted, &operation));
+        let registry = GlobalOperationRegistry::from_journal(&records);
+        let snapshot = save_registry_snapshot(&journal_path, &registry, 4).unwrap();
+        let loaded = load_registry_snapshot(&journal_path).unwrap().unwrap();
+        assert_eq!(loaded.journal_sequence, 4);
+        assert_eq!(loaded.checksum, snapshot.checksum);
+        assert_eq!(
+            loaded.operations.get("w1:restart:1").unwrap().state,
+            GlobalOperationState::Completed
+        );
+        // A newer operation after the boundary is replayed from journal facts.
+        let mut newer = GlobalOperationRecord::proposal(
+            "w1:restart:2",
+            "p2",
+            "w1",
+            GlobalOperationKind::RecoveryRestart,
+            "test",
+            5,
+            None,
+        );
+        let proposal_tail = journal_record(5, JournalKind::OperationProposed, &newer);
+        newer
+            .transition(
+                GlobalOperationState::Selected,
+                6,
+                Some(SupervisionVerdict::Admit),
+                Some("manual".to_string()),
+                None,
+            )
+            .unwrap();
+        let tail = vec![
+            proposal_tail,
+            journal_record(6, JournalKind::OperationArbitrated, &newer),
+        ];
+        let rebuilt = GlobalOperationRegistry::from_snapshot_and_journal(Some(&loaded), &tail);
+        assert!(rebuilt.verify().is_empty());
+        assert_eq!(rebuilt.operations.len(), 2);
+        assert_eq!(
+            rebuilt.get("w1:restart:2").unwrap().state,
+            GlobalOperationState::Selected
+        );
+        let _ = std::fs::remove_file(&journal_path);
+        let _ = std::fs::remove_file(format!("{}.ops.json", journal_path.to_string_lossy()));
+        let _ = std::fs::remove_file(format!("{}.ops.manifest", journal_path.to_string_lossy()));
+    }
+
+    #[test]
+    fn corrupt_snapshot_checksum_is_explicit() {
+        let journal_path = std::env::temp_dir().join(format!(
+            "ramforge-ops-corrupt-{}.jsonl",
+            std::process::id()
+        ));
+        let registry = GlobalOperationRegistry::from_journal(&[]);
+        save_registry_snapshot(&journal_path, &registry, 0).unwrap();
+        let path = format!("{}.ops.json", journal_path.to_string_lossy());
+        let mut value: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        value["journal_sequence"] = serde_json::json!(99);
+        std::fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
+        assert!(load_registry_snapshot(&journal_path).is_err());
+        let _ = std::fs::remove_file(&journal_path);
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(format!("{}.ops.manifest", journal_path.to_string_lossy()));
     }
 }

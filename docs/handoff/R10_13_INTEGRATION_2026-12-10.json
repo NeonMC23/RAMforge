@@ -1,0 +1,569 @@
+{
+  "date": "2026-12-10",
+  "campaign": "R10.13",
+  "model": {
+    "small": "SmolLM2-135M-Instruct-Q4_K_M",
+    "large": "Qwen2.5-1.5B-Instruct-Q4_0"
+  },
+  "adaptation": {
+    "applied": {
+      "schema_version": 1,
+      "operation_id": "op1",
+      "proposal_id": "p1",
+      "state": "applied",
+      "applied_version": 1,
+      "baseline_version": 0,
+      "effective": {
+        "schema_version": 1,
+        "version": 1,
+        "config": {
+          "max_active": 4,
+          "max_batch_tokens": 512,
+          "max_prefill_tokens": 128,
+          "policy": "balanced"
+        },
+        "updated_at_unix_ms": 1796938871247
+      },
+      "selected_changes": [
+        "p1-PrefillBudgetTokens"
+      ],
+      "rejected_changes": [],
+      "conflicts": [],
+      "verification": "effective readback matched the applied configuration",
+      "detail": "selected 1 compatible adaptation(s); rejected 0 candidate(s)",
+      "planning_ns": 44574
+    },
+    "rejected": {
+      "schema_version": 1,
+      "operation_id": "op2",
+      "proposal_id": "p2",
+      "state": "rejected",
+      "applied_version": null,
+      "baseline_version": 1,
+      "effective": {
+        "schema_version": 1,
+        "version": 1,
+        "config": {
+          "max_active": 4,
+          "max_batch_tokens": 512,
+          "max_prefill_tokens": 128,
+          "policy": "balanced"
+        },
+        "updated_at_unix_ms": 1796938871247
+      },
+      "selected_changes": [],
+      "rejected_changes": [
+        [
+          "p2-DecodeBatchTokens",
+          "p2-PrefillBudgetTokens and p2-DecodeBatchTokens both increase and compete for the same iteration service budget"
+        ]
+      ],
+      "conflicts": [
+        "p2-PrefillBudgetTokens and p2-DecodeBatchTokens both increase and compete for the same iteration service budget"
+      ],
+      "verification": "not applied",
+      "detail": "selected 1 compatible adaptation(s); rejected 1 candidate(s)",
+      "planning_ns": 54408
+    },
+    "rollback": {
+      "schema_version": 1,
+      "operation_id": "op3",
+      "proposal_id": "p3",
+      "state": "rolled_back",
+      "applied_version": null,
+      "baseline_version": 1,
+      "effective": {
+        "schema_version": 1,
+        "version": 1,
+        "config": {
+          "max_active": 4,
+          "max_batch_tokens": 512,
+          "max_prefill_tokens": 128,
+          "policy": "balanced"
+        },
+        "updated_at_unix_ms": 1796938871247
+      },
+      "selected_changes": [
+        "p3-ActiveSequences"
+      ],
+      "rejected_changes": [],
+      "conflicts": [],
+      "verification": "rollback readback matched baseline",
+      "detail": "injected failure after apply; baseline restored",
+      "planning_ns": 41056
+    },
+    "final_config": {
+      "schema_version": 1,
+      "version": 1,
+      "config": {
+        "max_active": 4,
+        "max_batch_tokens": 512,
+        "max_prefill_tokens": 128,
+        "policy": "balanced"
+      },
+      "updated_at_unix_ms": 1796938871247
+    },
+    "registry_snapshot": {
+      "checksum": 18338775880400642250,
+      "journal_sequence": 10,
+      "operations": 3,
+      "schema_version": 1
+    },
+    "operations_after_snapshot": {
+      "active": [],
+      "journal_sequence": 10,
+      "operations": [
+        {
+          "authorization": "operator",
+          "created_sequence": 1,
+          "decision": "admit",
+          "detail": "selected 1 compatible adaptation(s); rejected 0 candidate(s)",
+          "expiry_unix_ms": null,
+          "kind": "recovery_intervene",
+          "operation_id": "op1",
+          "proposal_id": "p1",
+          "schema_version": 1,
+          "source": "adaptation.controller",
+          "state": "completed",
+          "updated_sequence": 4,
+          "workload_id": "smollm2"
+        },
+        {
+          "authorization": "operator",
+          "created_sequence": 5,
+          "decision": "reject",
+          "detail": "selected 1 compatible adaptation(s); rejected 1 candidate(s)",
+          "expiry_unix_ms": null,
+          "kind": "recovery_intervene",
+          "operation_id": "op2",
+          "proposal_id": "p2",
+          "schema_version": 1,
+          "source": "adaptation.controller",
+          "state": "rejected",
+          "updated_sequence": 6,
+          "workload_id": "smollm2"
+        },
+        {
+          "authorization": "operator",
+          "created_sequence": 7,
+          "decision": "admit",
+          "detail": "injected failure after apply; baseline restored",
+          "expiry_unix_ms": null,
+          "kind": "recovery_intervene",
+          "operation_id": "op3",
+          "proposal_id": "p3",
+          "schema_version": 1,
+          "source": "adaptation.controller",
+          "state": "failed",
+          "updated_sequence": 10,
+          "workload_id": "smollm2"
+        }
+      ],
+      "problems": [],
+      "reconstruction_ns": 200828,
+      "replayed_records": 0,
+      "snapshot_sequence": 10
+    }
+  },
+  "restart_storm": {
+    "cycles": [
+      {
+        "cycle": 1,
+        "fault_exit": 137,
+        "recover": "recovery_required",
+        "authorize": true,
+        "run": true,
+        "served_tokens": 2
+      },
+      {
+        "cycle": 2,
+        "fault_exit": 137,
+        "recover": "recovery_required",
+        "authorize": true,
+        "run": true,
+        "served_tokens": 2
+      },
+      {
+        "cycle": 3,
+        "fault_exit": 137,
+        "recover": "recovery_required",
+        "authorize": true,
+        "run": true,
+        "served_tokens": 2
+      },
+      {
+        "cycle": 4,
+        "fault_exit": 137,
+        "recover": "recovery_required",
+        "authorize": true,
+        "run": true,
+        "served_tokens": 2
+      },
+      {
+        "cycle": 5,
+        "fault_exit": 137,
+        "recover": "recovery_required",
+        "authorize": true,
+        "run": true,
+        "served_tokens": 2
+      },
+      {
+        "cycle": 6,
+        "fault_exit": 137,
+        "recover": "recovery_required",
+        "authorize": true,
+        "run": true,
+        "served_tokens": 2
+      },
+      {
+        "cycle": 7,
+        "fault_exit": 137,
+        "recover": "recovery_required",
+        "authorize": true,
+        "run": true,
+        "served_tokens": 2
+      },
+      {
+        "cycle": 8,
+        "fault_exit": 137,
+        "recover": "recovery_required",
+        "authorize": true,
+        "run": true,
+        "served_tokens": 2
+      },
+      {
+        "cycle": 9,
+        "fault_exit": 137,
+        "recover": "recovery_required",
+        "authorize": true,
+        "run": true,
+        "served_tokens": 2
+      },
+      {
+        "cycle": 10,
+        "fault_exit": 137,
+        "recover": "recovery_required",
+        "authorize": true,
+        "run": true,
+        "served_tokens": 2
+      }
+    ],
+    "registry_operations": 10,
+    "registry_problems": [],
+    "journal_sequence": 190,
+    "all_ok": true
+  },
+  "prefill": {
+    "runs": [
+      37.663,
+      35.337,
+      31.375
+    ],
+    "median": 35.33689079677867,
+    "stage_costs": [
+      {
+        "prefill_ns_per_token": 988705,
+        "decode_ns_per_token": 3754536,
+        "prefill_samples": 8,
+        "decode_samples": 8,
+        "decode_to_prefill_bps": 37974,
+        "prefill_median_ns_per_token": 1007145,
+        "decode_median_ns_per_token": 4012179,
+        "prefill_mad_bps": 650,
+        "decode_mad_bps": 874,
+        "prefill_drift_bps": 2527,
+        "decode_drift_bps": 2032,
+        "prefill_uncertainty_bps": 1111,
+        "decode_uncertainty_bps": 1111,
+        "prefill_stale": false,
+        "decode_stale": false,
+        "fallback": false,
+        "source": "ewma of pure-stage iteration wall time per token at safe boundaries"
+      },
+      {
+        "prefill_ns_per_token": 1082725,
+        "decode_ns_per_token": 3631034,
+        "prefill_samples": 8,
+        "decode_samples": 8,
+        "decode_to_prefill_bps": 33536,
+        "prefill_median_ns_per_token": 1095094,
+        "decode_median_ns_per_token": 3880899,
+        "prefill_mad_bps": 457,
+        "decode_mad_bps": 342,
+        "prefill_drift_bps": 827,
+        "decode_drift_bps": 672,
+        "prefill_uncertainty_bps": 1111,
+        "decode_uncertainty_bps": 1111,
+        "prefill_stale": false,
+        "decode_stale": false,
+        "fallback": false,
+        "source": "ewma of pure-stage iteration wall time per token at safe boundaries"
+      },
+      {
+        "prefill_ns_per_token": 1258549,
+        "decode_ns_per_token": 3641182,
+        "prefill_samples": 8,
+        "decode_samples": 8,
+        "decode_to_prefill_bps": 28931,
+        "prefill_median_ns_per_token": 1313377,
+        "decode_median_ns_per_token": 4208268,
+        "prefill_mad_bps": 1929,
+        "decode_mad_bps": 762,
+        "prefill_drift_bps": 3464,
+        "decode_drift_bps": 1552,
+        "prefill_uncertainty_bps": 1111,
+        "decode_uncertainty_bps": 1111,
+        "prefill_stale": false,
+        "decode_stale": false,
+        "fallback": false,
+        "source": "ewma of pure-stage iteration wall time per token at safe boundaries"
+      }
+    ],
+    "outcomes": [
+      {
+        "request_id": 1,
+        "weight": 4,
+        "sequence": 0,
+        "state": "completed",
+        "prompt_tokens": 200,
+        "prefill_tokens": 200,
+        "decode_tokens": 7,
+        "generated_tokens": [
+          378,
+          2365,
+          6354,
+          16438,
+          27003,
+          690,
+          260,
+          23790
+        ],
+        "text": " The quick brown fox jumps over the lazy",
+        "stop_reason": "length",
+        "error": null,
+        "admitted_iteration": 0,
+        "admitted_at_ms": 1796939076735,
+        "admitted_at_ns": 26721,
+        "first_token_iteration": 7,
+        "first_token_at_ms": 1796939076942,
+        "first_token_at_ns": 235092733,
+        "completed_iteration": 14,
+        "completed_at_ms": 1796939077131,
+        "completed_at_ns": 400387461,
+        "queue_wait_ms": 0,
+        "service_cost_ns": 182351982,
+        "weighted_service_ns": 45587995,
+        "deadline_ms": null,
+        "deadline_state": "none"
+      },
+      {
+        "request_id": 2,
+        "weight": 1,
+        "sequence": 1,
+        "state": "completed",
+        "prompt_tokens": 200,
+        "prefill_tokens": 200,
+        "decode_tokens": 7,
+        "generated_tokens": [
+          378,
+          2365,
+          6354,
+          16438,
+          27003,
+          690,
+          260,
+          23790
+        ],
+        "text": " The quick brown fox jumps over the lazy",
+        "stop_reason": "length",
+        "error": null,
+        "admitted_iteration": 0,
+        "admitted_at_ms": 1796939076735,
+        "admitted_at_ns": 28791,
+        "first_token_iteration": 12,
+        "first_token_at_ms": 1796939077096,
+        "first_token_at_ns": 389438815,
+        "completed_iteration": 36,
+        "completed_at_ms": 1796939077156,
+        "completed_at_ns": 424813727,
+        "queue_wait_ms": 0,
+        "service_cost_ns": 221127156,
+        "weighted_service_ns": 221127156,
+        "deadline_ms": null,
+        "deadline_state": "none"
+      }
+    ]
+  },
+  "service": {
+    "totals": {
+      "submitted": 3,
+      "admitted": 3,
+      "completed": 0,
+      "failed": 0,
+      "cancelled": 3,
+      "rejected": 0,
+      "generated_tokens": 47,
+      "prompt_tokens": 13,
+      "prefill_tokens": 13,
+      "decode_tokens": 44,
+      "deadline_misses": 0,
+      "deadline_expired": 0,
+      "iterations": 30,
+      "wall_ns": 177629884,
+      "tokens_per_second": 264.5951173396026
+    },
+    "stage_cost": {
+      "prefill_ns_per_token": 1542900,
+      "decode_ns_per_token": 3448844,
+      "prefill_samples": 1,
+      "decode_samples": 28,
+      "decode_to_prefill_bps": 22352,
+      "prefill_median_ns_per_token": 1542900,
+      "decode_median_ns_per_token": 3837822,
+      "prefill_mad_bps": 0,
+      "decode_mad_bps": 1053,
+      "prefill_drift_bps": 0,
+      "decode_drift_bps": 2440,
+      "prefill_uncertainty_bps": 5000,
+      "decode_uncertainty_bps": 500,
+      "prefill_stale": false,
+      "decode_stale": false,
+      "fallback": false,
+      "source": "ewma of pure-stage iteration wall time per token at safe boundaries"
+    },
+    "outcomes": [
+      {
+        "request_id": 1,
+        "weight": 4,
+        "decode_tokens": 29,
+        "service_cost_ns": 112014278,
+        "weighted_service_ns": 28003569,
+        "state": "cancelled"
+      },
+      {
+        "request_id": 2,
+        "weight": 1,
+        "decode_tokens": 8,
+        "service_cost_ns": 29512293,
+        "weighted_service_ns": 29512293,
+        "state": "cancelled"
+      },
+      {
+        "request_id": 3,
+        "weight": 1,
+        "decode_tokens": 7,
+        "service_cost_ns": 32360089,
+        "weighted_service_ns": 32360089,
+        "state": "cancelled"
+      }
+    ]
+  },
+  "soak": {
+    "totals": {
+      "submitted": 256,
+      "admitted": 256,
+      "completed": 256,
+      "failed": 0,
+      "cancelled": 0,
+      "rejected": 0,
+      "generated_tokens": 13280,
+      "prompt_tokens": 1152,
+      "prefill_tokens": 1152,
+      "decode_tokens": 13024,
+      "deadline_misses": 0,
+      "deadline_expired": 0,
+      "iterations": 7984,
+      "wall_ns": 43152458686,
+      "tokens_per_second": 307.7460799309784
+    },
+    "reconciliation": {
+      "status": "reconciled",
+      "submitted": 256,
+      "completed": 256,
+      "failed": 0,
+      "cancelled": 0,
+      "rejected": 0,
+      "ledger_active_bytes": 0,
+      "sequences_remaining": 0,
+      "checks": [
+        "submitted=256",
+        "completed=256",
+        "failed=0",
+        "cancelled=0",
+        "rejected=0",
+        "ledger_active_bytes=0",
+        "sequences_remaining=0"
+      ]
+    },
+    "stage_cost": {
+      "prefill_ns_per_token": 1319377,
+      "decode_ns_per_token": 2316796,
+      "prefill_samples": 74,
+      "decode_samples": 7789,
+      "decode_to_prefill_bps": 17559,
+      "prefill_median_ns_per_token": 1316357,
+      "decode_median_ns_per_token": 2286633,
+      "prefill_mad_bps": 608,
+      "decode_mad_bps": 480,
+      "prefill_drift_bps": 2222,
+      "decode_drift_bps": 1371,
+      "prefill_uncertainty_bps": 500,
+      "decode_uncertainty_bps": 500,
+      "prefill_stale": false,
+      "decode_stale": false,
+      "fallback": false,
+      "source": "ewma of pure-stage iteration wall time per token at safe boundaries"
+    },
+    "queue_wait_median_ms": 15204.0,
+    "queue_wait_max_ms": 41947,
+    "observation": {
+      "measured": true,
+      "source": "continuous session direct observation",
+      "iterations": 7984,
+      "max_active": 4,
+      "max_queued": 246,
+      "max_batch_tokens": 12,
+      "max_host_reserved_bytes": 23592960,
+      "max_vram_reserved_bytes": 0,
+      "sequence_slots": 4,
+      "session_wall_ns": 43152458686,
+      "stage_cost": {
+        "prefill_ns_per_token": 1319377,
+        "decode_ns_per_token": 2316796,
+        "prefill_samples": 74,
+        "decode_samples": 7789,
+        "decode_to_prefill_bps": 17559,
+        "prefill_median_ns_per_token": 1316357,
+        "decode_median_ns_per_token": 2286633,
+        "prefill_mad_bps": 608,
+        "decode_mad_bps": 480,
+        "prefill_drift_bps": 2222,
+        "decode_drift_bps": 1371,
+        "prefill_uncertainty_bps": 500,
+        "decode_uncertainty_bps": 500,
+        "prefill_stale": false,
+        "decode_stale": false,
+        "fallback": false,
+        "source": "ewma of pure-stage iteration wall time per token at safe boundaries"
+      },
+      "event_stats": {
+        "emitted": 768,
+        "accepted": 642,
+        "coalesced": 0,
+        "dropped": 640,
+        "retained": 128
+      },
+      "notes": [
+        "sequence removal is logical KV removal; physical page reclamation is not claimed",
+        "reservations are RAMforge logical reservations, not native allocations",
+        "per-request sampling uses an independent seeded RNG"
+      ]
+    },
+    "adaptations": 0
+  },
+  "tests": {
+    "workspace": "1097 passed; 0 failed; 78 ignored",
+    "runtime_real_ignored": "26 passed; 0 failed",
+    "kv_sequences_real_ignored": "1 passed; 0 failed"
+  }
+}

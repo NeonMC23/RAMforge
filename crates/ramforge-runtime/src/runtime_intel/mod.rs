@@ -1,5 +1,6 @@
 //! R7-R9 unified runtime intelligence: scheduling, residency and I/O.
 
+pub mod adaptation;
 pub mod capability_model;
 pub mod continuous;
 pub mod controller;
@@ -18,6 +19,11 @@ pub mod supervisor;
 pub mod transition;
 pub mod unified;
 
+pub use adaptation::{
+    execute_adaptation, record_adaptation_operation, AdaptationBundle, AdaptationChange,
+    AdaptationConfig, AdaptationOutcome, AdaptationOutcomeState, ConfigStore,
+    VersionedAdaptationConfig, ADAPTATION_SCHEMA_VERSION,
+};
 pub use capability_model::{
     CapabilityCheck, CapabilityContract as OperationCapabilityContract, CapabilityOperation,
     CapabilityRegistry, CapabilityScope, CapabilityStatus as OperationCapabilityStatus,
@@ -40,7 +46,9 @@ pub use controller::{
     ReconciliationCheck, ReconciliationStatus, CONTROLLER_SCHEMA_VERSION,
 };
 pub use operations::{
-    GlobalOperationRecord, GlobalOperationRegistry, GlobalOperationState, OPERATION_SCHEMA_VERSION,
+    load_registry_snapshot, save_registry_snapshot, GlobalOperationRecord,
+    GlobalOperationRegistry, GlobalOperationState, OperationRegistrySnapshot,
+    OPERATION_SCHEMA_VERSION,
 };
 pub use optimization::{
     arbitrate_optimization_proposals, candidate_signature, classify_workload_compatibility,
