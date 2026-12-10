@@ -109,8 +109,11 @@ pub use streaming::{
     PolicyStatus, ReadAccounting, StreamingPlan, StreamingPolicyInfo, STREAMING_SCHEMA_VERSION,
 };
 pub use supervisor::{
-    load_snapshot, save_snapshot, DurableJournal, JournalHealth, JournalKind, JournalLock,
-    JournalLockStatus, JournalRecord, RecoveryAuthorization, RecoveryClassification, RecoveryMode,
+    load_snapshot, load_snapshot_manifest, save_snapshot, save_snapshot_with_hook,
+    snapshot_generations, DurableJournal, JournalHealth, JournalKind, JournalLock,
+    JournalLockStatus, JournalRecord, OutputProvenance, OutputState, RecoveryAuthorization,
+    RecoveryClassification, RecoveryMode, SnapshotManifest, SupervisorHealthReport,
+    supervisor_health, SNAPSHOT_GENERATIONS_RETAINED,
     RuntimeSupervisor, SupervisedWorkload, SupervisorPolicy,
     SupervisorRecoveryReport, SupervisorSnapshot, SupervisorState, SupervisorTick,
     WorkloadExecution, WorkloadExecutionResult, WorkloadExecutor, WorkloadOutcome, WorkloadState,

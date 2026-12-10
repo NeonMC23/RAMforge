@@ -145,6 +145,44 @@ pub struct WorkloadOutcome {
     pub detail: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OutputState {
+    None,
+    Generated,
+    Persisted,
+    Exposed,
+    Acknowledged,
+}
+
+impl OutputState {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Generated => "generated",
+            Self::Persisted => "persisted",
+            Self::Exposed => "exposed",
+            Self::Acknowledged => "acknowledged",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OutputProvenance {
+    pub result_id: String,
+    pub attempt: u32,
+    pub generated_tokens: u64,
+    pub committed_tokens: u64,
+    pub persisted_tokens: u64,
+    pub exposed_tokens: u64,
+    pub acknowledged_tokens: u64,
+    pub output_state: OutputState,
+    /// Token text is not persisted by the supervisor; only counts and outcome
+    /// metadata are. This must remain false unless token text is durably stored.
+    pub text_persisted: bool,
+    pub parent_result_id: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SupervisedWorkload {
     pub workload_id: String,
@@ -173,6 +211,10 @@ pub struct SupervisedWorkload {
     pub output_exposed: bool,
     #[serde(default)]
     pub recovery_decision: Option<String>,
+    #[serde(default)]
+    pub provenance: Option<OutputProvenance>,
+    #[serde(default)]
+    pub parent_result_id: Option<String>,
 }
 
 impl SupervisedWorkload {
@@ -272,6 +314,8 @@ pub struct SupervisorSnapshot {
     pub started_at_unix_ms: Option<u64>,
     pub last_heartbeat_unix_ms: Option<u64>,
     pub sequence: u64,
+    #[serde(default)]
+    pub generation: u64,
     pub policy: SupervisorPolicy,
     pub workloads: Vec<SupervisedWorkload>,
     pub pending_recovery: Vec<String>,
@@ -322,6 +366,8 @@ pub enum JournalKind {
     WorkloadCancelled,
     WorkloadRecoveryRequired,
     WorkloadRecoveryAuthorized,
+    OutputExposed,
+    OutputAcknowledged,
     RecoveryClassification,
     Decision,
 }
@@ -687,23 +733,211 @@ impl DurableJournal {
     }
 }
 
+pub const SNAPSHOT_GENERATIONS_RETAINED: u64 = 3;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SnapshotManifest {
+    pub schema_version: u32,
+    pub generation: u64,
+    pub sequence: u64,
+    pub checksum: u64,
+    pub bytes: u64,
+    pub previous_generation: Option<u64>,
+    pub created_at_unix_ms: u64,
+}
+
+fn generation_path(path: &Path, generation: u64) -> PathBuf {
+    PathBuf::from(format!("{}.gen.{}", path.to_string_lossy(), generation))
+}
+
+fn manifest_path(path: &Path) -> PathBuf {
+    PathBuf::from(format!("{}.manifest", path.to_string_lossy()))
+}
+
+fn sync_parent(path: &Path) {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            if let Ok(directory) = File::open(parent) {
+                let _ = directory.sync_all();
+            }
+        }
+    }
+}
+
+fn write_atomic(path: &Path, bytes: &[u8], hook: &mut dyn FnMut(&str)) -> Result<(), String> {
+    let temp = PathBuf::from(format!(
+        "{}.tmp.{}",
+        path.to_string_lossy(),
+        std::process::id()
+    ));
+    let mut file = File::create(&temp).map_err(|error| error.to_string())?;
+    file.write_all(bytes)
+        .and_then(|_| file.sync_all())
+        .map_err(|error| error.to_string())?;
+    std::fs::rename(&temp, path).map_err(|error| error.to_string())?;
+    sync_parent(path);
+    hook("atomic-write-committed");
+    Ok(())
+}
+
+pub fn load_snapshot_manifest(path: &Path) -> Result<Option<SnapshotManifest>, String> {
+    let path = manifest_path(path);
+    if !path.exists() {
+        return Ok(None);
+    }
+    let bytes = std::fs::read(&path).map_err(|error| error.to_string())?;
+    let manifest: SnapshotManifest =
+        serde_json::from_slice(&bytes).map_err(|error| format!("snapshot manifest: {error}"))?;
+    if manifest.schema_version != SUPERVISOR_SCHEMA_VERSION {
+        return Err(format!(
+            "snapshot manifest schema {} is not supported",
+            manifest.schema_version
+        ));
+    }
+    Ok(Some(manifest))
+}
+
+pub fn snapshot_generations(path: &Path) -> Result<Vec<u64>, String> {
+    let file_name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .unwrap_or_else(|| path.to_string_lossy().to_string());
+    let prefix = format!("{file_name}.gen.");
+    let mut generations = Vec::new();
+    if let Some(parent) = path.parent() {
+        let parent = if parent.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            parent
+        };
+        if let Ok(entries) = std::fs::read_dir(parent) {
+            for entry in entries.flatten() {
+                let name = entry.file_name().to_string_lossy().to_string();
+                if let Some(suffix) = name.strip_prefix(&prefix) {
+                    if let Ok(generation) = suffix.parse::<u64>() {
+                        generations.push(generation);
+                    }
+                }
+            }
+        }
+    }
+    generations.sort_unstable();
+    Ok(generations)
+}
+
+fn cleanup_generations(path: &Path, current: u64) {
+    let keep_from = current.saturating_sub(SNAPSHOT_GENERATIONS_RETAINED - 1);
+    if let Ok(generations) = snapshot_generations(path) {
+        for generation in generations {
+            if generation < keep_from {
+                let _ = std::fs::remove_file(generation_path(path, generation));
+            }
+        }
+    }
+}
+
+/// Write a durable snapshot generation, then a manifest, then the compatibility
+/// primary file. The previous generation remains valid until the manifest names
+/// a newer generation and that generation is fsynced and renamed.
 pub fn save_snapshot(path: &Path, snapshot: &SupervisorSnapshot) -> Result<(), String> {
+    save_snapshot_with_hook(path, snapshot, &mut |_| {})
+}
+
+pub fn save_snapshot_with_hook(
+    path: &Path,
+    snapshot: &SupervisorSnapshot,
+    hook: &mut dyn FnMut(&str),
+) -> Result<(), String> {
     snapshot.validate()?;
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
             std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
         }
     }
-    let temp = path.with_extension("tmp");
-    let bytes = serde_json::to_vec_pretty(snapshot).map_err(|error| error.to_string())?;
-    let mut file = File::create(&temp).map_err(|error| error.to_string())?;
-    file.write_all(&bytes)
-        .and_then(|_| file.sync_all())
-        .map_err(|error| error.to_string())?;
-    std::fs::rename(&temp, path).map_err(|error| error.to_string())
+    let previous = load_snapshot_manifest(path)?;
+    let generation = previous
+        .as_ref()
+        .map(|manifest| manifest.generation.saturating_add(1))
+        .unwrap_or(1);
+    let mut stored = snapshot.clone();
+    stored.generation = generation;
+    stored.validate()?;
+    let bytes = serde_json::to_vec_pretty(&stored).map_err(|error| error.to_string())?;
+    let generation_file = generation_path(path, generation);
+    write_atomic(&generation_file, &bytes, hook)?;
+    hook("snapshot-after-generation");
+    let manifest = SnapshotManifest {
+        schema_version: SUPERVISOR_SCHEMA_VERSION,
+        generation,
+        sequence: stored.sequence,
+        checksum: fnv1a(&bytes),
+        bytes: bytes.len() as u64,
+        previous_generation: previous.as_ref().map(|manifest| manifest.generation),
+        created_at_unix_ms: crate::profiling::now_unix_ms().unwrap_or(0),
+    };
+    let manifest_bytes = serde_json::to_vec_pretty(&manifest).map_err(|error| error.to_string())?;
+    write_atomic(&manifest_path(path), &manifest_bytes, hook)?;
+    hook("snapshot-after-manifest");
+    write_atomic(path, &bytes, hook)?;
+    hook("snapshot-after-primary");
+    cleanup_generations(path, generation);
+    Ok(())
+}
+
+fn read_generation(
+    path: &Path,
+    generation: u64,
+    expected_checksum: Option<u64>,
+) -> Result<SupervisorSnapshot, String> {
+    let file = generation_path(path, generation);
+    let bytes = std::fs::read(&file).map_err(|error| error.to_string())?;
+    if let Some(expected) = expected_checksum {
+        if fnv1a(&bytes) != expected {
+            return Err(format!(
+                "snapshot generation {generation} checksum mismatch at {}",
+                file.display()
+            ));
+        }
+    }
+    let mut snapshot: SupervisorSnapshot = serde_json::from_slice(&bytes)
+        .map_err(|error| format!("snapshot generation {generation}: {error}"))?;
+    snapshot.validate()?;
+    snapshot.generation = generation;
+    Ok(snapshot)
 }
 
 pub fn load_snapshot(path: &Path) -> Result<Option<SupervisorSnapshot>, String> {
+    if let Some(manifest) = load_snapshot_manifest(path)? {
+        let mut candidates = vec![manifest.generation];
+        if let Some(previous) = manifest.previous_generation {
+            candidates.push(previous);
+        }
+        let mut errors = Vec::new();
+        for generation in candidates {
+            let expected = if generation == manifest.generation {
+                Some(manifest.checksum)
+            } else {
+                None
+            };
+            match read_generation(path, generation, expected) {
+                Ok(snapshot) => {
+                    if snapshot.sequence > manifest.sequence && generation == manifest.generation {
+                        errors.push(format!(
+                            "snapshot generation {generation} sequence {} exceeds manifest {}",
+                            snapshot.sequence, manifest.sequence
+                        ));
+                        continue;
+                    }
+                    return Ok(Some(snapshot));
+                }
+                Err(error) => errors.push(error),
+            }
+        }
+        return Err(format!(
+            "no valid snapshot generation recoverable: {}",
+            errors.join("; ")
+        ));
+    }
     if !path.exists() {
         return Ok(None);
     }
@@ -767,6 +1001,7 @@ fn terminal_from_journal(
 #[serde(rename_all = "snake_case")]
 pub enum RecoveryMode {
     Inspect,
+    Resume,
     RestartFromBeginning,
     Abandon,
     RequireIntervention,
@@ -776,6 +1011,7 @@ impl RecoveryMode {
     pub fn label(self) -> &'static str {
         match self {
             Self::Inspect => "inspect",
+            Self::Resume => "resume",
             Self::RestartFromBeginning => "restart-from-beginning",
             Self::Abandon => "abandon",
             Self::RequireIntervention => "require-intervention",
@@ -793,6 +1029,109 @@ pub struct RecoveryAuthorization {
     pub parent_operation_id: Option<String>,
     pub applied: bool,
     pub reason: String,
+}
+
+pub fn supervisor_health(
+    snapshot: &SupervisorSnapshot,
+    journal_health: &JournalHealth,
+) -> SupervisorHealthReport {
+    let active = snapshot
+        .workloads
+        .iter()
+        .filter(|workload| {
+            matches!(
+                workload.state,
+                WorkloadState::Admitted | WorkloadState::Running
+            )
+        })
+        .count();
+    let queued = snapshot
+        .workloads
+        .iter()
+        .filter(|workload| {
+            matches!(
+                workload.state,
+                WorkloadState::Registered | WorkloadState::Deferred
+            )
+        })
+        .count();
+    let reserved_host: u64 = snapshot
+        .workloads
+        .iter()
+        .filter(|workload| {
+            matches!(
+                workload.state,
+                WorkloadState::Admitted | WorkloadState::Running
+            )
+        })
+        .map(|workload| workload.estimated_host_bytes)
+        .sum();
+    let hard_limit = snapshot.policy.host_budget_bytes;
+    let resource_constrained = reserved_host > hard_limit;
+    let planner_abstained = snapshot
+        .last_gep_decision
+        .as_ref()
+        .map(|decision| decision.abstained || !decision.feasible)
+        .unwrap_or(false);
+    let journal_degraded = journal_health.degraded();
+    let recovery_required = !snapshot.pending_recovery.is_empty()
+        || snapshot.state == SupervisorState::RecoveryRequired;
+    let healthy = !journal_degraded
+        && !recovery_required
+        && !resource_constrained
+        && matches!(
+            snapshot.state,
+            SupervisorState::Active | SupervisorState::Idle
+        );
+    let mut reasons = Vec::new();
+    if journal_degraded {
+        reasons.push("journal is degraded or corrupt".to_string());
+    }
+    if recovery_required {
+        reasons.push("recovery-required work is pending".to_string());
+    }
+    if resource_constrained {
+        reasons.push("admitted workloads exceed the hard host budget".to_string());
+    }
+    if planner_abstained {
+        reasons.push("the last GEP decision abstained or was infeasible".to_string());
+    }
+    if !matches!(
+        snapshot.state,
+        SupervisorState::Active | SupervisorState::Idle
+    ) {
+        reasons.push(format!("supervisor state is {}", snapshot.state.label()));
+    }
+    SupervisorHealthReport {
+        supervisor_id: snapshot.supervisor_id.clone(),
+        state: snapshot.state,
+        healthy,
+        journal_degraded,
+        recovery_required,
+        resource_constrained,
+        planner_abstained,
+        active_workloads: active,
+        queued_workloads: queued,
+        reserved_host_bytes: reserved_host,
+        host_budget_bytes: hard_limit,
+        reasons,
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SupervisorHealthReport {
+    pub supervisor_id: String,
+    pub state: SupervisorState,
+    pub healthy: bool,
+    pub journal_degraded: bool,
+    pub recovery_required: bool,
+    pub resource_constrained: bool,
+    pub planner_abstained: bool,
+    pub active_workloads: usize,
+    pub queued_workloads: usize,
+    pub reserved_host_bytes: u64,
+    pub host_budget_bytes: u64,
+    pub reasons: Vec<String>,
 }
 
 pub struct RuntimeSupervisor {
@@ -878,6 +1217,7 @@ impl RuntimeSupervisor {
                 started_at_unix_ms: crate::profiling::now_unix_ms(),
                 last_heartbeat_unix_ms: crate::profiling::now_unix_ms(),
                 sequence: 0,
+                generation: 0,
                 policy,
                 workloads: Vec::new(),
                 pending_recovery: Vec::new(),
@@ -1151,6 +1491,7 @@ impl RuntimeSupervisor {
         // Persist the admission decision before any execution intent so a
         // crash after admission is visible to restart recovery.
         self.persist()?;
+        hook("after-admission");
         let admitted_ids = self
             .snapshot
             .workloads
@@ -1226,6 +1567,20 @@ impl RuntimeSupervisor {
                                 ledger_active_bytes: result.ledger_active_bytes,
                                 sequences_remaining: result.sequences_remaining,
                                 detail: result.detail.clone(),
+                            });
+                            let attempt = workload.attempts.saturating_add(1);
+                            let result_id = format!("{workload_id}:result:attempt-{attempt}");
+                            workload.provenance = Some(OutputProvenance {
+                                result_id,
+                                attempt,
+                                generated_tokens: result.generated_tokens,
+                                committed_tokens: result.generated_tokens,
+                                persisted_tokens: result.generated_tokens,
+                                exposed_tokens: 0,
+                                acknowledged_tokens: 0,
+                                output_state: OutputState::Persisted,
+                                text_persisted: false,
+                                parent_result_id: workload.parent_result_id.clone(),
                             });
                             workload.recovery_required = leak;
                             if leak {
@@ -1354,7 +1709,19 @@ impl RuntimeSupervisor {
             result.reason = "inspection only; no state changed".to_string();
             return Ok(result);
         }
-        if mode == RecoveryMode::RestartFromBeginning && workload.output_exposed {
+        if mode == RecoveryMode::Resume {
+            return Err(
+                "resume is unsupported: no durable native checkpoint (token history, RNG, KV and session state) exists"
+                    .to_string(),
+            );
+        }
+        let exposed = workload.output_exposed
+            || workload
+                .provenance
+                .as_ref()
+                .map(|provenance| provenance.exposed_tokens > 0)
+                .unwrap_or(false);
+        if mode == RecoveryMode::RestartFromBeginning && exposed {
             return Err("cannot restart: output was already exposed".to_string());
         }
         let now = crate::profiling::now_unix_ms();
@@ -1370,6 +1737,12 @@ impl RuntimeSupervisor {
                     workload.parent_operation_id = workload.operation_id.clone();
                     workload.operation_id =
                         Some(format!("{workload_id}:attempt-{}", workload.attempts + 1));
+                    workload.parent_result_id = workload
+                        .provenance
+                        .as_ref()
+                        .map(|provenance| provenance.result_id.clone())
+                        .or_else(|| workload.parent_result_id.clone());
+                    workload.provenance = None;
                     workload.state = WorkloadState::Registered;
                     workload.recovery_required = false;
                     workload.output_exposed = false;
@@ -1394,7 +1767,7 @@ impl RuntimeSupervisor {
                         Some(format!("manual intervention required by {authorization}"));
                     result.reason = "manual intervention required".to_string();
                 }
-                RecoveryMode::Inspect => {}
+                RecoveryMode::Inspect | RecoveryMode::Resume => {}
             }
         }
         self.snapshot
@@ -1422,6 +1795,98 @@ impl RuntimeSupervisor {
     #[cfg(test)]
     fn snapshot_mut(&mut self) -> &mut SupervisorSnapshot {
         &mut self.snapshot
+    }
+
+    pub fn record_output_exposure(
+        &mut self,
+        workload_id: &str,
+        tokens: u64,
+    ) -> Result<OutputProvenance, String> {
+        if tokens == 0 {
+            return Err("exposure token count must be positive".to_string());
+        }
+        let workload = self
+            .snapshot
+            .workloads
+            .iter_mut()
+            .find(|workload| workload.workload_id == workload_id)
+            .ok_or_else(|| format!("supervised workload {workload_id} not found"))?;
+        let provenance = workload
+            .provenance
+            .as_mut()
+            .ok_or_else(|| format!("workload {workload_id} has no durable output provenance"))?;
+        if provenance
+            .exposed_tokens
+            .saturating_add(tokens)
+            > provenance.persisted_tokens
+        {
+            return Err(format!(
+                "exposure {tokens} exceeds persisted output {} for {workload_id}",
+                provenance.persisted_tokens
+            ));
+        }
+        provenance.exposed_tokens = provenance.exposed_tokens.saturating_add(tokens);
+        provenance.output_state = OutputState::Exposed;
+        workload.output_exposed = true;
+        let provenance = provenance.clone();
+        let record = self.journal.append(
+            &self.snapshot.supervisor_id,
+            JournalKind::OutputExposed,
+            Some(workload_id.to_string()),
+            None,
+            None,
+            Some(provenance.output_state.label().to_string()),
+            Some(format!(
+                "result_id={} exposed_tokens={} persisted_tokens={}",
+                provenance.result_id, provenance.exposed_tokens, provenance.persisted_tokens
+            )),
+        )?;
+        self.snapshot.sequence = record.sequence;
+        self.persist()?;
+        Ok(provenance)
+    }
+
+    pub fn acknowledge_output(
+        &mut self,
+        workload_id: &str,
+    ) -> Result<OutputProvenance, String> {
+        let workload = self
+            .snapshot
+            .workloads
+            .iter_mut()
+            .find(|workload| workload.workload_id == workload_id)
+            .ok_or_else(|| format!("supervised workload {workload_id} not found"))?;
+        let provenance = workload
+            .provenance
+            .as_mut()
+            .ok_or_else(|| format!("workload {workload_id} has no durable output provenance"))?;
+        if provenance.exposed_tokens == 0 {
+            return Err(format!(
+                "workload {workload_id} has no exposed output to acknowledge"
+            ));
+        }
+        provenance.acknowledged_tokens = provenance.exposed_tokens;
+        provenance.output_state = OutputState::Acknowledged;
+        let provenance = provenance.clone();
+        let record = self.journal.append(
+            &self.snapshot.supervisor_id,
+            JournalKind::OutputAcknowledged,
+            Some(workload_id.to_string()),
+            None,
+            None,
+            Some(provenance.output_state.label().to_string()),
+            Some(format!(
+                "result_id={} acknowledged_tokens={}",
+                provenance.result_id, provenance.acknowledged_tokens
+            )),
+        )?;
+        self.snapshot.sequence = record.sequence;
+        self.persist()?;
+        Ok(provenance)
+    }
+
+    pub fn health(&self, journal_health: &JournalHealth) -> SupervisorHealthReport {
+        supervisor_health(&self.snapshot, journal_health)
     }
 
     pub fn shutdown(&mut self, graceful: bool) -> Result<(), String> {
@@ -1668,6 +2133,8 @@ mod tests {
             parent_operation_id: None,
             output_exposed: false,
             recovery_decision: None,
+            provenance: None,
+            parent_result_id: None,
         }
     }
 
@@ -1960,5 +2427,186 @@ mod tests {
         let _ = std::fs::remove_file(&state);
         let _ = std::fs::remove_file(&journal);
         let _ = std::fs::remove_file(journal.with_extension("lock"));
+    }
+
+    fn cleanup_generation_files(state: &Path) {
+        let _ = std::fs::remove_file(state);
+        let _ = std::fs::remove_file(manifest_path(state));
+        for generation in snapshot_generations(state).unwrap_or_default() {
+            let _ = std::fs::remove_file(generation_path(state, generation));
+        }
+    }
+
+    #[test]
+    fn multi_generation_snapshot_falls_back_to_previous() {
+        let (state, journal) = temp_paths("generations");
+        cleanup_generation_files(&state);
+        let mut snapshot = SupervisorSnapshot {
+            schema_version: SUPERVISOR_SCHEMA_VERSION,
+            supervisor_id: "sup-gen".to_string(),
+            state: SupervisorState::Active,
+            clean_shutdown: false,
+            started_at_unix_ms: crate::profiling::now_unix_ms(),
+            last_heartbeat_unix_ms: crate::profiling::now_unix_ms(),
+            sequence: 10,
+            generation: 0,
+            policy: policy(1, 10_000),
+            workloads: Vec::new(),
+            pending_recovery: Vec::new(),
+            journal_path: journal.to_string_lossy().to_string(),
+            last_gep_decision: None,
+            limitations: Vec::new(),
+        };
+        save_snapshot(&state, &snapshot).unwrap();
+        snapshot.sequence = 20;
+        save_snapshot(&state, &snapshot).unwrap();
+        let manifest = load_snapshot_manifest(&state).unwrap().unwrap();
+        assert_eq!(manifest.generation, 2);
+        assert_eq!(manifest.previous_generation, Some(1));
+        assert_eq!(manifest.sequence, 20);
+        assert!(snapshot_generations(&state).unwrap().contains(&1));
+        // Corrupt the newest generation; recovery must use the previous one.
+        std::fs::write(generation_path(&state, 2), b"{not-json").unwrap();
+        let recovered = load_snapshot(&state).unwrap().unwrap();
+        assert_eq!(recovered.generation, 1);
+        assert_eq!(recovered.sequence, 10);
+        cleanup_generation_files(&state);
+    }
+
+    #[test]
+    fn snapshot_generations_are_bounded() {
+        let (state, journal) = temp_paths("generation-bound");
+        cleanup_generation_files(&state);
+        let mut snapshot = SupervisorSnapshot {
+            schema_version: SUPERVISOR_SCHEMA_VERSION,
+            supervisor_id: "sup-bound".to_string(),
+            state: SupervisorState::Active,
+            clean_shutdown: false,
+            started_at_unix_ms: None,
+            last_heartbeat_unix_ms: None,
+            sequence: 0,
+            generation: 0,
+            policy: policy(1, 10_000),
+            workloads: Vec::new(),
+            pending_recovery: Vec::new(),
+            journal_path: journal.to_string_lossy().to_string(),
+            last_gep_decision: None,
+            limitations: Vec::new(),
+        };
+        for index in 0..8u64 {
+            snapshot.sequence = index;
+            save_snapshot(&state, &snapshot).unwrap();
+        }
+        let generations = snapshot_generations(&state).unwrap();
+        assert_eq!(generations.len(), SNAPSHOT_GENERATIONS_RETAINED as usize);
+        assert_eq!(*generations.last().unwrap(), 8);
+        cleanup_generation_files(&state);
+    }
+
+    #[test]
+    fn corrupt_manifest_is_an_explicit_error() {
+        let (state, journal) = temp_paths("manifest-corrupt");
+        cleanup_generation_files(&state);
+        let snapshot = SupervisorSnapshot {
+            schema_version: SUPERVISOR_SCHEMA_VERSION,
+            supervisor_id: "sup-corrupt".to_string(),
+            state: SupervisorState::Active,
+            clean_shutdown: false,
+            started_at_unix_ms: None,
+            last_heartbeat_unix_ms: None,
+            sequence: 1,
+            generation: 0,
+            policy: policy(1, 10_000),
+            workloads: Vec::new(),
+            pending_recovery: Vec::new(),
+            journal_path: journal.to_string_lossy().to_string(),
+            last_gep_decision: None,
+            limitations: Vec::new(),
+        };
+        save_snapshot(&state, &snapshot).unwrap();
+        std::fs::write(manifest_path(&state), b"{}").unwrap();
+        assert!(load_snapshot(&state).is_err());
+        cleanup_generation_files(&state);
+    }
+
+    #[test]
+    fn output_provenance_is_durable_and_exposure_is_bounded() {
+        let (state, journal) = temp_paths("provenance");
+        {
+            let mut supervisor =
+                RuntimeSupervisor::start(&state, &journal, policy(1, 10_000), 64).unwrap();
+            supervisor
+                .register_workloads(vec![workload("w1", 0, 1, 128)])
+                .unwrap();
+            supervisor
+                .tick_with_hook(
+                    Some(&mut FakeExecutor {
+                        fail: Vec::new(),
+                        tokens: 4,
+                    }),
+                    &mut |_| {},
+                )
+                .unwrap();
+            let provenance = supervisor.snapshot().workloads[0]
+                .provenance
+                .as_ref()
+                .expect("provenance");
+            assert_eq!(provenance.generated_tokens, 4);
+            assert_eq!(provenance.persisted_tokens, 4);
+            assert_eq!(provenance.exposed_tokens, 0);
+            assert_eq!(provenance.output_state, OutputState::Persisted);
+            assert!(!provenance.text_persisted);
+            assert!(supervisor
+                .record_output_exposure("w1", 5)
+                .is_err());
+            let exposed = supervisor.record_output_exposure("w1", 2).unwrap();
+            assert_eq!(exposed.exposed_tokens, 2);
+            assert_eq!(exposed.output_state, OutputState::Exposed);
+            let acknowledged = supervisor.acknowledge_output("w1").unwrap();
+            assert_eq!(acknowledged.output_state, OutputState::Acknowledged);
+            assert_eq!(acknowledged.acknowledged_tokens, 2);
+        }
+        let reloaded = RuntimeSupervisor::load(&state, &journal, 64).unwrap();
+        let provenance = reloaded.snapshot().workloads[0]
+            .provenance
+            .as_ref()
+            .unwrap();
+        assert_eq!(provenance.output_state, OutputState::Acknowledged);
+        assert_eq!(provenance.exposed_tokens, 2);
+        drop(reloaded);
+        let _ = std::fs::remove_file(&state);
+        let _ = std::fs::remove_file(&journal);
+        let _ = std::fs::remove_file(journal.with_extension("lock"));
+        let _ = std::fs::remove_file(manifest_path(&state));
+        for generation in snapshot_generations(&state).unwrap_or_default() {
+            let _ = std::fs::remove_file(generation_path(&state, generation));
+        }
+    }
+
+    #[test]
+    fn resume_is_explicitly_unsupported() {
+        let (state, journal) = temp_paths("resume");
+        let mut supervisor =
+            RuntimeSupervisor::start(&state, &journal, policy(1, 10_000), 64).unwrap();
+        supervisor
+            .register_workloads(vec![workload("w1", 0, 1, 128)])
+            .unwrap();
+        let _ = supervisor.tick(None).unwrap();
+        let mut supervisor = {
+            drop(supervisor);
+            let _ = RuntimeSupervisor::recover(&state, &journal, 64).unwrap();
+            RuntimeSupervisor::load(&state, &journal, 64).unwrap()
+        };
+        let error = supervisor
+            .authorize_recovery("w1", RecoveryMode::Resume, "manual")
+            .unwrap_err();
+        assert!(error.contains("no durable native checkpoint"));
+        let _ = std::fs::remove_file(&state);
+        let _ = std::fs::remove_file(&journal);
+        let _ = std::fs::remove_file(journal.with_extension("lock"));
+        let _ = std::fs::remove_file(manifest_path(&state));
+        for generation in snapshot_generations(&state).unwrap_or_default() {
+            let _ = std::fs::remove_file(generation_path(&state, generation));
+        }
     }
 }

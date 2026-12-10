@@ -84,7 +84,7 @@ direction is not merely "run a model", but:
 | R7 — Core scheduler stabilization | validated | Lifecycle, bounded batching, admission, independent stopping |
 | R8 — Residency correction/stabilization | partially implemented | Supported/advisory scope corrected; native reclaim/migration absent |
 | R9 — Oversized I/O | partially implemented | Legacy CPU out-of-core execution and evidence; ForgeCore streaming and VRAM paths blocked |
-| R10 — Adaptive Runtime & Intelligent Resource Orchestration | partially implemented | R10.0–R10.9: continuous batching, GEP-arbitrated optimization, verified rollback/recovery, persistent supervisor with durable journal and restart recovery, authorized idempotent restart, token-level weighted decode and process-kill validation; native migration, interruption, per-token GEP and heterogeneous execution blocked |
+| R10 — Adaptive Runtime & Intelligent Resource Orchestration | partially implemented | R10.0–R10.10: continuous batching, GEP-arbitrated optimization, persistent supervisor, multi-generation snapshots, output provenance, weighted prefill/decode and seeded fault injection; native migration, exact resume, per-token GEP and heterogeneous execution blocked |
 
 ## 2.2 Current test and evidence baseline
 
@@ -157,6 +157,18 @@ At R10.9 implementation:
 cargo test --workspace
 1072 passed; 0 failed; 74 ignored
 ```
+
+At R10.10 implementation:
+
+```text
+cargo test --workspace
+1078 passed; 0 failed; 75 ignored
+```
+
+The 23 ignored `runtime_real` tests and the ignored `kv_sequences_real` test
+were re-executed with the 1.5B model and passed. R10.10 adds multi-generation
+snapshot crash tests, durable output provenance, weighted prefill accounting,
+seeded random fault injection and a 22.78 s 256-request soak.
 
 The 22 ignored `runtime_real` tests and the ignored `kv_sequences_real` test
 were re-executed with the 1.5B model and passed. R10.9 adds process-kill fault
@@ -3314,6 +3326,136 @@ must not duplicate their acceptance criteria.
   no cancellation token. ForgeCore/GPU transfer overlap remains unsupported.
 - **References:** R9-C evidence; R10_9 report.
 
+### R10-H-19 — Multi-generation snapshot and manifest protocol
+
+- **Status:** validated
+- **Priority:** P0
+- **Phase:** R10.10
+- **Description:** Durable manifest plus bounded snapshot generations, checksum
+  verification, previous-generation fallback and deterministic newest-valid load.
+- **Rationale:** A single primary snapshot can be lost during replacement.
+- **Dependencies:** H-14, H-17.
+- **Acceptance:** multiple valid generations; sequence/checksum identity; previous
+  generation recoverable until a newer manifest is durable; bounded retention;
+  corrupt newest generation falls back; corrupt manifest is explicit.
+- **Implementation evidence:** `SnapshotManifest`, `save_snapshot_with_hook`,
+  `load_snapshot`, `snapshot_generations`; unit tests for fallback, retention and
+  corrupt manifest; real kills after generation, manifest and primary renames all
+  recovered with `replayed=0` and zero journal corruption.
+- **Blockers/limits:** compaction-rename, journal-sync and manifest-directory
+  crash windows are not yet child-killed; no multi-generation journal transaction.
+- **References:** R10_10 report; R10 `VALIDATION_STRATEGY.md`.
+
+### R10-H-20 — Durable output provenance and exposure control
+
+- **Status:** validated
+- **Priority:** P0
+- **Phase:** R10.10
+- **Description:** Durable result identity and generated/committed/persisted/
+  exposed/acknowledged token state with bounded exposure and acknowledgement.
+- **Rationale:** Generated output and externally delivered output are not equal.
+- **Dependencies:** H-18.
+- **Acceptance:** provenance survives restart; exposure cannot exceed persisted
+  output; exposure/acknowledgement are journaled; restart is refused after
+  exposure; completed results are immutable in identity.
+- **Implementation evidence:** `OutputState`, `OutputProvenance`,
+  `record_output_exposure`, `acknowledge_output`, `supervisor provenance`,
+  `output-expose`, `output-ack`; real run exposed 2/2 and acknowledged 2/2 while
+  over-exposure was rejected.
+- **Blockers/limits:** token text is not persisted; caller-disconnect and
+  acknowledgement-before-delivery reconciliation are not modeled.
+- **References:** R10_10 report.
+
+### R10-H-21 — Explicit rejection of unsupported exact continuation
+
+- **Status:** validated
+- **Priority:** P0
+- **Phase:** R10.10
+- **Description:** A `resume` recovery mode that refuses continuation when no
+  durable native checkpoint exists, while preserving restart-from-beginning.
+- **Rationale:** Claiming continuation without KV/RNG/session state is unsafe.
+- **Dependencies:** H-18, H-20.
+- **Acceptance:** resume is explicit; missing checkpoint yields a clear error;
+  restart remains safe and auditable.
+- **Implementation evidence:** `RecoveryMode::Resume`; real CLI rejection:
+  "resume is unsupported: no durable native checkpoint (token history, RNG, KV
+  and session state) exists".
+- **Blockers/limits:** no checkpoint format or native restore exists.
+- **References:** R10_10 report.
+
+### R10-E-15 — Weighted prefill and stage-separated service accounting
+
+- **Status:** validated
+- **Priority:** P1
+- **Phase:** R10.10
+- **Description:** Weighted prefill budget allocation with per-request and
+  per-iteration prefill/decode accounting, combined with R10.9 weighted decode.
+- **Rationale:** Admission and decode weighting alone do not prevent a large
+  prefill from monopolizing iterations.
+- **Dependencies:** E-13.
+- **Acceptance:** prefill and decode are separate; weights affect prefill service;
+  short prompts progress under long-prompt pressure; budgets remain bounded.
+- **Implementation evidence:** weighted prefill shares and service ordering;
+  real 200-token prompts split 26/6 at weights 4/1; mixed short/long completion at
+  iterations 7 and 27; unit tests assert proportional prefill and exact accounting.
+- **Blockers/limits:** token counts are not normalized by measured stage cost; no
+  deadline policy or formal starvation proof.
+- **References:** R10_10 report; R10 `EXECUTION_SCENARIOS.md`.
+
+### R10-E-16 — Seeded randomized fault injection and recovery invariants
+
+- **Status:** partially_implemented
+- **Priority:** P1
+- **Phase:** R10.10
+- **Description:** Deterministic window selection from a seed, persisted fault
+  metadata and recovery verification across journal/snapshot transitions.
+- **Rationale:** Named windows alone do not explore failure combinations.
+- **Dependencies:** H-19, E-14.
+- **Acceptance:** seeded reproducibility; real child termination; persisted
+  metadata; recovery invariants checked; no replay or duplicate terminal state.
+- **Implementation evidence:** `fault-inject --window random --seed`; seeds 1/7/42
+  selected after-admission, snapshot-after-primary and after-completion, all exit
+  137 with `replayed=0` and zero journal corruption.
+- **Blockers/limits:** one window per seed; journal sync, compaction rename,
+  manifest update and lock release are not injectable yet; invariant checks are
+  assertions, not a reusable property harness.
+- **References:** R10_10 report.
+
+### R10-E-17 — Extended mixed-workload soak
+
+- **Status:** partially_implemented
+- **Priority:** P1
+- **Phase:** R10.10
+- **Description:** 256-request mixed-weight, mixed-priority, variable-output soak
+  with bounded queue and leak checks.
+- **Rationale:** R10.9 soaked 12.37 s; longer integrated operation is needed.
+- **Dependencies:** E-12, E-16.
+- **Acceptance:** longer duration; auditable completions/failures; no leaks;
+  bounded events; queue/active peaks recorded.
+- **Implementation evidence:** 256/256 completed, 5120 tokens, 22.78 s, 224.7
+  tok/s, ledger 0, sequences 0, queue peak 222, events 786/646/128/658.
+- **Blockers/limits:** still bounded seconds, not multi-hour; no in-soak restart
+  storm or compaction pressure test.
+- **References:** R10_10 report.
+
+### R10-D-09 — Streaming decode-interference measurement
+
+- **Status:** partially_implemented
+- **Priority:** P1
+- **Phase:** R10.10
+- **Description:** Real comparison of continuous decode with and without a
+  background legacy-CPU overlap workload.
+- **Rationale:** Isolated overlap improvement is insufficient if total decode
+  service degrades.
+- **Dependencies:** R9-C, R10-009, E-15.
+- **Acceptance:** measured throughput/latency interference; no leaks; explicit
+  rejection or retention decision.
+- **Implementation evidence:** SmolLM2 8×16 tokens: 356.0 → 267.8 tok/s and p50
+  179.7 → 239.0 ms with background 1.5B overlap; ledger/sequences zero.
+- **Blockers/limits:** process-level CPU contention only; no shared pipeline,
+  cancellation token, I/O priority or GPU overlap.
+- **References:** R10_10 report; R9-C evidence.
+
 ## R10 ordering and phase summary
 
 1. R10.0 foundations (FND-01..08) precede any execution authority.
@@ -3328,6 +3470,9 @@ must not duplicate their acceptance criteria.
 8. R10.9 persistence/fairness hardening (H-16/17/18, E-13/14, F-10, R10-009)
    follows R10.8 supervision and must not claim multi-writer, exact continuation,
    formal starvation freedom or shared-runtime streaming overlap without evidence.
+9. R10.10 integrity consolidation (H-19/20/21, E-15/16/17, D-09) follows R10.9
+   and must not claim exact resume, compaction crash consistency, cost-normalized
+   fairness or shared-runtime streaming without the stated evidence.
 
 No R10 objective may be marked validated from a plan, ledger, interface or
 advisory model alone.

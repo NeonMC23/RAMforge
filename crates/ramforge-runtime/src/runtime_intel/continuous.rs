@@ -229,6 +229,10 @@ pub struct ContinuousRequestOutcome {
     pub sequence: Option<u32>,
     pub state: ContinuousRequestState,
     pub prompt_tokens: u64,
+    #[serde(default)]
+    pub prefill_tokens: u64,
+    #[serde(default)]
+    pub decode_tokens: u64,
     pub generated_tokens: Vec<u32>,
     pub text: Option<String>,
     pub stop_reason: Option<String>,
@@ -277,6 +281,10 @@ pub struct ContinuousIteration {
     pub batch_tokens: u64,
     pub prefill_tokens: u64,
     pub decode_tokens: u64,
+    #[serde(default)]
+    pub prefill_by_request: BTreeMap<u64, u64>,
+    #[serde(default)]
+    pub decode_by_request: BTreeMap<u64, u64>,
     pub effective_prefill_budget: u32,
     pub adaptation: Option<AdaptationRecord>,
     pub wall_ns: u64,
@@ -324,6 +332,10 @@ pub struct ContinuousTotals {
     pub rejected: u64,
     pub generated_tokens: u64,
     pub prompt_tokens: u64,
+    #[serde(default)]
+    pub prefill_tokens: u64,
+    #[serde(default)]
+    pub decode_tokens: u64,
     pub iterations: u64,
     pub wall_ns: u64,
     pub tokens_per_second: f64,
@@ -447,6 +459,8 @@ struct ActiveRequest {
     sequence: u32,
     weight: u32,
     decode_deficit: u32,
+    prefill_served: u64,
+    decode_served: u64,
     state: ContinuousRequestState,
     prefill_offset: usize,
     generated: Vec<u32>,
@@ -578,6 +592,8 @@ pub fn run_continuous_session<E: ContinuousEngine>(
         rejected: 0,
         generated_tokens: 0,
         prompt_tokens: 0,
+        prefill_tokens: 0,
+        decode_tokens: 0,
         iterations: 0,
         wall_ns: 0,
         tokens_per_second: 0.0,
@@ -655,6 +671,8 @@ pub fn run_continuous_session<E: ContinuousEngine>(
                             sequence: None,
                             state: ContinuousRequestState::Queued,
                             prompt_tokens: request.prompt_tokens.len() as u64,
+                            prefill_tokens: 0,
+                            decode_tokens: 0,
                             generated_tokens: Vec::new(),
                             text: None,
                             stop_reason: None,
@@ -682,6 +700,8 @@ pub fn run_continuous_session<E: ContinuousEngine>(
                             sequence: None,
                             state: ContinuousRequestState::Rejected,
                             prompt_tokens: request.prompt_tokens.len() as u64,
+                            prefill_tokens: 0,
+                            decode_tokens: 0,
                             generated_tokens: Vec::new(),
                             text: None,
                             stop_reason: None,
@@ -836,6 +856,8 @@ pub fn run_continuous_session<E: ContinuousEngine>(
                     let active_request = ActiveRequest {
                         weight: request.weight,
                         decode_deficit: DECODE_WEIGHT_SCALE,
+                        prefill_served: 0,
+                        decode_served: 0,
                         request,
                         sequence,
                         state: ContinuousRequestState::Prefilling,
@@ -934,6 +956,7 @@ pub fn run_continuous_session<E: ContinuousEngine>(
         // token per already-decoding request.
         let mut steps = Vec::new();
         let mut decode_tokens = 0u32;
+        let mut decode_by_request: BTreeMap<u64, u64> = BTreeMap::new();
         for active_request in active.values_mut() {
             if active_request.state == ContinuousRequestState::Decoding {
                 active_request.decode_deficit = active_request
@@ -945,6 +968,11 @@ pub fn run_continuous_session<E: ContinuousEngine>(
                 active_request.decode_deficit = active_request
                     .decode_deficit
                     .saturating_sub(DECODE_WEIGHT_SCALE);
+                active_request.decode_served = active_request.decode_served.saturating_add(1);
+                totals.decode_tokens = totals.decode_tokens.saturating_add(1);
+                if let Some(outcome) = outcomes.get_mut(&active_request.request.request_id) {
+                    outcome.decode_tokens = outcome.decode_tokens.saturating_add(1);
+                }
                 let position = active_request
                     .request
                     .prompt_tokens
@@ -964,6 +992,7 @@ pub fn run_continuous_session<E: ContinuousEngine>(
                 decode_tokens = decode_tokens.saturating_add(1);
             }
         }
+        let mut prefill_by_request: BTreeMap<u64, u64> = BTreeMap::new();
         let mut prefill_budget = effective_prefill_budget
             .min(input.config.max_batch_tokens)
             .saturating_sub(decode_tokens);
@@ -980,18 +1009,36 @@ pub fn run_continuous_session<E: ContinuousEngine>(
             })
             .map(|(id, _)| *id)
             .collect::<Vec<_>>();
-        let mut remaining_prefill_requests = prefilling_ids.len();
+        // Weighted prefill: allocate the bounded prefill budget by configured
+        // weight, ordering ties by accumulated weighted prefill service so a
+        // large prompt cannot monopolize every iteration.
+        let mut prefilling_ids = prefilling_ids;
+        prefilling_ids.sort_by_key(|id| {
+            let active_request = &active[id];
+            (
+                active_request.prefill_served.saturating_mul(1_000)
+                    / u64::from(active_request.weight.max(1)),
+                *id,
+            )
+        });
+        let total_weight: u64 = prefilling_ids
+            .iter()
+            .filter_map(|id| active.get(id))
+            .map(|active_request| u64::from(active_request.weight.max(1)))
+            .sum();
+        let mut remaining_weight = total_weight;
         for id in prefilling_ids {
             let Some(active_request) = active.get_mut(&id) else {
                 continue;
             };
-            let fair_share = if remaining_prefill_requests == 0 {
-                0
-            } else {
-                prefill_budget
-                    .saturating_add(remaining_prefill_requests as u32 - 1)
-                    / remaining_prefill_requests as u32
-            };
+            let weight = u64::from(active_request.weight.max(1));
+            let fair_share = u64::from(prefill_budget)
+                .saturating_mul(weight)
+                .saturating_add(remaining_weight.saturating_sub(1))
+                .checked_div(remaining_weight)
+                .unwrap_or(0)
+                .max(1)
+                .min(u64::from(prefill_budget)) as u32;
             let remaining = active_request
                 .request
                 .prompt_tokens
@@ -1004,6 +1051,10 @@ pub fn run_continuous_session<E: ContinuousEngine>(
                 let tokens = active_request.request.prompt_tokens[start..end].to_vec();
                 let completes_prompt = end == active_request.request.prompt_tokens.len();
                 prefill_tokens_this = prefill_tokens_this.saturating_add(take as u64);
+                totals.prefill_tokens = totals.prefill_tokens.saturating_add(take as u64);
+                active_request.prefill_served = active_request
+                    .prefill_served
+                    .saturating_add(take as u64);
                 steps.push(ContinuousStep {
                     sequence: active_request.sequence,
                     tokens,
@@ -1013,10 +1064,15 @@ pub fn run_continuous_session<E: ContinuousEngine>(
                 });
                 active_request.prefill_offset = end;
                 prefill_budget = prefill_budget.saturating_sub(take as u32);
+                *prefill_by_request.entry(id).or_insert(0) += take as u64;
+                if let Some(outcome) = outcomes.get_mut(&id) {
+                    outcome.prefill_tokens = outcome
+                        .prefill_tokens
+                        .saturating_add(take as u64);
+                }
             }
-            remaining_prefill_requests = remaining_prefill_requests.saturating_sub(1);
+            remaining_weight = remaining_weight.saturating_sub(weight);
         }
-
         if steps.is_empty() {
             if active.is_empty() && pending.is_empty() && scheduler.queued_count() == 0 {
                 break;
@@ -1182,6 +1238,7 @@ pub fn run_continuous_session<E: ContinuousEngine>(
             let stop_reason = {
                 let active_request = active.get_mut(&id).expect("active request");
                 active_request.generated.push(token);
+                *decode_by_request.entry(id).or_insert(0) += 1;
                 if active_request.first_token_iteration.is_none() {
                     active_request.first_token_iteration = Some(iteration);
                     active_request.first_token_at_ms = Some(now_ms);
@@ -1369,6 +1426,8 @@ pub fn run_continuous_session<E: ContinuousEngine>(
             batch_tokens,
             prefill_tokens: prefill_tokens_this,
             decode_tokens: u64::from(decode_tokens),
+            prefill_by_request,
+            decode_by_request,
             effective_prefill_budget,
             adaptation: adaptation_record,
             wall_ns: iteration_wall_ns,
@@ -1434,6 +1493,8 @@ pub fn run_continuous_session<E: ContinuousEngine>(
                 sequence: None,
                 state: ContinuousRequestState::Rejected,
                 prompt_tokens: request.prompt_tokens.len() as u64,
+                prefill_tokens: 0,
+                decode_tokens: 0,
                 generated_tokens: Vec::new(),
                 text: None,
                 stop_reason: None,
@@ -2286,5 +2347,32 @@ mod tests {
         );
         assert_eq!(report.reconciliation.ledger_active_bytes, 0);
         assert_eq!(report.reconciliation.sequences_remaining, 0);
+    }
+
+    #[test]
+    fn weighted_prefill_allocates_more_budget_to_higher_weight() {
+        let mut high = request(1, 4, Some(0));
+        high.weight = 4;
+        high.prompt_tokens = (100..148).collect();
+        let mut low = request(2, 4, Some(0));
+        low.weight = 1;
+        low.prompt_tokens = (200..248).collect();
+        let mut engine = FakeEngine::new();
+        let report = run_continuous_session(&mut engine, input(vec![high, low], 1_000_000))
+            .unwrap();
+        let first = &report.iterations[0];
+        let high_prefill = first.prefill_by_request.get(&1).copied().unwrap_or(0);
+        let low_prefill = first.prefill_by_request.get(&2).copied().unwrap_or(0);
+        assert!(low_prefill > 0, "low-weight prefill must progress");
+        assert!(
+            high_prefill > low_prefill,
+            "weight 4 should receive more prefill budget: high={high_prefill} low={low_prefill}"
+        );
+        for outcome in &report.outcomes {
+            assert_eq!(outcome.prefill_tokens, 48);
+            assert!(outcome.decode_tokens >= 3);
+        }
+        assert_eq!(report.totals.prefill_tokens, 96);
+        assert!(report.totals.decode_tokens >= 6);
     }
 }

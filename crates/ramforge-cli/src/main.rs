@@ -938,6 +938,57 @@ enum SupervisorCommands {
         #[arg(long)]
         json: bool,
     },
+    /// Inspect snapshot manifest and retained generations
+    Snapshot {
+        #[arg(long, value_name = "PATH")]
+        state: PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Report derived operational health from actual subsystem observations
+    Health {
+        #[arg(long, value_name = "PATH")]
+        state: PathBuf,
+        #[arg(long, value_name = "PATH")]
+        journal: PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show durable output provenance for supervised workloads
+    Provenance {
+        #[arg(long, value_name = "PATH")]
+        state: PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Record that persisted output was exposed to an external caller
+    OutputExpose {
+        #[arg(long, value_name = "PATH")]
+        state: PathBuf,
+        #[arg(long, value_name = "PATH")]
+        journal: PathBuf,
+        #[arg(long)]
+        workload: String,
+        #[arg(long)]
+        tokens: u64,
+        #[arg(long)]
+        confirm: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Record caller acknowledgement of exposed output
+    OutputAck {
+        #[arg(long, value_name = "PATH")]
+        state: PathBuf,
+        #[arg(long, value_name = "PATH")]
+        journal: PathBuf,
+        #[arg(long)]
+        workload: String,
+        #[arg(long)]
+        confirm: bool,
+        #[arg(long)]
+        json: bool,
+    },
     /// Terminate this process at a controlled persistence boundary (fault injection)
     FaultInject {
         #[arg(long, value_name = "PATH")]
@@ -952,6 +1003,9 @@ enum SupervisorCommands {
         max_active: usize,
         #[arg(long, default_value = "after-intent")]
         window: String,
+        /// Select a deterministic randomized window from the supported set
+        #[arg(long, default_value_t = 0)]
+        seed: u64,
         #[arg(long)]
         confirm: bool,
         #[arg(long)]
@@ -18764,6 +18818,8 @@ fn load_supervisor_workloads(
             parent_operation_id: None,
             output_exposed: false,
             recovery_decision: None,
+            provenance: None,
+            parent_result_id: None,
         });
     }
     Ok(workloads)
@@ -19230,11 +19286,34 @@ fn run_supervisor(command: SupervisorCommands) -> anyhow::Result<()> {
             host_budget,
             max_active,
             window,
+            seed,
             confirm,
             json,
         } => {
             if !confirm {
                 return Err(anyhow::anyhow!("fault-inject requires --confirm"));
+            }
+            const WINDOWS: [&str; 9] = [
+                "before-intent",
+                "after-admission",
+                "after-intent",
+                "after-execution",
+                "after-completion",
+                "after-snapshot",
+                "snapshot-after-generation",
+                "snapshot-after-manifest",
+                "snapshot-after-primary",
+            ];
+            let target = if window == "random" {
+                let mut state = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                state ^= state >> 33;
+                let index = (state as usize) % WINDOWS.len();
+                WINDOWS[index].to_string()
+            } else {
+                window.clone()
+            };
+            if !WINDOWS.contains(&target.as_str()) {
+                return Err(anyhow::anyhow!("unknown fault window {target:?}"));
             }
             let host = parse_memory_size(&host_budget)
                 .map_err(|error| anyhow::anyhow!("invalid --host-budget: {error}"))?;
@@ -19248,12 +19327,48 @@ fn run_supervisor(command: SupervisorCommands) -> anyhow::Result<()> {
             supervisor
                 .register_workloads(load_supervisor_workloads(&workloads)?)
                 .map_err(|error| anyhow::anyhow!(error))?;
+            let fault_metadata = serde_json::json!({
+                "seed": seed,
+                "requested_window": window,
+                "selected_window": target,
+                "pid": std::process::id(),
+                "at_unix_ms": ramforge_runtime::profiling::now_unix_ms(),
+            });
+            let fault_path = std::path::PathBuf::from(format!(
+                "{}.fault.json",
+                state.to_string_lossy()
+            ));
+            std::fs::write(&fault_path, serde_json::to_vec_pretty(&fault_metadata)?)?;
+            if target.starts_with("snapshot-") {
+                let mut hit = false;
+                let mut hook = |phase: &str| {
+                    if phase == target {
+                        hit = true;
+                        std::process::exit(137);
+                    }
+                };
+                ramforge_runtime::runtime_intel::save_snapshot_with_hook(
+                    &state,
+                    supervisor.snapshot(),
+                    &mut hook,
+                )
+                .map_err(|error| anyhow::anyhow!(error))?;
+                if json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&serde_json::json!({
+                            "fault": fault_metadata,
+                            "hit": hit,
+                        }))?
+                    );
+                }
+                return Ok(());
+            }
             let mut executor = SupervisorCliExecutor {
                 host_budget: format!("{host}"),
                 vram_budget: None,
             };
             let mut hit = false;
-            let target = window.clone();
             let mut hook = |phase: &str| {
                 if phase == target {
                     hit = true;
@@ -19288,6 +19403,7 @@ fn run_supervisor(command: SupervisorCommands) -> anyhow::Result<()> {
             }
             let mode = match mode.as_str() {
                 "inspect" => ramforge_runtime::runtime_intel::RecoveryMode::Inspect,
+                "resume" => ramforge_runtime::runtime_intel::RecoveryMode::Resume,
                 "restart" | "restart-from-beginning" => {
                     ramforge_runtime::runtime_intel::RecoveryMode::RestartFromBeginning
                 }
@@ -19434,6 +19550,182 @@ fn run_supervisor(command: SupervisorCommands) -> anyhow::Result<()> {
                     compatibility.transfer_allowed(),
                     compatibility.matched,
                     compatibility.mismatched
+                );
+            }
+            Ok(())
+        }
+        SupervisorCommands::Snapshot { state, json } => {
+            let manifest = ramforge_runtime::runtime_intel::load_snapshot_manifest(&state)
+                .map_err(|error| anyhow::anyhow!(error))?;
+            let generations = ramforge_runtime::runtime_intel::snapshot_generations(&state)
+                .map_err(|error| anyhow::anyhow!(error))?;
+            let loaded = ramforge_runtime::runtime_intel::load_snapshot(&state)
+                .map_err(|error| anyhow::anyhow!(error))?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "manifest": manifest,
+                        "generations": generations,
+                        "primary_exists": state.exists(),
+                        "loaded_generation": loaded.as_ref().map(|snapshot| snapshot.generation),
+                        "loaded_sequence": loaded.as_ref().map(|snapshot| snapshot.sequence),
+                    }))?
+                );
+            } else {
+                match &manifest {
+                    Some(manifest) => println!(
+                        "snapshot: generation={} sequence={} previous={:?} checksum={} bytes={} generations={:?}",
+                        manifest.generation,
+                        manifest.sequence,
+                        manifest.previous_generation,
+                        manifest.checksum,
+                        manifest.bytes,
+                        generations
+                    ),
+                    None => println!(
+                        "snapshot: no manifest (legacy primary={} generations={:?})",
+                        state.exists(),
+                        generations
+                    ),
+                }
+            }
+            Ok(())
+        }
+        SupervisorCommands::Health {
+            state,
+            journal,
+            json,
+        } => {
+            let snapshot = ramforge_runtime::runtime_intel::load_snapshot(&state)
+                .map_err(|error| anyhow::anyhow!(error))?
+                .ok_or_else(|| anyhow::anyhow!("supervisor snapshot does not exist"))?;
+            let journal = ramforge_runtime::runtime_intel::DurableJournal::open(
+                &journal,
+                ramforge_runtime::runtime_intel::DEFAULT_JOURNAL_CAPACITY,
+            )
+            .map_err(|error| anyhow::anyhow!(error))?;
+            let report = ramforge_runtime::runtime_intel::supervisor_health(
+                &snapshot,
+                &journal.health(),
+            );
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                println!(
+                    "health: healthy={} state={} journal_degraded={} recovery={} resource={} planner_abstained={} active={} queued={} host={}/{} reasons={:?}",
+                    report.healthy,
+                    report.state.label(),
+                    report.journal_degraded,
+                    report.recovery_required,
+                    report.resource_constrained,
+                    report.planner_abstained,
+                    report.active_workloads,
+                    report.queued_workloads,
+                    report.reserved_host_bytes,
+                    report.host_budget_bytes,
+                    report.reasons
+                );
+            }
+            Ok(())
+        }
+        SupervisorCommands::Provenance { state, json } => {
+            let snapshot = ramforge_runtime::runtime_intel::load_snapshot(&state)
+                .map_err(|error| anyhow::anyhow!(error))?
+                .ok_or_else(|| anyhow::anyhow!("supervisor snapshot does not exist"))?;
+            let provenance = snapshot
+                .workloads
+                .iter()
+                .map(|workload| {
+                    serde_json::json!({
+                        "workload_id": workload.workload_id,
+                        "state": workload.state.label(),
+                        "operation_id": workload.operation_id,
+                        "parent_operation_id": workload.parent_operation_id,
+                        "parent_result_id": workload.parent_result_id,
+                        "provenance": workload.provenance,
+                    })
+                })
+                .collect::<Vec<_>>();
+            if json {
+                println!("{}", serde_json::to_string_pretty(&provenance)?);
+            } else {
+                for entry in &provenance {
+                    println!("workload={} state={} provenance={}", entry["workload_id"], entry["state"], entry["provenance"]);
+                }
+            }
+            Ok(())
+        }
+        SupervisorCommands::OutputExpose {
+            state,
+            journal,
+            workload,
+            tokens,
+            confirm,
+            json,
+        } => {
+            if !confirm {
+                return Err(anyhow::anyhow!("output-expose requires --confirm"));
+            }
+            let snapshot = ramforge_runtime::runtime_intel::load_snapshot(&state)
+                .map_err(|error| anyhow::anyhow!(error))?
+                .ok_or_else(|| anyhow::anyhow!("supervisor snapshot does not exist"))?;
+            let _ = snapshot;
+            let mut supervisor = ramforge_runtime::runtime_intel::RuntimeSupervisor::load(
+                &state,
+                &journal,
+                ramforge_runtime::runtime_intel::DEFAULT_JOURNAL_CAPACITY,
+            )
+            .map_err(|error| anyhow::anyhow!(error))?;
+            let provenance = supervisor
+                .record_output_exposure(&workload, tokens)
+                .map_err(|error| anyhow::anyhow!(error))?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&provenance)?);
+            } else {
+                println!(
+                    "output exposed: workload={} result={} exposed={}/{} state={}",
+                    workload,
+                    provenance.result_id,
+                    provenance.exposed_tokens,
+                    provenance.persisted_tokens,
+                    provenance.output_state.label()
+                );
+            }
+            Ok(())
+        }
+        SupervisorCommands::OutputAck {
+            state,
+            journal,
+            workload,
+            confirm,
+            json,
+        } => {
+            if !confirm {
+                return Err(anyhow::anyhow!("output-ack requires --confirm"));
+            }
+            let snapshot = ramforge_runtime::runtime_intel::load_snapshot(&state)
+                .map_err(|error| anyhow::anyhow!(error))?
+                .ok_or_else(|| anyhow::anyhow!("supervisor snapshot does not exist"))?;
+            let _ = snapshot;
+            let mut supervisor = ramforge_runtime::runtime_intel::RuntimeSupervisor::load(
+                &state,
+                &journal,
+                ramforge_runtime::runtime_intel::DEFAULT_JOURNAL_CAPACITY,
+            )
+            .map_err(|error| anyhow::anyhow!(error))?;
+            let provenance = supervisor
+                .acknowledge_output(&workload)
+                .map_err(|error| anyhow::anyhow!(error))?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&provenance)?);
+            } else {
+                println!(
+                    "output acknowledged: workload={} result={} acknowledged={} state={}",
+                    workload,
+                    provenance.result_id,
+                    provenance.acknowledged_tokens,
+                    provenance.output_state.label()
                 );
             }
             Ok(())

@@ -1531,3 +1531,158 @@ fn batched_and_sequential_greedy_outputs_match() {
     let _ = std::fs::remove_file(path);
     assert_eq!(batched, sequential);
 }
+
+#[test]
+#[ignore = "requires FORGE_TEST_MODEL and native llama.cpp libraries"]
+fn supervisor_snapshot_and_random_fault_windows_recover() {
+    let base = std::env::temp_dir().join(format!("ramforge-r110-fault-{}", std::process::id()));
+    let requests = base.with_extension("requests.json");
+    let workloads = base.with_extension("workloads.json");
+    std::fs::write(&requests, r#"[{"prompt":"Hello","max_tokens":2,"seed":1}]"#).unwrap();
+    let workload = serde_json::json!([
+        {
+            "workload_id": "w1",
+            "model_path": model(),
+            "requests_json": requests.to_str().unwrap(),
+            "priority": 1,
+            "weight": 4,
+            "estimated_host_bytes": 8388608,
+            "headroom_bytes": 33554432
+        }
+    ]);
+    std::fs::write(&workloads, serde_json::to_vec(&workload).unwrap()).unwrap();
+
+    for (index, window) in [
+        "snapshot-after-generation",
+        "snapshot-after-manifest",
+        "snapshot-after-primary",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let state = base.with_extension(format!("snap-{index}-state.json"));
+        let journal = base.with_extension(format!("snap-{index}-journal.jsonl"));
+        let _ = std::fs::remove_file(&state);
+        let _ = std::fs::remove_file(&journal);
+        let killed = Command::new(env!("CARGO_BIN_EXE_ramforge"))
+            .args([
+                "supervisor",
+                "fault-inject",
+                "--state",
+                state.to_str().unwrap(),
+                "--journal",
+                journal.to_str().unwrap(),
+                "--workloads",
+                workloads.to_str().unwrap(),
+                "--host-budget",
+                "512MiB",
+                "--max-active",
+                "1",
+                "--window",
+                window,
+                "--confirm",
+            ])
+            .output()
+            .expect("snapshot fault injection");
+        assert_eq!(killed.status.code(), Some(137), "window {window}");
+        let snapshot_state = Command::new(env!("CARGO_BIN_EXE_ramforge"))
+            .args([
+                "supervisor",
+                "snapshot",
+                "--state",
+                state.to_str().unwrap(),
+                "--json",
+            ])
+            .output()
+            .expect("snapshot manifest");
+        assert!(snapshot_state.status.success());
+        let manifest: serde_json::Value = serde_json::from_slice(&snapshot_state.stdout).unwrap();
+        let expected_generation = if *window == "snapshot-after-generation" {
+            2
+        } else {
+            3
+        };
+        assert_eq!(
+            manifest["manifest"]["generation"], expected_generation,
+            "window {window}"
+        );
+        let recover = Command::new(env!("CARGO_BIN_EXE_ramforge"))
+            .args([
+                "supervisor",
+                "recover",
+                "--state",
+                state.to_str().unwrap(),
+                "--journal",
+                journal.to_str().unwrap(),
+                "--json",
+            ])
+            .output()
+            .expect("recover snapshot fault");
+        assert!(
+            recover.status.success(),
+            "window {window}: {}",
+            String::from_utf8_lossy(&recover.stderr)
+        );
+        let report: serde_json::Value = serde_json::from_slice(&recover.stdout).unwrap();
+        assert_eq!(report["replayed_operations"], 0, "window {window}");
+    }
+
+    for seed in [1u64, 7, 42] {
+        let state = base.with_extension(format!("random-{seed}-state.json"));
+        let journal = base.with_extension(format!("random-{seed}-journal.jsonl"));
+        let _ = std::fs::remove_file(&state);
+        let _ = std::fs::remove_file(&journal);
+        let killed = Command::new(env!("CARGO_BIN_EXE_ramforge"))
+            .args([
+                "supervisor",
+                "fault-inject",
+                "--state",
+                state.to_str().unwrap(),
+                "--journal",
+                journal.to_str().unwrap(),
+                "--workloads",
+                workloads.to_str().unwrap(),
+                "--host-budget",
+                "512MiB",
+                "--max-active",
+                "1",
+                "--window",
+                "random",
+                "--seed",
+                &seed.to_string(),
+                "--confirm",
+            ])
+            .output()
+            .expect("random fault injection");
+        assert_eq!(killed.status.code(), Some(137), "seed {seed}");
+        let metadata: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(format!("{}.fault.json", state.to_string_lossy())).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(metadata["seed"], seed);
+        assert!(metadata["selected_window"].as_str().is_some());
+        let recover = Command::new(env!("CARGO_BIN_EXE_ramforge"))
+            .args([
+                "supervisor",
+                "recover",
+                "--state",
+                state.to_str().unwrap(),
+                "--journal",
+                journal.to_str().unwrap(),
+                "--json",
+            ])
+            .output()
+            .expect("recover random fault");
+        assert!(
+            recover.status.success(),
+            "seed {seed}: {}",
+            String::from_utf8_lossy(&recover.stderr)
+        );
+        let report: serde_json::Value = serde_json::from_slice(&recover.stdout).unwrap();
+        assert_eq!(report["replayed_operations"], 0, "seed {seed}");
+    }
+
+    for path in [requests, workloads] {
+        let _ = std::fs::remove_file(path);
+    }
+}
