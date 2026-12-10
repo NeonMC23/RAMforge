@@ -440,6 +440,7 @@ pub fn save_registry_snapshot_with_hook(
     snapshot.checksum = snapshot_checksum(&snapshot)?;
     let bytes = serde_json::to_vec(&snapshot).map_err(|error| error.to_string())?;
     let generation_path = generation_file(journal_path, generation);
+    hook("registry-before-generation");
     write_atomic(&generation_path, &bytes)?;
     hook("registry-after-generation");
     let manifest = OperationRegistryManifest {
@@ -451,12 +452,15 @@ pub fn save_registry_snapshot_with_hook(
     };
     let manifest_bytes = serde_json::to_vec(&manifest).map_err(|error| error.to_string())?;
     let (_, manifest_path) = snapshot_files(journal_path);
+    hook("registry-before-manifest");
     write_atomic(&manifest_path, &manifest_bytes)?;
     hook("registry-after-manifest");
     let (primary, _) = snapshot_files(journal_path);
+    hook("registry-before-primary");
     write_atomic(&primary, &bytes)?;
     hook("registry-after-primary");
     cleanup_registry_generations(journal_path, generation);
+    hook("registry-after-cleanup");
     Ok(snapshot)
 }
 
