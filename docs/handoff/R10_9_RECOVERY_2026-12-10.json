@@ -1,0 +1,430 @@
+{
+  "date": "2026-12-10",
+  "campaign": "R10.9",
+  "model": {
+    "small": "SmolLM2-135M-Instruct-Q4_K_M",
+    "real_test": "Qwen2.5-1.5B-Instruct-Q4_0"
+  },
+  "weighted_service": {
+    "totals": {
+      "submitted": 3,
+      "admitted": 3,
+      "completed": 0,
+      "failed": 0,
+      "cancelled": 3,
+      "rejected": 0,
+      "generated_tokens": 47,
+      "prompt_tokens": 13,
+      "iterations": 30,
+      "wall_ns": 211242367,
+      "tokens_per_second": 222.49324634768934
+    },
+    "reconciliation": {
+      "status": "reconciled",
+      "submitted": 3,
+      "completed": 0,
+      "failed": 0,
+      "cancelled": 3,
+      "rejected": 0,
+      "ledger_active_bytes": 0,
+      "sequences_remaining": 0,
+      "checks": [
+        "submitted=3",
+        "completed=0",
+        "failed=0",
+        "cancelled=3",
+        "rejected=0",
+        "ledger_active_bytes=0",
+        "sequences_remaining=0"
+      ]
+    },
+    "outcomes": [
+      {
+        "request_id": 1,
+        "weight": 4,
+        "state": "cancelled",
+        "generated": 30,
+        "admitted_iteration": 0,
+        "completed_iteration": 30
+      },
+      {
+        "request_id": 2,
+        "weight": 1,
+        "state": "cancelled",
+        "generated": 9,
+        "admitted_iteration": 0,
+        "completed_iteration": 30
+      },
+      {
+        "request_id": 3,
+        "weight": 1,
+        "state": "cancelled",
+        "generated": 8,
+        "admitted_iteration": 5,
+        "completed_iteration": 30
+      }
+    ]
+  },
+  "contention": {
+    "totals": {
+      "submitted": 24,
+      "admitted": 24,
+      "completed": 24,
+      "failed": 0,
+      "cancelled": 0,
+      "rejected": 0,
+      "generated_tokens": 192,
+      "prompt_tokens": 112,
+      "iterations": 117,
+      "wall_ns": 718589114,
+      "tokens_per_second": 267.1902430183489
+    },
+    "reconciliation": {
+      "status": "reconciled",
+      "submitted": 24,
+      "completed": 24,
+      "failed": 0,
+      "cancelled": 0,
+      "rejected": 0,
+      "ledger_active_bytes": 0,
+      "sequences_remaining": 0,
+      "checks": [
+        "submitted=24",
+        "completed=24",
+        "failed=0",
+        "cancelled=0",
+        "rejected=0",
+        "ledger_active_bytes=0",
+        "sequences_remaining=0"
+      ]
+    },
+    "high_weight_4": {
+      "n": 6,
+      "completed": 6,
+      "generated": 48,
+      "wait_median_ms": 73.5,
+      "wait_max_ms": 136,
+      "completion_iter_median": 27.0,
+      "completion_iter_max": 33
+    },
+    "low_weight_1": {
+      "n": 18,
+      "completed": 18,
+      "generated": 144,
+      "wait_median_ms": 312.0,
+      "wait_max_ms": 538,
+      "completion_iter_median": 81.5,
+      "completion_iter_max": 132
+    }
+  },
+  "soak_256": {
+    "totals": {
+      "submitted": 256,
+      "admitted": 256,
+      "completed": 256,
+      "failed": 0,
+      "cancelled": 0,
+      "rejected": 0,
+      "generated_tokens": 2560,
+      "prompt_tokens": 1152,
+      "iterations": 3016,
+      "wall_ns": 12365589123,
+      "tokens_per_second": 207.02612504230785
+    },
+    "reconciliation": {
+      "status": "reconciled",
+      "submitted": 256,
+      "completed": 256,
+      "failed": 0,
+      "cancelled": 0,
+      "rejected": 0,
+      "ledger_active_bytes": 0,
+      "sequences_remaining": 0,
+      "checks": [
+        "submitted=256",
+        "completed=256",
+        "failed=0",
+        "cancelled=0",
+        "rejected=0",
+        "ledger_active_bytes=0",
+        "sequences_remaining=0"
+      ]
+    },
+    "queue_wait_median_ms": 3116.5,
+    "queue_wait_p95_ms": 10528,
+    "queue_wait_max_ms": 11411,
+    "observation": {
+      "measured": true,
+      "source": "continuous session direct observation",
+      "iterations": 3016,
+      "max_active": 4,
+      "max_queued": 209,
+      "max_batch_tokens": 13,
+      "max_host_reserved_bytes": 23592960,
+      "max_vram_reserved_bytes": 0,
+      "sequence_slots": 4,
+      "session_wall_ns": 12365589123,
+      "event_stats": {
+        "emitted": 782,
+        "accepted": 648,
+        "coalesced": 0,
+        "dropped": 654,
+        "retained": 128
+      },
+      "notes": [
+        "sequence removal is logical KV removal; physical page reclamation is not claimed",
+        "reservations are RAMforge logical reservations, not native allocations",
+        "per-request sampling uses an independent seeded RNG"
+      ]
+    },
+    "adaptations": 14
+  },
+  "soak_256_bounded_queue": {
+    "totals": {
+      "submitted": 256,
+      "admitted": 175,
+      "completed": 175,
+      "failed": 0,
+      "cancelled": 0,
+      "rejected": 81,
+      "generated_tokens": 1740,
+      "prompt_tokens": 1152,
+      "iterations": 1970,
+      "wall_ns": 8236558933,
+      "tokens_per_second": 211.2532690112423
+    },
+    "reconciliation": {
+      "status": "reconciled",
+      "submitted": 256,
+      "completed": 175,
+      "failed": 0,
+      "cancelled": 0,
+      "rejected": 81,
+      "ledger_active_bytes": 0,
+      "sequences_remaining": 0,
+      "checks": [
+        "submitted=256",
+        "completed=175",
+        "failed=0",
+        "cancelled=0",
+        "rejected=81",
+        "ledger_active_bytes=0",
+        "sequences_remaining=0"
+      ]
+    },
+    "queue_wait_median_ms": 1828,
+    "queue_wait_max_ms": 7367,
+    "observation": {
+      "measured": true,
+      "source": "continuous session direct observation",
+      "iterations": 1970,
+      "max_active": 4,
+      "max_queued": 128,
+      "max_batch_tokens": 13,
+      "max_host_reserved_bytes": 23592960,
+      "max_vram_reserved_bytes": 0,
+      "sequence_slots": 4,
+      "session_wall_ns": 8236558933,
+      "event_stats": {
+        "emitted": 539,
+        "accepted": 486,
+        "coalesced": 0,
+        "dropped": 411,
+        "retained": 128
+      },
+      "notes": [
+        "sequence removal is logical KV removal; physical page reclamation is not claimed",
+        "reservations are RAMforge logical reservations, not native allocations",
+        "per-request sampling uses an independent seeded RNG"
+      ]
+    },
+    "adaptations": 14
+  },
+  "streaming_overlap": {
+    "schema_version": 1,
+    "path": "/home/neon/Documents/CODE LOCAL/forge/models/qwen2.5-1.5b-instruct-q4_0/qwen2.5-1.5b-instruct-q4_0.gguf",
+    "ram_budget_bytes": 536870912,
+    "threads": 12,
+    "prompt": "Hello",
+    "token_id": 9707,
+    "position": 0,
+    "serial_wall_ns": 540819405,
+    "serial_read_bytes": 737558528,
+    "serial_logical_bytes": 737558528,
+    "overlapped": {
+      "layers": 28,
+      "prefetched_layers": 27,
+      "serial_fallback_layers": 0,
+      "read_busy_ns": 320364330,
+      "compute_busy_ns": 308767170,
+      "wall_ns": 396215267,
+      "cache_evictions": 0,
+      "overlapped_windows": 27,
+      "overlap_ns": 234952008
+    },
+    "overlapped_wall_ns": 396216133,
+    "overlapped_read_bytes": 737558528,
+    "overlapped_logical_bytes": 737558528,
+    "hidden_max_abs_diff": 0.0,
+    "outputs_match": true,
+    "overlap_observed": true,
+    "claim": "legacy-cpu layer load overlapped with real layer compute",
+    "notes": [
+      "both paths execute the real legacy CPU layer forward",
+      "overlap timing is wall-clock, measured in this process",
+      "this is not ForgeCore, GPU or native-kernel overlap evidence",
+      "the overlapped path holds two layer representations and bypasses the decoded-layer cache"
+    ]
+  },
+  "supervised_streaming": {
+    "supervisor_state": "idle",
+    "workload_state": "completed",
+    "served_tokens": 1,
+    "outcome": {
+      "completed": 1,
+      "detail": "legacy-cpu streaming overlap; serial_ns=156081665 overlapped_ns=116779512",
+      "failed": 0,
+      "generated_tokens": 1,
+      "ledger_active_bytes": 0,
+      "sequences_remaining": 0,
+      "session_id": "streaming-stream1",
+      "state": "completed"
+    },
+    "gep_selected": [
+      "stream1"
+    ]
+  },
+  "process_kill_recovery": {
+    "fault_exit": 137,
+    "lock": {
+      "path": "/tmp/r109_e_journal.lock",
+      "pid": 1212942,
+      "acquired_at_unix_ms": 1796904451156,
+      "stale": true
+    },
+    "recovery": {
+      "supervisor_id": "supervisor-1796904451156",
+      "interrupted": true,
+      "state": "recovery_required",
+      "journal_health": {
+        "records": 8,
+        "trailing_incomplete": 0,
+        "corrupt_records": 0,
+        "duplicate_records": 0,
+        "out_of_order_records": 0,
+        "last_sequence": 8,
+        "retained": 8,
+        "max_records": 4096
+      },
+      "classifications": [
+        {
+          "workload_id": "w1",
+          "previous_state": "admitted",
+          "classification": "unknown-outcome",
+          "terminal_state": "recovery_required",
+          "replayed": false
+        }
+      ],
+      "recovery_required": [
+        "w1"
+      ],
+      "replayed_operations": 0
+    },
+    "authorize": {
+      "workload_id": "w1",
+      "mode": "restart_from_beginning",
+      "authorization": "evidence-run",
+      "attempts": 1,
+      "operation_id": "w1:attempt-2",
+      "parent_operation_id": "w1:attempt-1",
+      "applied": true,
+      "reason": "workload reset to registered for a new logical attempt at Some(1796904451185)"
+    },
+    "duplicate_exit": 1,
+    "duplicate_error": "Error: workload w1 is not in recovery-required state (registered)",
+    "verify": {
+      "records": 8,
+      "trailing_incomplete": 0,
+      "corrupt_records": 0,
+      "duplicate_records": 0,
+      "out_of_order_records": 0,
+      "last_sequence": 8,
+      "retained": 8,
+      "max_records": 4096
+    },
+    "compact": {
+      "dropped": 0,
+      "retained": 15,
+      "safe_sequence": 0
+    },
+    "rerun": {
+      "state": "completed",
+      "served_tokens": 2,
+      "attempts": 1,
+      "operation_id": "w1:attempt-2",
+      "parent_operation_id": "w1:attempt-1"
+    }
+  },
+  "compatibility": {
+    "exact": {
+      "class": "exact",
+      "evidence_count": 0,
+      "similarity_bps": 10000,
+      "matched": [
+        "context_key"
+      ],
+      "mismatched": []
+    },
+    "family_no_evidence": {
+      "class": "insufficient_evidence",
+      "evidence_count": 0,
+      "similarity_bps": 10000,
+      "matched": [
+        "policy",
+        "arrival_pattern",
+        "max_active",
+        "max_batch_tokens",
+        "max_prefill_tokens",
+        "max_tokens",
+        "prompt_tokens_within_20pct"
+      ],
+      "mismatched": []
+    },
+    "family_with_evidence": {
+      "class": "compatible_family",
+      "evidence_count": 3,
+      "similarity_bps": 10000,
+      "matched": [
+        "policy",
+        "arrival_pattern",
+        "max_active",
+        "max_batch_tokens",
+        "max_prefill_tokens",
+        "max_tokens",
+        "prompt_tokens_within_20pct"
+      ],
+      "mismatched": []
+    },
+    "incompatible": {
+      "class": "weak_similarity",
+      "evidence_count": 10,
+      "similarity_bps": 4285,
+      "matched": [
+        "max_batch_tokens",
+        "max_prefill_tokens",
+        "prompt_tokens_within_20pct"
+      ],
+      "mismatched": [
+        "policy",
+        "arrival_pattern",
+        "max_active",
+        "max_tokens"
+      ]
+    }
+  },
+  "tests": {
+    "workspace": "1072 passed; 0 failed; 74 ignored",
+    "runtime_real_ignored": "22 passed; 0 failed",
+    "kv_sequences_real_ignored": "1 passed; 0 failed"
+  }
+}

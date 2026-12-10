@@ -371,6 +371,10 @@ pub struct SequenceGenerationReport {
     pub notes: Vec<String>,
 }
 
+fn default_generation_weight() -> u32 {
+    4
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ContinuousGenerationRequest {
     pub prompt: String,
@@ -381,6 +385,8 @@ pub struct ContinuousGenerationRequest {
     pub seed: u64,
     pub stop_tokens: Vec<u32>,
     pub priority: u8,
+    #[serde(default = "default_generation_weight")]
+    pub weight: u32,
     pub deadline_ms: Option<u64>,
     pub arrival_iteration: Option<u64>,
     pub arrival_after_ms: Option<u64>,
@@ -1495,6 +1501,7 @@ impl InferenceService {
                 },
                 stop_tokens: request.stop_tokens.clone(),
                 priority: request.priority,
+                weight: request.weight,
                 deadline_ms: request.deadline_ms,
                 arrival_iteration: request.arrival_iteration,
                 arrival_after_ms: request.arrival_after_ms,

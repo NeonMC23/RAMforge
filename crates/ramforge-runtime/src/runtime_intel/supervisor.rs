@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
@@ -113,8 +114,16 @@ impl WorkloadState {
     }
 }
 
+fn default_execution_kind() -> String {
+    "continuous".to_string()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkloadExecution {
+    #[serde(default = "default_execution_kind")]
+    pub execution_kind: String,
+    #[serde(default)]
+    pub prompt: Option<String>,
     pub model_path: String,
     pub requests_json: String,
     pub context: u32,
@@ -154,6 +163,16 @@ pub struct SupervisedWorkload {
     pub outcome: Option<WorkloadOutcome>,
     pub error: Option<String>,
     pub recovery_required: bool,
+    #[serde(default)]
+    pub attempts: u32,
+    #[serde(default)]
+    pub operation_id: Option<String>,
+    #[serde(default)]
+    pub parent_operation_id: Option<String>,
+    #[serde(default)]
+    pub output_exposed: bool,
+    #[serde(default)]
+    pub recovery_decision: Option<String>,
 }
 
 impl SupervisedWorkload {
@@ -302,6 +321,7 @@ pub enum JournalKind {
     WorkloadFailed,
     WorkloadCancelled,
     WorkloadRecoveryRequired,
+    WorkloadRecoveryAuthorized,
     RecoveryClassification,
     Decision,
 }
@@ -345,6 +365,125 @@ impl JournalHealth {
             || self.corrupt_records > 0
             || self.duplicate_records > 0
             || self.out_of_order_records > 0
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JournalLockStatus {
+    pub path: String,
+    pub pid: u32,
+    pub acquired_at_unix_ms: u64,
+    pub stale: bool,
+}
+
+/// Cross-process single-writer ownership via atomic lock-file creation.
+/// A stale lock is only reclaimed when its process is no longer present or the
+/// lock is older than the configured stale window.
+pub struct JournalLock {
+    path: PathBuf,
+    pid: u32,
+    owned: bool,
+}
+
+impl JournalLock {
+    pub fn acquire(
+        journal_path: &Path,
+        timeout_ms: u64,
+        stale_after_ms: u64,
+    ) -> Result<Self, String> {
+        let path = journal_path.with_extension("lock");
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+            }
+        }
+        let started = Instant::now();
+        loop {
+            match OpenOptions::new().write(true).create_new(true).open(&path) {
+                Ok(mut file) => {
+                    let now = crate::profiling::now_unix_ms().unwrap_or(0);
+                    let body = format!("{}\n{now}\n", std::process::id());
+                    file.write_all(body.as_bytes())
+                        .and_then(|_| file.sync_all())
+                        .map_err(|error| error.to_string())?;
+                    return Ok(Self {
+                        path,
+                        pid: std::process::id(),
+                        owned: true,
+                    });
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                    let stale = Self::status_with_stale(&path, stale_after_ms)?
+                        .map(|status| status.stale)
+                        .unwrap_or(true);
+                    if stale {
+                        let _ = std::fs::remove_file(&path);
+                        continue;
+                    }
+                    if started.elapsed() >= Duration::from_millis(timeout_ms) {
+                        return Err(format!(
+                            "journal is locked by another process at {}",
+                            path.display()
+                        ));
+                    }
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(error) => return Err(format!("acquire journal lock: {error}")),
+            }
+        }
+    }
+
+    pub fn status(path: &Path) -> Result<Option<JournalLockStatus>, String> {
+        Self::status_with_stale(path, 600_000)
+    }
+
+    fn status_with_stale(
+        path: &Path,
+        stale_after_ms: u64,
+    ) -> Result<Option<JournalLockStatus>, String> {
+        let lock_path = path.with_extension("lock");
+        if !lock_path.exists() {
+            return Ok(None);
+        }
+        let text = std::fs::read_to_string(&lock_path).map_err(|error| error.to_string())?;
+        let mut lines = text.lines();
+        let pid = lines
+            .next()
+            .and_then(|value| value.trim().parse::<u32>().ok())
+            .ok_or_else(|| "journal lock has no pid".to_string())?;
+        let acquired_at_unix_ms = lines
+            .next()
+            .and_then(|value| value.trim().parse::<u64>().ok())
+            .unwrap_or(0);
+        let now = crate::profiling::now_unix_ms().unwrap_or(0);
+        let process_missing = pid != std::process::id()
+            && !Path::new(&format!("/proc/{pid}")).exists()
+            && cfg!(target_os = "linux");
+        let stale = process_missing
+            || acquired_at_unix_ms == 0
+            || now.saturating_sub(acquired_at_unix_ms) > stale_after_ms;
+        Ok(Some(JournalLockStatus {
+            path: lock_path.to_string_lossy().to_string(),
+            pid,
+            acquired_at_unix_ms,
+            stale,
+        }))
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn pid(&self) -> u32 {
+        self.pid
+    }
+}
+
+impl Drop for JournalLock {
+    fn drop(&mut self) {
+        if self.owned {
+            let _ = std::fs::remove_file(&self.path);
+        }
     }
 }
 
@@ -484,20 +623,23 @@ impl DurableJournal {
         self.health.records = self.health.records.saturating_add(1);
         self.records.push(record.clone());
         self.health.retained = self.records.len() as u64;
-        if self.records.len() > self.max_records {
-            self.compact()?;
-        }
         Ok(record)
     }
 
-    fn compact(&mut self) -> Result<(), String> {
-        let keep = (self.max_records / 2).max(1);
-        let drop_count = self.records.len().saturating_sub(keep);
+    /// Drop records at or before `safe_sequence`. The caller must have a
+    /// snapshot that already covers this sequence; otherwise recovery would
+    /// lose the only copy of required state.
+    pub fn compact_to(&mut self, safe_sequence: u64) -> Result<usize, String> {
+        let drop_count = self
+            .records
+            .iter()
+            .take_while(|record| record.sequence <= safe_sequence)
+            .count();
         if drop_count == 0 {
-            return Ok(());
+            return Ok(0);
         }
         self.records.drain(0..drop_count);
-        let temp = self.path.with_extension("tmp");
+        let temp = self.path.with_extension("compact.tmp");
         let mut file = File::create(&temp).map_err(|error| error.to_string())?;
         for record in &self.records {
             let checksum = record_checksum(record)?;
@@ -512,8 +654,24 @@ impl DurableJournal {
         }
         file.sync_all().map_err(|error| error.to_string())?;
         std::fs::rename(&temp, &self.path).map_err(|error| error.to_string())?;
+        if let Some(parent) = self.path.parent() {
+            if !parent.as_os_str().is_empty() {
+                if let Ok(directory) = File::open(parent) {
+                    let _ = directory.sync_all();
+                }
+            }
+        }
         self.health.retained = self.records.len() as u64;
-        Ok(())
+        Ok(drop_count)
+    }
+
+    /// Compact only when the journal exceeds its bound and only up to a
+    /// snapshot-safe sequence.
+    pub fn compact_if_needed(&mut self, safe_sequence: u64) -> Result<usize, String> {
+        if self.records.len() <= self.max_records {
+            return Ok(0);
+        }
+        self.compact_to(safe_sequence)
     }
 
     pub fn records(&self) -> &[JournalRecord] {
@@ -605,10 +763,43 @@ fn terminal_from_journal(
         })
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RecoveryMode {
+    Inspect,
+    RestartFromBeginning,
+    Abandon,
+    RequireIntervention,
+}
+
+impl RecoveryMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Inspect => "inspect",
+            Self::RestartFromBeginning => "restart-from-beginning",
+            Self::Abandon => "abandon",
+            Self::RequireIntervention => "require-intervention",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecoveryAuthorization {
+    pub workload_id: String,
+    pub mode: RecoveryMode,
+    pub authorization: String,
+    pub attempts: u32,
+    pub operation_id: Option<String>,
+    pub parent_operation_id: Option<String>,
+    pub applied: bool,
+    pub reason: String,
+}
+
 pub struct RuntimeSupervisor {
     snapshot_path: PathBuf,
     journal: DurableJournal,
     snapshot: SupervisorSnapshot,
+    _lock: JournalLock,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -654,6 +845,7 @@ impl RuntimeSupervisor {
         journal_capacity: usize,
     ) -> Result<Self, String> {
         policy.validate()?;
+        let lock = JournalLock::acquire(journal_path, 2_000, 600_000)?;
         let mut journal = DurableJournal::open(journal_path, journal_capacity)?;
         let existing = load_snapshot(snapshot_path)?;
         let interrupted = existing
@@ -720,17 +912,24 @@ impl RuntimeSupervisor {
             snapshot_path: snapshot_path.to_path_buf(),
             journal,
             snapshot,
+            _lock: lock,
         })
     }
 
-    pub fn load(snapshot_path: &Path, journal_path: &Path, journal_capacity: usize) -> Result<Self, String> {
+    pub fn load(
+        snapshot_path: &Path,
+        journal_path: &Path,
+        journal_capacity: usize,
+    ) -> Result<Self, String> {
         let snapshot = load_snapshot(snapshot_path)?
             .ok_or_else(|| "supervisor snapshot does not exist".to_string())?;
+        let lock = JournalLock::acquire(journal_path, 2_000, 600_000)?;
         let journal = DurableJournal::open(journal_path, journal_capacity)?;
         Ok(Self {
             snapshot_path: snapshot_path.to_path_buf(),
             journal,
             snapshot,
+            _lock: lock,
         })
     }
 
@@ -765,6 +964,9 @@ impl RuntimeSupervisor {
             }
             workload.state = WorkloadState::Registered;
             workload.created_at_unix_ms = crate::profiling::now_unix_ms();
+            if workload.operation_id.is_none() {
+                workload.operation_id = Some(format!("{}:attempt-1", workload.workload_id));
+            }
             let record = self.journal.append(
                 &self.snapshot.supervisor_id,
                 JournalKind::WorkloadRegistered,
@@ -781,7 +983,7 @@ impl RuntimeSupervisor {
             registered.push(workload.workload_id.clone());
             self.snapshot.workloads.push(workload);
         }
-        save_snapshot(&self.snapshot_path, &self.snapshot)?;
+        self.persist()?;
         Ok(registered)
     }
 
@@ -789,11 +991,17 @@ impl RuntimeSupervisor {
         &mut self,
         executor: Option<&mut dyn WorkloadExecutor>,
     ) -> Result<SupervisorTick, String> {
+        self.tick_with_hook(executor, &mut |_| {})
+    }
+
+    pub fn tick_with_hook(
+        &mut self,
+        executor: Option<&mut dyn WorkloadExecutor>,
+        hook: &mut dyn FnMut(&str),
+    ) -> Result<SupervisorTick, String> {
         if !matches!(
             self.snapshot.state,
-            SupervisorState::Active
-                | SupervisorState::Idle
-                | SupervisorState::Degraded
+            SupervisorState::Active | SupervisorState::Idle | SupervisorState::Degraded
         ) {
             return Err(format!(
                 "supervisor cannot tick in state {}",
@@ -940,6 +1148,9 @@ impl RuntimeSupervisor {
         )?;
         self.snapshot.sequence = record.sequence;
         self.snapshot.last_gep_decision = Some(gep.clone());
+        // Persist the admission decision before any execution intent so a
+        // crash after admission is visible to restart recovery.
+        self.persist()?;
         let admitted_ids = self
             .snapshot
             .workloads
@@ -958,6 +1169,7 @@ impl RuntimeSupervisor {
                     .find(|workload| workload.workload_id == workload_id)
                     .cloned()
                     .ok_or_else(|| "admitted workload disappeared".to_string())?;
+                hook("before-intent");
                 let intent = self.journal.append(
                     &self.snapshot.supervisor_id,
                     JournalKind::WorkloadIntent,
@@ -965,9 +1177,13 @@ impl RuntimeSupervisor {
                     None,
                     None,
                     Some("started".to_string()),
-                    Some("durable intent before execution".to_string()),
+                    Some(format!(
+                        "durable intent before execution; operation_id={:?} attempt={}",
+                        snapshot.operation_id, snapshot.attempts
+                    )),
                 )?;
                 self.snapshot.sequence = intent.sequence;
+                hook("after-intent");
                 if let Some(workload) = self
                     .snapshot
                     .workloads
@@ -976,7 +1192,11 @@ impl RuntimeSupervisor {
                 {
                     workload.state = WorkloadState::Running;
                 }
+                // Persist Running + intent before native execution. A crash
+                // after this point is recoverable as unknown-outcome.
+                self.persist()?;
                 let result = executor.execute(&snapshot);
+                hook("after-execution");
                 match result {
                     Ok(result) => {
                         let leak = result.ledger_active_bytes > 0 || result.sequences_remaining > 0;
@@ -1031,6 +1251,7 @@ impl RuntimeSupervisor {
                             Some(result.detail.clone()),
                         )?;
                         self.snapshot.sequence = record.sequence;
+                        hook("after-completion");
                         if state == WorkloadState::Completed {
                             completed.push(workload_id);
                         } else {
@@ -1058,6 +1279,7 @@ impl RuntimeSupervisor {
                             Some(error),
                         )?;
                         self.snapshot.sequence = record.sequence;
+                        hook("after-completion");
                         failed.push(workload_id);
                     }
                 }
@@ -1074,7 +1296,8 @@ impl RuntimeSupervisor {
         } else {
             SupervisorState::Active
         };
-        save_snapshot(&self.snapshot_path, &self.snapshot)?;
+        self.persist()?;
+        hook("after-snapshot");
         Ok(SupervisorTick {
             state: self.snapshot.state,
             admitted,
@@ -1089,8 +1312,124 @@ impl RuntimeSupervisor {
         })
     }
 
+    fn persist(&mut self) -> Result<(), String> {
+        save_snapshot(&self.snapshot_path, &self.snapshot)?;
+        let safe_sequence = self.snapshot.sequence.saturating_sub(64);
+        self.journal
+            .compact_if_needed(safe_sequence)
+            .map_err(|error| error.to_string())?;
+        Ok(())
+    }
+
+    pub fn authorize_recovery(
+        &mut self,
+        workload_id: &str,
+        mode: RecoveryMode,
+        authorization: &str,
+    ) -> Result<RecoveryAuthorization, String> {
+        let workload = self
+            .snapshot
+            .workloads
+            .iter()
+            .find(|workload| workload.workload_id == workload_id)
+            .cloned()
+            .ok_or_else(|| format!("supervised workload {workload_id} not found"))?;
+        if workload.state != WorkloadState::RecoveryRequired && mode != RecoveryMode::Inspect {
+            return Err(format!(
+                "workload {workload_id} is not in recovery-required state ({})",
+                workload.state.label()
+            ));
+        }
+        let mut result = RecoveryAuthorization {
+            workload_id: workload_id.to_string(),
+            mode,
+            authorization: authorization.to_string(),
+            attempts: workload.attempts,
+            operation_id: workload.operation_id.clone(),
+            parent_operation_id: workload.parent_operation_id.clone(),
+            applied: false,
+            reason: String::new(),
+        };
+        if mode == RecoveryMode::Inspect {
+            result.reason = "inspection only; no state changed".to_string();
+            return Ok(result);
+        }
+        if mode == RecoveryMode::RestartFromBeginning && workload.output_exposed {
+            return Err("cannot restart: output was already exposed".to_string());
+        }
+        let now = crate::profiling::now_unix_ms();
+        if let Some(workload) = self
+            .snapshot
+            .workloads
+            .iter_mut()
+            .find(|workload| workload.workload_id == workload_id)
+        {
+            match mode {
+                RecoveryMode::RestartFromBeginning => {
+                    workload.attempts = workload.attempts.saturating_add(1);
+                    workload.parent_operation_id = workload.operation_id.clone();
+                    workload.operation_id =
+                        Some(format!("{workload_id}:attempt-{}", workload.attempts + 1));
+                    workload.state = WorkloadState::Registered;
+                    workload.recovery_required = false;
+                    workload.output_exposed = false;
+                    workload.recovery_decision = Some(format!(
+                        "restart-from-beginning authorized by {authorization}"
+                    ));
+                    result.attempts = workload.attempts;
+                    result.operation_id = workload.operation_id.clone();
+                    result.parent_operation_id = workload.parent_operation_id.clone();
+                    result.reason =
+                        "workload reset to registered for a new logical attempt".to_string();
+                }
+                RecoveryMode::Abandon => {
+                    workload.state = WorkloadState::Cancelled;
+                    workload.recovery_required = false;
+                    workload.recovery_decision =
+                        Some(format!("abandon authorized by {authorization}"));
+                    result.reason = "workload abandoned".to_string();
+                }
+                RecoveryMode::RequireIntervention => {
+                    workload.recovery_decision =
+                        Some(format!("manual intervention required by {authorization}"));
+                    result.reason = "manual intervention required".to_string();
+                }
+                RecoveryMode::Inspect => {}
+            }
+        }
+        self.snapshot
+            .pending_recovery
+            .retain(|id| id != workload_id);
+        let record = self.journal.append(
+            &self.snapshot.supervisor_id,
+            JournalKind::WorkloadRecoveryAuthorized,
+            Some(workload_id.to_string()),
+            None,
+            None,
+            Some(mode.label().to_string()),
+            Some(format!(
+                "authorization={authorization} attempts={} operation_id={:?}",
+                result.attempts, result.operation_id
+            )),
+        )?;
+        self.snapshot.sequence = record.sequence;
+        result.applied = true;
+        result.reason = format!("{} at {:?}", result.reason, now);
+        self.persist()?;
+        Ok(result)
+    }
+
+    #[cfg(test)]
+    fn snapshot_mut(&mut self) -> &mut SupervisorSnapshot {
+        &mut self.snapshot
+    }
+
     pub fn shutdown(&mut self, graceful: bool) -> Result<(), String> {
-        if !self.snapshot.state.can_transition_to(SupervisorState::ShuttingDown) {
+        if !self
+            .snapshot
+            .state
+            .can_transition_to(SupervisorState::ShuttingDown)
+        {
             return Err(format!(
                 "supervisor cannot shut down from {}",
                 self.snapshot.state.label()
@@ -1131,7 +1470,7 @@ impl RuntimeSupervisor {
             None,
         )?;
         self.snapshot.sequence = record.sequence;
-        save_snapshot(&self.snapshot_path, &self.snapshot)
+        self.persist()
     }
 
     pub fn recover(
@@ -1139,6 +1478,7 @@ impl RuntimeSupervisor {
         journal_path: &Path,
         journal_capacity: usize,
     ) -> Result<SupervisorRecoveryReport, String> {
+        let _lock = JournalLock::acquire(journal_path, 2_000, 600_000)?;
         let mut snapshot = load_snapshot(snapshot_path)?
             .ok_or_else(|| "supervisor snapshot does not exist".to_string())?;
         let mut journal = DurableJournal::open(journal_path, journal_capacity)?;
@@ -1230,6 +1570,7 @@ impl RuntimeSupervisor {
         )?;
         snapshot.sequence = record.sequence;
         save_snapshot(snapshot_path, &snapshot)?;
+        let _ = journal.compact_if_needed(snapshot.sequence.saturating_sub(64));
         Ok(SupervisorRecoveryReport {
             supervisor_id: snapshot.supervisor_id,
             interrupted,
@@ -1304,6 +1645,8 @@ mod tests {
             estimated_host_bytes: host,
             estimated_vram_bytes: 0,
             execution: Some(WorkloadExecution {
+                execution_kind: "continuous".to_string(),
+                prompt: None,
                 model_path: "model".to_string(),
                 requests_json: "requests".to_string(),
                 context: 512,
@@ -1320,15 +1663,21 @@ mod tests {
             outcome: None,
             error: None,
             recovery_required: false,
+            attempts: 0,
+            operation_id: None,
+            parent_operation_id: None,
+            output_exposed: false,
+            recovery_decision: None,
         }
     }
 
     fn temp_paths(name: &str) -> (PathBuf, PathBuf) {
-        let base = std::env::temp_dir().join(format!(
-            "ramforge-supervisor-{name}-{}",
-            std::process::id()
-        ));
-        (base.with_extension("state.json"), base.with_extension("journal.jsonl"))
+        let base =
+            std::env::temp_dir().join(format!("ramforge-supervisor-{name}-{}", std::process::id()));
+        (
+            base.with_extension("state.json"),
+            base.with_extension("journal.jsonl"),
+        )
     }
 
     fn policy(max_active: usize, host: u64) -> SupervisorPolicy {
@@ -1456,9 +1805,160 @@ mod tests {
         supervisor.shutdown(true).unwrap();
         let snapshot = load_snapshot(&state).unwrap().unwrap();
         assert!(snapshot.clean_shutdown);
+        drop(supervisor);
         let report = RuntimeSupervisor::recover(&state, &journal, 64).unwrap();
         assert!(!report.interrupted);
         let _ = std::fs::remove_file(state);
         let _ = std::fs::remove_file(journal);
+    }
+
+    #[test]
+    fn second_writer_is_rejected_and_lock_recovers_after_drop() {
+        let (state, journal) = temp_paths("lock");
+        let first = RuntimeSupervisor::start(&state, &journal, policy(1, 10_000), 64).unwrap();
+        let second = RuntimeSupervisor::start(&state, &journal, policy(1, 10_000), 64);
+        assert!(second.is_err());
+        drop(first);
+        let third = RuntimeSupervisor::start(&state, &journal, policy(1, 10_000), 64);
+        assert!(third.is_ok());
+        drop(third);
+        let _ = std::fs::remove_file(state);
+        let _ = std::fs::remove_file(journal);
+    }
+
+    #[test]
+    fn stale_lock_is_reclaimed() {
+        let (state, journal) = temp_paths("stale-lock");
+        let lock_path = journal.with_extension("lock");
+        std::fs::write(&lock_path, "999999\n1\n").unwrap();
+        let supervisor = RuntimeSupervisor::start(&state, &journal, policy(1, 10_000), 64);
+        assert!(supervisor.is_ok());
+        drop(supervisor);
+        let _ = std::fs::remove_file(state);
+        let _ = std::fs::remove_file(journal);
+    }
+
+    #[test]
+    fn compaction_drops_only_snapshot_safe_records() {
+        let (_, journal_path) = temp_paths("compaction");
+        let mut journal = DurableJournal::open(&journal_path, 100).unwrap();
+        for index in 0..10u64 {
+            journal
+                .append(
+                    "sup",
+                    JournalKind::SupervisorHeartbeat,
+                    None,
+                    None,
+                    None,
+                    Some(index.to_string()),
+                    None,
+                )
+                .unwrap();
+        }
+        let dropped = journal.compact_to(5).unwrap();
+        assert_eq!(dropped, 5);
+        assert!(journal.records().iter().all(|record| record.sequence > 5));
+        let reloaded = DurableJournal::open(&journal_path, 100).unwrap();
+        assert_eq!(reloaded.records().len(), 5);
+        assert_eq!(reloaded.health().last_sequence, 10);
+        let _ = std::fs::remove_file(journal_path);
+    }
+
+    #[test]
+    fn recovery_authorization_is_idempotent_and_refuses_exposed_output() {
+        let (state, journal) = temp_paths("recovery-auth");
+        {
+            let mut supervisor =
+                RuntimeSupervisor::start(&state, &journal, policy(1, 10_000), 64).unwrap();
+            supervisor
+                .register_workloads(vec![workload("w1", 0, 1, 128)])
+                .unwrap();
+            let tick = supervisor.tick(None).unwrap();
+            assert_eq!(tick.admitted, vec!["w1".to_string()]);
+        }
+        let report = RuntimeSupervisor::recover(&state, &journal, 64).unwrap();
+        assert!(report.interrupted);
+        let mut supervisor = RuntimeSupervisor::load(&state, &journal, 64).unwrap();
+        // Interrupted work is not silently retried.
+        assert_eq!(
+            supervisor.snapshot().workloads[0].state,
+            WorkloadState::RecoveryRequired
+        );
+        let inspect = supervisor
+            .authorize_recovery("w1", RecoveryMode::Inspect, "manual")
+            .unwrap();
+        assert!(!inspect.applied);
+        let first = supervisor
+            .authorize_recovery("w1", RecoveryMode::RestartFromBeginning, "manual")
+            .unwrap();
+        assert!(first.applied);
+        assert_eq!(first.attempts, 1);
+        assert_eq!(first.operation_id.as_deref(), Some("w1:attempt-2"));
+        // Retrying is rejected: the workload is no longer recovery-required.
+        assert!(supervisor
+            .authorize_recovery("w1", RecoveryMode::RestartFromBeginning, "manual")
+            .is_err());
+        let _ = std::fs::remove_file(&state);
+        let _ = std::fs::remove_file(&journal);
+        let _ = std::fs::remove_file(journal.with_extension("lock"));
+    }
+
+    #[test]
+    fn recovery_authorization_refuses_to_restart_exposed_output() {
+        let (state, journal) = temp_paths("recovery-exposed");
+        let mut supervisor =
+            RuntimeSupervisor::start(&state, &journal, policy(1, 10_000), 64).unwrap();
+        supervisor
+            .register_workloads(vec![workload("w1", 0, 1, 128)])
+            .unwrap();
+        {
+            let w = &mut supervisor.snapshot_mut().workloads[0];
+            w.state = WorkloadState::RecoveryRequired;
+            w.output_exposed = true;
+        }
+        let error = supervisor
+            .authorize_recovery("w1", RecoveryMode::RestartFromBeginning, "manual")
+            .unwrap_err();
+        assert!(error.contains("already exposed"));
+        drop(supervisor);
+        let _ = std::fs::remove_file(&state);
+        let _ = std::fs::remove_file(&journal);
+        let _ = std::fs::remove_file(journal.with_extension("lock"));
+    }
+
+    #[test]
+    fn recovery_authorization_abandons_and_requires_intervention() {
+        let (state, journal) = temp_paths("recovery-abandon");
+        {
+            let mut supervisor =
+                RuntimeSupervisor::start(&state, &journal, policy(1, 10_000), 64).unwrap();
+            supervisor
+                .register_workloads(vec![workload("w1", 0, 1, 128)])
+                .unwrap();
+            {
+                let snapshot = supervisor.snapshot_mut();
+                snapshot.workloads[0].state = WorkloadState::RecoveryRequired;
+                snapshot.workloads[0].recovery_required = true;
+                snapshot.pending_recovery.push("w1".to_string());
+            }
+            let abandoned = supervisor
+                .authorize_recovery("w1", RecoveryMode::Abandon, "operator")
+                .unwrap();
+            assert!(abandoned.applied);
+            assert_eq!(
+                supervisor.snapshot().workloads[0].state,
+                WorkloadState::Cancelled
+            );
+            assert!(supervisor.snapshot().pending_recovery.is_empty());
+        }
+        let reloaded = RuntimeSupervisor::load(&state, &journal, 64).unwrap();
+        assert_eq!(
+            reloaded.snapshot().workloads[0].state,
+            WorkloadState::Cancelled
+        );
+        drop(reloaded);
+        let _ = std::fs::remove_file(&state);
+        let _ = std::fs::remove_file(&journal);
+        let _ = std::fs::remove_file(journal.with_extension("lock"));
     }
 }

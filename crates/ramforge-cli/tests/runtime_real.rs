@@ -1041,6 +1041,289 @@ fn supervisor_persists_runs_and_recovers_interrupted_work() {
 
 #[test]
 #[ignore = "requires FORGE_TEST_MODEL and native llama.cpp libraries"]
+fn supervisor_process_kill_windows_recover_without_duplicate_output() {
+    let base = std::env::temp_dir().join(format!("ramforge-r109-kill-{}", std::process::id()));
+    let requests = base.with_extension("requests.json");
+    let workloads = base.with_extension("workloads.json");
+    std::fs::write(
+        &requests,
+        r#"[{"prompt":"Name three primary colors:","max_tokens":2,"arrival_iteration":0,"seed":1,"weight":4}]"#,
+    )
+    .unwrap();
+    let workload = serde_json::json!([
+        {
+            "workload_id": "w1",
+            "model_path": model(),
+            "requests_json": requests.to_str().unwrap(),
+            "priority": 1,
+            "weight": 4,
+            "estimated_host_bytes": 8388608,
+            "headroom_bytes": 33554432
+        }
+    ]);
+    std::fs::write(&workloads, serde_json::to_vec(&workload).unwrap()).unwrap();
+
+    // Window 1: killed after the intent record was durably appended but
+    // before execution. Recovery must classify unknown-outcome and not replay.
+    let state = base.with_extension("intent-state.json");
+    let journal = base.with_extension("intent-journal.jsonl");
+    let _ = std::fs::remove_file(&state);
+    let _ = std::fs::remove_file(&journal);
+    let killed = Command::new(env!("CARGO_BIN_EXE_ramforge"))
+        .args([
+            "supervisor",
+            "fault-inject",
+            "--state",
+            state.to_str().unwrap(),
+            "--journal",
+            journal.to_str().unwrap(),
+            "--workloads",
+            workloads.to_str().unwrap(),
+            "--host-budget",
+            "512MiB",
+            "--max-active",
+            "1",
+            "--window",
+            "after-intent",
+            "--confirm",
+        ])
+        .output()
+        .expect("fault inject after intent");
+    assert_eq!(killed.status.code(), Some(137), "child must be killed");
+    assert!(
+        journal.with_extension("lock").exists(),
+        "stale lock persists"
+    );
+    let recover = Command::new(env!("CARGO_BIN_EXE_ramforge"))
+        .args([
+            "supervisor",
+            "recover",
+            "--state",
+            state.to_str().unwrap(),
+            "--journal",
+            journal.to_str().unwrap(),
+            "--json",
+        ])
+        .output()
+        .expect("recover after intent kill");
+    assert!(
+        recover.status.success(),
+        "{}",
+        String::from_utf8_lossy(&recover.stderr)
+    );
+    let recovery: serde_json::Value = serde_json::from_slice(&recover.stdout).unwrap();
+    assert_eq!(recovery["interrupted"], true);
+    assert_eq!(recovery["state"], "recovery_required");
+    assert_eq!(recovery["replayed_operations"], 0);
+    assert_eq!(
+        recovery["classifications"][0]["classification"],
+        "unknown-outcome"
+    );
+    // Authorized restart creates a new logical attempt rather than replaying.
+    let authorize = Command::new(env!("CARGO_BIN_EXE_ramforge"))
+        .args([
+            "supervisor",
+            "recovery-authorize",
+            "--state",
+            state.to_str().unwrap(),
+            "--journal",
+            journal.to_str().unwrap(),
+            "--workload",
+            "w1",
+            "--mode",
+            "restart",
+            "--authorization",
+            "integration-test",
+            "--confirm",
+            "--json",
+        ])
+        .output()
+        .expect("authorize restart");
+    assert!(
+        authorize.status.success(),
+        "{}",
+        String::from_utf8_lossy(&authorize.stderr)
+    );
+    let authorization: serde_json::Value = serde_json::from_slice(&authorize.stdout).unwrap();
+    assert_eq!(authorization["applied"], true);
+    assert_eq!(authorization["attempts"], 1);
+    // Running the recovered registry completes exactly once.
+    let rerun = Command::new(env!("CARGO_BIN_EXE_ramforge"))
+        .args([
+            "supervisor",
+            "run",
+            "--state",
+            state.to_str().unwrap(),
+            "--journal",
+            journal.to_str().unwrap(),
+            "--workloads",
+            workloads.to_str().unwrap(),
+            "--host-budget",
+            "512MiB",
+            "--max-active",
+            "1",
+            "--ticks",
+            "1",
+            "--skip-register",
+            "--execute",
+            "--confirm",
+            "--json",
+        ])
+        .output()
+        .expect("rerun recovered workload");
+    assert!(
+        rerun.status.success(),
+        "{}",
+        String::from_utf8_lossy(&rerun.stderr)
+    );
+    let rerun_report: serde_json::Value = serde_json::from_slice(&rerun.stdout).unwrap();
+    assert_eq!(
+        rerun_report["snapshot"]["workloads"][0]["state"],
+        "completed"
+    );
+    assert_eq!(rerun_report["snapshot"]["workloads"][0]["served_tokens"], 2);
+
+    // Window 2: killed after completion journaling but before the snapshot is
+    // persisted. Recovery must find the terminal record and not duplicate work.
+    let state2 = base.with_extension("completion-state.json");
+    let journal2 = base.with_extension("completion-journal.jsonl");
+    let _ = std::fs::remove_file(&state2);
+    let _ = std::fs::remove_file(&journal2);
+    let killed2 = Command::new(env!("CARGO_BIN_EXE_ramforge"))
+        .args([
+            "supervisor",
+            "fault-inject",
+            "--state",
+            state2.to_str().unwrap(),
+            "--journal",
+            journal2.to_str().unwrap(),
+            "--workloads",
+            workloads.to_str().unwrap(),
+            "--host-budget",
+            "512MiB",
+            "--max-active",
+            "1",
+            "--window",
+            "after-completion",
+            "--confirm",
+        ])
+        .output()
+        .expect("fault inject after completion");
+    assert_eq!(killed2.status.code(), Some(137));
+    let recover2 = Command::new(env!("CARGO_BIN_EXE_ramforge"))
+        .args([
+            "supervisor",
+            "recover",
+            "--state",
+            state2.to_str().unwrap(),
+            "--journal",
+            journal2.to_str().unwrap(),
+            "--json",
+        ])
+        .output()
+        .expect("recover after completion kill");
+    assert!(
+        recover2.status.success(),
+        "{}",
+        String::from_utf8_lossy(&recover2.stderr)
+    );
+    let recovery2: serde_json::Value = serde_json::from_slice(&recover2.stdout).unwrap();
+    assert_eq!(recovery2["interrupted"], true);
+    assert_eq!(recovery2["replayed_operations"], 0);
+    assert_eq!(
+        recovery2["classifications"][0]["classification"],
+        "terminal-record-found"
+    );
+    assert_eq!(
+        recovery2["classifications"][0]["terminal_state"],
+        "completed"
+    );
+    assert!(recovery2["recovery_required"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+
+    let intent_lock = journal.with_extension("lock");
+    let completion_lock = journal2.with_extension("lock");
+    for path in [
+        requests,
+        workloads,
+        state,
+        journal,
+        state2,
+        journal2,
+        intent_lock,
+        completion_lock,
+    ] {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+#[test]
+#[ignore = "requires FORGE_TEST_MODEL and native llama.cpp libraries"]
+fn supervisor_executes_supported_streaming_workload_under_lifecycle() {
+    let base = std::env::temp_dir().join(format!("ramforge-r109-stream-{}", std::process::id()));
+    let requests = base.with_extension("requests.json");
+    let workloads = base.with_extension("workloads.json");
+    let state = base.with_extension("state.json");
+    let journal = base.with_extension("journal.jsonl");
+    std::fs::write(&requests, r#"[{"prompt":"Hello","max_tokens":1,"seed":1}]"#).unwrap();
+    let workload = serde_json::json!([
+        {
+            "workload_id": "stream1",
+            "execution_kind": "streaming-overlap",
+            "prompt": "Hello",
+            "model_path": model(),
+            "requests_json": requests.to_str().unwrap(),
+            "priority": 1,
+            "weight": 4,
+            "estimated_host_bytes": 134217728,
+            "headroom_bytes": 33554432
+        }
+    ]);
+    std::fs::write(&workloads, serde_json::to_vec(&workload).unwrap()).unwrap();
+    let run = Command::new(env!("CARGO_BIN_EXE_ramforge"))
+        .args([
+            "supervisor",
+            "run",
+            "--state",
+            state.to_str().unwrap(),
+            "--journal",
+            journal.to_str().unwrap(),
+            "--workloads",
+            workloads.to_str().unwrap(),
+            "--host-budget",
+            "512MiB",
+            "--max-active",
+            "1",
+            "--ticks",
+            "1",
+            "--execute",
+            "--confirm",
+            "--json",
+        ])
+        .output()
+        .expect("run supervised streaming workload");
+    assert!(
+        run.status.success(),
+        "supervised streaming failed: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&run.stdout).unwrap();
+    assert_eq!(report["snapshot"]["workloads"][0]["state"], "completed");
+    assert_eq!(report["snapshot"]["workloads"][0]["served_tokens"], 1);
+    assert!(report["snapshot"]["workloads"][0]["outcome"]["detail"]
+        .as_str()
+        .unwrap()
+        .contains("streaming overlap"));
+    let lock = journal.with_extension("lock");
+    for path in [requests, workloads, state, journal, lock] {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+#[test]
+#[ignore = "requires FORGE_TEST_MODEL and native llama.cpp libraries"]
 fn continuous_session_requires_confirmation() {
     let output = Command::new(env!("CARGO_BIN_EXE_ramforge"))
         .args([

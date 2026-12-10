@@ -39,7 +39,8 @@ pub use controller::{
     ReconciliationCheck, ReconciliationStatus, CONTROLLER_SCHEMA_VERSION,
 };
 pub use optimization::{
-    arbitrate_optimization_proposals, candidate_signature, continuous_identity, correction_scope,
+    arbitrate_optimization_proposals, candidate_signature, classify_workload_compatibility,
+    continuous_identity, correction_scope,
     evaluate_interaction,
     evaluate_objectives, evaluate_optimization, evaluate_recovery, generate_candidates,
     parameter_descriptors, validate_prediction_history,
@@ -55,7 +56,7 @@ pub use optimization::{
     PromotedContinuousConfig, QualitySummary, RecoveryDecision, RecoveryEvaluation,
     RecoveryJournalRecord, RecoveryPolicy, RegressionSignal, RejectedCandidate, RollbackRecord,
     RollbackState, RuntimeConfigValues, ValidationMetricReport, VersionedConfiguration,
-    OPTIMIZATION_SCHEMA_VERSION,
+    WorkloadCompatibility, WorkloadCompatibilityClass, OPTIMIZATION_SCHEMA_VERSION,
 };
 pub use proposal::{
     ActionKind, AutonomyClass, AutonomyPolicy, CapabilityRequirement, PlannerKind, PlannerProposal,
@@ -108,8 +109,9 @@ pub use streaming::{
     PolicyStatus, ReadAccounting, StreamingPlan, StreamingPolicyInfo, STREAMING_SCHEMA_VERSION,
 };
 pub use supervisor::{
-    load_snapshot, save_snapshot, DurableJournal, JournalHealth, JournalKind, JournalRecord,
-    RecoveryClassification, RuntimeSupervisor, SupervisedWorkload, SupervisorPolicy,
+    load_snapshot, save_snapshot, DurableJournal, JournalHealth, JournalKind, JournalLock,
+    JournalLockStatus, JournalRecord, RecoveryAuthorization, RecoveryClassification, RecoveryMode,
+    RuntimeSupervisor, SupervisedWorkload, SupervisorPolicy,
     SupervisorRecoveryReport, SupervisorSnapshot, SupervisorState, SupervisorTick,
     WorkloadExecution, WorkloadExecutionResult, WorkloadExecutor, WorkloadOutcome, WorkloadState,
     DEFAULT_JOURNAL_CAPACITY, JOURNAL_SCHEMA_VERSION, MAX_WORKLOADS, SUPERVISOR_SCHEMA_VERSION,

@@ -84,7 +84,7 @@ direction is not merely "run a model", but:
 | R7 — Core scheduler stabilization | validated | Lifecycle, bounded batching, admission, independent stopping |
 | R8 — Residency correction/stabilization | partially implemented | Supported/advisory scope corrected; native reclaim/migration absent |
 | R9 — Oversized I/O | partially implemented | Legacy CPU out-of-core execution and evidence; ForgeCore streaming and VRAM paths blocked |
-| R10 — Adaptive Runtime & Intelligent Resource Orchestration | partially implemented | R10.0–R10.8: continuous batching, GEP-arbitrated optimization, verified rollback/recovery, persistent supervisor with durable journal and restart recovery; native migration, interruption, per-token GEP and heterogeneous execution blocked |
+| R10 — Adaptive Runtime & Intelligent Resource Orchestration | partially implemented | R10.0–R10.9: continuous batching, GEP-arbitrated optimization, verified rollback/recovery, persistent supervisor with durable journal and restart recovery, authorized idempotent restart, token-level weighted decode and process-kill validation; native migration, interruption, per-token GEP and heterogeneous execution blocked |
 
 ## 2.2 Current test and evidence baseline
 
@@ -150,6 +150,19 @@ At R10.8 implementation:
 cargo test --workspace
 1061 passed; 0 failed; 72 ignored
 ```
+
+At R10.9 implementation:
+
+```text
+cargo test --workspace
+1072 passed; 0 failed; 74 ignored
+```
+
+The 22 ignored `runtime_real` tests and the ignored `kv_sequences_real` test
+were re-executed with the 1.5B model and passed. R10.9 adds process-kill fault
+injection at persistence boundaries, authorized restart-from-beginning recovery
+with idempotency identities, token-level weighted decode service and a 256-request
+soak in addition to the R10.8 evidence.
 
 The 20 ignored `runtime_real` tests and the ignored `kv_sequences_real` test
 were re-executed with the 1.5B model and passed. R10.8 real evidence includes a
@@ -263,16 +276,22 @@ Current local evidence references:
    prediction validation and policy-controlled automatic recovery verified by
    observation. Per-iteration GEP arbitration, background recovery daemons and
    compatible-family workload reuse remain partial.
-10. **R10.8 persistent supervision** is implemented as a foreground supervisor
+10. **R10.9 persistence and fairness hardening** adds cross-process single-writer
+    journal ownership, snapshot-safe compaction, authorized idempotent
+    restart-from-beginning recovery, token-level weighted decode service,
+    evidence-gated workload compatibility, process-kill fault injection and a
+    256-request soak. Multi-writer concurrency, exact continuation, validated
+    family transfer, per-token GEP and multi-hour soak remain partial.
+11. **R10.8 persistent supervision** is implemented as a foreground supervisor
     with a durable checksummed journal, conservative restart recovery, GEP
     workload-admission arbitration, weighted admission and operational CLI.
     Multi-writer durability, per-token GEP, token-level weighted fairness and
     compatible-family workload transfer remain partial.
-11. **R10 implementation** proceeds by the dependency graph in section 7.
-12. R10 remains runtime-only; Model Studio transformations are outside R10.
-13. R7.x hardening may proceed in parallel where it does not depend on R8/R9
+12. **R10 implementation** proceeds by the dependency graph in section 7.
+13. R10 remains runtime-only; Model Studio transformations are outside R10.
+14. R7.x hardening may proceed in parallel where it does not depend on R8/R9
     native reconciliation.
-14. R7.next dynamic scheduling is blocked by forgeCORE/native execution
+15. R7.next dynamic scheduling is blocked by forgeCORE/native execution
     contracts and must not be represented as current functionality.
 
 The sequence is dependency-driven, not merely numerical.
@@ -3129,6 +3148,172 @@ must not duplicate their acceptance criteria.
   during a native execute beyond the admitted-before-intent scenario.
 - **References:** R10 `VALIDATION_STRATEGY.md`.
 
+### R10-H-16 — Cross-process journal writer ownership
+
+- **Status:** validated
+- **Priority:** P0
+- **Phase:** R10.9
+- **Description:** Exclusive single-writer ownership of the durable journal across
+  processes using atomic lock-file creation, writer identity, timeout, contention
+  errors, stale-owner detection and graceful release.
+- **Rationale:** Two writers appending or compacting one journal can corrupt
+  ordering and durability.
+- **Dependencies:** H-14.
+- **Acceptance:** a second live writer is rejected; stale ownership is reclaimed;
+  graceful shutdown releases ownership; lock health is inspectable; read-only
+  inspection remains non-mutating.
+- **Implementation evidence:** `JournalLock`/`JournalLockStatus`, `supervisor
+  journal-lock` and unit tests for second-writer rejection and stale reclaim.
+  Process-kill after-intent leaves a stale lock that recovery reclaims.
+- **Blockers/limits:** the protocol deliberately enforces a single writer; it does
+  not implement concurrent multi-writer append/compaction. Filesystem locks are
+  assumed to provide create-new atomicity.
+- **References:** R10 `TARGET_ARCHITECTURE.md`; R10_9 report.
+
+### R10-H-17 — Snapshot/journal crash consistency and bounded compaction
+
+- **Status:** partially_implemented
+- **Priority:** P0
+- **Phase:** R10.9
+- **Description:** Sequence-bound snapshot and journal protocol with checksummed
+  append, atomic snapshot replacement, directory synchronization and compaction
+  restricted to records already covered by the durable snapshot.
+- **Rationale:** Unbounded journals and unsafe compaction can lose the only
+  reconstructable state.
+- **Dependencies:** H-14, H-16.
+- **Acceptance:** snapshot identifies its sequence; compaction never drops
+  uncovered records; partial/corrupt/duplicate/out-of-order records are detected;
+  recovery is deterministic or explicitly degraded; bounded growth.
+- **Implementation evidence:** `compact_to`/`compact_if_needed`, temp+sync+rename,
+  unit tests for snapshot-safe compaction and checksum corruption; process-kill
+  after intent and after completion recovered deterministically.
+- **Blockers/limits:** not every crash window (snapshot rename, directory sync,
+  compaction rename) has a child-process kill test; durability is fsync/rename,
+  not a formal proof. Multi-generation snapshot retention is not implemented.
+- **References:** R10 `VALIDATION_STRATEGY.md`; R10_9 report.
+
+### R10-H-18 — Authorized and idempotent recovery
+
+- **Status:** partially_implemented
+- **Priority:** P0
+- **Phase:** R10.9
+- **Description:** Typed recovery decisions (inspect, restart-from-beginning,
+  abandon, require-intervention), stable operation identities, attempt counters,
+  duplicate-request detection and refusal to restart when output was exposed.
+- **Rationale:** Detecting uncertainty is insufficient; recovery must be useful
+  without silently duplicating externally visible output.
+- **Dependencies:** H-13, H-14.
+- **Acceptance:** uncertain work is never blindly replayed; operation identity
+  survives restart; duplicate recovery is rejected; at least one real recovery
+  path runs end to end; unsafe recovery is refused; decisions are journaled.
+- **Implementation evidence:** `RecoveryMode`, `RecoveryAuthorization`,
+  `authorize_recovery`, `WorkloadRecoveryAuthorized` journal records and CLI
+  `supervisor recovery-authorize`. Real restart produced `w1:attempt-2` with
+  parent `w1:attempt-1`, completed exactly 2 tokens, and a duplicate request was
+  rejected. Exposed-output restart is refused.
+- **Blockers/limits:** only restart-from-beginning is supported; exact native
+  continuation/resume and reconciliation of partially generated output are not
+  implemented. Manual and policy authorization are recorded but no autonomous
+  policy engine is added.
+- **References:** R10 `VALIDATION_STRATEGY.md`; R10_9 report.
+
+### R10-E-13 — Token-level weighted decode service
+
+- **Status:** validated
+- **Priority:** P1
+- **Phase:** R10.9
+- **Description:** Per-request weight with a deterministic decode deficit
+  (weight 4 = every iteration, weight 1 = every fourth iteration), retaining the
+  existing hard host/VRAM admission budgets, priority semantics and cancellation.
+- **Rationale:** Workload admission weights alone do not allocate generated
+  service.
+- **Dependencies:** E-07/10/11.
+- **Acceptance:** weights affect generated service; low-weight requests progress
+  under sustained competition; priority remains meaningful; accounting survives
+  completion/cancellation; overhead bounded; constraints intact.
+- **Implementation evidence:** `DECODE_WEIGHT_SCALE`, `ActiveRequest.decode_deficit`,
+  per-request weight in requests/outcomes/reports, and CLI JSON weight parsing.
+  Real SmolLM2 run: weight 4 generated 30 tokens while weight 1 generated 9 and 8
+  over the same 30-iteration window. 24-request mixed run completed 24/24 with
+  low-weight progress, ledger 0 and sequences 0.
+- **Blockers/limits:** prefill is not weighted by the same deficit; the policy is
+  decode-token-level for the supported continuous scheduler and has no formal
+  starvation-freedom proof. Cost units are tokens, not a validated compute-cost
+  proxy.
+- **References:** R10 `EXECUTION_SCENARIOS.md`; R10_9 report.
+
+### R10-F-10 — Calibrated workload-family compatibility
+
+- **Status:** partially_implemented
+- **Priority:** P1
+- **Phase:** R10.9
+- **Description:** Typed exact/compatible-family/weak-similarity/incompatible/
+  insufficient-evidence classification with conservative structural matching,
+  prompt-size tolerance and evidence-gated transfer permission.
+- **Rationale:** Exact-only scope limits reuse, but weak similarity must not
+  authorize promotion.
+- **Dependencies:** F-03/08, G-12.
+- **Acceptance:** exact is always safe; incompatible is rejected; family transfer
+  requires real evidence; similarity alone never authorizes; abstention is
+  observable.
+- **Implementation evidence:** `WorkloadCompatibilityClass`,
+  `classify_workload_compatibility`, `transfer_allowed` and CLI
+  `supervisor compatibility`. Real checks returned exact, insufficient-evidence,
+  compatible-family at 3 observations, and weak-similarity for a materially
+  different workload.
+- **Blockers/limits:** no calibration dataset was large enough to authorize real
+  family transfer in promotion; the classifier is not wired into automatic
+  promotion. Evidence-gated abstention is the delivered safe behavior.
+- **References:** R10 `RESOURCE_MODEL.md`; R10_9 report.
+
+### R10-E-14 — Process-kill fault injection and extended soak
+
+- **Status:** partially_implemented
+- **Priority:** P1
+- **Phase:** R10.9
+- **Description:** Child-process termination at controlled persistence windows,
+  restart verification, reservation/sequence leak checks and a 256-request mixed
+  soak with weights, priorities and staggered arrivals.
+- **Rationale:** In-process errors do not prove crash recovery of persisted state.
+- **Dependencies:** H-16/17/18, E-12.
+- **Acceptance:** real child kills at persistence boundaries; deterministic
+  recovery or explicit degraded state; no duplicate externally visible output;
+  no leaks; bounded journal/event growth.
+- **Implementation evidence:** `supervisor fault-inject`; real kills at
+  `after-intent` and `after-completion`, both exit 137. Recovery classified
+  unknown-outcome/terminal-record-found with `replayed_operations=0`. 256/256
+  requests completed with ledger 0, sequences 0, event drops bounded; bounded
+  queue run rejected 81 offered requests explicitly.
+- **Blockers/limits:** not all listed crash windows are exercised (snapshot
+  rename, directory sync, compaction rename, mid-native decode). Soak is 12.4 s,
+  not multi-hour. No mid-inference process kill with partial output exposure.
+- **References:** R10 `VALIDATION_STRATEGY.md`; R10_9 report.
+
+### R10-009 — Supervised supported streaming execution
+
+- **Status:** partially_implemented
+- **Priority:** P2
+- **Phase:** R10.9
+- **Description:** Supervisor executes the supported legacy-CPU streaming overlap
+  workload through the same lifecycle, admission, journal and outcome path used
+  for continuous workloads.
+- **Rationale:** R9-C overlap evidence must be reachable from the supervised
+  runtime without inventing a second controller.
+- **Dependencies:** R9-C, H-13, H-15.
+- **Acceptance:** a real supported streaming workload runs under supervision;
+  memory budget is enforced; output equality and overlap are required for
+  success; cancellation/shutdown remain safe.
+- **Implementation evidence:** `execution_kind=streaming-overlap` in
+  `WorkloadExecution`, CLI executor branch invoking `io overlap-model`, and real
+  supervised run completing with serial 156.1 ms vs overlapped 116.8 ms.
+  Standalone 1.5B overlap: 540.8 ms serial vs 396.2 ms overlapped, identical
+  hidden state.
+- **Blockers/limits:** this is process-level integration of the legacy CPU path,
+  not shared-runtime continuous decode overlap. Decode latency under concurrent
+  mixed load is not measured; the path bypasses the decoded-layer cache and has
+  no cancellation token. ForgeCore/GPU transfer overlap remains unsupported.
+- **References:** R9-C evidence; R10_9 report.
+
 ## R10 ordering and phase summary
 
 1. R10.0 foundations (FND-01..08) precede any execution authority.
@@ -3140,6 +3325,9 @@ must not duplicate their acceptance criteria.
 5. R10.5 heterogeneous/MoE (B, C) is hardware/native gated and mostly blocked.
 6. R10.6 prediction/self-optimization (F, G) follows controller/observation.
 7. R10.7 validation (VAL) runs continuously and closes the milestone.
+8. R10.9 persistence/fairness hardening (H-16/17/18, E-13/14, F-10, R10-009)
+   follows R10.8 supervision and must not claim multi-writer, exact continuation,
+   formal starvation freedom or shared-runtime streaming overlap without evidence.
 
 No R10 objective may be marked validated from a plan, ledger, interface or
 advisory model alone.

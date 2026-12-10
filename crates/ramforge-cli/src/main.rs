@@ -849,6 +849,9 @@ enum SupervisorCommands {
         max_active: usize,
         #[arg(long, default_value_t = 1)]
         ticks: u32,
+        /// Do not re-register workloads; run the persisted registry as-is
+        #[arg(long)]
+        skip_register: bool,
         #[arg(long)]
         execute: bool,
         #[arg(long)]
@@ -896,6 +899,78 @@ enum SupervisorCommands {
     Fairness {
         #[arg(long, value_name = "PATH")]
         state: PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Verify journal framing, checksums and sequence ordering
+    JournalVerify {
+        #[arg(long, value_name = "PATH")]
+        journal: PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Inspect cross-process journal lock ownership
+    JournalLock {
+        #[arg(long, value_name = "PATH")]
+        journal: PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Compact records already covered by the durable snapshot
+    JournalCompact {
+        #[arg(long, value_name = "PATH")]
+        state: PathBuf,
+        #[arg(long, value_name = "PATH")]
+        journal: PathBuf,
+        #[arg(long)]
+        confirm: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Classify compatibility between two persisted workload keys
+    Compatibility {
+        #[arg(long, value_name = "PATH")]
+        source: PathBuf,
+        #[arg(long, value_name = "PATH")]
+        target: PathBuf,
+        #[arg(long, default_value_t = 0)]
+        evidence: u32,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Terminate this process at a controlled persistence boundary (fault injection)
+    FaultInject {
+        #[arg(long, value_name = "PATH")]
+        state: PathBuf,
+        #[arg(long, value_name = "PATH")]
+        journal: PathBuf,
+        #[arg(long, value_name = "PATH")]
+        workloads: PathBuf,
+        #[arg(long, default_value = "512MiB")]
+        host_budget: String,
+        #[arg(long, default_value_t = 1)]
+        max_active: usize,
+        #[arg(long, default_value = "after-intent")]
+        window: String,
+        #[arg(long)]
+        confirm: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Inspect, restart, abandon or require intervention for uncertain work
+    RecoveryAuthorize {
+        #[arg(long, value_name = "PATH")]
+        state: PathBuf,
+        #[arg(long, value_name = "PATH")]
+        journal: PathBuf,
+        #[arg(long)]
+        workload: String,
+        #[arg(long, default_value = "inspect")]
+        mode: String,
+        #[arg(long, default_value = "manual")]
+        authorization: String,
+        #[arg(long)]
+        confirm: bool,
         #[arg(long)]
         json: bool,
     },
@@ -16842,6 +16917,7 @@ struct ContinuousRequestInput {
     prompt: String,
     max_tokens: u32,
     priority: u8,
+    weight: u32,
     temperature: f32,
     top_k: Option<u32>,
     top_p: Option<f32>,
@@ -16896,6 +16972,11 @@ fn continuous_requests_from_json(
                 .and_then(|value| value.as_u64())
                 .map(|value| value as u8)
                 .unwrap_or(defaults.priority),
+            weight: entry
+                .get("weight")
+                .and_then(|value| value.as_u64())
+                .map(|value| value as u32)
+                .unwrap_or(defaults.weight),
             temperature: entry
                 .get("temperature")
                 .and_then(|value| value.as_f64())
@@ -17152,6 +17233,7 @@ fn run_schedule_continuous(
         prompt: String::new(),
         max_tokens,
         priority,
+        weight: 4,
         temperature,
         top_k: None,
         top_p: None,
@@ -17323,6 +17405,7 @@ fn run_schedule_continuous(
             seed: input.seed,
             stop_tokens: input.stop_tokens.clone(),
             priority: input.priority,
+            weight: input.weight,
             deadline_ms: input.deadline_ms,
             arrival_iteration: input.arrival_iteration,
             arrival_after_ms: input.arrival_ms,
@@ -18109,6 +18192,7 @@ fn run_optimize_monitor(
             prompt: String::new(),
             max_tokens,
             priority: 0,
+            weight: 4,
             temperature: 0.0,
             top_k: None,
             top_p: None,
@@ -18606,9 +18690,17 @@ fn default_supervisor_max_tokens() -> u32 { 8 }
 fn default_supervisor_host_bytes() -> u64 { 8 * 1024 * 1024 }
 fn default_supervisor_weight() -> u32 { 1 }
 
+fn default_supervisor_execution_kind() -> String {
+    "continuous".to_string()
+}
+
 #[derive(serde::Deserialize)]
 struct SupervisorWorkloadInput {
     workload_id: String,
+    #[serde(default = "default_supervisor_execution_kind")]
+    execution_kind: String,
+    #[serde(default)]
+    prompt: Option<String>,
     model_path: String,
     requests_json: String,
     #[serde(default = "default_supervisor_context")]
@@ -18649,6 +18741,8 @@ fn load_supervisor_workloads(
             estimated_host_bytes: input.estimated_host_bytes,
             estimated_vram_bytes: input.estimated_vram_bytes,
             execution: Some(ramforge_runtime::runtime_intel::WorkloadExecution {
+                execution_kind: input.execution_kind,
+                prompt: input.prompt,
                 model_path: input.model_path,
                 requests_json: input.requests_json,
                 context: input.context,
@@ -18665,6 +18759,11 @@ fn load_supervisor_workloads(
             outcome: None,
             error: None,
             recovery_required: false,
+            attempts: 0,
+            operation_id: None,
+            parent_operation_id: None,
+            output_exposed: false,
+            recovery_decision: None,
         });
     }
     Ok(workloads)
@@ -18685,6 +18784,66 @@ impl ramforge_runtime::runtime_intel::WorkloadExecutor for SupervisorCliExecutor
             .as_ref()
             .ok_or_else(|| "supervised workload has no execution descriptor".to_string())?;
         let exe = std::env::current_exe().map_err(|error| error.to_string())?;
+        if execution.execution_kind == "streaming-overlap" {
+            let prompt = execution
+                .prompt
+                .clone()
+                .unwrap_or_else(|| "Hello".to_string());
+            let output = std::process::Command::new(&exe)
+                .args([
+                    "io",
+                    "overlap-model",
+                    &execution.model_path,
+                    "--ram",
+                    &self.host_budget,
+                    "--prompt",
+                    &prompt,
+                    "--json",
+                ])
+                .output()
+                .map_err(|error| format!("run supervised streaming workload: {error}"))?;
+            if !output.status.success() {
+                return Err(format!(
+                    "supervised streaming workload failed: {}",
+                    String::from_utf8_lossy(&output.stderr)
+                ));
+            }
+            let report: serde_json::Value = serde_json::from_slice(&output.stdout)
+                .map_err(|error| format!("parse streaming report: {error}"))?;
+            let matched = report
+                .get("outputs_match")
+                .and_then(|value| value.as_bool())
+                .unwrap_or(false);
+            let overlapped = report
+                .get("overlap_observed")
+                .and_then(|value| value.as_bool())
+                .unwrap_or(false);
+            if !matched || !overlapped {
+                return Err(
+                    "streaming workload did not prove overlap with equal output".to_string()
+                );
+            }
+            let serial_ns = report
+                .get("serial_wall_ns")
+                .and_then(|value| value.as_u64())
+                .unwrap_or(0);
+            let overlapped_ns = report
+                .get("overlapped_wall_ns")
+                .and_then(|value| value.as_u64())
+                .unwrap_or(0);
+            return Ok(ramforge_runtime::runtime_intel::WorkloadExecutionResult {
+                session_id: Some(format!("streaming-{}", workload.workload_id)),
+                state: ramforge_runtime::runtime_intel::WorkloadState::Completed,
+                generated_tokens: 1,
+                completed: 1,
+                failed: 0,
+                ledger_active_bytes: 0,
+                sequences_remaining: 0,
+                detail: format!(
+                    "legacy-cpu streaming overlap; serial_ns={serial_ns} overlapped_ns={overlapped_ns}"
+                ),
+            });
+        }
         let mut command = std::process::Command::new(exe);
         command.args([
             "schedule",
@@ -18863,6 +19022,7 @@ fn run_supervisor(command: SupervisorCommands) -> anyhow::Result<()> {
             vram_budget,
             max_active,
             ticks,
+            skip_register,
             execute,
             confirm,
             json,
@@ -18888,10 +19048,12 @@ fn run_supervisor(command: SupervisorCommands) -> anyhow::Result<()> {
                 ramforge_runtime::runtime_intel::DEFAULT_JOURNAL_CAPACITY,
             )
             .map_err(|error| anyhow::anyhow!(error))?;
+            if !skip_register {
             let workloads = load_supervisor_workloads(&workloads)?;
             supervisor
                 .register_workloads(workloads)
                 .map_err(|error| anyhow::anyhow!(error))?;
+            }
             let mut executor = SupervisorCliExecutor {
                 host_budget: format!("{host}"),
                 vram_budget: if vram > 0 { Some(format!("{vram}")) } else { None },
@@ -19058,6 +19220,221 @@ fn run_supervisor(command: SupervisorCommands) -> anyhow::Result<()> {
                         workload.recovery_required
                     );
                 }
+            }
+            Ok(())
+        }
+        SupervisorCommands::FaultInject {
+            state,
+            journal,
+            workloads,
+            host_budget,
+            max_active,
+            window,
+            confirm,
+            json,
+        } => {
+            if !confirm {
+                return Err(anyhow::anyhow!("fault-inject requires --confirm"));
+            }
+            let host = parse_memory_size(&host_budget)
+                .map_err(|error| anyhow::anyhow!("invalid --host-budget: {error}"))?;
+            let mut supervisor = ramforge_runtime::runtime_intel::RuntimeSupervisor::start(
+                &state,
+                &journal,
+                supervisor_policy(host, 0, max_active),
+                ramforge_runtime::runtime_intel::DEFAULT_JOURNAL_CAPACITY,
+            )
+            .map_err(|error| anyhow::anyhow!(error))?;
+            supervisor
+                .register_workloads(load_supervisor_workloads(&workloads)?)
+                .map_err(|error| anyhow::anyhow!(error))?;
+            let mut executor = SupervisorCliExecutor {
+                host_budget: format!("{host}"),
+                vram_budget: None,
+            };
+            let mut hit = false;
+            let target = window.clone();
+            let mut hook = |phase: &str| {
+                if phase == target {
+                    hit = true;
+                    std::process::exit(137);
+                }
+            };
+            let tick = supervisor
+                .tick_with_hook(Some(&mut executor), &mut hook)
+                .map_err(|error| anyhow::anyhow!(error))?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&tick)?);
+            } else {
+                println!(
+                    "Fault injection window {target} was not reached; tick={:?}",
+                    tick
+                );
+            }
+            let _ = hit;
+            Ok(())
+        }
+        SupervisorCommands::RecoveryAuthorize {
+            state,
+            journal,
+            workload,
+            mode,
+            authorization,
+            confirm,
+            json,
+        } => {
+            if !confirm {
+                return Err(anyhow::anyhow!("recovery-authorize requires --confirm"));
+            }
+            let mode = match mode.as_str() {
+                "inspect" => ramforge_runtime::runtime_intel::RecoveryMode::Inspect,
+                "restart" | "restart-from-beginning" => {
+                    ramforge_runtime::runtime_intel::RecoveryMode::RestartFromBeginning
+                }
+                "abandon" => ramforge_runtime::runtime_intel::RecoveryMode::Abandon,
+                "require-intervention" | "intervene" => {
+                    ramforge_runtime::runtime_intel::RecoveryMode::RequireIntervention
+                }
+                other => return Err(anyhow::anyhow!("unknown recovery mode {other:?}")),
+            };
+            let mut supervisor = ramforge_runtime::runtime_intel::RuntimeSupervisor::load(
+                &state,
+                &journal,
+                ramforge_runtime::runtime_intel::DEFAULT_JOURNAL_CAPACITY,
+            )
+            .map_err(|error| anyhow::anyhow!(error))?;
+            let result = supervisor
+                .authorize_recovery(&workload, mode, &authorization)
+                .map_err(|error| anyhow::anyhow!(error))?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&result)?);
+            } else {
+                println!(
+                    "Recovery authorization: workload={} mode={} applied={} attempts={} operation={:?} reason={}",
+                    result.workload_id,
+                    result.mode.label(),
+                    result.applied,
+                    result.attempts,
+                    result.operation_id,
+                    result.reason
+                );
+            }
+            Ok(())
+        }
+        SupervisorCommands::JournalVerify { journal, json } => {
+            let journal = ramforge_runtime::runtime_intel::DurableJournal::open(
+                &journal,
+                ramforge_runtime::runtime_intel::DEFAULT_JOURNAL_CAPACITY,
+            )
+            .map_err(|error| anyhow::anyhow!(error))?;
+            let health = journal.health();
+            if json {
+                println!("{}", serde_json::to_string_pretty(&health)?);
+            } else {
+                println!(
+                    "journal verify: records={} retained={} last_sequence={} corrupt={} trailing={} duplicates={} out_of_order={}",
+                    health.records,
+                    health.retained,
+                    health.last_sequence,
+                    health.corrupt_records,
+                    health.trailing_incomplete,
+                    health.duplicate_records,
+                    health.out_of_order_records
+                );
+            }
+            if health.degraded() {
+                return Err(anyhow::anyhow!("journal is degraded"));
+            }
+            Ok(())
+        }
+        SupervisorCommands::JournalLock { journal, json } => {
+            let status = ramforge_runtime::runtime_intel::JournalLock::status(&journal)
+                .map_err(|error| anyhow::anyhow!(error))?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&status)?);
+            } else if let Some(status) = &status {
+                println!(
+                    "journal lock: path={} pid={} acquired_at_ms={} stale={}",
+                    status.path, status.pid, status.acquired_at_unix_ms, status.stale
+                );
+            } else {
+                println!("journal lock: unlocked");
+            }
+            Ok(())
+        }
+        SupervisorCommands::JournalCompact {
+            state,
+            journal,
+            confirm,
+            json,
+        } => {
+            if !confirm {
+                return Err(anyhow::anyhow!("journal-compact requires --confirm"));
+            }
+            let snapshot = ramforge_runtime::runtime_intel::load_snapshot(&state)
+                .map_err(|error| anyhow::anyhow!(error))?
+                .ok_or_else(|| anyhow::anyhow!("supervisor snapshot does not exist"))?;
+            let lock =
+                ramforge_runtime::runtime_intel::JournalLock::acquire(&journal, 2_000, 600_000)
+                    .map_err(|error| anyhow::anyhow!(error))?;
+            let mut journal = ramforge_runtime::runtime_intel::DurableJournal::open(
+                &journal,
+                ramforge_runtime::runtime_intel::DEFAULT_JOURNAL_CAPACITY,
+            )
+            .map_err(|error| anyhow::anyhow!(error))?;
+            let safe_sequence = snapshot.sequence.saturating_sub(64);
+            let dropped = journal
+                .compact_to(safe_sequence)
+                .map_err(|error| anyhow::anyhow!(error))?;
+            drop(lock);
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "dropped": dropped,
+                        "safe_sequence": safe_sequence,
+                        "retained": journal.health().retained,
+                    }))?
+                );
+            } else {
+                println!(
+                    "journal compact: dropped={dropped} safe_sequence={safe_sequence} retained={}",
+                    journal.health().retained
+                );
+            }
+            Ok(())
+        }
+        SupervisorCommands::Compatibility {
+            source,
+            target,
+            evidence,
+            json,
+        } => {
+            let read = |path: &std::path::Path| -> anyhow::Result<
+                ramforge_runtime::runtime_intel::ContinuousWorkloadKey,
+            > {
+                let text = std::fs::read_to_string(path)
+                    .map_err(|error| anyhow::anyhow!("read workload key: {error}"))?;
+                serde_json::from_str(&text)
+                    .map_err(|error| anyhow::anyhow!("parse workload key: {error}"))
+            };
+            let source = read(&source)?;
+            let target = read(&target)?;
+            let compatibility = ramforge_runtime::runtime_intel::classify_workload_compatibility(
+                &source, &target, evidence,
+            );
+            if json {
+                println!("{}", serde_json::to_string_pretty(&compatibility)?);
+            } else {
+                println!(
+                    "compatibility: class={} similarity_bps={} evidence={} transfer_allowed={} matched={:?} mismatched={:?}",
+                    compatibility.class.label(),
+                    compatibility.similarity_bps,
+                    compatibility.evidence_count,
+                    compatibility.transfer_allowed(),
+                    compatibility.matched,
+                    compatibility.mismatched
+                );
             }
             Ok(())
         }

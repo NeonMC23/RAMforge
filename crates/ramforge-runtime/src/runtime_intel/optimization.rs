@@ -415,6 +415,8 @@ pub struct PromotedContinuousConfig {
     pub experiment_id: String,
     #[serde(default)]
     pub workload_key: Option<ContinuousWorkloadKey>,
+    #[serde(default)]
+    pub evidence_count: u32,
     pub max_active: usize,
     pub max_batch_tokens: u32,
     pub max_prefill_tokens: u32,
@@ -575,6 +577,11 @@ impl OptimizationRegistry {
                 schema_version: OPTIMIZATION_SCHEMA_VERSION,
                 experiment_id: experiment.experiment_id.clone(),
                 workload_key: Some(experiment.workload_key.clone()),
+                evidence_count: experiment
+                    .prediction
+                    .first()
+                    .map(|prediction| prediction.evidence_count)
+                    .unwrap_or(1),
                 max_active: config.max_active,
                 max_batch_tokens: config.max_batch_tokens,
                 max_prefill_tokens: config.max_prefill_tokens,
@@ -840,6 +847,12 @@ impl OptimizationRegistry {
             self.promoted = Some(PromotedContinuousConfig {
                 schema_version: OPTIMIZATION_SCHEMA_VERSION,
                 experiment_id: format!("rollback-{from_version}"),
+                evidence_count: self
+                    .versions
+                    .iter()
+                    .find(|version| version.version_id == to_version)
+                    .map(|_| 1)
+                    .unwrap_or(0),
                 workload_key: self
                     .versions
                     .iter()
@@ -2695,6 +2708,138 @@ pub fn validate_prediction_history(
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkloadCompatibilityClass {
+    Exact,
+    CompatibleFamily,
+    WeakSimilarity,
+    Incompatible,
+    InsufficientEvidence,
+}
+
+impl WorkloadCompatibilityClass {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Exact => "exact",
+            Self::CompatibleFamily => "compatible-family",
+            Self::WeakSimilarity => "weak-similarity",
+            Self::Incompatible => "incompatible",
+            Self::InsufficientEvidence => "insufficient-evidence",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkloadCompatibility {
+    pub schema_version: u32,
+    pub class: WorkloadCompatibilityClass,
+    /// Ranking signal only; it never authorizes transfer by itself.
+    pub similarity_bps: u16,
+    pub evidence_count: u32,
+    pub matched: Vec<String>,
+    pub mismatched: Vec<String>,
+    pub reasons: Vec<String>,
+}
+
+impl WorkloadCompatibility {
+    /// Exact scope always permits reuse. Family scope requires both a
+    /// compatible-family classification and at least three independent
+    /// observations. Weak similarity never permits transfer.
+    pub fn transfer_allowed(&self) -> bool {
+        match self.class {
+            WorkloadCompatibilityClass::Exact => true,
+            WorkloadCompatibilityClass::CompatibleFamily => self.evidence_count >= 3,
+            _ => false,
+        }
+    }
+}
+
+fn near_ratio(left: u64, right: u64, tolerance_bps: u32) -> bool {
+    let left = left.max(1) as f64;
+    let right = right.max(1) as f64;
+    let ratio = if left > right {
+        right / left
+    } else {
+        left / right
+    };
+    ratio * 10_000.0 >= f64::from(10_000 - tolerance_bps)
+}
+
+pub fn classify_workload_compatibility(
+    source: &ContinuousWorkloadKey,
+    target: &ContinuousWorkloadKey,
+    evidence_count: u32,
+) -> WorkloadCompatibility {
+    if source.context_key() == target.context_key() {
+        return WorkloadCompatibility {
+            schema_version: OPTIMIZATION_SCHEMA_VERSION,
+            class: WorkloadCompatibilityClass::Exact,
+            similarity_bps: 10_000,
+            evidence_count,
+            matched: vec!["context_key".to_string()],
+            mismatched: Vec::new(),
+            reasons: vec!["exact workload identity".to_string()],
+        };
+    }
+    let mut matched = Vec::new();
+    let mut mismatched = Vec::new();
+    let mut check = |name: &str, equal: bool| {
+        if equal {
+            matched.push(name.to_string());
+        } else {
+            mismatched.push(name.to_string());
+        }
+    };
+    check("policy", source.policy == target.policy);
+    check(
+        "arrival_pattern",
+        source.arrival_pattern == target.arrival_pattern,
+    );
+    check("max_active", source.max_active == target.max_active);
+    check(
+        "max_batch_tokens",
+        source.max_batch_tokens == target.max_batch_tokens,
+    );
+    check(
+        "max_prefill_tokens",
+        source.max_prefill_tokens == target.max_prefill_tokens,
+    );
+    check("max_tokens", source.max_tokens == target.max_tokens);
+    let prompt_close = near_ratio(source.prompt_tokens, target.prompt_tokens, 2_000);
+    check("prompt_tokens_within_20pct", prompt_close);
+    let structural = source.policy == target.policy
+        && source.arrival_pattern == target.arrival_pattern
+        && source.max_active == target.max_active
+        && source.max_batch_tokens == target.max_batch_tokens
+        && source.max_prefill_tokens == target.max_prefill_tokens
+        && source.max_tokens == target.max_tokens
+        && prompt_close;
+    let class = if structural && evidence_count >= 3 {
+        WorkloadCompatibilityClass::CompatibleFamily
+    } else if structural {
+        WorkloadCompatibilityClass::InsufficientEvidence
+    } else if matched.len() >= 3 {
+        WorkloadCompatibilityClass::WeakSimilarity
+    } else {
+        WorkloadCompatibilityClass::Incompatible
+    };
+    let similarity_bps =
+        ((matched.len() * 10_000) / (matched.len() + mismatched.len()).max(1)) as u16;
+    WorkloadCompatibility {
+        schema_version: OPTIMIZATION_SCHEMA_VERSION,
+        class,
+        similarity_bps,
+        evidence_count,
+        matched,
+        mismatched,
+        reasons: vec![
+            format!("classification {}", class.label()),
+            "similarity is a ranking signal, not transfer authorization".to_string(),
+        ],
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3514,5 +3659,56 @@ mod tests {
         assert_eq!(metric.training_samples, 3);
         assert_eq!(metric.validation_samples, 3);
         assert!(metric.corrected_mape_bps < metric.mape_bps);
+    }
+    fn compat_key(prompt_tokens: u64, max_tokens: u32) -> ContinuousWorkloadKey {
+        ContinuousWorkloadKey::from_config(
+            &ContinuousConfig::default(),
+            max_tokens,
+            prompt_tokens,
+            "steady",
+        )
+    }
+
+    #[test]
+    fn compatibility_exact_scope_always_transfers() {
+        let key = compat_key(10, 8);
+        let compatibility = classify_workload_compatibility(&key, &key, 0);
+        assert_eq!(compatibility.class, WorkloadCompatibilityClass::Exact);
+        assert!(compatibility.transfer_allowed());
+    }
+
+    #[test]
+    fn compatibility_family_requires_evidence_and_conservative_ratio() {
+        let source = compat_key(10, 8);
+        let target = compat_key(11, 8);
+        let without_evidence = classify_workload_compatibility(&source, &target, 1);
+        assert_eq!(
+            without_evidence.class,
+            WorkloadCompatibilityClass::InsufficientEvidence
+        );
+        assert!(!without_evidence.transfer_allowed());
+        let with_evidence = classify_workload_compatibility(&source, &target, 3);
+        assert_eq!(
+            with_evidence.class,
+            WorkloadCompatibilityClass::CompatibleFamily
+        );
+        assert!(with_evidence.transfer_allowed());
+    }
+
+    #[test]
+    fn compatibility_rejects_materially_different_workloads() {
+        let source = compat_key(10, 8);
+        let mut target = compat_key(10, 8);
+        target.policy = "priority".to_string();
+        target.arrival_pattern = "bursty".to_string();
+        target.max_active = 8;
+        target.max_tokens = 64;
+        let compatibility = classify_workload_compatibility(&source, &target, 10);
+        assert!(!compatibility.transfer_allowed());
+        assert!(matches!(
+            compatibility.class,
+            WorkloadCompatibilityClass::WeakSimilarity | WorkloadCompatibilityClass::Incompatible
+        ));
+        assert!(compatibility.similarity_bps < 10_000);
     }
 }

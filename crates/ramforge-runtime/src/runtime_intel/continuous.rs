@@ -30,6 +30,12 @@ use super::scheduler::{
 use crate::sampling::Sampler;
 
 pub const CONTINUOUS_SCHEMA_VERSION: u32 = 1;
+/// Decode every iteration at weight 4; lower weights are served less often.
+pub const DECODE_WEIGHT_SCALE: u32 = 4;
+
+fn default_weight() -> u32 {
+    DECODE_WEIGHT_SCALE
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -94,6 +100,8 @@ pub struct ContinuousRequest {
     pub arrival_after_ms: Option<u64>,
     /// Cancel at this iteration boundary, if the request is still active.
     pub cancel_iteration: Option<u64>,
+    #[serde(default = "default_weight")]
+    pub weight: u32,
     pub estimated_host_bytes: u64,
     pub estimated_vram_bytes: u64,
 }
@@ -122,6 +130,12 @@ impl ContinuousRequest {
             ));
         }
         self.sampling.validate()?;
+        if self.weight == 0 || self.weight > 64 {
+            return Err(format!(
+                "continuous request {} weight must be in 1..=64",
+                self.request_id
+            ));
+        }
         if self.estimated_host_bytes == 0 && self.estimated_vram_bytes == 0 {
             return Err(format!(
                 "continuous request {} has no resource estimate",
@@ -210,6 +224,8 @@ pub trait ContinuousEngine {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ContinuousRequestOutcome {
     pub request_id: u64,
+    #[serde(default = "default_weight")]
+    pub weight: u32,
     pub sequence: Option<u32>,
     pub state: ContinuousRequestState,
     pub prompt_tokens: u64,
@@ -429,6 +445,8 @@ pub struct ContinuousRunInput {
 struct ActiveRequest {
     request: ContinuousRequest,
     sequence: u32,
+    weight: u32,
+    decode_deficit: u32,
     state: ContinuousRequestState,
     prefill_offset: usize,
     generated: Vec<u32>,
@@ -633,6 +651,7 @@ pub fn run_continuous_session<E: ContinuousEngine>(
                         request.request_id,
                         ContinuousRequestOutcome {
                             request_id: request.request_id,
+                            weight: request.weight,
                             sequence: None,
                             state: ContinuousRequestState::Queued,
                             prompt_tokens: request.prompt_tokens.len() as u64,
@@ -659,6 +678,7 @@ pub fn run_continuous_session<E: ContinuousEngine>(
                         request.request_id,
                         ContinuousRequestOutcome {
                             request_id: request.request_id,
+                            weight: request.weight,
                             sequence: None,
                             state: ContinuousRequestState::Rejected,
                             prompt_tokens: request.prompt_tokens.len() as u64,
@@ -723,12 +743,14 @@ pub fn run_continuous_session<E: ContinuousEngine>(
                     outcome.completed_at_ms = Some(now_ms);
                     outcome.completed_at_ns = Some(duration_ns(started.elapsed()));
                     outcome.stop_reason = Some("cancelled".to_string());
+                    outcome.generated_tokens = active_request.generated.clone();
                     outcome.error = match (released, ledger_ok) {
                         (Ok(()), true) => None,
                         (Err(error), _) => Some(error),
                         (_, false) => Some("reservation release failed".to_string()),
                     };
                 }
+                totals.generated_tokens += active_request.generated.len() as u64;
                 if state == ContinuousRequestState::Cancelled {
                     free_sequences.push_back(active_request.sequence);
                     totals.cancelled += 1;
@@ -812,6 +834,8 @@ pub fn run_continuous_session<E: ContinuousEngine>(
                     let rng = StdRng::seed_from_u64(request.sampling.seed);
                     let cancel_iteration = request.cancel_iteration;
                     let active_request = ActiveRequest {
+                        weight: request.weight,
+                        decode_deficit: DECODE_WEIGHT_SCALE,
                         request,
                         sequence,
                         state: ContinuousRequestState::Prefilling,
@@ -910,8 +934,17 @@ pub fn run_continuous_session<E: ContinuousEngine>(
         // token per already-decoding request.
         let mut steps = Vec::new();
         let mut decode_tokens = 0u32;
-        for active_request in active.values() {
+        for active_request in active.values_mut() {
             if active_request.state == ContinuousRequestState::Decoding {
+                active_request.decode_deficit = active_request
+                    .decode_deficit
+                    .saturating_add(active_request.weight);
+                if active_request.decode_deficit < DECODE_WEIGHT_SCALE {
+                    continue;
+                }
+                active_request.decode_deficit = active_request
+                    .decode_deficit
+                    .saturating_sub(DECODE_WEIGHT_SCALE);
                 let position = active_request
                     .request
                     .prompt_tokens
@@ -1044,11 +1077,13 @@ pub fn run_continuous_session<E: ContinuousEngine>(
                         );
                         if let Some(outcome) = outcomes.get_mut(&id) {
                             outcome.state = ContinuousRequestState::Failed;
+                            outcome.generated_tokens = active_request.generated.clone();
                             outcome.error = Some(format!("native continuous step failed: {error}"));
                             outcome.completed_iteration = Some(iteration);
                             outcome.completed_at_ms = Some(now_ms);
                     outcome.completed_at_ns = Some(duration_ns(started.elapsed()));
                         }
+                        totals.generated_tokens += active_request.generated.len() as u64;
                         totals.failed += 1;
                     }
                 }
@@ -1080,8 +1115,10 @@ pub fn run_continuous_session<E: ContinuousEngine>(
                         outcome.error = engine_error.clone();
                         outcome.completed_iteration = Some(iteration);
                         outcome.completed_at_ms = Some(now_ms);
+                        outcome.generated_tokens = active_request.generated.clone();
                     outcome.completed_at_ns = Some(duration_ns(started.elapsed()));
                     }
+                    totals.generated_tokens += active_request.generated.len() as u64;
                     totals.failed += 1;
                 }
             }
@@ -1116,7 +1153,9 @@ pub fn run_continuous_session<E: ContinuousEngine>(
             let token = match sampled {
                 Ok(token) => token,
                 Err(error) => {
+                    let mut generated = Vec::new();
                     if let Some(mut removed) = active.remove(&id) {
+                        generated = removed.generated.clone();
                         let _ = engine.release_sequence(sequence);
                         let _ = release_request_reservations(&mut ledger, &mut removed);
                     }
@@ -1126,8 +1165,10 @@ pub fn run_continuous_session<E: ContinuousEngine>(
                         &format!("sampling failed: {error}"),
                         &mut admission,
                     );
+                    totals.generated_tokens += generated.len() as u64;
                     if let Some(outcome) = outcomes.get_mut(&id) {
                         outcome.state = ContinuousRequestState::Failed;
+                        outcome.generated_tokens = generated;
                         outcome.error = Some(format!("sampling failed: {error}"));
                         outcome.completed_iteration = Some(iteration);
                         outcome.completed_at_ms = Some(now_ms);
@@ -1373,10 +1414,12 @@ pub fn run_continuous_session<E: ContinuousEngine>(
                 } else {
                     ContinuousRequestState::RecoveryRequired
                 };
+                outcome.generated_tokens = active_request.generated.clone();
                 outcome.error = Some("continuous iteration budget exhausted".to_string());
                 outcome.completed_iteration = Some(totals.iterations);
                 outcome.completed_at_ms = crate::profiling::now_unix_ms();
             }
+            totals.generated_tokens += active_request.generated.len() as u64;
             totals.failed += 1;
         }
     }
@@ -1387,6 +1430,7 @@ pub fn run_continuous_session<E: ContinuousEngine>(
             request.request_id,
             ContinuousRequestOutcome {
                 request_id: request.request_id,
+                weight: request.weight,
                 sequence: None,
                 state: ContinuousRequestState::Rejected,
                 prompt_tokens: request.prompt_tokens.len() as u64,
@@ -1885,6 +1929,7 @@ mod tests {
             sampling: SamplingSpec::greedy(id),
             stop_tokens: Vec::new(),
             priority: 1,
+            weight: 4,
             deadline_ms: None,
             arrival_iteration,
             arrival_after_ms: None,
@@ -2169,9 +2214,77 @@ mod tests {
         let mut engine = FakeEngine::new();
         let error = run_continuous_session(
             &mut engine,
-            input(vec![request(1, 2, Some(0)), request(1, 2, Some(0))], 1_000_000),
+            input(
+                vec![request(1, 2, Some(0)), request(1, 2, Some(0))],
+                1_000_000,
+            ),
         )
         .unwrap_err();
         assert!(error.contains("duplicate"));
+    }
+
+    #[test]
+    fn weighted_decode_service_prefers_higher_weight_without_starvation() {
+        let mut high = request(1, 8, Some(0));
+        high.weight = 4;
+        let mut low = request(2, 8, Some(0));
+        low.weight = 1;
+        let mut engine = FakeEngine::new();
+        let report =
+            run_continuous_session(&mut engine, input(vec![high, low], 1_000_000)).unwrap();
+        let high = report
+            .outcomes
+            .iter()
+            .find(|outcome| outcome.request_id == 1)
+            .unwrap();
+        let low = report
+            .outcomes
+            .iter()
+            .find(|outcome| outcome.request_id == 2)
+            .unwrap();
+        assert_eq!(high.state, ContinuousRequestState::Completed);
+        assert_eq!(low.state, ContinuousRequestState::Completed);
+        assert_eq!(high.generated_tokens.len(), 8);
+        assert_eq!(low.generated_tokens.len(), 8);
+        assert!(
+            high.completed_iteration.unwrap() < low.completed_iteration.unwrap(),
+            "higher weight should complete earlier under equal output length"
+        );
+        assert_eq!(report.reconciliation.ledger_active_bytes, 0);
+    }
+
+    #[test]
+    fn weighted_decode_share_is_proportional_and_starvation_free() {
+        let mut high = request(1, 64, Some(0));
+        high.weight = 4;
+        high.cancel_iteration = Some(40);
+        let mut low = request(2, 64, Some(0));
+        low.weight = 1;
+        low.cancel_iteration = Some(40);
+        let mut engine = FakeEngine::new();
+        let report =
+            run_continuous_session(&mut engine, input(vec![high, low], 1_000_000)).unwrap();
+        let high = report
+            .outcomes
+            .iter()
+            .find(|outcome| outcome.request_id == 1)
+            .unwrap();
+        let low = report
+            .outcomes
+            .iter()
+            .find(|outcome| outcome.request_id == 2)
+            .unwrap();
+        assert!(
+            !low.generated_tokens.is_empty(),
+            "low-weight request must make progress"
+        );
+        assert!(
+            high.generated_tokens.len() >= low.generated_tokens.len() * 3,
+            "weight 4 should receive materially more service: high={} low={}",
+            high.generated_tokens.len(),
+            low.generated_tokens.len()
+        );
+        assert_eq!(report.reconciliation.ledger_active_bytes, 0);
+        assert_eq!(report.reconciliation.sequences_remaining, 0);
     }
 }
