@@ -321,6 +321,14 @@ pub struct ContinuousRequestOutcome {
     pub deadline_ms: Option<u64>,
     #[serde(default = "default_deadline_state")]
     pub deadline_state: String,
+    #[serde(default)]
+    pub configuration_version: u64,
+    #[serde(default)]
+    pub configuration_identity: String,
+    #[serde(default)]
+    pub request_configuration_version: u64,
+    #[serde(default)]
+    pub policy_version: String,
 }
 
 fn default_deadline_state() -> String {
@@ -907,6 +915,13 @@ pub fn run_continuous_session<E: ContinuousEngine>(
                             weighted_service_ns: 0,
                             deadline_ms: request.deadline_ms,
                             deadline_state: "pending".to_string(),
+                            configuration_version: input.configuration_version,
+                            configuration_identity: format!(
+                                "runtime-config-v{}",
+                                input.configuration_version
+                            ),
+                            request_configuration_version: input.configuration_version,
+                            policy_version: "autonomy-default-v1".to_string(),
                         },
                     );
                 }
@@ -940,6 +955,13 @@ pub fn run_continuous_session<E: ContinuousEngine>(
                             weighted_service_ns: 0,
                             deadline_ms: request.deadline_ms,
                             deadline_state: "pending".to_string(),
+                            configuration_version: input.configuration_version,
+                            configuration_identity: format!(
+                                "runtime-config-v{}",
+                                input.configuration_version
+                            ),
+                            request_configuration_version: input.configuration_version,
+                            policy_version: "autonomy-default-v1".to_string(),
                         },
                     );
                 }
@@ -1812,6 +1834,13 @@ pub fn run_continuous_session<E: ContinuousEngine>(
                 } else {
                     "none".to_string()
                 },
+                configuration_version: input.configuration_version,
+                configuration_identity: format!(
+                    "runtime-config-v{}",
+                    input.configuration_version
+                ),
+                request_configuration_version: input.configuration_version,
+                policy_version: "autonomy-default-v1".to_string(),
             },
         );
     }
@@ -2827,5 +2856,21 @@ mod tests {
         assert_eq!(report.underpredictions, 2);
         assert!(report.mae_ns > 0.0);
         assert!(report.insufficient_evidence);
+    }
+
+    #[test]
+    fn request_outcomes_record_configuration_identity() {
+        let mut input = input(vec![request(1, 2, Some(0))], 1_000_000);
+        input.configuration_version = 7;
+        let mut engine = FakeEngine::new();
+        let report = run_continuous_session(&mut engine, input).unwrap();
+        assert_eq!(report.configuration_version, 7);
+        assert_eq!(report.observation.configuration_version, 7);
+        for outcome in &report.outcomes {
+            assert_eq!(outcome.configuration_version, 7);
+            assert_eq!(outcome.request_configuration_version, 7);
+            assert_eq!(outcome.configuration_identity, "runtime-config-v7");
+            assert_eq!(outcome.policy_version, "autonomy-default-v1");
+        }
     }
 }

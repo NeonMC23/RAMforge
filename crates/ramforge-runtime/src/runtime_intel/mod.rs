@@ -5,6 +5,7 @@ pub mod capability_model;
 pub mod continuous;
 pub mod controller;
 pub mod events;
+pub mod feedback;
 pub mod io;
 pub mod operations;
 pub mod optimization;
@@ -20,9 +21,10 @@ pub mod transition;
 pub mod unified;
 
 pub use adaptation::{
-    execute_adaptation, record_adaptation_operation, AdaptationBundle, AdaptationChange,
-    AdaptationConfig, AdaptationOutcome, AdaptationOutcomeState, ConfigStore,
-    VersionedAdaptationConfig, ADAPTATION_SCHEMA_VERSION,
+    execute_adaptation, parameter_mutability_inventory, record_adaptation_operation,
+    validate_live_transition, AdaptationBundle, AdaptationChange, AdaptationConfig,
+    AdaptationOutcome, AdaptationOutcomeState, ConfigMutability, ConfigStore,
+    ParameterMutability, VersionedAdaptationConfig, ADAPTATION_SCHEMA_VERSION,
 };
 pub use capability_model::{
     CapabilityCheck, CapabilityContract as OperationCapabilityContract, CapabilityOperation,
@@ -45,6 +47,10 @@ pub use controller::{
     ControllerEvaluation, ControllerObservation, ControllerQuality, ControllerReconciliation,
     ControllerRequest, ControllerRun, ControllerState, ControllerTransition, ExecutionController,
     ReconciliationCheck, ReconciliationStatus, CONTROLLER_SCHEMA_VERSION,
+};
+pub use feedback::{
+    evaluate_feedback, record_promotion, record_rollback, FeedbackDecision, FeedbackObservation,
+    FeedbackPolicy, FeedbackState, FeedbackVerdict, FEEDBACK_SCHEMA_VERSION,
 };
 pub use operations::{
     load_registry_snapshot, save_registry_snapshot, save_registry_snapshot_with_hook,

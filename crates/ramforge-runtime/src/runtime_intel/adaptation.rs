@@ -647,3 +647,117 @@ mod tests {
         let _ = std::fs::remove_file(journal_path.with_extension("lock"));
     }
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConfigMutability {
+    ExecutionStartMutable,
+    SafeBoundaryMutable,
+    PerRequestMutable,
+    ContextCreationOnly,
+    ModelLoadOnly,
+    Immutable,
+    Unobservable,
+    Unsupported,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ParameterMutability {
+    pub parameter: AdaptationParameter,
+    pub mutability: ConfigMutability,
+    pub owner: String,
+    pub live_mutation_supported: bool,
+    pub reason: String,
+}
+
+/// Conservative mutability inventory grounded in the current scheduler/native
+/// contract. No parameter is claimed safe-boundary mutable until the runtime
+/// implements an explicit transition protocol for it.
+pub fn parameter_mutability_inventory() -> Vec<ParameterMutability> {
+    use AdaptationParameter::*;
+    vec![
+        ParameterMutability {
+            parameter: PrefillBudgetTokens,
+            mutability: ConfigMutability::ExecutionStartMutable,
+            owner: "continuous scheduler".to_string(),
+            live_mutation_supported: false,
+            reason: "read from the session config each iteration but no live transition protocol exists; applies at execution start".to_string(),
+        },
+        ParameterMutability {
+            parameter: DecodeBatchTokens,
+            mutability: ConfigMutability::ExecutionStartMutable,
+            owner: "continuous scheduler / native batch".to_string(),
+            live_mutation_supported: false,
+            reason: "session config bounds native batch; changes require a new session config".to_string(),
+        },
+        ParameterMutability {
+            parameter: ActiveSequences,
+            mutability: ConfigMutability::ExecutionStartMutable,
+            owner: "continuous scheduler / native context".to_string(),
+            live_mutation_supported: false,
+            reason: "bounded by native context sequence capacity; not safely resized in flight".to_string(),
+        },
+        ParameterMutability {
+            parameter: AdmissionSlots,
+            mutability: ConfigMutability::ExecutionStartMutable,
+            owner: "continuous scheduler".to_string(),
+            live_mutation_supported: false,
+            reason: "session admission bound; applies at execution start".to_string(),
+        },
+        ParameterMutability {
+            parameter: PipelineConcurrency,
+            mutability: ConfigMutability::Unsupported,
+            owner: "none (no shared native pipeline)".to_string(),
+            live_mutation_supported: false,
+            reason: "no verified shared asynchronous pipeline exists".to_string(),
+        },
+        ParameterMutability {
+            parameter: StagingBytes,
+            mutability: ConfigMutability::Unsupported,
+            owner: "none (streaming path is process-level)".to_string(),
+            live_mutation_supported: false,
+            reason: "staging is not owned by the continuous scheduler".to_string(),
+        },
+        ParameterMutability {
+            parameter: PrefetchDepth,
+            mutability: ConfigMutability::Unsupported,
+            owner: "none (streaming path is process-level)".to_string(),
+            live_mutation_supported: false,
+            reason: "no continuous-runtime prefetch depth control".to_string(),
+        },
+    ]
+}
+
+pub fn validate_live_transition(parameter: AdaptationParameter) -> Result<(), String> {
+    let entry = parameter_mutability_inventory()
+        .into_iter()
+        .find(|entry| entry.parameter == parameter)
+        .ok_or_else(|| format!("{parameter:?} has no mutability record"))?;
+    if entry.live_mutation_supported {
+        Ok(())
+    } else {
+        Err(format!(
+            "{parameter:?} is {:?}; live transition rejected: {}",
+            entry.mutability, entry.reason
+        ))
+    }
+}
+
+#[cfg(test)]
+mod mutability_tests {
+    use super::*;
+
+    #[test]
+    fn live_transition_is_rejected_without_protocol() {
+        use crate::runtime_intel::unified::AdaptationParameter;
+        let error =
+            validate_live_transition(AdaptationParameter::PrefillBudgetTokens).unwrap_err();
+        assert!(error.contains("live transition rejected"));
+        let error =
+            validate_live_transition(AdaptationParameter::PipelineConcurrency).unwrap_err();
+        assert!(error.contains("Unsupported"));
+        assert!(parameter_mutability_inventory()
+            .iter()
+            .all(|entry| !entry.live_mutation_supported));
+    }
+}

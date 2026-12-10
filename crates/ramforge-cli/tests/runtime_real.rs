@@ -2151,33 +2151,42 @@ fn adaptation_bundle_applies_rejects_rolls_back_and_snapshots_registry() {
     let snapshot: serde_json::Value = serde_json::from_slice(&snapshot.stdout).unwrap();
     assert_eq!(snapshot["operations"], 3);
     assert_eq!(snapshot["generation"], 1);
-    let killed = Command::new(env!("CARGO_BIN_EXE_ramforge"))
-        .args([
-            "supervisor",
-            "operations-snapshot",
-            "--journal",
-            journal.to_str().unwrap(),
-            "--fault-window",
-            "registry-after-generation",
-            "--json",
-        ])
-        .output()
-        .expect("registry snapshot fault");
-    assert_eq!(killed.status.code(), Some(137));
-    let recovered = Command::new(env!("CARGO_BIN_EXE_ramforge"))
-        .args([
-            "supervisor",
-            "operations",
-            "--journal",
-            journal.to_str().unwrap(),
-            "--json",
-        ])
-        .output()
-        .expect("operations after registry fault");
-    assert!(recovered.status.success(), "{}", String::from_utf8_lossy(&recovered.stderr));
-    let recovered: serde_json::Value = serde_json::from_slice(&recovered.stdout).unwrap();
-    assert_eq!(recovered["snapshot_generation"], 1);
-    assert!(recovered["snapshot_error"].is_null());
+    for window in [
+        "registry-before-generation",
+        "registry-after-generation",
+        "registry-before-manifest",
+        "registry-after-manifest",
+        "registry-before-primary",
+        "registry-after-primary",
+    ] {
+        let killed = Command::new(env!("CARGO_BIN_EXE_ramforge"))
+            .args([
+                "supervisor",
+                "operations-snapshot",
+                "--journal",
+                journal.to_str().unwrap(),
+                "--fault-window",
+                window,
+                "--json",
+            ])
+            .output()
+            .expect("registry snapshot fault");
+        assert_eq!(killed.status.code(), Some(137), "window {window}");
+        let recovered = Command::new(env!("CARGO_BIN_EXE_ramforge"))
+            .args([
+                "supervisor",
+                "operations",
+                "--journal",
+                journal.to_str().unwrap(),
+                "--json",
+            ])
+            .output()
+            .expect("operations after registry fault");
+        assert!(recovered.status.success(), "window {window}: {}", String::from_utf8_lossy(&recovered.stderr));
+        let recovered: serde_json::Value = serde_json::from_slice(&recovered.stdout).unwrap();
+        assert!(recovered["snapshot_generation"].as_u64().unwrap() >= 1, "window {window}");
+        assert!(recovered["problems"].as_array().unwrap().is_empty(), "window {window}");
+    }
     let operations = Command::new(env!("CARGO_BIN_EXE_ramforge"))
         .args([
             "supervisor",
@@ -2321,6 +2330,12 @@ fn live_runtime_config_is_versioned_attributed_and_immutable_in_flight() {
     assert_eq!(inflight["configuration_version"], 1);
     assert_eq!(inflight["config"]["max_prefill_tokens_per_iteration"], 64);
     assert_eq!(inflight["config"]["max_active"], 2);
+    for outcome in inflight["outcomes"].as_array().unwrap() {
+        assert_eq!(outcome["configuration_version"], 1);
+        assert_eq!(outcome["request_configuration_version"], 1);
+        assert_eq!(outcome["configuration_identity"], "runtime-config-v1");
+        assert_eq!(outcome["policy_version"], "autonomy-default-v1");
+    }
     let after = Command::new(env!("CARGO_BIN_EXE_ramforge"))
         .args([
             "schedule",

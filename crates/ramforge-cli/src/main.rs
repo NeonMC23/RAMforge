@@ -717,6 +717,38 @@ enum OptimizeCommands {
         #[arg(long)]
         json: bool,
     },
+    /// Inspect runtime parameter mutability and supported application boundary
+    Mutability {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Evaluate bounded feedback between two real execution reports and optionally apply
+    Feedback {
+        #[arg(long, value_name = "PATH")]
+        baseline: PathBuf,
+        #[arg(long, value_name = "PATH")]
+        candidate: PathBuf,
+        #[arg(long, value_name = "PATH")]
+        policy: Option<PathBuf>,
+        #[arg(long, value_name = "PATH")]
+        state: PathBuf,
+        #[arg(long, value_name = "PATH")]
+        bundle: Option<PathBuf>,
+        #[arg(long, value_name = "PATH")]
+        config: Option<PathBuf>,
+        #[arg(long, value_name = "PATH")]
+        journal: Option<PathBuf>,
+        #[arg(long, default_value_t = 10_000_000_000)]
+        host_budget: u64,
+        #[arg(long, default_value_t = 0)]
+        vram_budget: u64,
+        #[arg(long)]
+        apply: bool,
+        #[arg(long)]
+        confirm: bool,
+        #[arg(long)]
+        json: bool,
+    },
     /// Evaluate predictive interval coverage and error on a JSON record set
     Calibration {
         #[arg(long, value_name = "PATH")]
@@ -20384,6 +20416,191 @@ fn run_optimize(command: OptimizeCommands) -> anyhow::Result<()> {
             confirm,
             json,
         ),
+        OptimizeCommands::Feedback {
+            baseline,
+            candidate,
+            policy,
+            state,
+            bundle,
+            config,
+            journal,
+            host_budget,
+            vram_budget,
+            apply,
+            confirm,
+            json,
+        } => {
+            if apply && !confirm {
+                return Err(anyhow::anyhow!("feedback --apply requires --confirm"));
+            }
+            let read_report = |path: &PathBuf| -> anyhow::Result<serde_json::Value> {
+                let text = std::fs::read_to_string(path)
+                    .map_err(|error| anyhow::anyhow!("read report: {error}"))?;
+                serde_json::from_str(&text)
+                    .map_err(|error| anyhow::anyhow!("parse report: {error}"))
+            };
+            let observation = |report: &serde_json::Value| {
+                let outcomes = report["outcomes"].as_array();
+                let mut latencies = outcomes
+                    .map(|outcomes| {
+                        outcomes
+                            .iter()
+                            .filter_map(|outcome| {
+                                let admitted = outcome["admitted_at_ns"].as_u64()?;
+                                let completed = outcome["completed_at_ns"].as_u64()?;
+                                Some(completed.saturating_sub(admitted) as f64 / 1_000_000.0)
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default();
+                latencies.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+                let p95 = latencies
+                    .get((latencies.len() * 95 / 100).min(latencies.len().saturating_sub(1)))
+                    .copied()
+                    .unwrap_or(0.0);
+                let submitted = report["totals"]["submitted"].as_u64().unwrap_or(0);
+                let completed = report["totals"]["completed"].as_u64().unwrap_or(0);
+                let failed = report["totals"]["failed"].as_u64().unwrap_or(0)
+                    + report["totals"]["rejected"].as_u64().unwrap_or(0);
+                ramforge_runtime::runtime_intel::FeedbackObservation {
+                    configuration_version: report["configuration_version"].as_u64().unwrap_or(0),
+                    samples: outcomes.map(|outcomes| outcomes.len()).unwrap_or(0) as u32,
+                    failed: failed as u32,
+                    throughput_tokens_per_second: report["totals"]["tokens_per_second"]
+                        .as_f64()
+                        .unwrap_or(0.0),
+                    p95_latency_ms: p95,
+                    quality_bps: if submitted > 0 && completed == submitted && failed == 0 {
+                        10_000
+                    } else {
+                        0
+                    },
+                }
+            };
+            let baseline_report = read_report(&baseline)?;
+            let candidate_report = read_report(&candidate)?;
+            let baseline_obs = observation(&baseline_report);
+            let candidate_obs = observation(&candidate_report);
+            let policy = match policy.as_ref() {
+                Some(path) => {
+                    let text = std::fs::read_to_string(path)
+                        .map_err(|error| anyhow::anyhow!("read feedback policy: {error}"))?;
+                    serde_json::from_str(&text)
+                        .map_err(|error| anyhow::anyhow!("parse feedback policy: {error}"))?
+                }
+                None => ramforge_runtime::runtime_intel::FeedbackPolicy::default(),
+            };
+            let mut state_value =
+                ramforge_runtime::runtime_intel::FeedbackState::load(&state)
+                    .map_err(|error| anyhow::anyhow!(error))?;
+            let now = ramforge_runtime::profiling::now_unix_ms().unwrap_or(0);
+            let decision = ramforge_runtime::runtime_intel::evaluate_feedback(
+                &baseline_obs,
+                &candidate_obs,
+                &policy,
+                &state_value,
+                now,
+            );
+            let mut applied = None;
+            if apply
+                && decision.verdict
+                    == ramforge_runtime::runtime_intel::FeedbackVerdict::Promote
+            {
+                let bundle_path = bundle
+                    .as_ref()
+                    .ok_or_else(|| anyhow::anyhow!("feedback --apply requires --bundle"))?;
+                let config_path = config
+                    .as_ref()
+                    .ok_or_else(|| anyhow::anyhow!("feedback --apply requires --config"))?;
+                let text = std::fs::read_to_string(bundle_path)
+                    .map_err(|error| anyhow::anyhow!("read bundle: {error}"))?;
+                let bundle_value: ramforge_runtime::runtime_intel::AdaptationBundle =
+                    serde_json::from_str(&text)
+                        .map_err(|error| anyhow::anyhow!("parse bundle: {error}"))?;
+                let store = ramforge_runtime::runtime_intel::ConfigStore::new(config_path.clone());
+                let snapshot = ramforge_runtime::runtime_intel::AdaptationSnapshot {
+                    host_budget_bytes: host_budget,
+                    host_used_bytes: 0,
+                    vram_budget_bytes: vram_budget,
+                    vram_used_bytes: 0,
+                    decode_latency_ok: true,
+                    recovery_pending: false,
+                    min_confidence_bps: 6_000,
+                    min_evidence_count: 3,
+                };
+                let outcome = ramforge_runtime::runtime_intel::execute_adaptation(
+                    &bundle_value,
+                    &store,
+                    &snapshot,
+                    false,
+                )
+                .map_err(|error| anyhow::anyhow!(error))?;
+                if outcome.state == ramforge_runtime::runtime_intel::AdaptationOutcomeState::Applied {
+                    ramforge_runtime::runtime_intel::record_promotion(
+                        &mut state_value,
+                        now,
+                        outcome.applied_version.unwrap_or(0),
+                    );
+                } else if outcome.state
+                    == ramforge_runtime::runtime_intel::AdaptationOutcomeState::RolledBack
+                {
+                    ramforge_runtime::runtime_intel::record_rollback(&mut state_value, now);
+                }
+                if let Some(journal) = journal.as_ref() {
+                    ramforge_runtime::runtime_intel::record_adaptation_operation(
+                        journal,
+                        &bundle_value,
+                        &outcome,
+                    )
+                    .map_err(|error| anyhow::anyhow!(error))?;
+                }
+                applied = Some(outcome);
+            }
+            state_value.last_decision_unix_ms = Some(now);
+            state_value
+                .save(&state)
+                .map_err(|error| anyhow::anyhow!(error))?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "baseline": baseline_obs,
+                        "candidate": candidate_obs,
+                        "decision": decision,
+                        "applied": applied,
+                        "state": state_value,
+                    }))?
+                );
+            } else {
+                println!(
+                    "feedback: verdict={:?} reason={} improvement_bps={} latency_regression_bps={}",
+                    decision.verdict,
+                    decision.reason,
+                    decision.improvement_bps,
+                    decision.latency_regression_bps
+                );
+            }
+            Ok(())
+        }
+        OptimizeCommands::Mutability { json } => {
+            let inventory =
+                ramforge_runtime::runtime_intel::parameter_mutability_inventory();
+            if json {
+                println!("{}", serde_json::to_string_pretty(&inventory)?);
+            } else {
+                for entry in &inventory {
+                    println!(
+                        "parameter={:?} mutability={:?} owner={} live={} reason={}",
+                        entry.parameter,
+                        entry.mutability,
+                        entry.owner,
+                        entry.live_mutation_supported,
+                        entry.reason
+                    );
+                }
+            }
+            Ok(())
+        }
         OptimizeCommands::Calibration { file, json } => {
             let text = std::fs::read_to_string(&file)
                 .map_err(|error| anyhow::anyhow!("read calibration records: {error}"))?;
