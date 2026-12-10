@@ -32,9 +32,28 @@ use crate::sampling::Sampler;
 pub const CONTINUOUS_SCHEMA_VERSION: u32 = 1;
 /// Decode every iteration at weight 4; lower weights are served less often.
 pub const DECODE_WEIGHT_SCALE: u32 = 4;
+/// Budgeting consumes at most a 2:1 decode/prefill cost ratio. The raw measured
+/// ratio is retained for service accounting; the clamp prevents a noisy early
+/// estimate from starving prefill.
+pub const MAX_BUDGET_DECODE_PREFILL_RATIO: u64 = 2;
 
 fn default_weight() -> u32 {
     DECODE_WEIGHT_SCALE
+}
+
+/// Convert a token capacity into a remaining prefill token budget after decode
+/// consumed its measured cost. Units are nanoseconds per token; a 1:1 fallback
+/// is used when estimates are unavailable.
+pub fn cost_normalized_prefill_budget(
+    capacity_tokens: u32,
+    prefill_unit_ns: u64,
+    decode_unit_ns: u64,
+    decode_tokens: u32,
+) -> u32 {
+    let budget_ns = u64::from(capacity_tokens).saturating_mul(prefill_unit_ns.max(1));
+    let decode_cost_ns = u64::from(decode_tokens).saturating_mul(decode_unit_ns.max(1));
+    (budget_ns.saturating_sub(decode_cost_ns) / prefill_unit_ns.max(1))
+        .min(u64::from(capacity_tokens)) as u32
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -253,6 +272,8 @@ pub struct ContinuousRequestOutcome {
     #[serde(default)]
     pub service_cost_ns: u64,
     #[serde(default)]
+    pub weighted_service_ns: u64,
+    #[serde(default)]
     pub deadline_ms: Option<u64>,
     #[serde(default = "default_deadline_state")]
     pub deadline_state: String,
@@ -310,6 +331,11 @@ pub struct StageCostEstimate {
     pub prefill_samples: u64,
     pub decode_samples: u64,
     pub decode_to_prefill_bps: u64,
+    pub prefill_uncertainty_bps: u16,
+    pub decode_uncertainty_bps: u16,
+    pub prefill_stale: bool,
+    pub decode_stale: bool,
+    pub fallback: bool,
     pub source: String,
 }
 
@@ -487,6 +513,7 @@ struct ActiveRequest {
     decode_deficit: u32,
     prefill_served: u64,
     decode_served: u64,
+    virtual_service_ns: u64,
     state: ContinuousRequestState,
     prefill_offset: usize,
     generated: Vec<u32>,
@@ -582,6 +609,8 @@ pub fn run_continuous_session<E: ContinuousEngine>(
     let mut prefill_wall_ewma = 0u64;
     let mut decode_wall_ewma = 0u64;
     let mut prefill_samples = 0u64;
+    let mut last_prefill_iteration = 0u64;
+    let mut last_decode_iteration = 0u64;
     let mut decode_samples = 0u64;
     let mut session_state = ControllerState::Received;
     push_session_transition(
@@ -716,6 +745,7 @@ pub fn run_continuous_session<E: ContinuousEngine>(
                             completed_at_ns: None,
                             queue_wait_ms: None,
                             service_cost_ns: 0,
+                            weighted_service_ns: 0,
                             deadline_ms: request.deadline_ms,
                             deadline_state: "pending".to_string(),
                         },
@@ -748,6 +778,7 @@ pub fn run_continuous_session<E: ContinuousEngine>(
                             completed_at_ns: None,
                             queue_wait_ms: None,
                             service_cost_ns: 0,
+                            weighted_service_ns: 0,
                             deadline_ms: request.deadline_ms,
                             deadline_state: "pending".to_string(),
                         },
@@ -892,6 +923,7 @@ pub fn run_continuous_session<E: ContinuousEngine>(
                         decode_deficit: DECODE_WEIGHT_SCALE,
                         prefill_served: 0,
                         decode_served: 0,
+                        virtual_service_ns: 0,
                         request,
                         sequence,
                         state: ContinuousRequestState::Prefilling,
@@ -991,6 +1023,18 @@ pub fn run_continuous_session<E: ContinuousEngine>(
         let mut steps = Vec::new();
         let mut decode_tokens = 0u32;
         let mut decode_by_request: BTreeMap<u64, u64> = BTreeMap::new();
+        let prefill_unit_ns = if prefill_wall_ewma > 0 {
+            prefill_wall_ewma
+        } else if decode_wall_ewma > 0 {
+            decode_wall_ewma
+        } else {
+            1
+        };
+        let decode_unit_ns = if decode_wall_ewma > 0 {
+            decode_wall_ewma
+        } else {
+            prefill_unit_ns
+        };
         for active_request in active.values_mut() {
             if active_request.state == ContinuousRequestState::Decoding {
                 active_request.decode_deficit = active_request
@@ -1003,9 +1047,15 @@ pub fn run_continuous_session<E: ContinuousEngine>(
                     .decode_deficit
                     .saturating_sub(DECODE_WEIGHT_SCALE);
                 active_request.decode_served = active_request.decode_served.saturating_add(1);
+                active_request.virtual_service_ns = active_request
+                    .virtual_service_ns
+                    .saturating_add(decode_unit_ns);
                 totals.decode_tokens = totals.decode_tokens.saturating_add(1);
                 if let Some(outcome) = outcomes.get_mut(&active_request.request.request_id) {
                     outcome.decode_tokens = outcome.decode_tokens.saturating_add(1);
+                    outcome.service_cost_ns = outcome
+                        .service_cost_ns
+                        .saturating_add(decode_unit_ns);
                 }
                 let position = active_request
                     .request
@@ -1027,9 +1077,18 @@ pub fn run_continuous_session<E: ContinuousEngine>(
             }
         }
         let mut prefill_by_request: BTreeMap<u64, u64> = BTreeMap::new();
-        let mut prefill_budget = effective_prefill_budget
-            .min(input.config.max_batch_tokens)
-            .saturating_sub(decode_tokens);
+        // Cost-normalized stage budget: decode consumes measured decode cost
+        // from the same iteration budget that admits prefill tokens. When
+        // estimates are unavailable the ratio defaults to 1:1 (token fallback).
+        let capacity_tokens = effective_prefill_budget.min(input.config.max_batch_tokens);
+        let budget_decode_unit_ns = decode_unit_ns
+            .min(prefill_unit_ns.saturating_mul(MAX_BUDGET_DECODE_PREFILL_RATIO));
+        let mut prefill_budget = cost_normalized_prefill_budget(
+            capacity_tokens,
+            prefill_unit_ns,
+            budget_decode_unit_ns,
+            decode_tokens,
+        );
         let mut prefill_tokens_this = 0u64;
         // Fair-share the prefill budget across all requests that still need
         // prompt tokens. Without this, the first request in map order can
@@ -1050,7 +1109,9 @@ pub fn run_continuous_session<E: ContinuousEngine>(
         prefilling_ids.sort_by_key(|id| {
             let active_request = &active[id];
             (
-                active_request.prefill_served.saturating_mul(1_000)
+                active_request
+                    .virtual_service_ns
+                    .saturating_mul(1_000)
                     / u64::from(active_request.weight.max(1)),
                 *id,
             )
@@ -1089,6 +1150,10 @@ pub fn run_continuous_session<E: ContinuousEngine>(
                 active_request.prefill_served = active_request
                     .prefill_served
                     .saturating_add(take as u64);
+                let prefill_cost = (take as u64).saturating_mul(prefill_unit_ns);
+                active_request.virtual_service_ns = active_request
+                    .virtual_service_ns
+                    .saturating_add(prefill_cost);
                 steps.push(ContinuousStep {
                     sequence: active_request.sequence,
                     tokens,
@@ -1103,6 +1168,9 @@ pub fn run_continuous_session<E: ContinuousEngine>(
                     outcome.prefill_tokens = outcome
                         .prefill_tokens
                         .saturating_add(take as u64);
+                    outcome.service_cost_ns = outcome
+                        .service_cost_ns
+                        .saturating_add(prefill_cost);
                 }
             }
             remaining_weight = remaining_weight.saturating_sub(weight);
@@ -1386,10 +1454,12 @@ pub fn run_continuous_session<E: ContinuousEngine>(
             let per_prefill = iteration_wall_ns / prefill_tokens_this.max(1);
             prefill_wall_ewma = ewma(prefill_wall_ewma, per_prefill);
             prefill_samples += 1;
+            last_prefill_iteration = iteration;
         } else if decode_tokens > 0 && prefill_tokens_this == 0 {
             let per_decode = iteration_wall_ns / u64::from(decode_tokens.max(1));
             decode_wall_ewma = ewma(decode_wall_ewma, per_decode);
             decode_samples += 1;
+            last_decode_iteration = iteration;
         }
         if iteration >= 1 && iteration % 2 == 1 {
             let backlog = outcomes
@@ -1543,6 +1613,7 @@ pub fn run_continuous_session<E: ContinuousEngine>(
                 completed_at_ns: None,
                 queue_wait_ms: None,
                 service_cost_ns: 0,
+                weighted_service_ns: 0,
                 deadline_ms: request.deadline_ms,
                 deadline_state: if request.deadline_ms.is_some() {
                     "expired".to_string()
@@ -1635,10 +1706,7 @@ pub fn run_continuous_session<E: ContinuousEngine>(
         ],
     };
     for outcome in outcomes_vec.iter_mut() {
-        outcome.service_cost_ns = outcome
-            .prefill_tokens
-            .saturating_mul(prefill_wall_ewma)
-            .saturating_add(outcome.decode_tokens.saturating_mul(decode_wall_ewma));
+        outcome.weighted_service_ns = outcome.service_cost_ns / u64::from(outcome.weight.max(1));
         outcome.deadline_state = match outcome.deadline_ms {
             None => "none".to_string(),
             Some(deadline) => match outcome.state {
@@ -1680,6 +1748,21 @@ pub fn run_continuous_session<E: ContinuousEngine>(
                 .saturating_mul(10_000)
                 .checked_div(prefill_wall_ewma)
                 .unwrap_or(0),
+            prefill_uncertainty_bps: if prefill_samples == 0 {
+                10_000
+            } else {
+                (10_000 / (prefill_samples + 1)).max(500) as u16
+            },
+            decode_uncertainty_bps: if decode_samples == 0 {
+                10_000
+            } else {
+                (10_000 / (decode_samples + 1)).max(500) as u16
+            },
+            prefill_stale: prefill_samples > 0
+                && totals.iterations.saturating_sub(last_prefill_iteration) > 64,
+            decode_stale: decode_samples > 0
+                && totals.iterations.saturating_sub(last_decode_iteration) > 64,
+            fallback: prefill_samples == 0 && decode_samples == 0,
             source: "ewma of pure-stage iteration wall time per token at safe boundaries"
                 .to_string(),
         })
@@ -2482,6 +2565,9 @@ mod tests {
         let cost = report.observation.stage_cost.expect("stage cost");
         assert!(cost.decode_ns_per_token > 0);
         assert!(cost.prefill_ns_per_token > 0);
+        assert!(!cost.fallback);
+        assert!(cost.decode_uncertainty_bps > 0);
+        assert!(cost.prefill_uncertainty_bps > 0);
         let met = report
             .outcomes
             .iter()
@@ -2498,5 +2584,14 @@ mod tests {
         assert_eq!(expired.deadline_state, "expired");
         assert_eq!(report.totals.deadline_expired, 1);
         assert_eq!(report.totals.deadline_misses, 0);
+    }
+
+    #[test]
+    fn cost_normalized_prefill_budget_respects_stage_ratio() {
+        assert_eq!(cost_normalized_prefill_budget(32, 1_000, 1_000, 0), 32);
+        assert_eq!(cost_normalized_prefill_budget(32, 1_000, 4_000, 2), 24);
+        assert_eq!(cost_normalized_prefill_budget(32, 1_000, 4_000, 8), 0);
+        // Unknown estimates fall back to token-equivalent accounting.
+        assert_eq!(cost_normalized_prefill_budget(32, 1, 1, 2), 30);
     }
 }

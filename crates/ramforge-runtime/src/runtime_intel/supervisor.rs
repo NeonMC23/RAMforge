@@ -366,7 +366,13 @@ pub enum JournalKind {
     WorkloadCancelled,
     WorkloadRecoveryRequired,
     WorkloadRecoveryAuthorized,
+    OperationProposed,
     OperationArbitrated,
+    OperationAuthorized,
+    OperationCompleted,
+    OperationFailed,
+    OperationCancelled,
+    OperationExpired,
     OutputExposed,
     OutputAcknowledged,
     RecoveryClassification,
@@ -526,11 +532,20 @@ impl JournalLock {
     }
 }
 
+impl JournalLock {
+    pub fn release_with_hook(&mut self, hook: &mut dyn FnMut(&str)) {
+        if self.owned {
+            hook("lock-release-before-unlink");
+            let _ = std::fs::remove_file(&self.path);
+            hook("lock-release-after-unlink");
+            self.owned = false;
+        }
+    }
+}
+
 impl Drop for JournalLock {
     fn drop(&mut self) {
-        if self.owned {
-            let _ = std::fs::remove_file(&self.path);
-        }
+        self.release_with_hook(&mut |_| {});
     }
 }
 
@@ -634,6 +649,31 @@ impl DurableJournal {
         outcome: Option<String>,
         detail: Option<String>,
     ) -> Result<JournalRecord, String> {
+        self.append_with_hook(
+            supervisor_id,
+            kind,
+            workload_id,
+            session_id,
+            plan_id,
+            outcome,
+            detail,
+            &mut |_| {},
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn append_with_hook(
+        &mut self,
+        supervisor_id: &str,
+        kind: JournalKind,
+        workload_id: Option<String>,
+        session_id: Option<String>,
+        plan_id: Option<String>,
+        outcome: Option<String>,
+        detail: Option<String>,
+        hook: &mut dyn FnMut(&str),
+    ) -> Result<JournalRecord, String> {
+        hook("journal-before-append");
         let sequence = self
             .health
             .last_sequence
@@ -664,8 +704,11 @@ impl DurableJournal {
             .map_err(|error| error.to_string())?;
         file.write_all(&bytes)
             .and_then(|_| file.write_all(b"\n"))
-            .and_then(|_| file.sync_data())
             .map_err(|error| error.to_string())?;
+        hook("journal-after-append");
+        file.sync_data()
+            .map_err(|error| error.to_string())?;
+        hook("journal-after-sync");
         self.health.last_sequence = sequence;
         self.health.records = self.health.records.saturating_add(1);
         self.records.push(record.clone());
@@ -782,7 +825,12 @@ fn sync_parent(path: &Path) {
     }
 }
 
-fn write_atomic(path: &Path, bytes: &[u8], hook: &mut dyn FnMut(&str)) -> Result<(), String> {
+fn write_atomic(
+    path: &Path,
+    bytes: &[u8],
+    phase: &str,
+    hook: &mut dyn FnMut(&str),
+) -> Result<(), String> {
     let temp = PathBuf::from(format!(
         "{}.tmp.{}",
         path.to_string_lossy(),
@@ -792,8 +840,11 @@ fn write_atomic(path: &Path, bytes: &[u8], hook: &mut dyn FnMut(&str)) -> Result
     file.write_all(bytes)
         .and_then(|_| file.sync_all())
         .map_err(|error| error.to_string())?;
+    hook(&format!("{phase}-before-rename"));
     std::fs::rename(&temp, path).map_err(|error| error.to_string())?;
+    hook(&format!("{phase}-after-rename"));
     sync_parent(path);
+    hook(&format!("{phase}-after-dir-sync"));
     hook("atomic-write-committed");
     Ok(())
 }
@@ -882,7 +933,7 @@ pub fn save_snapshot_with_hook(
     stored.validate()?;
     let bytes = serde_json::to_vec_pretty(&stored).map_err(|error| error.to_string())?;
     let generation_file = generation_path(path, generation);
-    write_atomic(&generation_file, &bytes, hook)?;
+    write_atomic(&generation_file, &bytes, "generation", hook)?;
     hook("snapshot-after-generation");
     let manifest = SnapshotManifest {
         schema_version: SUPERVISOR_SCHEMA_VERSION,
@@ -894,9 +945,9 @@ pub fn save_snapshot_with_hook(
         created_at_unix_ms: crate::profiling::now_unix_ms().unwrap_or(0),
     };
     let manifest_bytes = serde_json::to_vec_pretty(&manifest).map_err(|error| error.to_string())?;
-    write_atomic(&manifest_path(path), &manifest_bytes, hook)?;
+    write_atomic(&manifest_path(path), &manifest_bytes, "manifest", hook)?;
     hook("snapshot-after-manifest");
-    write_atomic(path, &bytes, hook)?;
+    write_atomic(path, &bytes, "primary", hook)?;
     hook("snapshot-after-primary");
     cleanup_generations(path, generation);
     Ok(())
@@ -1156,7 +1207,7 @@ pub struct RuntimeSupervisor {
     snapshot_path: PathBuf,
     journal: DurableJournal,
     snapshot: SupervisorSnapshot,
-    _lock: JournalLock,
+    _lock: Option<JournalLock>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1270,7 +1321,7 @@ impl RuntimeSupervisor {
             snapshot_path: snapshot_path.to_path_buf(),
             journal,
             snapshot,
-            _lock: lock,
+            _lock: Some(lock),
         })
     }
 
@@ -1287,7 +1338,7 @@ impl RuntimeSupervisor {
             snapshot_path: snapshot_path.to_path_buf(),
             journal,
             snapshot,
-            _lock: lock,
+            _lock: Some(lock),
         })
     }
 
@@ -1739,6 +1790,7 @@ impl RuntimeSupervisor {
                 workload.state.label()
             ));
         }
+        let mut operation_record: Option<super::operations::GlobalOperationRecord> = None;
         if mode != RecoveryMode::Inspect {
             let kind = match mode {
                 RecoveryMode::RestartFromBeginning => {
@@ -1776,7 +1828,11 @@ impl RuntimeSupervisor {
                 .map(|workload| workload.estimated_vram_bytes)
                 .fold(0u64, u64::saturating_add);
             let proposal = super::unified::GlobalOperationProposal {
-                operation_id: format!("{workload_id}:recovery:{}", mode.label()),
+                operation_id: format!(
+                    "{workload_id}:recovery:{}:attempt-{}",
+                    mode.label(),
+                    workload.attempts.saturating_add(1)
+                ),
                 workload_id: workload_id.to_string(),
                 kind,
                 authorized: !authorization.trim().is_empty(),
@@ -1812,21 +1868,45 @@ impl RuntimeSupervisor {
             let planner = super::unified::UnifiedPlanner::new(
                 super::residency::CapabilityMatrix::pinned(),
             );
+            let proposal_sequence = self.journal.last_sequence().saturating_add(1);
+            let mut operation = super::operations::GlobalOperationRecord::proposal(
+                proposal.operation_id.clone(),
+                format!("{workload_id}:recovery-proposal"),
+                workload_id.to_string(),
+                proposal.kind,
+                "supervisor.recovery",
+                proposal_sequence,
+                None,
+            );
+            operation.authorization = Some(authorization.to_string());
+            let record = self.journal.append(
+                &self.snapshot.supervisor_id,
+                JournalKind::OperationProposed,
+                Some(workload_id.to_string()),
+                None,
+                Some(proposal.operation_id.clone()),
+                Some(operation.state.label().to_string()),
+                Some(serde_json::to_string(&operation).map_err(|error| error.to_string())?),
+            )?;
+            self.snapshot.sequence = record.sequence;
             let arbitration = planner.arbitrate_global_operation(&proposal, &snapshot);
+            let decision_state = super::operations::verdict_state(arbitration.verdict);
+            let decision_sequence = self.journal.last_sequence().saturating_add(1);
+            operation.transition(
+                decision_state,
+                decision_sequence,
+                Some(arbitration.verdict),
+                Some(authorization.to_string()),
+                Some(arbitration.reason.clone()),
+            )?;
             let record = self.journal.append(
                 &self.snapshot.supervisor_id,
                 JournalKind::OperationArbitrated,
                 Some(workload_id.to_string()),
                 None,
                 Some(arbitration.arbitration_id.clone()),
-                Some(format!("{:?}", arbitration.verdict).to_lowercase()),
-                Some(format!(
-                    "operation={} kind={:?} reason={} planning_ns={}",
-                    proposal.operation_id,
-                    proposal.kind,
-                    arbitration.reason,
-                    arbitration.planning_ns
-                )),
+                Some(arbitration.verdict.label().to_string()),
+                Some(serde_json::to_string(&operation).map_err(|error| error.to_string())?),
             )?;
             self.snapshot.sequence = record.sequence;
             if arbitration.verdict != super::unified::SupervisionVerdict::Admit {
@@ -1835,6 +1915,25 @@ impl RuntimeSupervisor {
                     arbitration.reason
                 ));
             }
+            let authorized_sequence = self.journal.last_sequence().saturating_add(1);
+            operation.transition(
+                super::operations::GlobalOperationState::Authorized,
+                authorized_sequence,
+                Some(super::unified::SupervisionVerdict::Admit),
+                Some(authorization.to_string()),
+                Some("GEP selected and controller authorized".to_string()),
+            )?;
+            let record = self.journal.append(
+                &self.snapshot.supervisor_id,
+                JournalKind::OperationAuthorized,
+                Some(workload_id.to_string()),
+                None,
+                Some(operation.operation_id.clone()),
+                Some(operation.state.label().to_string()),
+                Some(serde_json::to_string(&operation).map_err(|error| error.to_string())?),
+            )?;
+            self.snapshot.sequence = record.sequence;
+            operation_record = Some(operation);
         }
         let mut result = RecoveryAuthorization {
             workload_id: workload_id.to_string(),
@@ -1929,6 +2028,26 @@ impl RuntimeSupervisor {
         self.snapshot.sequence = record.sequence;
         result.applied = true;
         result.reason = format!("{} at {:?}", result.reason, now);
+        if let Some(mut operation) = operation_record {
+            let completion_sequence = self.journal.last_sequence().saturating_add(1);
+            operation.transition(
+                super::operations::GlobalOperationState::Completed,
+                completion_sequence,
+                Some(super::unified::SupervisionVerdict::Admit),
+                Some(authorization.to_string()),
+                Some(result.reason.clone()),
+            )?;
+            let record = self.journal.append(
+                &self.snapshot.supervisor_id,
+                JournalKind::OperationCompleted,
+                Some(workload_id.to_string()),
+                None,
+                Some(operation.operation_id.clone()),
+                Some(operation.state.label().to_string()),
+                Some(serde_json::to_string(&operation).map_err(|error| error.to_string())?),
+            )?;
+            self.snapshot.sequence = record.sequence;
+        }
         self.persist()?;
         Ok(result)
     }
@@ -1936,6 +2055,31 @@ impl RuntimeSupervisor {
     #[cfg(test)]
     fn snapshot_mut(&mut self) -> &mut SupervisorSnapshot {
         &mut self.snapshot
+    }
+
+    pub fn release_lock_with_hook(&mut self, hook: &mut dyn FnMut(&str)) {
+        if let Some(mut lock) = self._lock.take() {
+            lock.release_with_hook(hook);
+        }
+    }
+
+    pub fn journal_heartbeat_with_hook(
+        &mut self,
+        hook: &mut dyn FnMut(&str),
+    ) -> Result<(), String> {
+        self.snapshot.last_heartbeat_unix_ms = crate::profiling::now_unix_ms();
+        let record = self.journal.append_with_hook(
+            &self.snapshot.supervisor_id,
+            JournalKind::SupervisorHeartbeat,
+            None,
+            None,
+            None,
+            Some(self.snapshot.state.label().to_string()),
+            Some("fault-injection heartbeat".to_string()),
+            hook,
+        )?;
+        self.snapshot.sequence = record.sequence;
+        Ok(())
     }
 
     pub fn compact_journal_with_hook(
@@ -2094,6 +2238,15 @@ impl RuntimeSupervisor {
         journal_path: &Path,
         journal_capacity: usize,
     ) -> Result<SupervisorRecoveryReport, String> {
+        Self::recover_with_hook(snapshot_path, journal_path, journal_capacity, &mut |_| {})
+    }
+
+    pub fn recover_with_hook(
+        snapshot_path: &Path,
+        journal_path: &Path,
+        journal_capacity: usize,
+        hook: &mut dyn FnMut(&str),
+    ) -> Result<SupervisorRecoveryReport, String> {
         let _lock = JournalLock::acquire(journal_path, 2_000, 600_000)?;
         let mut snapshot = load_snapshot(snapshot_path)?
             .ok_or_else(|| "supervisor snapshot does not exist".to_string())?;
@@ -2185,7 +2338,9 @@ impl RuntimeSupervisor {
             )),
         )?;
         snapshot.sequence = record.sequence;
+        hook("recovery-before-save");
         save_snapshot(snapshot_path, &snapshot)?;
+        hook("recovery-after-save");
         let _ = journal.compact_if_needed(snapshot.sequence.saturating_sub(64));
         Ok(SupervisorRecoveryReport {
             supervisor_id: snapshot.supervisor_id,

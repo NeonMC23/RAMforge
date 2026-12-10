@@ -84,7 +84,7 @@ direction is not merely "run a model", but:
 | R7 — Core scheduler stabilization | validated | Lifecycle, bounded batching, admission, independent stopping |
 | R8 — Residency correction/stabilization | partially implemented | Supported/advisory scope corrected; native reclaim/migration absent |
 | R9 — Oversized I/O | partially implemented | Legacy CPU out-of-core execution and evidence; ForgeCore streaming and VRAM paths blocked |
-| R10 — Adaptive Runtime & Intelligent Resource Orchestration | partially implemented | R10.0–R10.11: continuous batching, GEP-arbitrated optimization/recovery/streaming, persistent supervisor, multi-generation snapshots, output provenance, measured stage costs, deadlines and crash-tested compaction; native migration, exact resume, shared streaming and heterogeneous execution blocked |
+| R10 — Adaptive Runtime & Intelligent Resource Orchestration | partially implemented | R10.0–R10.12: cost-normalized prefill/decode budgeting, durable operation registry, conflict arbitration, measured stage costs, deadlines, crash-tested persistence and GEP recovery/streaming; native migration, exact resume, shared streaming and heterogeneous execution blocked |
 
 ## 2.2 Current test and evidence baseline
 
@@ -171,6 +171,17 @@ At R10.11 implementation:
 cargo test --workspace
 1082 passed; 0 failed; 76 ignored
 ```
+
+At R10.12 implementation:
+
+```text
+cargo test --workspace
+1089 passed; 0 failed; 77 ignored
+```
+
+R10.12 adds a durable operation registry, cost-normalized stage budgeting,
+multi-parameter conflict arbitration and child-process fault coverage for
+journal/manifest/lock/recovery transitions.
 
 The 24 ignored `runtime_real` tests and the ignored `kv_sequences_real` test were
 re-executed with the 1.5B model and passed. R10.11 adds compaction crash windows,
@@ -3626,6 +3637,136 @@ must not duplicate their acceptance criteria.
 - **Blockers/limits:** seconds not hours; no restart storm during load.
 - **References:** R10_11 report.
 
+### R10-H-25 — Complete persistence fault matrix
+
+- **Status:** validated
+- **Priority:** P0
+- **Phase:** R10.12
+- **Description:** Child-process termination before/after journal append, after
+  journal sync, generation/manifest/primary rename and directory sync, lock
+  release and recovery save.
+- **Rationale:** Remaining durable transitions lacked crash evidence.
+- **Dependencies:** H-22, H-23.
+- **Acceptance:** real kills; recovery from each window; journal integrity; no
+  replay; bounded state.
+- **Implementation evidence:** 12 new windows, all exit 137, journal verify
+  corrupt=0 and recovery replayed=0. Journal-after-append leaves 3 records;
+  before-append leaves 2; manifest/generation windows load a valid generation;
+  lock-release windows recover.
+- **Blockers/limits:** recovery crash is covered around save, not every
+  reconciliation sub-step; no multi-writer.
+- **References:** R10_12 report.
+
+### R10-H-26 — Durable global-operation registry
+
+- **Status:** validated
+- **Priority:** P0
+- **Phase:** R10.12
+- **Description:** Journal-derived operation lifecycle registry with typed states,
+  proposal/arbitration/authorization/completion records, terminal immutability
+  and duplicate/illegal transition detection.
+- **Rationale:** Event history alone is not a durable operation identity.
+- **Dependencies:** H-24.
+- **Acceptance:** stable IDs; restart reconstruction; no duplicate execution;
+  durable decisions; CLI inspection; no second persistence system.
+- **Implementation evidence:** `GlobalOperationRegistry` rebuilt from journal
+  detail records; recovery authorization records proposed→arbitrated→authorized→
+  completed; CLI `operations`/`operation-inspect`; unit tests for terminal
+  rewrite, missing proposal, illegal transition and duplicate sequence.
+- **Blockers/limits:** registry detail payloads duplicate journal fields; no
+  compaction-aware operation snapshot; streaming operations are not executed
+  through the registry yet.
+- **References:** R10_12 report.
+
+### R10-E-23 — Cost-normalized prefill/decode virtual service
+
+- **Status:** validated
+- **Priority:** P1
+- **Phase:** R10.12
+- **Description:** Measured stage costs drive a shared iteration budget and
+  per-request virtual service; decode cost consumes prefill capacity.
+- **Rationale:** Token-only allocation ignores stage-cost differences.
+- **Dependencies:** E-18, E-20.
+- **Acceptance:** actual allocation uses cost; distinct stages; weighted service;
+  conservative fallback; comparison against R10.11.
+- **Implementation evidence:** `cost_normalized_prefill_budget`, clamped 2:1
+  budget ratio, virtual-service ordering; real 4:1 decode run produced 3.74:1
+  raw service cost and near-equalized weighted service per request; prefill-heavy
+  throughput within ~3% of R10.11 with the clamp.
+- **Blockers/limits:** budget ratio is clamped; per-token costs are EWMA proxies;
+  no formal fairness proof.
+- **References:** R10_12 report.
+
+### R10-E-24 — Stage-cost uncertainty and fallback
+
+- **Status:** validated
+- **Priority:** P1
+- **Phase:** R10.12
+- **Description:** Sample-count uncertainty, stale detection, fallback flag and
+  explicit 1:1 token fallback in stage-cost observations.
+- **Rationale:** Unknown cost must not be treated as zero or precise.
+- **Dependencies:** E-18.
+- **Acceptance:** uncertainty exposed; stale flagged; fallback explicit.
+- **Implementation evidence:** `StageCostEstimate` uncertainty/stale/fallback;
+  real run reported 1111 bps uncertainty for 8 samples; fallback unit test.
+- **Blockers/limits:** uncertainty is a sample-count heuristic, not a calibrated
+  confidence interval.
+- **References:** R10_12 report.
+
+### R10-E-25 — Multi-parameter adaptation conflict arbitration
+
+- **Status:** partially_implemented
+- **Priority:** P1
+- **Phase:** R10.12
+- **Description:** Typed adaptation candidates, range/evidence checks, conflict
+  graph and combined host/VRAM feasibility.
+- **Rationale:** Individually feasible changes may be jointly unsafe.
+- **Dependencies:** E-21, H-24.
+- **Acceptance:** conflicts detected; combined resources checked; explanations;
+  CLI; hard budgets authoritative.
+- **Implementation evidence:** `arbitrate_adaptations`, CLI
+  `adaptation-check`; real input selected prefill+staging, rejected decode for a
+  prefill/decode budget conflict; unit tests for joint infeasibility, conflict
+  and stale/low-confidence rejection.
+- **Blockers/limits:** not yet wired into automatic scheduler/pipeline adaptation
+  or atomic multi-parameter application.
+- **References:** R10_12 report.
+
+### R10-D-11 — Streaming capability boundary and durable streaming operations
+
+- **Status:** blocked
+- **Priority:** P1
+- **Phase:** R10.12
+- **Description:** Evidence-based decision on shared streaming and durable
+  streaming operation lifecycle.
+- **Rationale:** R10.11 left streaming process-level with proposal-only GEP.
+- **Dependencies:** D-10, H-26.
+- **Acceptance:** capability matrix; durable lifecycle for supported path;
+  cancellation semantics; resource release.
+- **Implementation evidence:** capability audit retained as unavailable for a
+  shared forgeCORE asynchronous pipeline; process-level overlap and GEP
+  admission/deferral remain. Operation registry can represent streaming
+  proposals but the execution path is not yet routed through it.
+- **Blockers/limits:** no verified native shared buffer ownership, cancellation
+  or async execution; no GPU overlap.
+- **References:** R10_12 report.
+
+### R10-E-26 — Extended reliability and estimator stress
+
+- **Status:** partially_implemented
+- **Priority:** P1
+- **Phase:** R10.12
+- **Description:** Fault matrix repetition, estimator stress and longer mixed
+  soaks.
+- **Rationale:** Short single-run evidence is insufficient.
+- **Dependencies:** E-22, H-25.
+- **Acceptance:** reproducible seeds; invariant checks; longer soak; no leaks.
+- **Implementation evidence:** 12-window matrix; cost-normalized runs; new
+  operation registry recovery test.
+- **Blockers/limits:** no multi-hour run; no randomized repetition of every new
+  window; no statistical confidence.
+- **References:** R10_12 report.
+
 ## R10 ordering and phase summary
 
 1. R10.0 foundations (FND-01..08) precede any execution authority.
@@ -3647,6 +3788,10 @@ must not duplicate their acceptance criteria.
     crash tests, measured stage costs, deadlines and GEP recovery/streaming
     arbitration. It must not claim a shared native pipeline or full
     cost-normalized service allocation.
+11. R10.12 (H-25/26, E-23/24/25/26, D-11) adds the broader fault matrix, durable
+    operation registry, cost-normalized stage budgeting and multi-parameter
+    conflict arbitration. It must not claim automatic multi-parameter
+    application, shared streaming or statistical significance.
 
 No R10 objective may be marked validated from a plan, ledger, interface or
 advisory model alone.

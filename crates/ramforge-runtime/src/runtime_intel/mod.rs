@@ -5,6 +5,7 @@ pub mod continuous;
 pub mod controller;
 pub mod events;
 pub mod io;
+pub mod operations;
 pub mod optimization;
 pub mod proposal;
 pub mod registry;
@@ -37,6 +38,9 @@ pub use controller::{
     ControllerEvaluation, ControllerObservation, ControllerQuality, ControllerReconciliation,
     ControllerRequest, ControllerRun, ControllerState, ControllerTransition, ExecutionController,
     ReconciliationCheck, ReconciliationStatus, CONTROLLER_SCHEMA_VERSION,
+};
+pub use operations::{
+    GlobalOperationRecord, GlobalOperationRegistry, GlobalOperationState, OPERATION_SCHEMA_VERSION,
 };
 pub use optimization::{
     arbitrate_optimization_proposals, candidate_signature, classify_workload_compatibility,
@@ -124,7 +128,9 @@ pub use transition::{
     TransitionResource, TransitionState, TransitionVerification, TRANSITION_SCHEMA_VERSION,
 };
 pub use unified::{
-    GlobalOperationArbitration, GlobalOperationKind, GlobalOperationProposal,
-    GlobalOperationSnapshot, SupervisionArbitration, SupervisionDecision, SupervisionProposal,
-    SupervisionSnapshot, SupervisionVerdict, UnifiedPlan, UnifiedPlanner, UNIFIED_SCHEMA_VERSION,
+    arbitrate_adaptations, AdaptationArbitration, AdaptationCandidate, AdaptationConflict,
+    AdaptationParameter, AdaptationSnapshot, GlobalOperationArbitration, GlobalOperationKind,
+    GlobalOperationProposal, GlobalOperationSnapshot, SupervisionArbitration, SupervisionDecision,
+    SupervisionProposal, SupervisionSnapshot, SupervisionVerdict, UnifiedPlan, UnifiedPlanner,
+    UNIFIED_SCHEMA_VERSION,
 };

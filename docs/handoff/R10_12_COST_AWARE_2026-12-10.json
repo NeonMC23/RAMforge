@@ -1,0 +1,504 @@
+{
+  "date": "2026-12-10",
+  "campaign": "R10.12",
+  "model": {
+    "small": "SmolLM2-135M-Instruct-Q4_K_M",
+    "large": "Qwen2.5-1.5B-Instruct-Q4_0"
+  },
+  "fault_matrix": {
+    "journal-before-append": {
+      "exit": 137,
+      "stderr": "",
+      "journal": {
+        "records": 2,
+        "trailing_incomplete": 0,
+        "corrupt_records": 0,
+        "duplicate_records": 0,
+        "out_of_order_records": 0,
+        "last_sequence": 2,
+        "retained": 2,
+        "max_records": 4096
+      },
+      "recovery": {
+        "supervisor_id": "supervisor-1796937567170",
+        "interrupted": true,
+        "state": "active",
+        "journal_health": {
+          "records": 3,
+          "trailing_incomplete": 0,
+          "corrupt_records": 0,
+          "duplicate_records": 0,
+          "out_of_order_records": 0,
+          "last_sequence": 3,
+          "retained": 3,
+          "max_records": 4096
+        },
+        "classifications": [],
+        "recovery_required": [],
+        "replayed_operations": 0
+      }
+    },
+    "journal-after-append": {
+      "exit": 137,
+      "stderr": "",
+      "journal": {
+        "records": 3,
+        "trailing_incomplete": 0,
+        "corrupt_records": 0,
+        "duplicate_records": 0,
+        "out_of_order_records": 0,
+        "last_sequence": 3,
+        "retained": 3,
+        "max_records": 4096
+      },
+      "recovery": {
+        "supervisor_id": "supervisor-1796937567202",
+        "interrupted": true,
+        "state": "active",
+        "journal_health": {
+          "records": 4,
+          "trailing_incomplete": 0,
+          "corrupt_records": 0,
+          "duplicate_records": 0,
+          "out_of_order_records": 0,
+          "last_sequence": 4,
+          "retained": 4,
+          "max_records": 4096
+        },
+        "classifications": [],
+        "recovery_required": [],
+        "replayed_operations": 0
+      }
+    },
+    "journal-after-sync": {
+      "exit": 137,
+      "stderr": "",
+      "journal": {
+        "records": 3,
+        "trailing_incomplete": 0,
+        "corrupt_records": 0,
+        "duplicate_records": 0,
+        "out_of_order_records": 0,
+        "last_sequence": 3,
+        "retained": 3,
+        "max_records": 4096
+      },
+      "recovery": {
+        "supervisor_id": "supervisor-1796937567233",
+        "interrupted": true,
+        "state": "active",
+        "journal_health": {
+          "records": 4,
+          "trailing_incomplete": 0,
+          "corrupt_records": 0,
+          "duplicate_records": 0,
+          "out_of_order_records": 0,
+          "last_sequence": 4,
+          "retained": 4,
+          "max_records": 4096
+        },
+        "classifications": [],
+        "recovery_required": [],
+        "replayed_operations": 0
+      }
+    },
+    "generation-before-rename": {
+      "exit": 137,
+      "stderr": "",
+      "journal": {
+        "records": 2,
+        "trailing_incomplete": 0,
+        "corrupt_records": 0,
+        "duplicate_records": 0,
+        "out_of_order_records": 0,
+        "last_sequence": 2,
+        "retained": 2,
+        "max_records": 4096
+      },
+      "recovery": {
+        "supervisor_id": "supervisor-1796937567259",
+        "interrupted": true,
+        "state": "active",
+        "journal_health": {
+          "records": 3,
+          "trailing_incomplete": 0,
+          "corrupt_records": 0,
+          "duplicate_records": 0,
+          "out_of_order_records": 0,
+          "last_sequence": 3,
+          "retained": 3,
+          "max_records": 4096
+        },
+        "classifications": [],
+        "recovery_required": [],
+        "replayed_operations": 0
+      }
+    },
+    "manifest-before-rename": {
+      "exit": 137,
+      "stderr": "",
+      "journal": {
+        "records": 2,
+        "trailing_incomplete": 0,
+        "corrupt_records": 0,
+        "duplicate_records": 0,
+        "out_of_order_records": 0,
+        "last_sequence": 2,
+        "retained": 2,
+        "max_records": 4096
+      },
+      "recovery": {
+        "supervisor_id": "supervisor-1796937567284",
+        "interrupted": true,
+        "state": "active",
+        "journal_health": {
+          "records": 3,
+          "trailing_incomplete": 0,
+          "corrupt_records": 0,
+          "duplicate_records": 0,
+          "out_of_order_records": 0,
+          "last_sequence": 3,
+          "retained": 3,
+          "max_records": 4096
+        },
+        "classifications": [],
+        "recovery_required": [],
+        "replayed_operations": 0
+      }
+    },
+    "manifest-after-rename": {
+      "exit": 137,
+      "stderr": "",
+      "journal": {
+        "records": 2,
+        "trailing_incomplete": 0,
+        "corrupt_records": 0,
+        "duplicate_records": 0,
+        "out_of_order_records": 0,
+        "last_sequence": 2,
+        "retained": 2,
+        "max_records": 4096
+      },
+      "recovery": {
+        "supervisor_id": "supervisor-1796937567310",
+        "interrupted": true,
+        "state": "active",
+        "journal_health": {
+          "records": 3,
+          "trailing_incomplete": 0,
+          "corrupt_records": 0,
+          "duplicate_records": 0,
+          "out_of_order_records": 0,
+          "last_sequence": 3,
+          "retained": 3,
+          "max_records": 4096
+        },
+        "classifications": [],
+        "recovery_required": [],
+        "replayed_operations": 0
+      }
+    },
+    "manifest-after-dir-sync": {
+      "exit": 137,
+      "stderr": "",
+      "journal": {
+        "records": 2,
+        "trailing_incomplete": 0,
+        "corrupt_records": 0,
+        "duplicate_records": 0,
+        "out_of_order_records": 0,
+        "last_sequence": 2,
+        "retained": 2,
+        "max_records": 4096
+      },
+      "recovery": {
+        "supervisor_id": "supervisor-1796937567335",
+        "interrupted": true,
+        "state": "active",
+        "journal_health": {
+          "records": 3,
+          "trailing_incomplete": 0,
+          "corrupt_records": 0,
+          "duplicate_records": 0,
+          "out_of_order_records": 0,
+          "last_sequence": 3,
+          "retained": 3,
+          "max_records": 4096
+        },
+        "classifications": [],
+        "recovery_required": [],
+        "replayed_operations": 0
+      }
+    },
+    "primary-after-dir-sync": {
+      "exit": 137,
+      "stderr": "",
+      "journal": {
+        "records": 2,
+        "trailing_incomplete": 0,
+        "corrupt_records": 0,
+        "duplicate_records": 0,
+        "out_of_order_records": 0,
+        "last_sequence": 2,
+        "retained": 2,
+        "max_records": 4096
+      },
+      "recovery": {
+        "supervisor_id": "supervisor-1796937567360",
+        "interrupted": true,
+        "state": "active",
+        "journal_health": {
+          "records": 3,
+          "trailing_incomplete": 0,
+          "corrupt_records": 0,
+          "duplicate_records": 0,
+          "out_of_order_records": 0,
+          "last_sequence": 3,
+          "retained": 3,
+          "max_records": 4096
+        },
+        "classifications": [],
+        "recovery_required": [],
+        "replayed_operations": 0
+      }
+    },
+    "lock-release-before-unlink": {
+      "exit": 137,
+      "stderr": "",
+      "journal": {
+        "records": 2,
+        "trailing_incomplete": 0,
+        "corrupt_records": 0,
+        "duplicate_records": 0,
+        "out_of_order_records": 0,
+        "last_sequence": 2,
+        "retained": 2,
+        "max_records": 4096
+      },
+      "recovery": {
+        "supervisor_id": "supervisor-1796937567403",
+        "interrupted": true,
+        "state": "active",
+        "journal_health": {
+          "records": 3,
+          "trailing_incomplete": 0,
+          "corrupt_records": 0,
+          "duplicate_records": 0,
+          "out_of_order_records": 0,
+          "last_sequence": 3,
+          "retained": 3,
+          "max_records": 4096
+        },
+        "classifications": [],
+        "recovery_required": [],
+        "replayed_operations": 0
+      }
+    },
+    "lock-release-after-unlink": {
+      "exit": 137,
+      "stderr": "",
+      "journal": {
+        "records": 2,
+        "trailing_incomplete": 0,
+        "corrupt_records": 0,
+        "duplicate_records": 0,
+        "out_of_order_records": 0,
+        "last_sequence": 2,
+        "retained": 2,
+        "max_records": 4096
+      },
+      "recovery": {
+        "supervisor_id": "supervisor-1796937567465",
+        "interrupted": true,
+        "state": "active",
+        "journal_health": {
+          "records": 3,
+          "trailing_incomplete": 0,
+          "corrupt_records": 0,
+          "duplicate_records": 0,
+          "out_of_order_records": 0,
+          "last_sequence": 3,
+          "retained": 3,
+          "max_records": 4096
+        },
+        "classifications": [],
+        "recovery_required": [],
+        "replayed_operations": 0
+      }
+    },
+    "recovery-before-save": {
+      "exit": 137,
+      "stderr": "",
+      "journal": {
+        "records": 3,
+        "trailing_incomplete": 0,
+        "corrupt_records": 0,
+        "duplicate_records": 0,
+        "out_of_order_records": 0,
+        "last_sequence": 3,
+        "retained": 3,
+        "max_records": 4096
+      },
+      "recovery": {
+        "supervisor_id": "supervisor-1796937567512",
+        "interrupted": true,
+        "state": "active",
+        "journal_health": {
+          "records": 4,
+          "trailing_incomplete": 0,
+          "corrupt_records": 0,
+          "duplicate_records": 0,
+          "out_of_order_records": 0,
+          "last_sequence": 4,
+          "retained": 4,
+          "max_records": 4096
+        },
+        "classifications": [],
+        "recovery_required": [],
+        "replayed_operations": 0
+      }
+    },
+    "recovery-after-save": {
+      "exit": 137,
+      "stderr": "",
+      "journal": {
+        "records": 3,
+        "trailing_incomplete": 0,
+        "corrupt_records": 0,
+        "duplicate_records": 0,
+        "out_of_order_records": 0,
+        "last_sequence": 3,
+        "retained": 3,
+        "max_records": 4096
+      },
+      "recovery": {
+        "supervisor_id": "supervisor-1796937567550",
+        "interrupted": true,
+        "state": "active",
+        "journal_health": {
+          "records": 4,
+          "trailing_incomplete": 0,
+          "corrupt_records": 0,
+          "duplicate_records": 0,
+          "out_of_order_records": 0,
+          "last_sequence": 4,
+          "retained": 4,
+          "max_records": 4096
+        },
+        "classifications": [],
+        "recovery_required": [],
+        "replayed_operations": 0
+      }
+    }
+  },
+  "cost_normalized_prefill": {
+    "runs_tokens_per_second": [
+      29.18951094043485,
+      27.793037313306005,
+      32.21669983241678
+    ],
+    "median_tokens_per_second": 29.18951094043485,
+    "range_tokens_per_second": [
+      27.793037313306005,
+      32.21669983241678
+    ],
+    "stage_cost": {
+      "prefill_ns_per_token": 1068014,
+      "decode_ns_per_token": 4167240,
+      "prefill_samples": 8,
+      "decode_samples": 8,
+      "decode_to_prefill_bps": 39018,
+      "prefill_uncertainty_bps": 1111,
+      "decode_uncertainty_bps": 1111,
+      "prefill_stale": false,
+      "decode_stale": false,
+      "fallback": false,
+      "source": "ewma of pure-stage iteration wall time per token at safe boundaries"
+    },
+    "outcomes": [
+      {
+        "request_id": 1,
+        "weight": 4,
+        "prefill_tokens": 200,
+        "decode_tokens": 7,
+        "service_cost_ns": 186781665,
+        "weighted_service_ns": 46695416,
+        "completed_iteration": 14
+      },
+      {
+        "request_id": 2,
+        "weight": 1,
+        "prefill_tokens": 200,
+        "decode_tokens": 7,
+        "service_cost_ns": 228440596,
+        "weighted_service_ns": 228440596,
+        "completed_iteration": 36
+      }
+    ]
+  },
+  "cost_normalized_service": {
+    "totals": {
+      "submitted": 3,
+      "admitted": 3,
+      "completed": 0,
+      "failed": 0,
+      "cancelled": 3,
+      "rejected": 0,
+      "generated_tokens": 47,
+      "prompt_tokens": 13,
+      "prefill_tokens": 13,
+      "decode_tokens": 44,
+      "deadline_misses": 0,
+      "deadline_expired": 0,
+      "iterations": 30,
+      "wall_ns": 173377544,
+      "tokens_per_second": 271.0847028724781
+    },
+    "stage_cost": {
+      "prefill_ns_per_token": 1478350,
+      "decode_ns_per_token": 3542418,
+      "prefill_samples": 1,
+      "decode_samples": 28,
+      "decode_to_prefill_bps": 23961,
+      "prefill_uncertainty_bps": 5000,
+      "decode_uncertainty_bps": 500,
+      "prefill_stale": false,
+      "decode_stale": false,
+      "fallback": false,
+      "source": "ewma of pure-stage iteration wall time per token at safe boundaries"
+    },
+    "outcomes": [
+      {
+        "request_id": 1,
+        "weight": 4,
+        "decode_tokens": 29,
+        "service_cost_ns": 95883396,
+        "weighted_service_ns": 23970849,
+        "state": "cancelled"
+      },
+      {
+        "request_id": 2,
+        "weight": 1,
+        "decode_tokens": 8,
+        "service_cost_ns": 25543774,
+        "weighted_service_ns": 25543774,
+        "state": "cancelled"
+      },
+      {
+        "request_id": 3,
+        "weight": 1,
+        "decode_tokens": 7,
+        "service_cost_ns": 27906336,
+        "weighted_service_ns": 27906336,
+        "state": "cancelled"
+      }
+    ]
+  },
+  "tests": {
+    "workspace": "1089 passed; 0 failed; 77 ignored",
+    "runtime_real_ignored": "25 passed; 0 failed",
+    "kv_sequences_real_ignored": "1 passed; 0 failed"
+  },
+  "adaptation_conflict": null,
+  "operation_registry": null
+}

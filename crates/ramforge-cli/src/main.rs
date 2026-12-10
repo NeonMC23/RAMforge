@@ -909,6 +909,29 @@ enum SupervisorCommands {
         #[arg(long)]
         json: bool,
     },
+    /// List durable global operations reconstructed from the journal
+    Operations {
+        #[arg(long, value_name = "PATH")]
+        journal: PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Arbitrate a bounded set of adaptation candidates against hard budgets
+    AdaptationCheck {
+        #[arg(long, value_name = "PATH")]
+        file: PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Inspect one durable global operation and registry verification
+    OperationInspect {
+        #[arg(long, value_name = "PATH")]
+        journal: PathBuf,
+        #[arg(long)]
+        operation: String,
+        #[arg(long)]
+        json: bool,
+    },
     /// Inspect cross-process journal lock ownership
     JournalLock {
         #[arg(long, value_name = "PATH")]
@@ -19293,7 +19316,7 @@ fn run_supervisor(command: SupervisorCommands) -> anyhow::Result<()> {
             if !confirm {
                 return Err(anyhow::anyhow!("fault-inject requires --confirm"));
             }
-            const WINDOWS: [&str; 13] = [
+            const WINDOWS: [&str; 25] = [
                 "before-intent",
                 "after-admission",
                 "after-intent",
@@ -19307,6 +19330,18 @@ fn run_supervisor(command: SupervisorCommands) -> anyhow::Result<()> {
                 "compaction-after-temp-sync",
                 "compaction-after-rename",
                 "compaction-after-directory-sync",
+                "journal-before-append",
+                "journal-after-append",
+                "journal-after-sync",
+                "generation-before-rename",
+                "manifest-before-rename",
+                "manifest-after-rename",
+                "manifest-after-dir-sync",
+                "primary-after-dir-sync",
+                "lock-release-before-unlink",
+                "lock-release-after-unlink",
+                "recovery-before-save",
+                "recovery-after-save",
             ];
             let target = if window == "random" {
                 let mut state = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
@@ -19343,6 +19378,76 @@ fn run_supervisor(command: SupervisorCommands) -> anyhow::Result<()> {
                 state.to_string_lossy()
             ));
             std::fs::write(&fault_path, serde_json::to_vec_pretty(&fault_metadata)?)?;
+            if target.starts_with("recovery-") {
+                supervisor.release_lock_with_hook(&mut |_| {});
+                drop(supervisor);
+                let mut hit = false;
+                let mut hook = |phase: &str| {
+                    if phase == target {
+                        hit = true;
+                        std::process::exit(137);
+                    }
+                };
+                let _ = ramforge_runtime::runtime_intel::RuntimeSupervisor::recover_with_hook(
+                    &state,
+                    &journal,
+                    ramforge_runtime::runtime_intel::DEFAULT_JOURNAL_CAPACITY,
+                    &mut hook,
+                )
+                .map_err(|error| anyhow::anyhow!(error))?;
+                if json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&serde_json::json!({
+                            "fault": fault_metadata,
+                            "hit": hit,
+                        }))?
+                    );
+                }
+                return Ok(());
+            }
+            if target.starts_with("lock-release-") {
+                let mut hit = false;
+                let mut hook = |phase: &str| {
+                    if phase == target {
+                        hit = true;
+                        std::process::exit(137);
+                    }
+                };
+                supervisor.release_lock_with_hook(&mut hook);
+                if json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&serde_json::json!({
+                            "fault": fault_metadata,
+                            "hit": hit,
+                        }))?
+                    );
+                }
+                return Ok(());
+            }
+            if target.starts_with("journal-") {
+                let mut hit = false;
+                let mut hook = |phase: &str| {
+                    if phase == target {
+                        hit = true;
+                        std::process::exit(137);
+                    }
+                };
+                supervisor
+                    .journal_heartbeat_with_hook(&mut hook)
+                    .map_err(|error| anyhow::anyhow!(error))?;
+                if json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&serde_json::json!({
+                            "fault": fault_metadata,
+                            "hit": hit,
+                        }))?
+                    );
+                }
+                return Ok(());
+            }
             if target.starts_with("compaction-") {
                 let mut hit = false;
                 let safe_sequence = supervisor.snapshot().sequence;
@@ -19368,7 +19473,11 @@ fn run_supervisor(command: SupervisorCommands) -> anyhow::Result<()> {
                 }
                 return Ok(());
             }
-            if target.starts_with("snapshot-") {
+            if target.starts_with("snapshot-")
+                || target.starts_with("generation-")
+                || target.starts_with("manifest-")
+                || target.starts_with("primary-")
+            {
                 let mut hit = false;
                 let mut hook = |phase: &str| {
                     if phase == target {
@@ -19462,6 +19571,112 @@ fn run_supervisor(command: SupervisorCommands) -> anyhow::Result<()> {
                     result.attempts,
                     result.operation_id,
                     result.reason
+                );
+            }
+            Ok(())
+        }
+        SupervisorCommands::Operations { journal, json } => {
+            let journal = ramforge_runtime::runtime_intel::DurableJournal::open(
+                &journal,
+                ramforge_runtime::runtime_intel::DEFAULT_JOURNAL_CAPACITY,
+            )
+            .map_err(|error| anyhow::anyhow!(error))?;
+            let registry = ramforge_runtime::runtime_intel::GlobalOperationRegistry::from_journal(
+                journal.records(),
+            );
+            let problems = registry.verify();
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "operations": registry.operations.values().collect::<Vec<_>>(),
+                        "active": registry.active(),
+                        "problems": problems,
+                    }))?
+                );
+            } else {
+                for operation in registry.operations.values() {
+                    println!(
+                        "operation={} kind={:?} state={} decision={:?} workload={} updated_seq={}",
+                        operation.operation_id,
+                        operation.kind,
+                        operation.state.label(),
+                        operation.decision,
+                        operation.workload_id,
+                        operation.updated_sequence
+                    );
+                }
+                println!("registry problems: {:?}", problems);
+            }
+            if !problems.is_empty() {
+                return Err(anyhow::anyhow!("operation registry is inconsistent"));
+            }
+            Ok(())
+        }
+        SupervisorCommands::AdaptationCheck { file, json } => {
+            #[derive(serde::Deserialize)]
+            struct Input {
+                candidates: Vec<ramforge_runtime::runtime_intel::AdaptationCandidate>,
+                snapshot: ramforge_runtime::runtime_intel::AdaptationSnapshot,
+            }
+            let text = std::fs::read_to_string(&file)
+                .map_err(|error| anyhow::anyhow!("read adaptation input: {error}"))?;
+            let input: Input = serde_json::from_str(&text)
+                .map_err(|error| anyhow::anyhow!("parse adaptation input: {error}"))?;
+            let arbitration = ramforge_runtime::runtime_intel::arbitrate_adaptations(
+                &input.candidates,
+                &input.snapshot,
+            );
+            if json {
+                println!("{}", serde_json::to_string_pretty(&arbitration)?);
+            } else {
+                println!(
+                    "adaptation arbitration: selected={:?} rejected={:?} conflicts={} feasible={} planning_ns={}",
+                    arbitration.selected,
+                    arbitration.rejected,
+                    arbitration.conflicts.len(),
+                    arbitration.feasible,
+                    arbitration.planning_ns
+                );
+            }
+            Ok(())
+        }
+        SupervisorCommands::OperationInspect {
+            journal,
+            operation,
+            json,
+        } => {
+            let journal = ramforge_runtime::runtime_intel::DurableJournal::open(
+                &journal,
+                ramforge_runtime::runtime_intel::DEFAULT_JOURNAL_CAPACITY,
+            )
+            .map_err(|error| anyhow::anyhow!(error))?;
+            let registry = ramforge_runtime::runtime_intel::GlobalOperationRegistry::from_journal(
+                journal.records(),
+            );
+            let record = registry
+                .get(&operation)
+                .ok_or_else(|| anyhow::anyhow!("operation {operation} not found"))?;
+            let problems = registry.verify();
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "operation": record,
+                        "problems": problems,
+                    }))?
+                );
+            } else {
+                println!(
+                    "operation={} kind={:?} state={} decision={:?} authorization={:?} created_seq={} updated_seq={} detail={:?}",
+                    record.operation_id,
+                    record.kind,
+                    record.state.label(),
+                    record.decision,
+                    record.authorization,
+                    record.created_sequence,
+                    record.updated_sequence,
+                    record.detail
                 );
             }
             Ok(())

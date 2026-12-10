@@ -1807,3 +1807,200 @@ fn supervisor_compaction_fault_windows_preserve_snapshot_state() {
         let _ = std::fs::remove_file(path);
     }
 }
+
+#[test]
+#[ignore = "requires FORGE_TEST_MODEL and native llama.cpp libraries"]
+fn supervisor_extended_fault_matrix_and_operation_registry() {
+    let base = std::env::temp_dir().join(format!("ramforge-r112-matrix-{}", std::process::id()));
+    let requests = base.with_extension("requests.json");
+    let workloads = base.with_extension("workloads.json");
+    std::fs::write(&requests, r#"[{"prompt":"Hello","max_tokens":2,"seed":1}]"#).unwrap();
+    let workload = serde_json::json!([
+        {
+            "workload_id": "w1",
+            "model_path": model(),
+            "requests_json": requests.to_str().unwrap(),
+            "priority": 1,
+            "weight": 4,
+            "estimated_host_bytes": 8388608,
+            "headroom_bytes": 33554432
+        }
+    ]);
+    std::fs::write(&workloads, serde_json::to_vec(&workload).unwrap()).unwrap();
+
+    let windows = [
+        "journal-before-append",
+        "journal-after-append",
+        "journal-after-sync",
+        "generation-before-rename",
+        "manifest-before-rename",
+        "manifest-after-rename",
+        "manifest-after-dir-sync",
+        "primary-after-dir-sync",
+        "lock-release-before-unlink",
+        "lock-release-after-unlink",
+        "recovery-before-save",
+        "recovery-after-save",
+    ];
+    for (index, window) in windows.iter().enumerate() {
+        let state = base.with_extension(format!("matrix-{index}-state.json"));
+        let journal = base.with_extension(format!("matrix-{index}-journal.jsonl"));
+        let _ = std::fs::remove_file(&state);
+        let _ = std::fs::remove_file(&journal);
+        let killed = Command::new(env!("CARGO_BIN_EXE_ramforge"))
+            .args([
+                "supervisor",
+                "fault-inject",
+                "--state",
+                state.to_str().unwrap(),
+                "--journal",
+                journal.to_str().unwrap(),
+                "--workloads",
+                workloads.to_str().unwrap(),
+                "--host-budget",
+                "512MiB",
+                "--max-active",
+                "1",
+                "--window",
+                window,
+                "--confirm",
+            ])
+            .output()
+            .expect("matrix fault injection");
+        assert_eq!(killed.status.code(), Some(137), "window {window}");
+        let verify = Command::new(env!("CARGO_BIN_EXE_ramforge"))
+            .args([
+                "supervisor",
+                "journal-verify",
+                "--journal",
+                journal.to_str().unwrap(),
+                "--json",
+            ])
+            .output()
+            .expect("matrix journal verify");
+        assert!(verify.status.success(), "window {window}");
+        let health: serde_json::Value = serde_json::from_slice(&verify.stdout).unwrap();
+        assert_eq!(health["corrupt_records"], 0, "window {window}");
+        assert_eq!(health["duplicate_records"], 0, "window {window}");
+        let recover = Command::new(env!("CARGO_BIN_EXE_ramforge"))
+            .args([
+                "supervisor",
+                "recover",
+                "--state",
+                state.to_str().unwrap(),
+                "--journal",
+                journal.to_str().unwrap(),
+                "--json",
+            ])
+            .output()
+            .expect("matrix recovery");
+        assert!(
+            recover.status.success(),
+            "window {window}: {}",
+            String::from_utf8_lossy(&recover.stderr)
+        );
+        let report: serde_json::Value = serde_json::from_slice(&recover.stdout).unwrap();
+        assert_eq!(report["replayed_operations"], 0, "window {window}");
+    }
+
+    // Recovery authorization must produce a durable operation lifecycle.
+    let state = base.with_extension("registry-state.json");
+    let journal = base.with_extension("registry-journal.jsonl");
+    let _ = std::fs::remove_file(&state);
+    let _ = std::fs::remove_file(&journal);
+    let interrupted = Command::new(env!("CARGO_BIN_EXE_ramforge"))
+        .args([
+            "supervisor",
+            "fault-inject",
+            "--state",
+            state.to_str().unwrap(),
+            "--journal",
+            journal.to_str().unwrap(),
+            "--workloads",
+            workloads.to_str().unwrap(),
+            "--host-budget",
+            "512MiB",
+            "--max-active",
+            "1",
+            "--window",
+            "after-intent",
+            "--confirm",
+        ])
+        .output()
+        .expect("registry fault injection");
+    assert_eq!(interrupted.status.code(), Some(137));
+    let recover = Command::new(env!("CARGO_BIN_EXE_ramforge"))
+        .args([
+            "supervisor",
+            "recover",
+            "--state",
+            state.to_str().unwrap(),
+            "--journal",
+            journal.to_str().unwrap(),
+        ])
+        .output()
+        .expect("registry recovery");
+    assert!(recover.status.success());
+    let authorize = Command::new(env!("CARGO_BIN_EXE_ramforge"))
+        .args([
+            "supervisor",
+            "recovery-authorize",
+            "--state",
+            state.to_str().unwrap(),
+            "--journal",
+            journal.to_str().unwrap(),
+            "--workload",
+            "w1",
+            "--mode",
+            "restart",
+            "--authorization",
+            "matrix-test",
+            "--confirm",
+        ])
+        .output()
+        .expect("registry authorize");
+    assert!(
+        authorize.status.success(),
+        "{}",
+        String::from_utf8_lossy(&authorize.stderr)
+    );
+    let operations = Command::new(env!("CARGO_BIN_EXE_ramforge"))
+        .args([
+            "supervisor",
+            "operations",
+            "--journal",
+            journal.to_str().unwrap(),
+            "--json",
+        ])
+        .output()
+        .expect("operations registry");
+    assert!(
+        operations.status.success(),
+        "{}",
+        String::from_utf8_lossy(&operations.stderr)
+    );
+    let registry: serde_json::Value = serde_json::from_slice(&operations.stdout).unwrap();
+    let operation = &registry["operations"][0];
+    assert_eq!(operation["state"], "completed");
+    assert_eq!(operation["decision"], "admit");
+    assert!(registry["problems"].as_array().unwrap().is_empty());
+    let inspect = Command::new(env!("CARGO_BIN_EXE_ramforge"))
+        .args([
+            "supervisor",
+            "operation-inspect",
+            "--journal",
+            journal.to_str().unwrap(),
+            "--operation",
+            operation["operation_id"].as_str().unwrap(),
+            "--json",
+        ])
+        .output()
+        .expect("operation inspect");
+    assert!(inspect.status.success());
+    let inspected: serde_json::Value = serde_json::from_slice(&inspect.stdout).unwrap();
+    assert_eq!(inspected["operation"]["state"], "completed");
+
+    for path in [requests, workloads] {
+        let _ = std::fs::remove_file(path);
+    }
+}

@@ -513,6 +513,17 @@ pub enum SupervisionVerdict {
     Abstain,
 }
 
+impl SupervisionVerdict {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Admit => "admit",
+            Self::Defer => "defer",
+            Self::Reject => "reject",
+            Self::Abstain => "abstain",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SupervisionProposal {
     pub workload_id: String,
@@ -877,5 +888,305 @@ impl UnifiedPlanner {
             planning_ns: started.elapsed().as_nanos() as u64,
             committed_operations_unchanged: true,
         }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AdaptationParameter {
+    PrefillBudgetTokens,
+    DecodeBatchTokens,
+    ActiveSequences,
+    AdmissionSlots,
+    PipelineConcurrency,
+    StagingBytes,
+    PrefetchDepth,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdaptationCandidate {
+    pub proposal_id: String,
+    pub parameter: AdaptationParameter,
+    pub current_value: u64,
+    pub candidate_value: u64,
+    pub min_value: u64,
+    pub max_value: u64,
+    pub resource_delta_host_bytes: u64,
+    pub resource_delta_vram_bytes: u64,
+    pub latency_sensitive: bool,
+    pub confidence_bps: u16,
+    pub evidence_count: u32,
+    pub stale: bool,
+    pub workload_scope: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdaptationSnapshot {
+    pub host_budget_bytes: u64,
+    pub host_used_bytes: u64,
+    pub vram_budget_bytes: u64,
+    pub vram_used_bytes: u64,
+    pub decode_latency_ok: bool,
+    pub recovery_pending: bool,
+    pub min_confidence_bps: u16,
+    pub min_evidence_count: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdaptationConflict {
+    pub left: String,
+    pub right: String,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdaptationArbitration {
+    pub schema_version: u32,
+    pub selected: Vec<String>,
+    pub rejected: Vec<(String, String)>,
+    pub conflicts: Vec<AdaptationConflict>,
+    pub feasible: bool,
+    pub explanation: String,
+    pub planning_ns: u64,
+}
+
+pub fn arbitrate_adaptations(
+    candidates: &[AdaptationCandidate],
+    snapshot: &AdaptationSnapshot,
+) -> AdaptationArbitration {
+    let started = std::time::Instant::now();
+    let mut conflicts = Vec::new();
+    let mut rejected = Vec::new();
+    let mut valid = Vec::new();
+    for candidate in candidates {
+        if candidate.stale {
+            rejected.push((
+                candidate.proposal_id.clone(),
+                "evidence is stale".to_string(),
+            ));
+            continue;
+        }
+        if candidate.confidence_bps < snapshot.min_confidence_bps
+            || candidate.evidence_count < snapshot.min_evidence_count
+        {
+            rejected.push((
+                candidate.proposal_id.clone(),
+                "insufficient confidence or evidence".to_string(),
+            ));
+            continue;
+        }
+        if candidate.min_value > candidate.max_value
+            || candidate.candidate_value < candidate.min_value
+            || candidate.candidate_value > candidate.max_value
+        {
+            rejected.push((
+                candidate.proposal_id.clone(),
+                "candidate is outside its allowed range".to_string(),
+            ));
+            continue;
+        }
+        valid.push(candidate.clone());
+    }
+    valid.sort_by(|left, right| {
+        right
+            .confidence_bps
+            .cmp(&left.confidence_bps)
+            .then_with(|| left.proposal_id.cmp(&right.proposal_id))
+    });
+    let mut selected: Vec<AdaptationCandidate> = Vec::new();
+    let mut used_host = snapshot.host_used_bytes;
+    let mut used_vram = snapshot.vram_used_bytes;
+    for candidate in valid {
+        let mut conflict_reason = None;
+        for accepted in &selected {
+            if accepted.workload_scope != candidate.workload_scope {
+                continue;
+            }
+            let mixed_stage = matches!(
+                (accepted.parameter, candidate.parameter),
+                (
+                    AdaptationParameter::PrefillBudgetTokens,
+                    AdaptationParameter::DecodeBatchTokens
+                ) | (
+                    AdaptationParameter::DecodeBatchTokens,
+                    AdaptationParameter::PrefillBudgetTokens
+                )
+            );
+            if mixed_stage
+                && accepted.candidate_value > accepted.current_value
+                && candidate.candidate_value > candidate.current_value
+            {
+                conflict_reason = Some(format!(
+                    "{} and {} both increase and compete for the same iteration service budget",
+                    accepted.proposal_id, candidate.proposal_id
+                ));
+            }
+            let memory_conflict = matches!(
+                (accepted.parameter, candidate.parameter),
+                (
+                    AdaptationParameter::ActiveSequences,
+                    AdaptationParameter::StagingBytes
+                ) | (
+                    AdaptationParameter::StagingBytes,
+                    AdaptationParameter::ActiveSequences
+                ) | (
+                    AdaptationParameter::PipelineConcurrency,
+                    AdaptationParameter::StagingBytes
+                ) | (
+                    AdaptationParameter::StagingBytes,
+                    AdaptationParameter::PipelineConcurrency
+                )
+            );
+            if memory_conflict
+                && accepted.candidate_value > accepted.current_value
+                && candidate.candidate_value > candidate.current_value
+            {
+                conflict_reason = Some(format!(
+                    "{} and {} both increase memory pressure without a joint reservation",
+                    accepted.proposal_id, candidate.proposal_id
+                ));
+            }
+        }
+        if conflict_reason.is_none()
+            && candidate.latency_sensitive
+            && !snapshot.decode_latency_ok
+            && candidate.candidate_value > candidate.current_value
+            && matches!(
+                candidate.parameter,
+                AdaptationParameter::PrefillBudgetTokens
+                    | AdaptationParameter::DecodeBatchTokens
+                    | AdaptationParameter::PipelineConcurrency
+            )
+        {
+            conflict_reason = Some(
+                "decode latency is already degraded; latency-sensitive increase is deferred"
+                    .to_string(),
+            );
+        }
+        if let Some(reason) = conflict_reason {
+            if let Some(accepted) = selected.last() {
+                conflicts.push(AdaptationConflict {
+                    left: accepted.proposal_id.clone(),
+                    right: candidate.proposal_id.clone(),
+                    reason: reason.clone(),
+                });
+            }
+            rejected.push((candidate.proposal_id.clone(), reason));
+            continue;
+        }
+        let next_host = used_host.saturating_add(candidate.resource_delta_host_bytes);
+        let next_vram = used_vram.saturating_add(candidate.resource_delta_vram_bytes);
+        if next_host > snapshot.host_budget_bytes || next_vram > snapshot.vram_budget_bytes {
+            rejected.push((
+                candidate.proposal_id.clone(),
+                "combined resource reservation would exceed a hard budget".to_string(),
+            ));
+            continue;
+        }
+        used_host = next_host;
+        used_vram = next_vram;
+        selected.push(candidate);
+    }
+    let feasible = !selected.is_empty() || candidates.is_empty();
+    let explanation = if selected.is_empty() {
+        "no adaptation candidate satisfied evidence, conflict and resource constraints".to_string()
+    } else {
+        format!(
+            "selected {} compatible adaptation(s); rejected {} candidate(s)",
+            selected.len(),
+            rejected.len()
+        )
+    };
+    AdaptationArbitration {
+        schema_version: UNIFIED_SCHEMA_VERSION,
+        selected: selected
+            .into_iter()
+            .map(|candidate| candidate.proposal_id)
+            .collect(),
+        rejected,
+        conflicts,
+        feasible,
+        explanation,
+        planning_ns: started.elapsed().as_nanos() as u64,
+    }
+}
+
+#[cfg(test)]
+mod adaptation_tests {
+    use super::*;
+
+    fn candidate(
+        id: &str,
+        parameter: AdaptationParameter,
+        current: u64,
+        next: u64,
+        host_delta: u64,
+    ) -> AdaptationCandidate {
+        AdaptationCandidate {
+            proposal_id: id.to_string(),
+            parameter,
+            current_value: current,
+            candidate_value: next,
+            min_value: 1,
+            max_value: 1_000,
+            resource_delta_host_bytes: host_delta,
+            resource_delta_vram_bytes: 0,
+            latency_sensitive: parameter == AdaptationParameter::PrefillBudgetTokens,
+            confidence_bps: 9_000,
+            evidence_count: 5,
+            stale: false,
+            workload_scope: "model-a".to_string(),
+        }
+    }
+
+    fn snapshot() -> AdaptationSnapshot {
+        AdaptationSnapshot {
+            host_budget_bytes: 10_000,
+            host_used_bytes: 0,
+            vram_budget_bytes: 0,
+            vram_used_bytes: 0,
+            decode_latency_ok: true,
+            recovery_pending: false,
+            min_confidence_bps: 6_000,
+            min_evidence_count: 3,
+        }
+    }
+
+    #[test]
+    fn jointly_infeasible_resources_reject_the_later_candidate() {
+        let candidates = vec![
+            candidate("a", AdaptationParameter::StagingBytes, 1, 100, 6_000),
+            candidate("b", AdaptationParameter::PrefetchDepth, 1, 2, 6_000),
+        ];
+        let arbitration = arbitrate_adaptations(&candidates, &snapshot());
+        assert_eq!(arbitration.selected, vec!["a".to_string()]);
+        assert_eq!(arbitration.rejected[0].0, "b");
+        assert!(arbitration.rejected[0].1.contains("hard budget"));
+    }
+
+    #[test]
+    fn prefill_and_decode_increases_conflict() {
+        let candidates = vec![
+            candidate("prefill", AdaptationParameter::PrefillBudgetTokens, 16, 32, 0),
+            candidate("decode", AdaptationParameter::DecodeBatchTokens, 4, 8, 0),
+        ];
+        let arbitration = arbitrate_adaptations(&candidates, &snapshot());
+        assert_eq!(arbitration.selected.len(), 1);
+        assert!(!arbitration.conflicts.is_empty());
+        assert!(arbitration.explanation.contains("rejected"));
+    }
+
+    #[test]
+    fn stale_low_confidence_and_latency_degraded_candidates_are_rejected() {
+        let mut stale = candidate("stale", AdaptationParameter::AdmissionSlots, 1, 2, 0);
+        stale.stale = true;
+        let mut weak = candidate("weak", AdaptationParameter::AdmissionSlots, 1, 2, 0);
+        weak.confidence_bps = 1_000;
+        let latency = candidate("latency", AdaptationParameter::PrefillBudgetTokens, 16, 32, 0);
+        let mut snapshot = snapshot();
+        snapshot.decode_latency_ok = false;
+        let arbitration = arbitrate_adaptations(&[stale, weak, latency], &snapshot);
+        assert!(arbitration.selected.is_empty());
+        assert_eq!(arbitration.rejected.len(), 3);
     }
 }
