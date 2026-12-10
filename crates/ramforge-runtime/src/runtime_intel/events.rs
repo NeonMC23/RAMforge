@@ -23,6 +23,10 @@ pub enum RuntimeEventKind {
     PredictionConfidenceDegraded,
     Adaptation,
     ReservationRelease,
+    ExperimentCompleted,
+    CandidatePromoted,
+    RegressionDetected,
+    RollbackCompleted,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -37,6 +41,8 @@ pub struct RuntimeEvent {
     pub source: String,
     pub dedup_key: String,
     pub safe_boundary: bool,
+    #[serde(default)]
+    pub priority: u8,
     pub observed: BTreeMap<String, String>,
     pub confidence_bps: Option<u16>,
     pub provenance: Vec<String>,
@@ -128,7 +134,23 @@ impl RuntimeEventQueue {
             }
         }
         while self.events.len() >= self.capacity {
-            if let Some(dropped) = self.events.pop_front() {
+            let lowest = self
+                .events
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, existing)| existing.priority)
+                .map(|(index, _)| index)
+                .unwrap_or(0);
+            let lowest_priority = self
+                .events
+                .get(lowest)
+                .map(|existing| existing.priority)
+                .unwrap_or(0);
+            if event.priority < lowest_priority {
+                self.stats.dropped = self.stats.dropped.saturating_add(1);
+                return EventPushOutcome::Dropped;
+            }
+            if let Some(dropped) = self.events.remove(lowest) {
                 self.index.remove(&dropped.dedup_key);
                 self.stats.dropped = self.stats.dropped.saturating_add(1);
             }
@@ -160,6 +182,7 @@ pub enum ReplanBoundary {
     BetweenDecodeIterations,
     AfterCompletion,
     AfterReservationRelease,
+    AfterExperiment,
     NotSafe,
 }
 
@@ -171,6 +194,8 @@ pub enum ReplanAction {
     ReleaseReservation,
     AdjustPrefillBudget,
     RejectExpansion,
+    ReplanOptimization,
+    RollbackCandidate,
     Abstain,
 }
 
@@ -200,6 +225,10 @@ pub fn decide_replan(event: &RuntimeEvent, admission_possible: bool) -> ReplanRe
                 ReplanBoundary::AfterCompletion
             }
             RuntimeEventKind::ReservationRelease => ReplanBoundary::AfterReservationRelease,
+            RuntimeEventKind::ExperimentCompleted
+            | RuntimeEventKind::CandidatePromoted
+            | RuntimeEventKind::RegressionDetected
+            | RuntimeEventKind::RollbackCompleted => ReplanBoundary::AfterExperiment,
             _ => ReplanBoundary::BetweenDecodeIterations,
         }
     };
@@ -246,6 +275,22 @@ pub fn decide_replan(event: &RuntimeEvent, admission_possible: bool) -> ReplanRe
                 ReplanAction::Abstain,
                 "prediction confidence is insufficient for an automatic change".to_string(),
             ),
+            RuntimeEventKind::ExperimentCompleted => (
+                ReplanAction::ReplanOptimization,
+                "experiment evidence is ready for post-experiment GEP arbitration".to_string(),
+            ),
+            RuntimeEventKind::CandidatePromoted => (
+                ReplanAction::NoOp,
+                "the candidate was already applied at this boundary".to_string(),
+            ),
+            RuntimeEventKind::RegressionDetected => (
+                ReplanAction::RollbackCandidate,
+                "regression evidence may trigger policy-controlled recovery".to_string(),
+            ),
+            RuntimeEventKind::RollbackCompleted => (
+                ReplanAction::NoOp,
+                "the recovery outcome is already applied".to_string(),
+            ),
             RuntimeEventKind::Adaptation | RuntimeEventKind::RequestAdmission => (
                 ReplanAction::NoOp,
                 "the decision is already applied at this boundary".to_string(),
@@ -280,6 +325,7 @@ mod tests {
             source: "test".to_string(),
             dedup_key: key.to_string(),
             safe_boundary: safe,
+            priority: 100,
             observed: BTreeMap::new(),
             confidence_bps: Some(9_000),
             provenance: vec!["test".to_string()],
@@ -341,5 +387,21 @@ mod tests {
             false,
         );
         assert_eq!(record.action, ReplanAction::Abstain);
+    }
+
+    #[test]
+    fn high_priority_events_survive_queue_saturation() {
+        let mut queue = RuntimeEventQueue::new(1, 0);
+        let mut low = event(RuntimeEventKind::RequestArrival, "low", 0, true);
+        low.priority = 10;
+        queue.push(low);
+        let mut high = event(RuntimeEventKind::MemoryPressure, "high", 1, true);
+        high.priority = 200;
+        assert_eq!(queue.push(high), EventPushOutcome::Accepted);
+        assert_eq!(queue.events().len(), 1);
+        assert_eq!(queue.events()[0].dedup_key, "high");
+        let mut lower = event(RuntimeEventKind::Adaptation, "lower", 2, true);
+        lower.priority = 5;
+        assert_eq!(queue.push(lower), EventPushOutcome::Dropped);
     }
 }

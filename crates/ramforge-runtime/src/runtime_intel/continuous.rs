@@ -1666,6 +1666,12 @@ fn continuous_event(
         source: "continuous-session".to_string(),
         dedup_key,
         safe_boundary,
+        priority: match kind {
+            RuntimeEventKind::RequestArrival | RuntimeEventKind::RequestAdmission => 100,
+            RuntimeEventKind::RequestCompletion | RuntimeEventKind::RequestCancellation => 150,
+            RuntimeEventKind::Adaptation => 80,
+            _ => 120,
+        },
         observed: std::collections::BTreeMap::new(),
         confidence_bps: Some(10_000),
         provenance: vec!["continuous session direct observation".to_string()],

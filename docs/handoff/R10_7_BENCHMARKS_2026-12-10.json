@@ -1,0 +1,794 @@
+{
+  "date": "2026-12-10",
+  "model": "SmolLM2-135M-Instruct-Q4_K_M",
+  "build": "release",
+  "gep_promotion": {
+    "decision": "promote",
+    "quality": {
+      "status": "exactvalidated",
+      "acceptable": true,
+      "prompts": 2,
+      "exact_matches": 2,
+      "baseline_deterministic": true,
+      "candidate_deterministic": true,
+      "mean_token_agreement_bps": 10000,
+      "mean_token_edit_similarity_bps": 10000,
+      "mean_text_similarity_bps": 10000,
+      "reasons": []
+    },
+    "baseline": {
+      "trials": 2,
+      "tokens_per_second_median": 42.22335098140975,
+      "time_to_first_token_ns_median": 207250888,
+      "completion_ns_p95": 189444336,
+      "max_active": 1,
+      "max_batch_tokens": 16,
+      "max_host_reserved_bytes": 5898240,
+      "completed": 2,
+      "failed": 0
+    },
+    "candidate": {
+      "trials": 2,
+      "tokens_per_second_median": 47.84363675654136,
+      "time_to_first_token_ns_median": 149314783,
+      "completion_ns_p95": 167179253,
+      "max_active": 1,
+      "max_batch_tokens": 128,
+      "max_host_reserved_bytes": 5898240,
+      "completed": 2,
+      "failed": 0
+    },
+    "changes": [
+      {
+        "parameter": "max_prefill_tokens",
+        "from": 16,
+        "to": 128
+      }
+    ],
+    "objectives": {
+      "hard_constraints": [
+        {
+          "name": "quality",
+          "passed": true,
+          "detail": "exactvalidated"
+        },
+        {
+          "name": "comparable-completion",
+          "passed": true,
+          "detail": "baseline completed=2 failed=0; candidate completed=2 failed=0"
+        },
+        {
+          "name": "p95-latency-bound",
+          "passed": true,
+          "detail": "candidate p95 must stay within 10% of baseline"
+        },
+        {
+          "name": "memory-bound",
+          "passed": true,
+          "detail": "baseline peak=5898240 candidate peak=5898240"
+        }
+      ],
+      "hard_constraints_passed": true,
+      "pareto": "candidate_dominates",
+      "throughput_delta_bps": 1331,
+      "ttft_improvement_bps": 2795,
+      "p95_improvement_bps": 1175,
+      "memory_improvement_bps": 0,
+      "tradeoffs": []
+    },
+    "gep_arbitrations": [
+      {
+        "stage": "experiment",
+        "selected": {
+          "schema_version": 1,
+          "proposal_id": "proposal-cand-max_prefill_tokens_per_iteration:128",
+          "source": "continuous-optimizer",
+          "workload_key": {
+            "execution_mode": "continuous",
+            "max_active": 2,
+            "max_batch_tokens": 512,
+            "max_prefill_tokens": 128,
+            "policy": "balanced",
+            "arrival_pattern": "scheduled",
+            "max_tokens": 8,
+            "prompt_tokens": 200
+          },
+          "base_version": null,
+          "candidate_id": "cand-max_prefill_tokens_per_iteration:128",
+          "candidate_config": {
+            "max_active": 2,
+            "max_batch_tokens": 512,
+            "max_prefill_tokens": 128,
+            "policy": "balanced"
+          },
+          "changes": [
+            {
+              "parameter": "max_prefill_tokens",
+              "from": 16,
+              "to": 128
+            }
+          ],
+          "predicted_throughput": {
+            "estimate": 42.22335098140975,
+            "lower": 34.623147804756,
+            "upper": 49.8235541580635,
+            "unit": "tokens/s"
+          },
+          "predicted_ttft": {
+            "estimate": 207250888.0,
+            "lower": 169945728.16000003,
+            "upper": 244556047.83999997,
+            "unit": "ns"
+          },
+          "confidence_bps": 5500,
+          "evidence_count": 1,
+          "quality_required": true,
+          "quality_ready": true,
+          "estimated_host_bytes": 5898240,
+          "estimated_vram_bytes": 0,
+          "hard_constraints": [],
+          "soft_objectives": [
+            "throughput",
+            "ttft",
+            "p95",
+            "memory"
+          ],
+          "autonomy": "B",
+          "reversible": true,
+          "requires_new_session": true,
+          "rationale": "bounded continuous optimization candidate",
+          "created_at_unix_ms": 1796898625005,
+          "expires_at_unix_ms": null
+        },
+        "decisions": [
+          {
+            "proposal_id": "proposal-cand-max_prefill_tokens_per_iteration:128",
+            "verdict": "selected",
+            "reason": "feasible at the candidate safe boundary",
+            "expected_gain_bps": 53,
+            "resource_ok": true,
+            "quality_ok": true,
+            "confidence_ok": true
+          }
+        ],
+        "conflicts": [],
+        "feasible": true,
+        "abstained": false,
+        "explanation": "selected cand-max_prefill_tokens_per_iteration:128 with expected gain 53bps and confidence 5500bps",
+        "planning_ns": 4149,
+        "committed_operations_unchanged": true
+      },
+      {
+        "stage": "promotion",
+        "selected": {
+          "schema_version": 1,
+          "proposal_id": "proposal-cand-max_prefill_tokens_per_iteration:128",
+          "source": "continuous-optimizer",
+          "workload_key": {
+            "execution_mode": "continuous",
+            "max_active": 2,
+            "max_batch_tokens": 512,
+            "max_prefill_tokens": 128,
+            "policy": "balanced",
+            "arrival_pattern": "scheduled",
+            "max_tokens": 8,
+            "prompt_tokens": 200
+          },
+          "base_version": null,
+          "candidate_id": "cand-max_prefill_tokens_per_iteration:128",
+          "candidate_config": {
+            "max_active": 2,
+            "max_batch_tokens": 512,
+            "max_prefill_tokens": 128,
+            "policy": "balanced"
+          },
+          "changes": [
+            {
+              "parameter": "max_prefill_tokens",
+              "from": 16,
+              "to": 128
+            }
+          ],
+          "predicted_throughput": {
+            "estimate": 47.84363675654136,
+            "lower": null,
+            "upper": null,
+            "unit": "tokens/s"
+          },
+          "predicted_ttft": {
+            "estimate": 207250888.0,
+            "lower": 169945728.16000003,
+            "upper": 244556047.83999997,
+            "unit": "ns"
+          },
+          "confidence_bps": 5500,
+          "evidence_count": 1,
+          "quality_required": true,
+          "quality_ready": true,
+          "estimated_host_bytes": 5898240,
+          "estimated_vram_bytes": 0,
+          "hard_constraints": [],
+          "soft_objectives": [
+            "throughput",
+            "ttft",
+            "p95",
+            "memory"
+          ],
+          "autonomy": "B",
+          "reversible": true,
+          "requires_new_session": true,
+          "rationale": "bounded continuous optimization candidate",
+          "created_at_unix_ms": 1796898625005,
+          "expires_at_unix_ms": null
+        },
+        "decisions": [
+          {
+            "proposal_id": "proposal-cand-max_prefill_tokens_per_iteration:128",
+            "verdict": "selected",
+            "reason": "feasible at the candidate safe boundary",
+            "expected_gain_bps": 1391,
+            "resource_ok": true,
+            "quality_ok": true,
+            "confidence_ok": true
+          }
+        ],
+        "conflicts": [],
+        "feasible": true,
+        "abstained": false,
+        "explanation": "selected cand-max_prefill_tokens_per_iteration:128 with expected gain 1391bps and confidence 5500bps",
+        "planning_ns": 3627,
+        "committed_operations_unchanged": true
+      }
+    ],
+    "optimization_events": [
+      {
+        "kind": "experiment_completed",
+        "priority": 180,
+        "safe_boundary": true
+      },
+      {
+        "kind": "candidate_promoted",
+        "priority": 200,
+        "safe_boundary": true
+      }
+    ],
+    "optimization_replans": [
+      {
+        "kind": "experiment_completed",
+        "boundary": "after_experiment",
+        "action": "replan_optimization",
+        "committed_operations_unchanged": true
+      }
+    ],
+    "rationale": "candidate improved median throughput from 42.223 to 47.844 tok/s with acceptable quality and bounded p95 latency",
+    "overhead_ns": 46884
+  },
+  "gep_multidim_reject": {
+    "decision": "reject",
+    "quality": {
+      "status": "exactvalidated",
+      "acceptable": true,
+      "prompts": 6,
+      "exact_matches": 6,
+      "baseline_deterministic": true,
+      "candidate_deterministic": true,
+      "mean_token_agreement_bps": 10000,
+      "mean_token_edit_similarity_bps": 10000,
+      "mean_text_similarity_bps": 10000,
+      "reasons": []
+    },
+    "baseline": {
+      "trials": 2,
+      "tokens_per_second_median": 116.87523095458724,
+      "time_to_first_token_ns_median": 17528353,
+      "completion_ns_p95": 301488755,
+      "max_active": 2,
+      "max_batch_tokens": 16,
+      "max_host_reserved_bytes": 11796480,
+      "completed": 6,
+      "failed": 0
+    },
+    "candidate": {
+      "trials": 2,
+      "tokens_per_second_median": 169.96521415442768,
+      "time_to_first_token_ns_median": 60409035,
+      "completion_ns_p95": 202693780,
+      "max_active": 3,
+      "max_batch_tokens": 128,
+      "max_host_reserved_bytes": 17694720,
+      "completed": 6,
+      "failed": 0
+    },
+    "changes": [
+      {
+        "parameter": "max_prefill_tokens",
+        "from": 16,
+        "to": 128
+      },
+      {
+        "parameter": "max_active_sequences",
+        "from": 2,
+        "to": 3
+      }
+    ],
+    "objectives": {
+      "hard_constraints": [
+        {
+          "name": "quality",
+          "passed": true,
+          "detail": "exactvalidated"
+        },
+        {
+          "name": "comparable-completion",
+          "passed": true,
+          "detail": "baseline completed=6 failed=0; candidate completed=6 failed=0"
+        },
+        {
+          "name": "p95-latency-bound",
+          "passed": true,
+          "detail": "candidate p95 must stay within 10% of baseline"
+        },
+        {
+          "name": "memory-bound",
+          "passed": false,
+          "detail": "baseline peak=11796480 candidate peak=17694720"
+        }
+      ],
+      "hard_constraints_passed": false,
+      "pareto": "tradeoff",
+      "throughput_delta_bps": 4542,
+      "ttft_improvement_bps": -24463,
+      "p95_improvement_bps": 3276,
+      "memory_improvement_bps": -5000,
+      "tradeoffs": [
+        "throughput +4542bps but TTFT -24463bps",
+        "throughput +4542bps but memory +5000bps"
+      ]
+    },
+    "gep_arbitrations": [
+      {
+        "stage": "experiment",
+        "selected": {
+          "schema_version": 1,
+          "proposal_id": "proposal-cand-max_active_sequences:3|max_prefill_tokens_per_iteration:128",
+          "source": "continuous-optimizer",
+          "workload_key": {
+            "execution_mode": "continuous",
+            "max_active": 3,
+            "max_batch_tokens": 512,
+            "max_prefill_tokens": 128,
+            "policy": "balanced",
+            "arrival_pattern": "scheduled",
+            "max_tokens": 8,
+            "prompt_tokens": 210
+          },
+          "base_version": null,
+          "candidate_id": "cand-max_active_sequences:3|max_prefill_tokens_per_iteration:128",
+          "candidate_config": {
+            "max_active": 3,
+            "max_batch_tokens": 512,
+            "max_prefill_tokens": 128,
+            "policy": "balanced"
+          },
+          "changes": [
+            {
+              "parameter": "max_prefill_tokens",
+              "from": 16,
+              "to": 128
+            },
+            {
+              "parameter": "max_active_sequences",
+              "from": 2,
+              "to": 3
+            }
+          ],
+          "predicted_throughput": {
+            "estimate": 116.87523095458724,
+            "lower": 95.83768938276154,
+            "upper": 137.91277252641294,
+            "unit": "tokens/s"
+          },
+          "predicted_ttft": {
+            "estimate": 17528353.0,
+            "lower": 14373249.46,
+            "upper": 20683456.54,
+            "unit": "ns"
+          },
+          "confidence_bps": 5500,
+          "evidence_count": 1,
+          "quality_required": true,
+          "quality_ready": true,
+          "estimated_host_bytes": 17694720,
+          "estimated_vram_bytes": 0,
+          "hard_constraints": [],
+          "soft_objectives": [
+            "throughput",
+            "ttft",
+            "p95",
+            "memory"
+          ],
+          "autonomy": "B",
+          "reversible": true,
+          "requires_new_session": true,
+          "rationale": "bounded continuous optimization candidate",
+          "created_at_unix_ms": 1796898981925,
+          "expires_at_unix_ms": null
+        },
+        "decisions": [
+          {
+            "proposal_id": "proposal-cand-max_active_sequences:3|max_prefill_tokens_per_iteration:128",
+            "verdict": "selected",
+            "reason": "feasible at the candidate safe boundary",
+            "expected_gain_bps": 75,
+            "resource_ok": true,
+            "quality_ok": true,
+            "confidence_ok": true
+          }
+        ],
+        "conflicts": [],
+        "feasible": true,
+        "abstained": false,
+        "explanation": "selected cand-max_active_sequences:3|max_prefill_tokens_per_iteration:128 with expected gain 75bps and confidence 5500bps",
+        "planning_ns": 4127,
+        "committed_operations_unchanged": true
+      },
+      {
+        "stage": "promotion",
+        "selected": null,
+        "decisions": [
+          {
+            "proposal_id": "proposal-cand-max_active_sequences:3|max_prefill_tokens_per_iteration:128",
+            "verdict": "rejected",
+            "reason": "a hard constraint is violated",
+            "expected_gain_bps": 4652,
+            "resource_ok": true,
+            "quality_ok": true,
+            "confidence_ok": true
+          }
+        ],
+        "conflicts": [],
+        "feasible": false,
+        "abstained": true,
+        "explanation": "no optimization proposal satisfied feasibility, quality and confidence gates",
+        "planning_ns": 1367,
+        "committed_operations_unchanged": true
+      }
+    ],
+    "optimization_events": [
+      {
+        "kind": "experiment_completed",
+        "priority": 180,
+        "safe_boundary": true
+      },
+      {
+        "kind": "regression_detected",
+        "priority": 220,
+        "safe_boundary": true
+      }
+    ],
+    "optimization_replans": [
+      {
+        "kind": "experiment_completed",
+        "boundary": "after_experiment",
+        "action": "replan_optimization",
+        "committed_operations_unchanged": true
+      },
+      {
+        "kind": "regression_detected",
+        "boundary": "after_experiment",
+        "action": "rollback_candidate",
+        "committed_operations_unchanged": true
+      }
+    ],
+    "rationale": "hard constraint vetoed promotion: memory-bound (baseline peak=11796480 candidate peak=17694720)",
+    "overhead_ns": 96695
+  },
+  "automatic_recovery": {
+    "journal": [
+      {
+        "created_at_unix_ms": 1796898634839,
+        "decision": "awaiting_observations",
+        "gep_arbitration": null,
+        "metric": "completion.p95",
+        "observations": 1,
+        "observed_config": null,
+        "reason": "1 observation(s) of 2 required before automatic recovery",
+        "recovery_id": "recovery-1796898634839",
+        "schema_version": 1,
+        "session_id": null,
+        "severity_bps": 54625,
+        "target_version": "cfg-baseline-continuous-opt-1796898625815",
+        "verified": false,
+        "version_id": "cfg-1-continuous-opt-1796898625815"
+      },
+      {
+        "created_at_unix_ms": 1796898637238,
+        "decision": "automatic_rollback",
+        "gep_arbitration": {
+          "abstained": false,
+          "arbitration_id": "opt-arb-1796898637238",
+          "committed_operations_unchanged": true,
+          "conflicts": [],
+          "decisions": [
+            {
+              "confidence_ok": true,
+              "expected_gain_bps": 43159,
+              "proposal_id": "recovery-proposal-cfg-baseline-continuous-opt-1796898625815",
+              "quality_ok": true,
+              "reason": "feasible at the candidate safe boundary",
+              "resource_ok": true,
+              "verdict": "selected"
+            }
+          ],
+          "explanation": "selected cfg-baseline-continuous-opt-1796898625815 with expected gain 43159bps and confidence 8000bps",
+          "feasible": true,
+          "planning_ns": 4454,
+          "schema_version": 1,
+          "selected": {
+            "autonomy": "B",
+            "base_version": "cfg-1-continuous-opt-1796898625815",
+            "candidate_config": {
+              "max_active": 2,
+              "max_batch_tokens": 512,
+              "max_prefill_tokens": 16,
+              "policy": "balanced"
+            },
+            "candidate_id": "cfg-baseline-continuous-opt-1796898625815",
+            "changes": [
+              {
+                "from": 128,
+                "parameter": "max_prefill_tokens",
+                "to": 16
+              }
+            ],
+            "confidence_bps": 8000,
+            "created_at_unix_ms": 1796898637238,
+            "estimated_host_bytes": 5898240,
+            "estimated_vram_bytes": 0,
+            "evidence_count": 3,
+            "expires_at_unix_ms": null,
+            "hard_constraints": [],
+            "predicted_throughput": {
+              "estimate": 47.84363675654136,
+              "lower": null,
+              "unit": "tokens/s",
+              "upper": null
+            },
+            "predicted_ttft": null,
+            "proposal_id": "recovery-proposal-cfg-baseline-continuous-opt-1796898625815",
+            "quality_ready": true,
+            "quality_required": true,
+            "rationale": "2 observations with 54625bps severity within policy",
+            "requires_new_session": true,
+            "reversible": true,
+            "schema_version": 1,
+            "soft_objectives": [
+              "recovery"
+            ],
+            "source": "recovery-policy",
+            "workload_key": {
+              "arrival_pattern": "scheduled",
+              "execution_mode": "continuous",
+              "max_active": 2,
+              "max_batch_tokens": 512,
+              "max_prefill_tokens": 128,
+              "max_tokens": 8,
+              "policy": "balanced",
+              "prompt_tokens": 200
+            }
+          },
+          "source": "GEP optimization arbitration",
+          "stage": "recovery"
+        },
+        "metric": "time-to-first-token",
+        "observations": 2,
+        "observed_config": {
+          "max_active": 2,
+          "max_batch_tokens": 512,
+          "max_prefill_tokens": 16,
+          "policy": "balanced"
+        },
+        "reason": "2 observations with 54625bps severity within policy",
+        "recovery_id": "recovery-1796898637238",
+        "schema_version": 1,
+        "session_id": "continuous-1796898637469",
+        "severity_bps": 54625,
+        "target_version": "cfg-baseline-continuous-opt-1796898625815",
+        "verified": true,
+        "version_id": "cfg-1-continuous-opt-1796898625815"
+      }
+    ],
+    "rollbacks": [
+      {
+        "created_at_unix_ms": 1796898637238,
+        "from_version": "cfg-1-continuous-opt-1796898625815",
+        "observed_config": {
+          "max_active": 2,
+          "max_batch_tokens": 512,
+          "max_prefill_tokens": 16,
+          "policy": "balanced"
+        },
+        "reason": "2 observations with 54625bps severity within policy",
+        "schema_version": 1,
+        "session_id": "continuous-1796898637469",
+        "state": "verified",
+        "to_version": "cfg-baseline-continuous-opt-1796898625815",
+        "verified": true
+      }
+    ],
+    "versions": [
+      {
+        "completion_ns_p95": 189444336,
+        "config": {
+          "max_active": 2,
+          "max_batch_tokens": 512,
+          "max_prefill_tokens": 16,
+          "policy": "balanced"
+        },
+        "created_at_unix_ms": 1796898625815,
+        "experiment_ids": [
+          "continuous-opt-1796898625815"
+        ],
+        "parent_version": null,
+        "quality_status": "exactvalidated",
+        "rationale": "baseline captured by the first optimization experiment",
+        "status": "promoted",
+        "throughput_tps": 42.22335098140975,
+        "time_to_first_token_ns": 207250888,
+        "version_id": "cfg-baseline-continuous-opt-1796898625815",
+        "workload_key": {
+          "arrival_pattern": "scheduled",
+          "execution_mode": "continuous",
+          "max_active": 2,
+          "max_batch_tokens": 512,
+          "max_prefill_tokens": 16,
+          "max_tokens": 8,
+          "policy": "balanced",
+          "prompt_tokens": 200
+        }
+      },
+      {
+        "completion_ns_p95": 167179253,
+        "config": {
+          "max_active": 2,
+          "max_batch_tokens": 512,
+          "max_prefill_tokens": 128,
+          "policy": "balanced"
+        },
+        "created_at_unix_ms": 1796898625815,
+        "experiment_ids": [
+          "continuous-opt-1796898625815"
+        ],
+        "parent_version": "cfg-baseline-continuous-opt-1796898625815",
+        "quality_status": "exactvalidated",
+        "rationale": "candidate improved median throughput from 42.223 to 47.844 tok/s with acceptable quality and bounded p95 latency",
+        "status": "rolled_back",
+        "throughput_tps": 47.84363675654136,
+        "time_to_first_token_ns": 149314783,
+        "version_id": "cfg-1-continuous-opt-1796898625815",
+        "workload_key": {
+          "arrival_pattern": "scheduled",
+          "execution_mode": "continuous",
+          "max_active": 2,
+          "max_batch_tokens": 512,
+          "max_prefill_tokens": 128,
+          "max_tokens": 8,
+          "policy": "balanced",
+          "prompt_tokens": 200
+        }
+      }
+    ]
+  },
+  "validation": {
+    "schema_version": 1,
+    "experiments": 6,
+    "training_experiments": 3,
+    "validation_experiments": 3,
+    "leakage_rule": "chronological split: earlier experiments train, later experiments validate",
+    "metrics": [
+      {
+        "metric": "generation.throughput",
+        "training_samples": 3,
+        "validation_samples": 3,
+        "abstained": 0,
+        "mae": 3.2152642163087584,
+        "mape_bps": 663,
+        "interval_coverage_bps": 10000,
+        "corrected_mae": 2.8020404344420746,
+        "corrected_mape_bps": 593,
+        "correction_bps": 698,
+        "correction_samples": 3
+      },
+      {
+        "metric": "time-to-first-token",
+        "training_samples": 3,
+        "validation_samples": 3,
+        "abstained": 0,
+        "mae": 20315235.333333332,
+        "mape_bps": 1441,
+        "interval_coverage_bps": 6666,
+        "corrected_mae": 11500856.676799992,
+        "corrected_mape_bps": 816,
+        "correction_bps": -772,
+        "correction_samples": 3
+      }
+    ],
+    "limitations": [
+      "small sample counts limit statistical significance",
+      "experiments are grouped by persisted order, not randomized",
+      "interval coverage is reported for the raw prediction interval"
+    ]
+  },
+  "soak": [
+    {
+      "state": "completed",
+      "submitted": 128,
+      "completed": 128,
+      "failed": 0,
+      "rejected": 0,
+      "iterations": 595,
+      "max_active": 4,
+      "max_queued": 101,
+      "ledger_active_bytes": 0,
+      "sequences_remaining": 0,
+      "adaptations": 12,
+      "queue_wait_median_ms": 1010.5,
+      "queue_wait_max_ms": 2108,
+      "event_stats": {
+        "emitted": 396,
+        "accepted": 384,
+        "coalesced": 0,
+        "dropped": 268,
+        "retained": 128
+      }
+    },
+    {
+      "state": "completed",
+      "submitted": 128,
+      "completed": 128,
+      "failed": 0,
+      "rejected": 0,
+      "iterations": 662,
+      "max_active": 4,
+      "max_queued": 101,
+      "ledger_active_bytes": 0,
+      "sequences_remaining": 0,
+      "adaptations": 12,
+      "queue_wait_median_ms": 1015.0,
+      "queue_wait_max_ms": 2278,
+      "event_stats": {
+        "emitted": 396,
+        "accepted": 386,
+        "coalesced": 0,
+        "dropped": 268,
+        "retained": 128
+      }
+    }
+  ],
+  "fairness": [
+    {
+      "priority": 0,
+      "n": 32,
+      "queue_wait_median_ms": 2007.0,
+      "queue_wait_max_ms": 2108
+    },
+    {
+      "priority": 1,
+      "n": 32,
+      "queue_wait_median_ms": 1501.5,
+      "queue_wait_max_ms": 2000
+    },
+    {
+      "priority": 2,
+      "n": 32,
+      "queue_wait_median_ms": 729.0,
+      "queue_wait_max_ms": 1018
+    },
+    {
+      "priority": 3,
+      "n": 32,
+      "queue_wait_median_ms": 0.0,
+      "queue_wait_max_ms": 342
+    }
+  ]
+}

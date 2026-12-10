@@ -8,6 +8,8 @@
 use serde::{Deserialize, Serialize};
 
 use super::continuous::{ContinuousConfig, ContinuousSessionReport};
+use super::events::{ReplanRecord, RuntimeEvent};
+use super::scheduler::SchedulerPolicy;
 use crate::intelligence::predict::{Prediction, PredictionMetric};
 use crate::intelligence::quality::QualityReport;
 use crate::profiling::PerformanceRecord;
@@ -362,6 +364,12 @@ pub struct OptimizationExperiment {
     #[serde(default)]
     pub gep_plan_ids: Vec<String>,
     #[serde(default)]
+    pub gep_arbitrations: Vec<OptimizationArbitration>,
+    #[serde(default)]
+    pub optimization_events: Vec<RuntimeEvent>,
+    #[serde(default)]
+    pub optimization_replans: Vec<ReplanRecord>,
+    #[serde(default)]
     pub replan_count: u64,
     #[serde(default)]
     pub event_drops: u64,
@@ -405,6 +413,8 @@ impl OptimizationExperiment {
 pub struct PromotedContinuousConfig {
     pub schema_version: u32,
     pub experiment_id: String,
+    #[serde(default)]
+    pub workload_key: Option<ContinuousWorkloadKey>,
     pub max_active: usize,
     pub max_batch_tokens: u32,
     pub max_prefill_tokens: u32,
@@ -436,6 +446,10 @@ pub struct OptimizationRegistry {
     pub last_promotion_at_unix_ms: Option<u64>,
     #[serde(default)]
     pub last_rollback_at_unix_ms: Option<u64>,
+    #[serde(default)]
+    pub recovery_policy: RecoveryPolicy,
+    #[serde(default)]
+    pub recovery_journal: Vec<RecoveryJournalRecord>,
 }
 
 impl Default for OptimizationRegistry {
@@ -453,6 +467,8 @@ impl Default for OptimizationRegistry {
             last_experiment_at_unix_ms: None,
             last_promotion_at_unix_ms: None,
             last_rollback_at_unix_ms: None,
+            recovery_policy: RecoveryPolicy::default(),
+            recovery_journal: Vec::new(),
         }
     }
 }
@@ -484,6 +500,7 @@ impl OptimizationRegistry {
             || self.rejected_candidates.len() > 256
             || self.rollbacks.len() > 256
             || self.regression_signals.len() > 256
+            || self.recovery_journal.len() > 256
         {
             return Err("optimization registry exceeds a bounded collection".to_string());
         }
@@ -492,6 +509,7 @@ impl OptimizationRegistry {
                 return Err("active optimization version is missing".to_string());
             }
         }
+        self.recovery_policy.validate()?;
         Ok(())
     }
 
@@ -538,6 +556,7 @@ impl OptimizationRegistry {
             self.versions.push(VersionedConfiguration {
                 version_id: version_id.clone(),
                 parent_version: parent.clone(),
+                workload_key: Some(experiment.workload_key.clone()),
                 config: config.clone(),
                 status: ConfigurationStatus::Promoted,
                 experiment_ids: vec![experiment.experiment_id.clone()],
@@ -555,6 +574,7 @@ impl OptimizationRegistry {
             self.promoted = Some(PromotedContinuousConfig {
                 schema_version: OPTIMIZATION_SCHEMA_VERSION,
                 experiment_id: experiment.experiment_id.clone(),
+                workload_key: Some(experiment.workload_key.clone()),
                 max_active: config.max_active,
                 max_batch_tokens: config.max_batch_tokens,
                 max_prefill_tokens: config.max_prefill_tokens,
@@ -598,10 +618,16 @@ impl OptimizationRegistry {
             return;
         }
         let config = RuntimeConfigValues::from(&experiment.baseline.config);
+        let baseline_workload_key = workload_key_for_summary(
+            &experiment.baseline,
+            &experiment.workload_key,
+        )
+        .or_else(|| Some(experiment.workload_key.clone()));
         let version_id = format!("cfg-baseline-{}", experiment.experiment_id);
         self.versions.push(VersionedConfiguration {
             version_id: version_id.clone(),
             parent_version: None,
+            workload_key: baseline_workload_key,
             config,
             status: ConfigurationStatus::Baseline,
             experiment_ids: vec![experiment.experiment_id.clone()],
@@ -653,6 +679,49 @@ impl OptimizationRegistry {
                 self.corrections.remove(0);
             }
         }
+    }
+
+    pub fn recovery_target(&self) -> Option<(String, RuntimeConfigValues)> {
+        let active = self.active_version.as_ref()?;
+        let version = self
+            .versions
+            .iter()
+            .find(|version| &version.version_id == active)?;
+        let parent = version.parent_version.as_ref()?;
+        let target = self
+            .versions
+            .iter()
+            .find(|version| &version.version_id == parent)?;
+        Some((parent.clone(), target.config.clone()))
+    }
+
+    pub fn record_recovery(&mut self, record: RecoveryJournalRecord) {
+        self.recovery_journal.push(record);
+        if self.recovery_journal.len() > 256 {
+            self.recovery_journal.remove(0);
+        }
+    }
+
+    pub fn recent_recoveries(&self, version: &str, now_ms: u64, window_ms: u64) -> u32 {
+        let start = now_ms.saturating_sub(window_ms);
+        self.recovery_journal
+            .iter()
+            .filter(|record| record.version_id.as_deref() == Some(version))
+            .filter(|record| {
+                record
+                    .created_at_unix_ms
+                    .map(|at| at >= start)
+                    .unwrap_or(true)
+            })
+            .filter(|record| record.verified)
+            .count() as u32
+    }
+
+    pub fn recovery_cooldown_active(&self, policy: &RecoveryPolicy) -> bool {
+        let now = crate::profiling::now_unix_ms().unwrap_or(0);
+        self.last_rollback_at_unix_ms
+            .map(|last| now.saturating_sub(last) < policy.cooldown_ms)
+            .unwrap_or(false)
     }
 
     pub fn active_config(&self) -> Option<RuntimeConfigValues> {
@@ -771,6 +840,11 @@ impl OptimizationRegistry {
             self.promoted = Some(PromotedContinuousConfig {
                 schema_version: OPTIMIZATION_SCHEMA_VERSION,
                 experiment_id: format!("rollback-{from_version}"),
+                workload_key: self
+                    .versions
+                    .iter()
+                    .find(|version| version.version_id == to_version)
+                    .and_then(|version| version.workload_key.clone()),
                 max_active: target_config.max_active,
                 max_batch_tokens: target_config.max_batch_tokens,
                 max_prefill_tokens: target_config.max_prefill_tokens,
@@ -781,6 +855,26 @@ impl OptimizationRegistry {
         }
         Ok(record.clone())
     }
+}
+
+fn workload_key_for_summary(
+    summary: &ContinuousRunSummary,
+    template: &ContinuousWorkloadKey,
+) -> Option<ContinuousWorkloadKey> {
+    let policy = SchedulerPolicy::parse(&summary.config.policy)?;
+    let config = ContinuousConfig {
+        policy,
+        max_active: summary.config.max_active,
+        max_batch_tokens: summary.config.max_batch_tokens,
+        max_prefill_tokens_per_iteration: summary.config.max_prefill_tokens,
+        ..ContinuousConfig::default()
+    };
+    Some(ContinuousWorkloadKey::from_config(
+        &config,
+        template.max_tokens,
+        template.prompt_tokens,
+        template.arrival_pattern.clone(),
+    ))
 }
 
 fn detect_regression(
@@ -1744,6 +1838,8 @@ pub enum ConfigurationStatus {
 pub struct VersionedConfiguration {
     pub version_id: String,
     pub parent_version: Option<String>,
+    #[serde(default)]
+    pub workload_key: Option<ContinuousWorkloadKey>,
     pub config: RuntimeConfigValues,
     pub status: ConfigurationStatus,
     pub experiment_ids: Vec<String>,
@@ -1803,6 +1899,799 @@ impl Default for OptimizationGuards {
             min_rollback_interval_ms: 0,
             max_rollbacks: 64,
         }
+    }
+}
+
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PredictedInterval {
+    pub estimate: f64,
+    pub lower: Option<f64>,
+    pub upper: Option<f64>,
+    pub unit: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OptimizationProposal {
+    pub schema_version: u32,
+    pub proposal_id: String,
+    pub source: String,
+    pub workload_key: ContinuousWorkloadKey,
+    pub base_version: Option<String>,
+    pub candidate_id: String,
+    pub candidate_config: RuntimeConfigValues,
+    pub changes: Vec<ParameterChange>,
+    pub predicted_throughput: Option<PredictedInterval>,
+    pub predicted_ttft: Option<PredictedInterval>,
+    pub confidence_bps: u16,
+    pub evidence_count: u32,
+    pub quality_required: bool,
+    pub quality_ready: bool,
+    pub estimated_host_bytes: u64,
+    pub estimated_vram_bytes: u64,
+    pub hard_constraints: Vec<String>,
+    pub soft_objectives: Vec<String>,
+    pub autonomy: String,
+    pub reversible: bool,
+    pub requires_new_session: bool,
+    pub rationale: String,
+    pub created_at_unix_ms: Option<u64>,
+    pub expires_at_unix_ms: Option<u64>,
+}
+
+impl OptimizationProposal {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.schema_version != OPTIMIZATION_SCHEMA_VERSION {
+            return Err(format!(
+                "unsupported optimization proposal schema {}",
+                self.schema_version
+            ));
+        }
+        if self.proposal_id.trim().is_empty() || self.candidate_id.trim().is_empty() {
+            return Err("optimization proposal identity is empty".to_string());
+        }
+        if self.confidence_bps > 10_000 {
+            return Err("optimization proposal confidence exceeds 10000 bps".to_string());
+        }
+        if self.candidate_config.max_active == 0
+            || self.candidate_config.max_batch_tokens == 0
+            || self.candidate_config.max_prefill_tokens == 0
+        {
+            return Err("optimization proposal has a zero configuration bound".to_string());
+        }
+        if self.estimated_host_bytes == 0 && self.estimated_vram_bytes == 0 {
+            return Err("optimization proposal has no resource requirement".to_string());
+        }
+        Ok(())
+    }
+
+    pub fn expected_gain_bps(&self, baseline_tps: f64) -> i32 {
+        match self.predicted_throughput.as_ref() {
+            Some(interval) if baseline_tps > 0.0 => {
+                (((interval.estimate - baseline_tps) / baseline_tps) * 10_000.0)
+                    .clamp(-100_000.0, 100_000.0) as i32
+            }
+            _ => 0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OptimizationArbitrationSnapshot {
+    pub stage: String,
+    pub host_budget_bytes: u64,
+    pub host_used_bytes: u64,
+    pub vram_budget_bytes: u64,
+    pub vram_used_bytes: u64,
+    pub per_sequence_kv_bytes: u64,
+    pub batch_transient_bytes: u64,
+    pub current_config: RuntimeConfigValues,
+    pub baseline_tokens_per_second: u64,
+    pub active_sequences: u32,
+    pub promotion_available: bool,
+    pub rollback_pending: bool,
+    pub quality_ready: bool,
+    pub recovery_cooldown: bool,
+    pub capability_supported: bool,
+    pub min_confidence_bps: u16,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OptimizationVerdict {
+    Selected,
+    Rejected,
+    Abstained,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OptimizationDecisionRecord {
+    pub proposal_id: String,
+    pub verdict: OptimizationVerdict,
+    pub reason: String,
+    pub expected_gain_bps: i32,
+    pub resource_ok: bool,
+    pub quality_ok: bool,
+    pub confidence_ok: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OptimizationConflict {
+    pub kind: String,
+    pub proposals: Vec<String>,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OptimizationArbitration {
+    pub schema_version: u32,
+    pub arbitration_id: String,
+    pub stage: String,
+    pub selected: Option<OptimizationProposal>,
+    pub decisions: Vec<OptimizationDecisionRecord>,
+    pub conflicts: Vec<OptimizationConflict>,
+    pub feasible: bool,
+    pub abstained: bool,
+    pub explanation: String,
+    pub planning_ns: u64,
+    pub committed_operations_unchanged: bool,
+    pub source: String,
+}
+
+impl OptimizationArbitration {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.schema_version != OPTIMIZATION_SCHEMA_VERSION {
+            return Err("unsupported optimization arbitration schema".to_string());
+        }
+        if self.arbitration_id.trim().is_empty() {
+            return Err("optimization arbitration id is empty".to_string());
+        }
+        if self.selected.is_some() && self.abstained {
+            return Err("selected optimization proposal cannot be abstained".to_string());
+        }
+        Ok(())
+    }
+}
+
+pub fn arbitrate_optimization_proposals(
+    proposals: &[OptimizationProposal],
+    snapshot: &OptimizationArbitrationSnapshot,
+) -> OptimizationArbitration {
+    let started = std::time::Instant::now();
+    let arbitration_id = format!(
+        "opt-arb-{}",
+        crate::profiling::now_unix_ms().unwrap_or(0)
+    );
+    if proposals.is_empty() {
+        return OptimizationArbitration {
+            schema_version: OPTIMIZATION_SCHEMA_VERSION,
+            arbitration_id,
+            stage: snapshot.stage.clone(),
+            selected: None,
+            decisions: Vec::new(),
+            conflicts: Vec::new(),
+            feasible: true,
+            abstained: true,
+            explanation: "no optimization proposal was supplied".to_string(),
+            planning_ns: started.elapsed().as_nanos() as u64,
+            committed_operations_unchanged: true,
+            source: "GEP optimization arbitration".to_string(),
+        };
+    }
+    if snapshot.rollback_pending || !snapshot.capability_supported {
+        let reason = if snapshot.rollback_pending {
+            "rollback is pending; optimization proposals are deferred"
+        } else {
+            "optimization capability is unsupported"
+        };
+        return OptimizationArbitration {
+            schema_version: OPTIMIZATION_SCHEMA_VERSION,
+            arbitration_id,
+            stage: snapshot.stage.clone(),
+            selected: None,
+            decisions: proposals
+                .iter()
+                .map(|proposal| OptimizationDecisionRecord {
+                    proposal_id: proposal.proposal_id.clone(),
+                    verdict: OptimizationVerdict::Rejected,
+                    reason: reason.to_string(),
+                    expected_gain_bps: 0,
+                    resource_ok: false,
+                    quality_ok: false,
+                    confidence_ok: false,
+                })
+                .collect(),
+            conflicts: vec![OptimizationConflict {
+                kind: "safe-boundary".to_string(),
+                proposals: proposals
+                    .iter()
+                    .map(|proposal| proposal.proposal_id.clone())
+                    .collect(),
+                detail: reason.to_string(),
+            }],
+            feasible: false,
+            abstained: true,
+            explanation: reason.to_string(),
+            planning_ns: started.elapsed().as_nanos() as u64,
+            committed_operations_unchanged: true,
+            source: "GEP optimization arbitration".to_string(),
+        };
+    }
+    let mut decisions = Vec::new();
+    let mut feasible = Vec::new();
+    let mut conflicts = Vec::new();
+    for proposal in proposals {
+        if proposal.validate().is_err() {
+            decisions.push(OptimizationDecisionRecord {
+                proposal_id: proposal.proposal_id.clone(),
+                verdict: OptimizationVerdict::Rejected,
+                reason: "proposal failed validation".to_string(),
+                expected_gain_bps: 0,
+                resource_ok: false,
+                quality_ok: false,
+                confidence_ok: false,
+            });
+            continue;
+        }
+        let active = proposal.candidate_config.max_active as u64;
+        let required_host = snapshot
+            .per_sequence_kv_bytes
+            .saturating_mul(active)
+            .saturating_add(snapshot.batch_transient_bytes);
+        let required_vram = proposal.estimated_vram_bytes;
+        let host_ok = snapshot
+            .host_used_bytes
+            .saturating_add(required_host)
+            <= snapshot.host_budget_bytes;
+        let vram_ok = snapshot
+            .vram_used_bytes
+            .saturating_add(required_vram)
+            <= snapshot.vram_budget_bytes;
+        let resource_ok = host_ok && vram_ok;
+        let quality_ok = !proposal.quality_required || (snapshot.quality_ready && proposal.quality_ready);
+        let confidence_ok = proposal.confidence_bps >= snapshot.min_confidence_bps;
+        let expected_gain_bps = proposal.expected_gain_bps(
+            snapshot.baseline_tokens_per_second as f64,
+        );
+        let hard_ok = proposal
+            .hard_constraints
+            .iter()
+            .all(|constraint| !constraint.starts_with("violated:"));
+        let promotion_stage_ok = snapshot.stage != "promotion" || snapshot.promotion_available;
+        let rejection = if !resource_ok {
+            Some(format!(
+                "resource infeasible: host required {} of {}; vram required {} of {}",
+                required_host, snapshot.host_budget_bytes, required_vram, snapshot.vram_budget_bytes
+            ))
+        } else if !quality_ok {
+            Some("quality evidence is insufficient or failing".to_string())
+        } else if !hard_ok {
+            Some("a hard constraint is violated".to_string())
+        } else if !promotion_stage_ok {
+            Some("promotion is not available at this boundary".to_string())
+        } else {
+            None
+        };
+        let abstain_confidence = confidence_ok || snapshot.stage != "promotion";
+        let verdict = if rejection.is_some() {
+            OptimizationVerdict::Rejected
+        } else if !abstain_confidence {
+            OptimizationVerdict::Abstained
+        } else {
+            OptimizationVerdict::Selected
+        };
+        let reason = match verdict {
+            OptimizationVerdict::Selected => "feasible at the candidate safe boundary".to_string(),
+            OptimizationVerdict::Rejected => rejection.unwrap_or_default(),
+            OptimizationVerdict::Abstained => {
+                "prediction confidence is below the promotion threshold".to_string()
+            }
+        };
+        let record = OptimizationDecisionRecord {
+            proposal_id: proposal.proposal_id.clone(),
+            verdict,
+            reason,
+            expected_gain_bps,
+            resource_ok,
+            quality_ok,
+            confidence_ok,
+        };
+        if verdict == OptimizationVerdict::Selected {
+            feasible.push((proposal.clone(), record.clone()));
+        }
+        decisions.push(record);
+    }
+    // Conflict: proposals changing the same parameter to different values.
+    for (index, (left, _)) in feasible.iter().enumerate() {
+        for (right, _) in feasible.iter().skip(index + 1) {
+            for left_change in &left.changes {
+                for right_change in &right.changes {
+                    if left_change.parameter == right_change.parameter
+                        && left_change.to != right_change.to
+                    {
+                        conflicts.push(OptimizationConflict {
+                            kind: "parameter-conflict".to_string(),
+                            proposals: vec![left.proposal_id.clone(), right.proposal_id.clone()],
+                            detail: format!(
+                                "both change {} to different values",
+                                left_change.parameter.label()
+                            ),
+                        });
+                    }
+                }
+            }
+        }
+    }
+    feasible.sort_by(|(left, left_record), (right, right_record)| {
+        let left_score = i64::from(left_record.expected_gain_bps)
+            * i64::from(left.confidence_bps.max(1));
+        let right_score = i64::from(right_record.expected_gain_bps)
+            * i64::from(right.confidence_bps.max(1));
+        right_score
+            .cmp(&left_score)
+            .then_with(|| left.proposal_id.cmp(&right.proposal_id))
+    });
+    let selected = feasible.first().map(|(proposal, _)| proposal.clone());
+    let abstained = selected.is_none() && !decisions.is_empty();
+    let explanation = match &selected {
+        Some(selected) => format!(
+            "selected {} with expected gain {}bps and confidence {}bps",
+            selected.candidate_id,
+            decisions
+                .iter()
+                .find(|record| record.proposal_id == selected.proposal_id)
+                .map(|record| record.expected_gain_bps)
+                .unwrap_or(0),
+            selected.confidence_bps
+        ),
+        None => "no optimization proposal satisfied feasibility, quality and confidence gates"
+            .to_string(),
+    };
+    OptimizationArbitration {
+        schema_version: OPTIMIZATION_SCHEMA_VERSION,
+        arbitration_id,
+        stage: snapshot.stage.clone(),
+        selected,
+        decisions,
+        conflicts,
+        feasible: !feasible.is_empty(),
+        abstained,
+        explanation,
+        planning_ns: started.elapsed().as_nanos() as u64,
+        committed_operations_unchanged: true,
+        source: "GEP optimization arbitration".to_string(),
+    }
+}
+
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecoveryPolicy {
+    pub schema_version: u32,
+    pub policy_id: String,
+    pub enabled: bool,
+    pub min_observations: u32,
+    pub severity_bps: u32,
+    pub observation_window_ms: u64,
+    pub cooldown_ms: u64,
+    pub max_automatic_recoveries: u32,
+    pub autonomy: String,
+    pub require_confirmation: bool,
+    pub allowed_metrics: Vec<String>,
+    pub hard_safety_only: bool,
+}
+
+impl Default for RecoveryPolicy {
+    fn default() -> Self {
+        Self {
+            schema_version: OPTIMIZATION_SCHEMA_VERSION,
+            policy_id: "default-conservative".to_string(),
+            enabled: false,
+            min_observations: 2,
+            severity_bps: 1_000,
+            observation_window_ms: 30 * 60 * 1_000,
+            cooldown_ms: 15 * 60 * 1_000,
+            max_automatic_recoveries: 1,
+            autonomy: "C".to_string(),
+            require_confirmation: true,
+            allowed_metrics: vec![
+                "generation.throughput".to_string(),
+                "completion.p95".to_string(),
+                "time-to-first-token".to_string(),
+                "quality".to_string(),
+            ],
+            hard_safety_only: false,
+        }
+    }
+}
+
+impl RecoveryPolicy {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.schema_version != OPTIMIZATION_SCHEMA_VERSION {
+            return Err("unsupported recovery policy schema".to_string());
+        }
+        if self.policy_id.trim().is_empty() {
+            return Err("recovery policy id is empty".to_string());
+        }
+        if self.min_observations == 0 || self.severity_bps == 0 || self.severity_bps > 10_000 {
+            return Err("recovery policy observation/severity bounds are invalid".to_string());
+        }
+        if !matches!(self.autonomy.as_str(), "A" | "B" | "C" | "D") {
+            return Err("recovery policy autonomy must be A/B/C/D".to_string());
+        }
+        if self.enabled && self.autonomy == "D" {
+            return Err("disabled autonomy cannot enable automatic recovery".to_string());
+        }
+        Ok(())
+    }
+
+    pub fn automatic(&self) -> bool {
+        self.enabled
+            && !self.require_confirmation
+            && matches!(self.autonomy.as_str(), "A" | "B")
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RecoveryDecision {
+    NoSignal,
+    BelowThreshold,
+    AwaitingObservations,
+    RequireConfirmation,
+    AutomaticRollback,
+    Cooldown,
+    NoTarget,
+    Infeasible,
+    Disabled,
+}
+
+impl RecoveryDecision {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::NoSignal => "no-signal",
+            Self::BelowThreshold => "below-threshold",
+            Self::AwaitingObservations => "awaiting-observations",
+            Self::RequireConfirmation => "require-confirmation",
+            Self::AutomaticRollback => "automatic-rollback",
+            Self::Cooldown => "cooldown",
+            Self::NoTarget => "no-target",
+            Self::Infeasible => "infeasible",
+            Self::Disabled => "disabled",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RecoveryJournalRecord {
+    pub schema_version: u32,
+    pub recovery_id: String,
+    pub version_id: Option<String>,
+    pub target_version: Option<String>,
+    pub metric: Option<String>,
+    pub severity_bps: u32,
+    pub observations: u32,
+    pub decision: RecoveryDecision,
+    pub reason: String,
+    pub verified: bool,
+    pub observed_config: Option<RuntimeConfigValues>,
+    pub session_id: Option<String>,
+    #[serde(default)]
+    pub gep_arbitration: Option<OptimizationArbitration>,
+    pub created_at_unix_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecoveryEvaluation {
+    pub decision: RecoveryDecision,
+    pub reason: String,
+    pub severity_bps: u32,
+    pub observations: u32,
+    pub active_version: Option<String>,
+    pub target_version: Option<String>,
+}
+
+pub fn evaluate_recovery(
+    policy: &RecoveryPolicy,
+    signals: &[RegressionSignal],
+    active_version: Option<&str>,
+    target_version: Option<&str>,
+    cooldown_active: bool,
+    recent_recoveries: u32,
+    now_ms: u64,
+) -> RecoveryEvaluation {
+    let Some(active) = active_version else {
+        return RecoveryEvaluation {
+            decision: RecoveryDecision::NoTarget,
+            reason: "no active optimization version".to_string(),
+            severity_bps: 0,
+            observations: 0,
+            active_version: None,
+            target_version: target_version.map(|target| target.to_string()),
+        };
+    };
+    if !policy.enabled {
+        return RecoveryEvaluation {
+            decision: RecoveryDecision::Disabled,
+            reason: "automatic recovery is disabled by policy".to_string(),
+            severity_bps: 0,
+            observations: 0,
+            active_version: Some(active.to_string()),
+            target_version: target_version.map(|target| target.to_string()),
+        };
+    }
+    let window_start = now_ms.saturating_sub(policy.observation_window_ms);
+    let mut matching = signals
+        .iter()
+        .filter(|signal| signal.version_id == active)
+        .filter(|signal| {
+            policy
+                .allowed_metrics
+                .iter()
+                .any(|metric| metric == &signal.metric)
+        })
+        .filter(|signal| {
+            signal
+                .detected_at_unix_ms
+                .map(|at| at >= window_start)
+                .unwrap_or(true)
+        })
+        .collect::<Vec<_>>();
+    matching.sort_by(|left, right| {
+        right
+            .delta_bps
+            .abs()
+            .cmp(&left.delta_bps.abs())
+            .then_with(|| right.metric.cmp(&left.metric))
+    });
+    if matching.is_empty() {
+        return RecoveryEvaluation {
+            decision: RecoveryDecision::NoSignal,
+            reason: "no eligible regression signal for the active version".to_string(),
+            severity_bps: 0,
+            observations: 0,
+            active_version: Some(active.to_string()),
+            target_version: target_version.map(|target| target.to_string()),
+        };
+    }
+    let severity = matching
+        .iter()
+        .map(|signal| signal.delta_bps.unsigned_abs())
+        .max()
+        .unwrap_or(0);
+    let observations = matching.len() as u32;
+    if severity < policy.severity_bps {
+        return RecoveryEvaluation {
+            decision: RecoveryDecision::BelowThreshold,
+            reason: format!(
+                "strongest signal {}bps is below policy threshold {}bps",
+                severity, policy.severity_bps
+            ),
+            severity_bps: severity,
+            observations,
+            active_version: Some(active.to_string()),
+            target_version: target_version.map(|target| target.to_string()),
+        };
+    }
+    if observations < policy.min_observations {
+        return RecoveryEvaluation {
+            decision: RecoveryDecision::AwaitingObservations,
+            reason: format!(
+                "{} observation(s) of {} required before automatic recovery",
+                observations, policy.min_observations
+            ),
+            severity_bps: severity,
+            observations,
+            active_version: Some(active.to_string()),
+            target_version: target_version.map(|target| target.to_string()),
+        };
+    }
+    if cooldown_active {
+        return RecoveryEvaluation {
+            decision: RecoveryDecision::Cooldown,
+            reason: "recovery cooldown is active".to_string(),
+            severity_bps: severity,
+            observations,
+            active_version: Some(active.to_string()),
+            target_version: target_version.map(|target| target.to_string()),
+        };
+    }
+    if recent_recoveries >= policy.max_automatic_recoveries {
+        return RecoveryEvaluation {
+            decision: RecoveryDecision::Cooldown,
+            reason: format!(
+                "automatic recovery limit {} reached",
+                policy.max_automatic_recoveries
+            ),
+            severity_bps: severity,
+            observations,
+            active_version: Some(active.to_string()),
+            target_version: target_version.map(|target| target.to_string()),
+        };
+    }
+    let Some(target) = target_version else {
+        return RecoveryEvaluation {
+            decision: RecoveryDecision::NoTarget,
+            reason: "active version has no validated parent".to_string(),
+            severity_bps: severity,
+            observations,
+            active_version: Some(active.to_string()),
+            target_version: None,
+        };
+    };
+    if policy.automatic() {
+        RecoveryEvaluation {
+            decision: RecoveryDecision::AutomaticRollback,
+            reason: format!(
+                "{} observations with {}bps severity within policy",
+                observations, severity
+            ),
+            severity_bps: severity,
+            observations,
+            active_version: Some(active.to_string()),
+            target_version: Some(target.to_string()),
+        }
+    } else {
+        RecoveryEvaluation {
+            decision: RecoveryDecision::RequireConfirmation,
+            reason: "policy requires explicit confirmation for recovery".to_string(),
+            severity_bps: severity,
+            observations,
+            active_version: Some(active.to_string()),
+            target_version: Some(target.to_string()),
+        }
+    }
+}
+
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ValidationMetricReport {
+    pub metric: String,
+    pub training_samples: u32,
+    pub validation_samples: u32,
+    pub abstained: u32,
+    pub mae: f64,
+    pub mape_bps: u32,
+    pub interval_coverage_bps: u32,
+    pub corrected_mae: f64,
+    pub corrected_mape_bps: u32,
+    pub correction_bps: i32,
+    pub correction_samples: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PredictionValidationReport {
+    pub schema_version: u32,
+    pub experiments: u32,
+    pub training_experiments: u32,
+    pub validation_experiments: u32,
+    pub leakage_rule: String,
+    pub metrics: Vec<ValidationMetricReport>,
+    pub limitations: Vec<String>,
+}
+
+/// Leakage-resistant chronological validation of persisted prediction history.
+/// Earlier experiments form the correction set; later experiments are never
+/// used to fit the correction that scores them.
+pub fn validate_prediction_history(
+    experiments: &[OptimizationExperiment],
+) -> PredictionValidationReport {
+    let split = experiments.len() / 2;
+    let (training, validation) = experiments.split_at(split);
+    let mut metrics = std::collections::BTreeMap::<String, (Vec<(f64, f64, Option<f64>, Option<f64>, bool)>, Vec<(f64, f64, Option<f64>, Option<f64>, bool)>)>::new();
+
+    for experiment in training {
+        for comparison in &experiment.prediction {
+            let Some(predicted) = comparison.predicted else { continue };
+            metrics.entry(comparison.metric.clone()).or_default().0.push((
+                predicted,
+                comparison.observed,
+                comparison.lower,
+                comparison.upper,
+                comparison.abstained,
+            ));
+        }
+    }
+    for experiment in validation {
+        for comparison in &experiment.prediction {
+            let Some(predicted) = comparison.predicted else { continue };
+            metrics.entry(comparison.metric.clone()).or_default().1.push((
+                predicted,
+                comparison.observed,
+                comparison.lower,
+                comparison.upper,
+                comparison.abstained,
+            ));
+        }
+    }
+    let mut reports = Vec::new();
+    for (metric, (training_pairs, validation_pairs)) in metrics {
+        let mut correction: Option<PredictionCorrection> = None;
+        for (predicted, observed, _, _, abstained) in &training_pairs {
+            if *abstained {
+                continue;
+            }
+            correction = Some(update_correction(
+                correction.as_ref(),
+                format!("validation|{metric}"),
+                metric.clone(),
+                *predicted,
+                *observed,
+                None,
+            ));
+        }
+        let correction_bps = correction.as_ref().map(|value| value.applied_bps()).unwrap_or(0);
+        let correction_samples = correction.as_ref().map(|value| value.sample_count).unwrap_or(0);
+        let (mut raw_abs, mut corrected_abs, mut raw_rel, mut corrected_rel) = (0.0, 0.0, 0u64, 0u64);
+        let (mut covered, mut count, mut abstained, mut corrected_count) = (0u32, 0u32, 0u32, 0u32);
+        for (predicted, observed, lower, upper, is_abstained) in &validation_pairs {
+            if *is_abstained {
+                abstained = abstained.saturating_add(1);
+                continue;
+            }
+            count = count.saturating_add(1);
+            let raw_error = (predicted - observed).abs();
+            raw_abs += raw_error;
+            if observed.abs() > f64::EPSILON {
+                raw_rel = raw_rel.saturating_add(
+                    ((raw_error / observed.abs()) * 10_000.0).min(f64::from(u32::MAX)) as u64,
+                );
+            }
+            if let (Some(lower), Some(upper)) = (lower, upper) {
+                if *observed >= *lower && *observed <= *upper {
+                    covered = covered.saturating_add(1);
+                }
+            }
+            if let Some(correction) = correction.as_ref() {
+                let corrected = correction.apply(*predicted);
+                let error = (corrected - observed).abs();
+                corrected_abs += error;
+                corrected_count = corrected_count.saturating_add(1);
+                if observed.abs() > f64::EPSILON {
+                    corrected_rel = corrected_rel.saturating_add(
+                        ((error / observed.abs()) * 10_000.0).min(f64::from(u32::MAX)) as u64,
+                    );
+                }
+            }
+        }
+        let divisor = f64::from(count.max(1));
+        reports.push(ValidationMetricReport {
+            metric,
+            training_samples: training_pairs.len() as u32,
+            validation_samples: count,
+            abstained,
+            mae: raw_abs / divisor,
+            mape_bps: if count == 0 { 0 } else { (raw_rel / u64::from(count)) as u32 },
+            interval_coverage_bps: covered
+                .saturating_mul(10_000)
+                .checked_div(count)
+                .unwrap_or(0),
+            corrected_mae: if corrected_count == 0 {
+                0.0
+            } else {
+                corrected_abs / f64::from(corrected_count)
+            },
+            corrected_mape_bps: if corrected_count == 0 {
+                0
+            } else {
+                (corrected_rel / u64::from(corrected_count)) as u32
+            },
+            correction_bps,
+            correction_samples,
+        });
+    }
+    PredictionValidationReport {
+        schema_version: OPTIMIZATION_SCHEMA_VERSION,
+        experiments: experiments.len() as u32,
+        training_experiments: training.len() as u32,
+        validation_experiments: validation.len() as u32,
+        leakage_rule: "chronological split: earlier experiments train, later experiments validate"
+            .to_string(),
+        metrics: reports,
+        limitations: vec![
+            "small sample counts limit statistical significance".to_string(),
+            "experiments are grouped by persisted order, not randomized".to_string(),
+            "interval coverage is reported for the raw prediction interval".to_string(),
+        ],
     }
 }
 
@@ -1938,6 +2827,9 @@ mod tests {
             interaction: None,
             components: Vec::new(),
             gep_plan_ids: Vec::new(),
+            gep_arbitrations: Vec::new(),
+            optimization_events: Vec::new(),
+            optimization_replans: Vec::new(),
             replan_count: 0,
             event_drops: 0,
             config_version: None,
@@ -2033,6 +2925,9 @@ mod tests {
             interaction: None,
             components: Vec::new(),
             gep_plan_ids: Vec::new(),
+            gep_arbitrations: Vec::new(),
+            optimization_events: Vec::new(),
+            optimization_replans: Vec::new(),
             replan_count: 0,
             event_drops: 0,
             config_version: None,
@@ -2133,6 +3028,9 @@ mod tests {
             interaction: None,
             components: Vec::new(),
             gep_plan_ids: vec!["shadow-test".to_string()],
+            gep_arbitrations: Vec::new(),
+            optimization_events: Vec::new(),
+            optimization_replans: Vec::new(),
             replan_count: 2,
             event_drops: 1,
             config_version: None,
@@ -2352,5 +3250,269 @@ mod tests {
         registry.record(rejected).unwrap();
         assert!(!registry.regression_signals.is_empty());
         assert!(!registry.rejected_candidates.is_empty());
+    }
+
+    fn proposal(id: &str, active: usize, tps: f64) -> OptimizationProposal {
+        OptimizationProposal {
+            schema_version: OPTIMIZATION_SCHEMA_VERSION,
+            proposal_id: id.to_string(),
+            source: "test".to_string(),
+            workload_key: ContinuousWorkloadKey::from_config(
+                &ContinuousConfig::default(),
+                16,
+                20,
+                "iteration",
+            ),
+            base_version: Some("base".to_string()),
+            candidate_id: format!("cand-{id}"),
+            candidate_config: RuntimeConfigValues {
+                max_active: active,
+                max_batch_tokens: 512,
+                max_prefill_tokens: 128,
+                policy: "balanced".to_string(),
+            },
+            changes: vec![ParameterChange {
+                parameter: OptimizationParameter::MaxActiveSequences,
+                from: 2,
+                to: active as u64,
+            }],
+            predicted_throughput: Some(PredictedInterval {
+                estimate: tps,
+                lower: Some(tps * 0.9),
+                upper: Some(tps * 1.1),
+                unit: "tokens/s".to_string(),
+            }),
+            predicted_ttft: None,
+            confidence_bps: 8_000,
+            evidence_count: 3,
+            quality_required: true,
+            quality_ready: true,
+            estimated_host_bytes: 1_000,
+            estimated_vram_bytes: 0,
+            hard_constraints: Vec::new(),
+            soft_objectives: vec!["throughput".to_string()],
+            autonomy: "B".to_string(),
+            reversible: true,
+            requires_new_session: true,
+            rationale: "test proposal".to_string(),
+            created_at_unix_ms: Some(1),
+            expires_at_unix_ms: None,
+        }
+    }
+
+    fn snapshot(stage: &str) -> OptimizationArbitrationSnapshot {
+        OptimizationArbitrationSnapshot {
+            stage: stage.to_string(),
+            host_budget_bytes: 1_000_000,
+            host_used_bytes: 0,
+            vram_budget_bytes: 0,
+            vram_used_bytes: 0,
+            per_sequence_kv_bytes: 10_000,
+            batch_transient_bytes: 10_000,
+            current_config: RuntimeConfigValues {
+                max_active: 2,
+                max_batch_tokens: 512,
+                max_prefill_tokens: 16,
+                policy: "balanced".to_string(),
+            },
+            baseline_tokens_per_second: 100,
+            active_sequences: 2,
+            promotion_available: true,
+            rollback_pending: false,
+            quality_ready: true,
+            recovery_cooldown: false,
+            capability_supported: true,
+            min_confidence_bps: 3_000,
+        }
+    }
+
+    #[test]
+    fn gep_selects_a_feasible_optimization_proposal_without_applying_it() {
+        let arbitration = arbitrate_optimization_proposals(
+            &[proposal("a", 3, 130.0)],
+            &snapshot("experiment"),
+        );
+        assert!(arbitration.feasible);
+        assert!(!arbitration.abstained);
+        assert_eq!(
+            arbitration.selected.as_ref().unwrap().proposal_id,
+            "a"
+        );
+        assert!(arbitration.committed_operations_unchanged);
+    }
+
+    #[test]
+    fn gep_rejects_an_infeasible_or_low_confidence_promotion() {
+        let mut constrained = snapshot("experiment");
+        constrained.host_budget_bytes = 20_000;
+        let arbitration = arbitrate_optimization_proposals(&[proposal("a", 3, 130.0)], &constrained);
+        assert!(!arbitration.feasible);
+        assert!(arbitration.abstained);
+        let mut low = proposal("a", 3, 130.0);
+        low.confidence_bps = 1_000;
+        let arbitration = arbitrate_optimization_proposals(&[low], &snapshot("promotion"));
+        assert!(!arbitration.feasible);
+        assert!(arbitration.abstained);
+    }
+
+    #[test]
+    fn gep_records_parameter_conflicts_and_rollback_boundary() {
+        let arbitration = arbitrate_optimization_proposals(
+            &[proposal("a", 3, 130.0), proposal("b", 4, 140.0)],
+            &snapshot("experiment"),
+        );
+        assert!(!arbitration.conflicts.is_empty());
+        let mut pending = snapshot("experiment");
+        pending.rollback_pending = true;
+        let arbitration = arbitrate_optimization_proposals(&[proposal("a", 3, 130.0)], &pending);
+        assert!(arbitration.abstained);
+        assert!(arbitration.committed_operations_unchanged);
+    }
+
+    fn recovery_signal(version: &str, metric: &str, delta: i32, at: u64) -> RegressionSignal {
+        RegressionSignal {
+            version_id: version.to_string(),
+            metric: metric.to_string(),
+            expected: 100.0,
+            observed: 90.0,
+            delta_bps: delta,
+            reason: "test".to_string(),
+            detected_at_unix_ms: Some(at),
+        }
+    }
+
+    #[test]
+    fn recovery_policy_requires_evidence_and_confirmation() {
+        let signals = vec![
+            recovery_signal("v1", "generation.throughput", -1500, 100),
+            recovery_signal("v1", "time-to-first-token", 1800, 110),
+        ];
+        let mut policy = RecoveryPolicy {
+            enabled: true,
+            autonomy: "B".to_string(),
+            require_confirmation: false,
+            min_observations: 2,
+            severity_bps: 1_000,
+            ..RecoveryPolicy::default()
+        };
+        let evaluation = evaluate_recovery(
+            &policy,
+            &signals,
+            Some("v1"),
+            Some("v0"),
+            false,
+            0,
+            200,
+        );
+        assert_eq!(
+            evaluation.decision,
+            RecoveryDecision::AutomaticRollback
+        );
+        policy.autonomy = "C".to_string();
+        policy.require_confirmation = true;
+        let evaluation = evaluate_recovery(
+            &policy,
+            &signals,
+            Some("v1"),
+            Some("v0"),
+            false,
+            0,
+            200,
+        );
+        assert_eq!(
+            evaluation.decision,
+            RecoveryDecision::RequireConfirmation
+        );
+        let evaluation = evaluate_recovery(
+            &policy,
+            &signals,
+            Some("v1"),
+            Some("v0"),
+            true,
+            0,
+            200,
+        );
+        assert_eq!(evaluation.decision, RecoveryDecision::Cooldown);
+        let evaluation = evaluate_recovery(
+            &policy,
+            &[recovery_signal("v1", "generation.throughput", -500, 100)],
+            Some("v1"),
+            Some("v0"),
+            false,
+            0,
+            200,
+        );
+        assert_eq!(evaluation.decision, RecoveryDecision::BelowThreshold);
+        let evaluation = evaluate_recovery(
+            &policy,
+            &signals,
+            Some("v1"),
+            None,
+            false,
+            0,
+            200,
+        );
+        assert_eq!(evaluation.decision, RecoveryDecision::NoTarget);
+        policy.enabled = false;
+        let evaluation = evaluate_recovery(
+            &policy,
+            &signals,
+            Some("v1"),
+            Some("v0"),
+            false,
+            0,
+            200,
+        );
+        assert_eq!(evaluation.decision, RecoveryDecision::Disabled);
+    }
+
+    #[test]
+    fn prediction_validation_is_chronological_and_correction_helps() {
+        let mut experiments = Vec::new();
+        for index in 0..6 {
+            let mut experiment = experiment(
+                &format!("val-{index}"),
+                OptimizationDecision::Reject,
+                summary(2, 100.0, 50, 2, 0),
+                summary(2, 90.0, 50, 2, 0),
+                quality(true),
+                Vec::new(),
+            );
+            let prediction = Prediction {
+                schema_version: crate::intelligence::predict::PREDICTION_SCHEMA_VERSION,
+                metric: PredictionMetric::GenerationTokensPerSecond,
+                unit: "tokens/s".to_string(),
+                estimate: Some(100.0),
+                lower: Some(90.0),
+                upper: Some(110.0),
+                confidence_bps: 8_000,
+                confidence: crate::intelligence::predict::PredictionConfidence::Medium,
+                basis: crate::intelligence::predict::PredictionBasis::Empirical,
+                evidence_count: 3,
+                similarity_bps: 9_000,
+                extrapolation: crate::intelligence::predict::ExtrapolationClass::None,
+                assumptions: Vec::new(),
+                uncertainty_sources: Vec::new(),
+                abstained: false,
+                abstention: None,
+                reasons: Vec::new(),
+            };
+            experiment.prediction = vec![PredictionComparison::from_prediction(
+                &prediction,
+                120.0,
+            )];
+            experiments.push(experiment);
+        }
+        let report = validate_prediction_history(&experiments);
+        assert_eq!(report.training_experiments, 3);
+        assert_eq!(report.validation_experiments, 3);
+        let metric = report
+            .metrics
+            .iter()
+            .find(|metric| metric.metric == "generation.throughput")
+            .unwrap();
+        assert_eq!(metric.training_samples, 3);
+        assert_eq!(metric.validation_samples, 3);
+        assert!(metric.corrected_mape_bps < metric.mape_bps);
     }
 }

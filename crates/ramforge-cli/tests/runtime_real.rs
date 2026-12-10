@@ -706,25 +706,56 @@ fn interaction_experiment_evaluates_multiple_dimensions() {
 
 #[test]
 #[ignore = "requires FORGE_TEST_MODEL and native llama.cpp libraries"]
-fn rollback_restores_and_verifies_the_parent_configuration() {
-    let requests = std::env::temp_dir().join(format!(
-        "ramforge-r106-rollback-{}.json",
+fn promoted_configuration_does_not_leak_to_another_workload() {
+    let workload_b = std::env::temp_dir().join(format!(
+        "ramforge-r107-scope-b-{}.json",
         std::process::id()
     ));
     let store = std::env::temp_dir().join(format!(
-        "ramforge-r106-rollback-store-{}.json",
+        "ramforge-r107-scope-store-{}.json",
         std::process::id()
     ));
-    let _ = std::fs::remove_file(&store);
-    let long_prompt = "In the history of computing, reliable systems require careful attention to memory, scheduling, and failure handling. ".repeat(4);
-    let value = serde_json::json!([
-        {"prompt": long_prompt, "max_tokens": 4, "arrival_iteration": 0, "seed": 1}
-    ]);
-    std::fs::write(&requests, serde_json::to_vec(&value).unwrap()).unwrap();
-    let cycle = Command::new(env!("CARGO_BIN_EXE_ramforge"))
+    std::fs::write(
+        &workload_b,
+        serde_json::to_vec(&serde_json::json!([
+            {"prompt": "Name three primary colors:", "max_tokens": 4, "arrival_iteration": 0, "seed": 2}
+        ]))
+        .unwrap(),
+    )
+    .unwrap();
+    let fixture = serde_json::json!({
+        "schema_version": 4,
+        "records": [],
+        "optimization": {
+            "schema_version": 1,
+            "experiments": [],
+            "promoted": {
+                "schema_version": 1,
+                "experiment_id": "fixture",
+                "workload_key": {
+                    "execution_mode": "continuous",
+                    "max_active": 1,
+                    "max_batch_tokens": 512,
+                    "max_prefill_tokens": 128,
+                    "policy": "balanced",
+                    "arrival_pattern": "scheduled",
+                    "max_tokens": 4,
+                    "prompt_tokens": 1
+                },
+                "max_active": 1,
+                "max_batch_tokens": 512,
+                "max_prefill_tokens": 128,
+                "policy": "balanced",
+                "promoted_at_unix_ms": 1,
+                "quality_status": "exactvalidated"
+            }
+        }
+    });
+    std::fs::write(&store, serde_json::to_vec(&fixture).unwrap()).unwrap();
+    let reused = Command::new(env!("CARGO_BIN_EXE_ramforge"))
         .args([
-            "optimize-continuous",
-            "cycle",
+            "schedule",
+            "continuous",
             &model(),
             "--context",
             "512",
@@ -736,34 +767,91 @@ fn rollback_restores_and_verifies_the_parent_configuration() {
             "1",
             "--max-tokens",
             "4",
-            "--trials",
-            "2",
-            "--baseline-prefill",
+            "--max-prefill-tokens",
             "16",
-            "--candidate-prefill",
-            "128",
-            "--min-improvement-bps",
-            "0",
-            "--requests-json",
-            requests.to_str().unwrap(),
             "--host-budget",
             "512MiB",
             "--headroom",
             "32MiB",
+            "--requests-json",
+            workload_b.to_str().unwrap(),
             "--performance-profile",
             store.to_str().unwrap(),
+            "--use-promoted",
             "--confirm",
-            "--json",
         ])
         .output()
-        .expect("run rollback setup cycle");
-    assert!(
-        cycle.status.success(),
-        "rollback setup failed: {}",
-        String::from_utf8_lossy(&cycle.stderr)
-    );
-    let experiment: serde_json::Value = serde_json::from_slice(&cycle.stdout).unwrap();
-    assert_eq!(experiment["decision"], "promote");
+        .expect("attempt incompatible promoted reuse");
+    assert!(!reused.status.success());
+    assert!(String::from_utf8_lossy(&reused.stderr).contains("different workload"));
+    let _ = std::fs::remove_file(workload_b);
+    let _ = std::fs::remove_file(store);
+}
+
+#[test]
+#[ignore = "requires FORGE_TEST_MODEL and native llama.cpp libraries"]
+fn rollback_restores_and_verifies_the_parent_configuration() {
+    let requests = std::env::temp_dir().join(format!(
+        "ramforge-r107-rollback-{}.json",
+        std::process::id()
+    ));
+    let store = std::env::temp_dir().join(format!(
+        "ramforge-r107-rollback-store-{}.json",
+        std::process::id()
+    ));
+    let long_prompt = "In the history of computing, reliable systems require careful attention to memory, scheduling, and failure handling. ".repeat(4);
+    let value = serde_json::json!([
+        {"prompt": long_prompt, "max_tokens": 4, "arrival_iteration": 0, "seed": 1}
+    ]);
+    std::fs::write(&requests, serde_json::to_vec(&value).unwrap()).unwrap();
+    let fixture = serde_json::json!({
+        "schema_version": 4,
+        "records": [],
+        "optimization": {
+            "schema_version": 1,
+            "experiments": [],
+            "promoted": {
+                "schema_version": 1,
+                "experiment_id": "fixture",
+                "max_active": 1,
+                "max_batch_tokens": 512,
+                "max_prefill_tokens": 128,
+                "policy": "balanced",
+                "promoted_at_unix_ms": 1,
+                "quality_status": "exactvalidated"
+            },
+            "versions": [
+                {
+                    "version_id": "cfg-baseline-fixture",
+                    "parent_version": null,
+                    "config": {"max_active": 1, "max_batch_tokens": 512, "max_prefill_tokens": 16, "policy": "balanced"},
+                    "status": "superseded",
+                    "experiment_ids": ["fixture"],
+                    "quality_status": "exactvalidated",
+                    "throughput_tps": 1.0,
+                    "time_to_first_token_ns": 1,
+                    "completion_ns_p95": 1,
+                    "created_at_unix_ms": 1,
+                    "rationale": "fixture baseline"
+                },
+                {
+                    "version_id": "cfg-candidate-fixture",
+                    "parent_version": "cfg-baseline-fixture",
+                    "config": {"max_active": 1, "max_batch_tokens": 512, "max_prefill_tokens": 128, "policy": "balanced"},
+                    "status": "promoted",
+                    "experiment_ids": ["fixture"],
+                    "quality_status": "exactvalidated",
+                    "throughput_tps": 2.0,
+                    "time_to_first_token_ns": 1,
+                    "completion_ns_p95": 1,
+                    "created_at_unix_ms": 2,
+                    "rationale": "fixture candidate"
+                }
+            ],
+            "active_version": "cfg-candidate-fixture"
+        }
+    });
+    std::fs::write(&store, serde_json::to_vec(&fixture).unwrap()).unwrap();
     let rollback = Command::new(env!("CARGO_BIN_EXE_ramforge"))
         .args([
             "optimize-continuous",

@@ -84,7 +84,7 @@ direction is not merely "run a model", but:
 | R7 — Core scheduler stabilization | validated | Lifecycle, bounded batching, admission, independent stopping |
 | R8 — Residency correction/stabilization | partially implemented | Supported/advisory scope corrected; native reclaim/migration absent |
 | R9 — Oversized I/O | partially implemented | Legacy CPU out-of-core execution and evidence; ForgeCore streaming and VRAM paths blocked |
-| R10 — Adaptive Runtime & Intelligent Resource Orchestration | partially implemented | R10.0–R10.6: continuous batching, prediction/quality-gated optimization, multi-dimensional interaction experiments, versioned promotion and verified rollback; dynamic migration, native interruption, full search and heterogeneous execution blocked |
+| R10 — Adaptive Runtime & Intelligent Resource Orchestration | partially implemented | R10.0–R10.7: continuous batching, GEP-arbitrated multi-dimensional optimization, workload-scoped promotion, verified rollback and policy-controlled automatic recovery; dynamic migration, native interruption, per-iteration GEP and heterogeneous execution blocked |
 
 ## 2.2 Current test and evidence baseline
 
@@ -137,11 +137,17 @@ cargo test --workspace
 1049 passed; 0 failed; 70 ignored
 ```
 
-The 18 ignored `runtime_real` tests and the ignored `kv_sequences_real` test
-were re-executed with the 1.5B model and passed. R10.6 real experiments were
-also run on SmolLM2-135M for multi-dimensional interaction, prediction
-correction, promotion, verified rollback, regression signals and a 128-request
-mixed soak.
+At R10.7 implementation:
+
+```text
+cargo test --workspace
+1055 passed; 0 failed; 71 ignored
+```
+
+The 19 ignored `runtime_real` tests and the ignored `kv_sequences_real` test
+were re-executed with the 1.5B model and passed. R10.7 real experiments were
+also run on SmolLM2-135M for GEP arbitration, priority events, automatic
+recovery, workload isolation, prediction validation and a 128-request soak.
 
 R7-relevant ignored tests were executed and passed. R8 real transfers were
 executed on the local RTX 3050. R9 access/movement models, bounded coordination
@@ -243,11 +249,17 @@ Current local evidence references:
    prediction correction, Pareto/hard-constraint decisions, versioned promotion,
    verified rollback, regression signals and cooldowns. Full multi-step search,
    automatic regression rollback and per-event GEP arbitration remain partial.
-9. **R10 implementation** proceeds by the dependency graph in section 7.
-10. R10 remains runtime-only; Model Studio transformations are outside R10.
-11. R7.x hardening may proceed in parallel where it does not depend on R8/R9
+9. **R10.7 global orchestration** is implemented for first-class optimization
+   proposals arbitrated by the GEP at experiment/promotion boundaries,
+   priority-aware events/replans, workload-scoped promotions, chronological
+   prediction validation and policy-controlled automatic recovery verified by
+   observation. Per-iteration GEP arbitration, background recovery daemons and
+   compatible-family workload reuse remain partial.
+10. **R10 implementation** proceeds by the dependency graph in section 7.
+11. R10 remains runtime-only; Model Studio transformations are outside R10.
+12. R7.x hardening may proceed in parallel where it does not depend on R8/R9
     native reconciliation.
-12. R7.next dynamic scheduling is blocked by forgeCORE/native execution
+13. R7.next dynamic scheduling is blocked by forgeCORE/native execution
     contracts and must not be represented as current functionality.
 
 The sequence is dependency-driven, not merely numerical.
@@ -1072,8 +1084,8 @@ The architecture and roadmap in this section were consolidated on 2026-12-07
 from the actual R2–R9 code, the forgeCORE/native boundary and primary external
 research. R10.0 contracts, the R10.1 shadow planner, the R10.2 legacy-CPU
 execution controller, the R10.4 continuous execution path, the R10.5
-prediction/optimization loop and the R10.6 multi-dimensional/reversible
-optimizer are implemented.
+prediction/optimization loop, the R10.6 multi-dimensional/reversible optimizer
+and the R10.7 GEP-arbitrated orchestration/recovery path are implemented.
 Real R9-C read/compute overlap is validated for the legacy CPU layer engine, and
 R10.3 transition foundations are implemented for managed releases. Continuous
 batching admits arrivals during decode, removes terminal sequences through
@@ -1413,10 +1425,13 @@ defined in `VALIDATION_STRATEGY.md`; no gate has passed.
 - **Acceptance:** committed actions are immutable; pending actions replace
   safely; revisions are rate-limited; no mid-graph claim.
 - **Evidence required:** revision traces and failure tests.
-- **Implementation evidence:** bounded typed event queue with dedup/coalescing
-  and explicit drops; replan records at safe boundaries. Optimization
-  experiments persist GEP plan IDs, replan counts and event drops from their
-  continuous sessions.
+- **Implementation evidence:** R10.7 adds priority-aware bounded events
+  (safety events survive ordinary saturation), optimization events
+  (`experiment_completed`, `candidate_promoted`, `regression_detected`,
+  `rollback_completed`) and after-experiment replan records. Optimization
+  experiments store events, replans, GEP arbitrations and drops. GEP
+  re-arbitration runs at experiment/promotion/recovery boundaries, not per
+  token.
 - **Blockers/limits:** GEP is not re-run per event; optimization proposals are
   not yet full GEP proposals.
 - **References:** R10 `GLOBAL_EXECUTION_PLANNER.md`.
@@ -1436,8 +1451,10 @@ defined in `VALIDATION_STRATEGY.md`; no gate has passed.
   bypasses the controller for class B/C actions.
 - **Evidence required:** end-to-end action audit.
 - **Implementation evidence:** continuous sessions are gated by a real GEP plan
-  and executed through `ExecutionController::execute_continuous`; optimization
-  experiments persist the resulting evidence and `--use-promoted` applies it.
+  and executed through `ExecutionController::execute_continuous`. R10.7
+  optimization proposals are arbitrated by `UnifiedPlanner::arbitrate_optimization`
+  at experiment and promotion boundaries; recovery proposals are arbitrated
+  before controller rollback. Selected proposals are still not applied state.
   `orchestrate execute` builds a shadow plan,
   requires explicit confirmation, re-supplies the workload, authorizes through
   the plan policy, reserves the managed host budget, executes the legacy CPU
@@ -2211,10 +2228,11 @@ defined in `VALIDATION_STRATEGY.md`; no gate has passed.
 - **Dependencies:** E-01..08, R7X-001.
 - **Acceptance:** no leak/hang; bounded collections; stable percentiles.
 - **Evidence required:** time series and final audit.
-- **Implementation evidence:** R10.4/R10.5 soaks plus R10.6 two 128-request
-  mixed sessions: 128/128 completed each, 0 failed, 0 rejected, active peak 4,
-  queue peak 101, ledger 0, sequences 0, 12 adaptations; priority queue-wait
-  medians 1767.5/1199.5/650/0 ms. Still bounded, not multi-hour.
+- **Implementation evidence:** R10.7 two 128-request mixed release sessions:
+  128/128 completed each, 0 failed, 0 rejected, 595/662 iterations, active
+  peak 4, queue peak 101, ledger 0, sequences 0, 12 adaptations; priority
+  queue-wait medians 2007/1501.5/729/0 ms; 396 events emitted, 128 retained,
+  268 dropped by bound. Still bounded, not multi-hour.
 - **Blockers/limits:** runtime cost; no multi-hour soak or production daemon.
 - **References:** R7X-001.
 
@@ -2299,10 +2317,10 @@ defined in `VALIDATION_STRATEGY.md`; no gate has passed.
 - **Dependencies:** F-01/02, H-10.
 - **Acceptance:** error distributions per metric/identity; stale records pruned.
 - **Evidence required:** real run comparison.
-- **Implementation evidence:** real raw/corrected predicted and observed
-  throughput/TTFT values, error, confidence, evidence count and interval
-  coverage are persisted. Correction activation improved error in the tested
-  scope; sustained per-metric time series/pruning remains incomplete.
+- **Implementation evidence:** raw/corrected predictions and observations are
+  persisted. R10.7 chronological validation (3 train/3 validate) measured
+  throughput MAE 3.215→2.802 (MAPE 6.63%→5.93%) and TTFT MAE 20.32M→11.50M ns
+  (MAPE 14.41%→8.16%); interval coverage 100%/66.6%.
 - **Blockers/limits:** observation granularity; bounded retention.
 - **References:** R5 observe/reconcile.
 
@@ -2337,10 +2355,10 @@ defined in `VALIDATION_STRATEGY.md`; no gate has passed.
 - **Acceptance:** low-confidence predictions cannot authorize; hard constraints
   still dominate.
 - **Evidence required:** A/B planner comparison.
-- **Implementation evidence:** raw and corrected predictions are recorded before
-  candidate execution and used in experiment reporting; promotion remains
-  evidence/quality/constraint driven. It is not yet a GEP candidate score and
-  low-confidence prediction does not block promotion.
+- **Implementation evidence:** R10.7 GEP arbitration consumes proposal
+  confidence/evidence and abstains at promotion when confidence is below the
+  threshold; raw/corrected predictions are recorded before execution. The GEP
+  runs at experiment/promotion boundaries, not per iteration.
 - **Blockers/limits:** calibration; confidence thresholds.
 - **References:** R10 `GLOBAL_EXECUTION_PLANNER.md`.
 
@@ -2481,11 +2499,12 @@ defined in `VALIDATION_STRATEGY.md`; no gate has passed.
   audit complete.
 - **Evidence required:** promotion/rollback test.
 - **Implementation evidence:** versioned promotion retains parent/config/quality
-  and is applied by `--use-promoted`; verified rollback prepares the parent,
-  executes a real verification session, confirms the observed config and only
-  then marks `RolledBack/Promoted`. Real config-changing rollback 128→64 was
-  verified. Scope: explicit authorized rollback, not automatic regression
-  rollback.
+  and is applied by workload-scoped `--use-promoted`; verified rollback prepares
+  the parent, executes a real verification session and confirms the observed
+  config. R10.7 added policy-controlled automatic recovery: contention-induced
+  regression → GEP recovery arbitration → controller rollback → observed config
+  16 → verified → cooldown. Scope: explicit monitor-driven recovery, not a
+  background daemon.
 - **Blockers/limits:** automatic regression-triggered rollback remains.
 - **References:** R10 `CONTROLLED_AUTONOMY.md`.
 
@@ -2503,9 +2522,10 @@ defined in `VALIDATION_STRATEGY.md`; no gate has passed.
 - **Acceptance:** oscillation fixtures are blocked; decisions explain hysteresis.
 - **Evidence required:** repeated workload trace.
 - **Implementation evidence:** prefill adaptation uses bounds/hysteresis;
-  optimization adds experiment/promotion/rollback cooldown guards, rejected
-  candidate suppression by evidence epoch, regression signals and bounded
-  history. Real regression candidate (-10.87%) was rejected and signalled.
+  optimization adds experiment/promotion/rollback cooldowns, rejected-candidate
+  suppression, regression signals and bounded history. R10.7 automatic
+  recovery enforces a configurable cooldown and max-recovery count; a repeat
+  monitor regression returned `cooldown`.
 - **Blockers/limits:** no automatic flip-flop detector or sustained-window
   regression rollback.
 - **References:** RFC 5681 analogy.
@@ -2544,9 +2564,10 @@ defined in `VALIDATION_STRATEGY.md`; no gate has passed.
 - **Dependencies:** G-06/07, VAL-09.
 - **Acceptance:** bounded attempts; permanent failure visible; no retry storm.
 - **Evidence required:** fault injection.
-- **Implementation evidence:** rejected-candidate signatures are suppressed until
-  new evidence, regression signals are persisted and cooldowns bound repeated
-  changes. No strategy-disable/backoff state machine yet.
+- **Implementation evidence:** rejected candidates are suppressed until new
+  evidence, regression signals and recovery journal are persisted, automatic
+  recovery is cooldown/limit bounded, and failed recovery remains visible. No
+  full strategy-disable/backoff state machine for every subsystem yet.
 - **Blockers/limits:** repeated-failure strategy suppression.
 - **References:** R10 `CONTROLLED_AUTONOMY.md`.
 
@@ -2872,14 +2893,121 @@ must not duplicate their acceptance criteria.
 - **Dependencies:** R10-001..007, R10-G/H.
 - **Acceptance:** measurable improvement without quality/resource regressions.
 - **Evidence required:** end-to-end adaptive runs.
-- **Implementation evidence:** R10.6 adds multi-dimensional prefill×active
-  interaction (+10.56% super-additive), prediction correction, Pareto/hard
-  constraints, versioned promotion and verified rollback. High-throughput
-  candidates were rejected for memory/quality trade-offs; residency/I/O/model
-  selection remain outside the loop.
+- **Implementation evidence:** R10.7 adds GEP experiment/promotion arbitration,
+  priority events, workload-scoped reuse, chronological prediction validation
+  and policy-controlled verified recovery. Candidates that improved throughput
+  but violated memory/TTFT constraints were rejected by GEP/objectives;
+  residency/I/O/model selection remain outside the loop.
 - **Blockers/limits:** foundation maturity; prediction feedback and multi-axis
   adaptation are not implemented.
 - **References:** R10-G/H.
+
+### R10-H-11 — First-class optimization proposal arbitration
+
+- **Status:** validated
+- **Priority:** P0
+- **Phase:** R10.7
+- **Description:** Represent optimization candidates as first-class GEP
+  proposals with feasibility, quality, confidence, resource, conflict and
+  objective checks, evaluated at experiment and promotion boundaries.
+- **Rationale:** Attaching a GEP plan id to an experiment is not arbitration.
+- **Dependencies:** H-04/05/06/09, F-06, G-02.
+- **Acceptance:** selected proposal is not applied; conflicts/abstention are
+  explicit; feasibility uses reservations and resource requirements.
+- **Implementation evidence:** `OptimizationProposal` +
+  `UnifiedPlanner::arbitrate_optimization`; real promotion selected at both
+  boundaries; +45.42% candidate abstained at promotion on memory; conflicts
+  detected. See `R10_7_GEP_RECOVERY_2026-12-10.md`.
+- **Blockers/limits:** boundary-level, not per-token; no full GEP proposal
+  portfolio yet.
+- **References:** R10 `GLOBAL_EXECUTION_PLANNER.md`.
+
+### R10-H-12 — Priority-aware bounded event processing
+
+- **Status:** partially_implemented
+- **Priority:** P1
+- **Phase:** R10.7
+- **Description:** Bounded event queue with priority, dedup/coalescing, safe
+  boundaries and explicit drop accounting for optimization/recovery events.
+- **Rationale:** Optimization events must not crowd out safety events.
+- **Dependencies:** H-08, G-11.
+- **Acceptance:** safety events survive saturation; drops are counted; safe
+  boundaries enforced; tests cover bursts.
+- **Implementation evidence:** priority queue and priority-saturation test;
+  128-request soak emitted 396/retained 128/dropped 268; optimization events and
+  replans persisted.
+- **Blockers/limits:** fixed priority mapping; no per-iteration GEP.
+- **References:** R10 `CONTROLLED_AUTONOMY.md`.
+
+### R10-G-11 — Policy-controlled automatic recovery
+
+- **Status:** partially_implemented
+- **Priority:** P0
+- **Phase:** R10.7
+- **Description:** Versioned recovery policy, regression evidence, GEP recovery
+  arbitration, controller execution, observed-config verification, journal and
+  cooldown.
+- **Rationale:** R10.6 rollback was explicit only.
+- **Dependencies:** G-05/06/07, H-09/11.
+- **Acceptance:** authorized regression triggers recovery; unauthorized/
+  infeasible recovery rejects; cooldown blocks repeat; failure visible.
+- **Implementation evidence:** real monitor regression p95 +54.6% then TTFT
+  +45.0% → 2 observations → GEP selected → controller rollback → observed
+  prefill 16 → verified; repeat returned cooldown. See R10.7 benchmark JSON.
+- **Blockers/limits:** monitor-driven, not a background daemon; demonstrated
+  regression was contention-induced.
+- **References:** R10 `CONTROLLED_AUTONOMY.md`.
+
+### R10-G-12 — Workload-scoped configuration reuse
+
+- **Status:** partially_implemented
+- **Priority:** P1
+- **Phase:** R10.7
+- **Description:** Scope promoted configurations to a workload identity and
+  reject incompatible reuse; no silent cross-workload transfer.
+- **Rationale:** Configuration optimized for one workload can degrade another.
+- **Dependencies:** F-01/03, G-06.
+- **Acceptance:** exact-scope reuse works; incompatible reuse is refused with
+  explanation; scope survives restart.
+- **Implementation evidence:** workload key stored in promoted/versioned config;
+  same workload applied 128; different workload refused; ignored real test.
+- **Blockers/limits:** exact scope only; no compatible-family transfer.
+- **References:** R10 `RESOURCE_MODEL.md`.
+
+### R10-F-08 — Leakage-resistant prediction validation
+
+- **Status:** partially_implemented
+- **Priority:** P1
+- **Phase:** R10.7
+- **Description:** Chronological train/validate split for prediction correction,
+  raw vs corrected MAE/MAPE, interval coverage and abstention.
+- **Rationale:** Training and validating on the same observations overstates
+  accuracy.
+- **Dependencies:** F-02/04/06.
+- **Acceptance:** no leakage; per-metric error/coverage; insufficient samples
+  visible.
+- **Implementation evidence:** 3/3 split: throughput MAE 3.215→2.802, MAPE
+  6.63%→5.93%; TTFT MAE 20.32M→11.50M ns, MAPE 14.41%→8.16%; coverage
+  100%/66.6%; limitations reported.
+- **Blockers/limits:** small sample, no significance/universal claim.
+- **References:** R10 `VALIDATION_STRATEGY.md`.
+
+### R10-E-10 — Multi-workload isolation and reliability soak
+
+- **Status:** partially_implemented
+- **Priority:** P1
+- **Phase:** R10.7
+- **Description:** Validate configuration isolation, mixed-workload fairness,
+  resource cleanup and event behavior under repeated real inference.
+- **Rationale:** Sequential single-workload tests do not prove isolation.
+- **Dependencies:** E-09, G-12.
+- **Acceptance:** incompatible reuse refused; real mixed soak with no leaks;
+  fairness metrics reported.
+- **Implementation evidence:** exact-scope promotion refused on different
+  workload; 128-request mixed soak ×2 completed 128/128, ledger/sequences 0,
+  priority medians 2007/1501.5/729/0 ms, 396 events/128 retained/268 dropped.
+- **Blockers/limits:** bounded soak, not multi-hour; no formal starvation proof.
+- **References:** R10 `EXECUTION_SCENARIOS.md`.
 
 ## R10 ordering and phase summary
 

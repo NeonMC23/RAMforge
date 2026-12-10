@@ -22,6 +22,10 @@ pub struct UnifiedPlan {
     pub residency: ResidencyPlan,
     pub io: Option<IoPipelinePlan>,
     pub quality_ready: bool,
+    /// R10.7 first-class optimization arbitration result. `None` when the
+    /// caller did not supply optimization proposals.
+    #[serde(default)]
+    pub optimization: Option<super::optimization::OptimizationArbitration>,
     pub explanations: Vec<String>,
     pub limitations: Vec<String>,
 }
@@ -65,6 +69,7 @@ impl UnifiedPlanner {
                 residency,
                 io: None,
                 quality_ready,
+                optimization: None,
                 explanations: vec![
                     "residency projection is infeasible under the supplied host/VRAM budgets"
                         .to_string(),
@@ -83,6 +88,7 @@ impl UnifiedPlanner {
                 residency,
                 io: None,
                 quality_ready,
+                optimization: None,
                 explanations: vec![
                     "quality gate is not satisfied; no batch was admitted".to_string()
                 ],
@@ -136,9 +142,25 @@ impl UnifiedPlanner {
             residency,
             io,
             quality_ready,
+            optimization: None,
             explanations,
             limitations,
         })
+    }
+}
+
+impl UnifiedPlanner {
+    /// First-class R10.7 optimization arbitration at a safe boundary.
+    ///
+    /// This is a GEP decision, not an executor: it selects or rejects a
+    /// proposal and records feasibility, conflicts and abstention. A selected
+    /// proposal is still not an applied configuration.
+    pub fn arbitrate_optimization(
+        &self,
+        proposals: &[super::optimization::OptimizationProposal],
+        snapshot: &super::optimization::OptimizationArbitrationSnapshot,
+    ) -> super::optimization::OptimizationArbitration {
+        super::optimization::arbitrate_optimization_proposals(proposals, snapshot)
     }
 }
 
