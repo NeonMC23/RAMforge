@@ -365,4 +365,223 @@ mod tests {
         assert!(!plan.residency.decisions.is_empty());
         let _ = ResidencyPlanner::new(CapabilityMatrix::pinned());
     }
+    #[test]
+    fn supervision_arbitration_respects_fairness_and_budget() {
+        let planner = UnifiedPlanner::new(CapabilityMatrix::pinned());
+        let proposals = vec![
+            SupervisionProposal {
+                workload_id: "low".to_string(),
+                priority: 0,
+                weight: 1,
+                served_tokens: 100,
+                estimated_host_bytes: 1_000,
+                estimated_vram_bytes: 0,
+                quality_ready: true,
+            },
+            SupervisionProposal {
+                workload_id: "high".to_string(),
+                priority: 0,
+                weight: 4,
+                served_tokens: 100,
+                estimated_host_bytes: 1_000,
+                estimated_vram_bytes: 0,
+                quality_ready: true,
+            },
+        ];
+        let snapshot = SupervisionSnapshot {
+            host_budget_bytes: 10_000,
+            host_used_bytes: 0,
+            vram_budget_bytes: 0,
+            vram_used_bytes: 0,
+            max_active: 1,
+            active: 0,
+            safe_boundary: true,
+            rollback_pending: false,
+        };
+        let arbitration = planner.arbitrate_supervision(&proposals, &snapshot);
+        assert_eq!(arbitration.selected, vec!["high".to_string()]);
+        let mut pending = snapshot.clone();
+        pending.rollback_pending = true;
+        let arbitration = planner.arbitrate_supervision(&proposals, &pending);
+        assert!(arbitration.abstained);
+        assert!(arbitration.selected.is_empty());
+        assert!(arbitration.committed_operations_unchanged);
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SupervisionVerdict {
+    Admit,
+    Defer,
+    Reject,
+    Abstain,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SupervisionProposal {
+    pub workload_id: String,
+    pub priority: u8,
+    pub weight: u32,
+    pub served_tokens: u64,
+    pub estimated_host_bytes: u64,
+    pub estimated_vram_bytes: u64,
+    pub quality_ready: bool,
+}
+
+impl SupervisionProposal {
+    pub fn fair_score(&self) -> u128 {
+        u128::from(self.served_tokens) / u128::from(self.weight.max(1))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SupervisionSnapshot {
+    pub host_budget_bytes: u64,
+    pub host_used_bytes: u64,
+    pub vram_budget_bytes: u64,
+    pub vram_used_bytes: u64,
+    pub max_active: usize,
+    pub active: usize,
+    pub safe_boundary: bool,
+    pub rollback_pending: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SupervisionDecision {
+    pub workload_id: String,
+    pub verdict: SupervisionVerdict,
+    pub reason: String,
+    pub fair_score: u128,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SupervisionArbitration {
+    pub schema_version: u32,
+    pub arbitration_id: String,
+    pub selected: Vec<String>,
+    pub decisions: Vec<SupervisionDecision>,
+    pub feasible: bool,
+    pub abstained: bool,
+    pub explanation: String,
+    pub planning_ns: u64,
+    pub committed_operations_unchanged: bool,
+}
+
+impl UnifiedPlanner {
+    /// GEP arbitration for workload admission at a supervisor safe boundary.
+    /// It selects at most the available slots and feasible resource budget; it
+    /// does not execute the workloads.
+    pub fn arbitrate_supervision(
+        &self,
+        proposals: &[SupervisionProposal],
+        snapshot: &SupervisionSnapshot,
+    ) -> SupervisionArbitration {
+        let started = std::time::Instant::now();
+        let arbitration_id = format!(
+            "supervision-arb-{}",
+            crate::profiling::now_unix_ms().unwrap_or(0)
+        );
+        if !snapshot.safe_boundary || snapshot.rollback_pending {
+            let reason = if snapshot.rollback_pending {
+                "rollback is pending"
+            } else {
+                "not at a safe supervision boundary"
+            };
+            return SupervisionArbitration {
+                schema_version: UNIFIED_SCHEMA_VERSION,
+                arbitration_id,
+                selected: Vec::new(),
+                decisions: proposals
+                    .iter()
+                    .map(|proposal| SupervisionDecision {
+                        workload_id: proposal.workload_id.clone(),
+                        verdict: SupervisionVerdict::Abstain,
+                        reason: reason.to_string(),
+                        fair_score: proposal.fair_score(),
+                    })
+                    .collect(),
+                feasible: false,
+                abstained: true,
+                explanation: reason.to_string(),
+                planning_ns: started.elapsed().as_nanos() as u64,
+                committed_operations_unchanged: true,
+            };
+        }
+        let mut ordered = proposals.to_vec();
+        ordered.sort_by(|left, right| {
+            left.fair_score()
+                .cmp(&right.fair_score())
+                .then_with(|| right.priority.cmp(&left.priority))
+                .then_with(|| left.workload_id.cmp(&right.workload_id))
+        });
+        let mut slots = snapshot.max_active.saturating_sub(snapshot.active);
+        let mut used_host = snapshot.host_used_bytes;
+        let mut used_vram = snapshot.vram_used_bytes;
+        let mut selected = Vec::new();
+        let mut decisions = Vec::new();
+        for proposal in ordered {
+            let fair_score = proposal.fair_score();
+            let workload_id = proposal.workload_id.clone();
+            if !proposal.quality_ready {
+                decisions.push(SupervisionDecision {
+                    workload_id,
+                    verdict: SupervisionVerdict::Reject,
+                    reason: "quality evidence is not ready".to_string(),
+                    fair_score,
+                });
+                continue;
+            }
+            let host_ok = used_host.saturating_add(proposal.estimated_host_bytes)
+                <= snapshot.host_budget_bytes;
+            let vram_ok = used_vram.saturating_add(proposal.estimated_vram_bytes)
+                <= snapshot.vram_budget_bytes;
+            if slots > 0 && host_ok && vram_ok {
+                used_host = used_host.saturating_add(proposal.estimated_host_bytes);
+                used_vram = used_vram.saturating_add(proposal.estimated_vram_bytes);
+                slots = slots.saturating_sub(1);
+                selected.push(workload_id.clone());
+                decisions.push(SupervisionDecision {
+                    workload_id,
+                    verdict: SupervisionVerdict::Admit,
+                    reason: "fits current slots and resource budget".to_string(),
+                    fair_score,
+                });
+            } else {
+                decisions.push(SupervisionDecision {
+                    workload_id,
+                    verdict: SupervisionVerdict::Defer,
+                    reason: if slots == 0 {
+                        "no active workload slot available".to_string()
+                    } else {
+                        "resource budget would be exceeded".to_string()
+                    },
+                    fair_score,
+                });
+            }
+        }
+        let feasible = !decisions.is_empty();
+        let abstained = selected.is_empty() && feasible;
+        let explanation = if selected.is_empty() {
+            "no workload was admitted at this supervision boundary".to_string()
+        } else {
+            format!(
+                "admitted {} workload(s) at the supervision boundary",
+                selected.len()
+            )
+        };
+        SupervisionArbitration {
+            schema_version: UNIFIED_SCHEMA_VERSION,
+            arbitration_id,
+            selected,
+            decisions,
+            feasible,
+            abstained,
+            explanation,
+            planning_ns: started.elapsed().as_nanos() as u64,
+            committed_operations_unchanged: true,
+        }
+    }
+
+
 }

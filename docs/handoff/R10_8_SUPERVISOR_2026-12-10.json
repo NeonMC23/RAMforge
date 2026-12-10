@@ -1,0 +1,302 @@
+{
+  "date": "2026-12-10",
+  "model": "SmolLM2-135M-Instruct-Q4_K_M",
+  "build": "release/debug-mixed",
+  "supervisor_run": {
+    "snapshot": {
+      "clean_shutdown": false,
+      "journal_path": "/tmp/r108_weight_journal.jsonl",
+      "last_gep_decision": {
+        "abstained": false,
+        "arbitration_id": "supervision-arb-1796901584984",
+        "committed_operations_unchanged": true,
+        "decisions": [
+          {
+            "fair_score": 0,
+            "reason": "fits current slots and resource budget",
+            "verdict": "admit",
+            "workload_id": "low"
+          }
+        ],
+        "explanation": "admitted 1 workload(s) at the supervision boundary",
+        "feasible": true,
+        "planning_ns": 5951,
+        "schema_version": 1,
+        "selected": [
+          "low"
+        ]
+      },
+      "last_heartbeat_unix_ms": 1796901584984,
+      "limitations": [
+        "foreground supervisor only; no system service installation",
+        "committed native operations are never replayed after interruption"
+      ],
+      "pending_recovery": [],
+      "policy": {
+        "automatic_recovery": false,
+        "host_budget_bytes": 536870912,
+        "max_active_workloads": 1,
+        "max_queue": 32,
+        "policy_id": "default-supervisor",
+        "recovery_cooldown_ms": 60000,
+        "schema_version": 1,
+        "version": 1,
+        "vram_budget_bytes": 0,
+        "weights": {}
+      },
+      "schema_version": 1,
+      "sequence": 13,
+      "started_at_unix_ms": 1796901584356,
+      "state": "idle",
+      "supervisor_id": "supervisor-1796901584356",
+      "workloads": [
+        {
+          "admitted_at_unix_ms": 1796901584984,
+          "completed_at_unix_ms": 1796901585573,
+          "created_at_unix_ms": 1796901584356,
+          "error": null,
+          "estimated_host_bytes": 8388608,
+          "estimated_vram_bytes": 0,
+          "execution": {
+            "batch": 512,
+            "context": 512,
+            "headroom_bytes": 0,
+            "max_tokens": 8,
+            "model_path": "/home/neon/Documents/CODE LOCAL/forge/models/SmolLM2-135M-Instruct-Q4_K_M/SmolLM2-135M-Instruct-Q4_K_M.gguf",
+            "requests_json": "/tmp/continuous_requests.json",
+            "ubatch": 512
+          },
+          "last_reconciled_unix_ms": 1796901585573,
+          "outcome": {
+            "completed": 2,
+            "detail": "reconciled",
+            "failed": 0,
+            "generated_tokens": 24,
+            "ledger_active_bytes": 0,
+            "sequences_remaining": 0,
+            "session_id": "continuous-1796901585436",
+            "state": "completed"
+          },
+          "priority": 0,
+          "recovery_required": false,
+          "served_tokens": 24,
+          "state": "completed",
+          "weight": 1,
+          "workload_id": "low",
+          "workload_key": null
+        },
+        {
+          "admitted_at_unix_ms": 1796901584356,
+          "completed_at_unix_ms": 1796901584983,
+          "created_at_unix_ms": 1796901584356,
+          "error": null,
+          "estimated_host_bytes": 8388608,
+          "estimated_vram_bytes": 0,
+          "execution": {
+            "batch": 512,
+            "context": 512,
+            "headroom_bytes": 0,
+            "max_tokens": 8,
+            "model_path": "/home/neon/Documents/CODE LOCAL/forge/models/SmolLM2-135M-Instruct-Q4_K_M/SmolLM2-135M-Instruct-Q4_K_M.gguf",
+            "requests_json": "/tmp/continuous_requests.json",
+            "ubatch": 512
+          },
+          "last_reconciled_unix_ms": 1796901584983,
+          "outcome": {
+            "completed": 2,
+            "detail": "reconciled",
+            "failed": 0,
+            "generated_tokens": 24,
+            "ledger_active_bytes": 0,
+            "sequences_remaining": 0,
+            "session_id": "continuous-1796901584838",
+            "state": "completed"
+          },
+          "priority": 0,
+          "recovery_required": false,
+          "served_tokens": 24,
+          "state": "completed",
+          "weight": 4,
+          "workload_id": "high",
+          "workload_key": null
+        }
+      ]
+    },
+    "ticks": [
+      {
+        "admitted": [
+          "high"
+        ],
+        "completed": [
+          "high"
+        ],
+        "deferred": [
+          "low"
+        ],
+        "failed": [],
+        "gep_explanation": "admitted 1 workload(s) at the supervision boundary",
+        "gep_planning_ns": 17134,
+        "gep_selected": [
+          "high"
+        ],
+        "journal_sequence": 8,
+        "remaining": 1,
+        "state": "active"
+      },
+      {
+        "admitted": [
+          "low"
+        ],
+        "completed": [
+          "low"
+        ],
+        "deferred": [],
+        "failed": [],
+        "gep_explanation": "admitted 1 workload(s) at the supervision boundary",
+        "gep_planning_ns": 5951,
+        "gep_selected": [
+          "low"
+        ],
+        "journal_sequence": 13,
+        "remaining": 0,
+        "state": "idle"
+      }
+    ]
+  },
+  "supervisor_recovery": {
+    "supervisor_id": "supervisor-1796901687033",
+    "interrupted": true,
+    "state": "recovery_required",
+    "journal_health": {
+      "records": 7,
+      "trailing_incomplete": 0,
+      "corrupt_records": 0,
+      "duplicate_records": 0,
+      "out_of_order_records": 0,
+      "last_sequence": 7,
+      "retained": 7,
+      "max_records": 4096
+    },
+    "classifications": [
+      {
+        "workload_id": "w1",
+        "previous_state": "admitted",
+        "classification": "unknown-outcome",
+        "terminal_state": "recovery_required",
+        "replayed": false
+      }
+    ],
+    "recovery_required": [
+      "w1"
+    ],
+    "replayed_operations": 0
+  },
+  "journal_corruption": {
+    "corrupt_records": 1,
+    "duplicate_records": 0,
+    "last_sequence": 7,
+    "max_records": 4096,
+    "out_of_order_records": 0,
+    "records": 7,
+    "retained": 7,
+    "trailing_incomplete": 1
+  },
+  "fairness": [
+    {
+      "priority": 0,
+      "served_tokens": 24,
+      "share_bps": 5000,
+      "weight": 1,
+      "workload_id": "low"
+    },
+    {
+      "priority": 0,
+      "served_tokens": 24,
+      "share_bps": 5000,
+      "weight": 4,
+      "workload_id": "high"
+    }
+  ],
+  "soak": {
+    "state": "completed",
+    "submitted": 128,
+    "completed": 128,
+    "failed": 0,
+    "rejected": 0,
+    "iterations": 660,
+    "active_peak": 4,
+    "queue_peak": 101,
+    "ledger_active_bytes": 0,
+    "sequences_remaining": 0,
+    "adaptations": 12,
+    "queue_wait_median_ms": 1014.0,
+    "queue_wait_max_ms": 2177,
+    "event_stats": {
+      "emitted": 396,
+      "accepted": 384,
+      "coalesced": 0,
+      "dropped": 268,
+      "retained": 128
+    }
+  },
+  "validation": {
+    "schema_version": 1,
+    "experiments": 6,
+    "training_experiments": 3,
+    "validation_experiments": 3,
+    "leakage_rule": "chronological split: earlier experiments train, later experiments validate",
+    "metrics": [
+      {
+        "metric": "generation.throughput",
+        "training_samples": 3,
+        "validation_samples": 3,
+        "abstained": 0,
+        "mae": 3.2152642163087584,
+        "mape_bps": 663,
+        "interval_coverage_bps": 10000,
+        "corrected_mae": 2.8020404344420746,
+        "corrected_mape_bps": 593,
+        "correction_bps": 698,
+        "correction_samples": 3
+      },
+      {
+        "metric": "time-to-first-token",
+        "training_samples": 3,
+        "validation_samples": 3,
+        "abstained": 0,
+        "mae": 20315235.333333332,
+        "mape_bps": 1441,
+        "interval_coverage_bps": 6666,
+        "corrected_mae": 11500856.676799992,
+        "corrected_mape_bps": 816,
+        "correction_bps": -772,
+        "correction_samples": 3
+      }
+    ],
+    "limitations": [
+      "small sample counts limit statistical significance",
+      "experiments are grouped by persisted order, not randomized",
+      "interval coverage is reported for the raw prediction interval"
+    ]
+  },
+  "gep_supervision": {
+    "abstained": false,
+    "arbitration_id": "supervision-arb-1796901584984",
+    "committed_operations_unchanged": true,
+    "decisions": [
+      {
+        "fair_score": 0,
+        "reason": "fits current slots and resource budget",
+        "verdict": "admit",
+        "workload_id": "low"
+      }
+    ],
+    "explanation": "admitted 1 workload(s) at the supervision boundary",
+    "feasible": true,
+    "planning_ns": 5951,
+    "schema_version": 1,
+    "selected": [
+      "low"
+    ]
+  }
+}

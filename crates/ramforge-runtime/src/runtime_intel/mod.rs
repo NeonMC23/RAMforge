@@ -13,6 +13,7 @@ pub mod resource_model;
 pub mod scheduler;
 pub mod shadow_planner;
 pub mod streaming;
+pub mod supervisor;
 pub mod transition;
 pub mod unified;
 
@@ -106,8 +107,18 @@ pub use streaming::{
     MovementRow, MovementSupport, OutOfCoreEvidence, OverlapConfig, OverlapMode, OverlapReport,
     PolicyStatus, ReadAccounting, StreamingPlan, StreamingPolicyInfo, STREAMING_SCHEMA_VERSION,
 };
+pub use supervisor::{
+    load_snapshot, save_snapshot, DurableJournal, JournalHealth, JournalKind, JournalRecord,
+    RecoveryClassification, RuntimeSupervisor, SupervisedWorkload, SupervisorPolicy,
+    SupervisorRecoveryReport, SupervisorSnapshot, SupervisorState, SupervisorTick,
+    WorkloadExecution, WorkloadExecutionResult, WorkloadExecutor, WorkloadOutcome, WorkloadState,
+    DEFAULT_JOURNAL_CAPACITY, JOURNAL_SCHEMA_VERSION, MAX_WORKLOADS, SUPERVISOR_SCHEMA_VERSION,
+};
 pub use transition::{
     RecoveryRecord, ResidencyTransition, ResidencyTransitionCoordinator, TransitionEvent,
     TransitionResource, TransitionState, TransitionVerification, TRANSITION_SCHEMA_VERSION,
 };
-pub use unified::{UnifiedPlan, UnifiedPlanner, UNIFIED_SCHEMA_VERSION};
+pub use unified::{
+    SupervisionArbitration, SupervisionDecision, SupervisionProposal, SupervisionSnapshot,
+    SupervisionVerdict, UnifiedPlan, UnifiedPlanner, UNIFIED_SCHEMA_VERSION,
+};

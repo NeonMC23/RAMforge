@@ -895,6 +895,152 @@ fn rollback_restores_and_verifies_the_parent_configuration() {
 
 #[test]
 #[ignore = "requires FORGE_TEST_MODEL and native llama.cpp libraries"]
+fn supervisor_persists_runs_and_recovers_interrupted_work() {
+    let requests = std::env::temp_dir().join(format!(
+        "ramforge-r108-requests-{}.json",
+        std::process::id()
+    ));
+    let workloads = std::env::temp_dir().join(format!(
+        "ramforge-r108-workloads-{}.json",
+        std::process::id()
+    ));
+    let state = std::env::temp_dir().join(format!(
+        "ramforge-r108-state-{}.json",
+        std::process::id()
+    ));
+    let journal = std::env::temp_dir().join(format!(
+        "ramforge-r108-journal-{}.jsonl",
+        std::process::id()
+    ));
+    let interrupt_state = std::env::temp_dir().join(format!(
+        "ramforge-r108-int-state-{}.json",
+        std::process::id()
+    ));
+    let interrupt_journal = std::env::temp_dir().join(format!(
+        "ramforge-r108-int-journal-{}.jsonl",
+        std::process::id()
+    ));
+    for path in [&state, &journal, &interrupt_state, &interrupt_journal] {
+        let _ = std::fs::remove_file(path);
+    }
+    std::fs::write(
+        &requests,
+        r#"[{"prompt":"Name three primary colors:","max_tokens":2,"arrival_iteration":0,"seed":1}]"#,
+    )
+    .unwrap();
+    let workload = serde_json::json!([
+        {
+            "workload_id": "w1",
+            "model_path": model(),
+            "requests_json": requests.to_str().unwrap(),
+            "priority": 1,
+            "weight": 4,
+            "estimated_host_bytes": 8388608,
+            "headroom_bytes": 33554432
+        }
+    ]);
+    std::fs::write(&workloads, serde_json::to_vec(&workload).unwrap()).unwrap();
+    let run = Command::new(env!("CARGO_BIN_EXE_ramforge"))
+        .args([
+            "supervisor",
+            "run",
+            "--state",
+            state.to_str().unwrap(),
+            "--journal",
+            journal.to_str().unwrap(),
+            "--workloads",
+            workloads.to_str().unwrap(),
+            "--host-budget",
+            "512MiB",
+            "--max-active",
+            "1",
+            "--ticks",
+            "1",
+            "--execute",
+            "--confirm",
+            "--json",
+        ])
+        .output()
+        .expect("run supervisor");
+    assert!(
+        run.status.success(),
+        "supervisor run failed: {}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&run.stdout).unwrap();
+    assert_eq!(report["snapshot"]["workloads"][0]["state"], "completed");
+    assert_eq!(report["snapshot"]["workloads"][0]["served_tokens"], 2);
+    let shutdown = Command::new(env!("CARGO_BIN_EXE_ramforge"))
+        .args([
+            "supervisor",
+            "shutdown",
+            "--state",
+            state.to_str().unwrap(),
+            "--journal",
+            journal.to_str().unwrap(),
+            "--confirm",
+        ])
+        .output()
+        .expect("shutdown supervisor");
+    assert!(shutdown.status.success());
+    // Interrupted run: workload is admitted but never executed, then recovery
+    // must classify it as unknown-outcome and never replay it.
+    let interrupted = Command::new(env!("CARGO_BIN_EXE_ramforge"))
+        .args([
+            "supervisor",
+            "run",
+            "--state",
+            interrupt_state.to_str().unwrap(),
+            "--journal",
+            interrupt_journal.to_str().unwrap(),
+            "--workloads",
+            workloads.to_str().unwrap(),
+            "--host-budget",
+            "512MiB",
+            "--max-active",
+            "1",
+            "--ticks",
+            "1",
+        ])
+        .output()
+        .expect("interrupted supervisor run");
+    assert!(interrupted.status.success());
+    let recover = Command::new(env!("CARGO_BIN_EXE_ramforge"))
+        .args([
+            "supervisor",
+            "recover",
+            "--state",
+            interrupt_state.to_str().unwrap(),
+            "--journal",
+            interrupt_journal.to_str().unwrap(),
+            "--json",
+        ])
+        .output()
+        .expect("recover supervisor");
+    assert!(
+        recover.status.success(),
+        "recovery failed: {}",
+        String::from_utf8_lossy(&recover.stderr)
+    );
+    let recovery: serde_json::Value = serde_json::from_slice(&recover.stdout).unwrap();
+    assert_eq!(recovery["interrupted"], true);
+    assert_eq!(recovery["replayed_operations"], 0);
+    assert_eq!(recovery["state"], "recovery_required");
+    assert_eq!(recovery["classifications"][0]["classification"], "unknown-outcome");
+    for path in [
+        requests,
+        workloads,
+        state,
+        journal,
+        interrupt_state,
+        interrupt_journal,
+    ] {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+#[test]
+#[ignore = "requires FORGE_TEST_MODEL and native llama.cpp libraries"]
 fn continuous_session_requires_confirmation() {
     let output = Command::new(env!("CARGO_BIN_EXE_ramforge"))
         .args([

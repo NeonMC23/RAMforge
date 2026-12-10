@@ -84,7 +84,7 @@ direction is not merely "run a model", but:
 | R7 — Core scheduler stabilization | validated | Lifecycle, bounded batching, admission, independent stopping |
 | R8 — Residency correction/stabilization | partially implemented | Supported/advisory scope corrected; native reclaim/migration absent |
 | R9 — Oversized I/O | partially implemented | Legacy CPU out-of-core execution and evidence; ForgeCore streaming and VRAM paths blocked |
-| R10 — Adaptive Runtime & Intelligent Resource Orchestration | partially implemented | R10.0–R10.7: continuous batching, GEP-arbitrated multi-dimensional optimization, workload-scoped promotion, verified rollback and policy-controlled automatic recovery; dynamic migration, native interruption, per-iteration GEP and heterogeneous execution blocked |
+| R10 — Adaptive Runtime & Intelligent Resource Orchestration | partially implemented | R10.0–R10.8: continuous batching, GEP-arbitrated optimization, verified rollback/recovery, persistent supervisor with durable journal and restart recovery; native migration, interruption, per-token GEP and heterogeneous execution blocked |
 
 ## 2.2 Current test and evidence baseline
 
@@ -144,10 +144,18 @@ cargo test --workspace
 1055 passed; 0 failed; 71 ignored
 ```
 
-The 19 ignored `runtime_real` tests and the ignored `kv_sequences_real` test
-were re-executed with the 1.5B model and passed. R10.7 real experiments were
-also run on SmolLM2-135M for GEP arbitration, priority events, automatic
-recovery, workload isolation, prediction validation and a 128-request soak.
+At R10.8 implementation:
+
+```text
+cargo test --workspace
+1061 passed; 0 failed; 72 ignored
+```
+
+The 20 ignored `runtime_real` tests and the ignored `kv_sequences_real` test
+were re-executed with the 1.5B model and passed. R10.8 real evidence includes a
+foreground supervisor executing a workload, interrupted recovery without replay,
+corrupt/partial journal detection, GEP supervision admission and a 128-request
+soak.
 
 R7-relevant ignored tests were executed and passed. R8 real transfers were
 executed on the local RTX 3050. R9 access/movement models, bounded coordination
@@ -255,11 +263,16 @@ Current local evidence references:
    prediction validation and policy-controlled automatic recovery verified by
    observation. Per-iteration GEP arbitration, background recovery daemons and
    compatible-family workload reuse remain partial.
-10. **R10 implementation** proceeds by the dependency graph in section 7.
-11. R10 remains runtime-only; Model Studio transformations are outside R10.
-12. R7.x hardening may proceed in parallel where it does not depend on R8/R9
+10. **R10.8 persistent supervision** is implemented as a foreground supervisor
+    with a durable checksummed journal, conservative restart recovery, GEP
+    workload-admission arbitration, weighted admission and operational CLI.
+    Multi-writer durability, per-token GEP, token-level weighted fairness and
+    compatible-family workload transfer remain partial.
+11. **R10 implementation** proceeds by the dependency graph in section 7.
+12. R10 remains runtime-only; Model Studio transformations are outside R10.
+13. R7.x hardening may proceed in parallel where it does not depend on R8/R9
     native reconciliation.
-13. R7.next dynamic scheduling is blocked by forgeCORE/native execution
+14. R7.next dynamic scheduling is blocked by forgeCORE/native execution
     contracts and must not be represented as current functionality.
 
 The sequence is dependency-driven, not merely numerical.
@@ -1084,8 +1097,9 @@ The architecture and roadmap in this section were consolidated on 2026-12-07
 from the actual R2–R9 code, the forgeCORE/native boundary and primary external
 research. R10.0 contracts, the R10.1 shadow planner, the R10.2 legacy-CPU
 execution controller, the R10.4 continuous execution path, the R10.5
-prediction/optimization loop, the R10.6 multi-dimensional/reversible optimizer
-and the R10.7 GEP-arbitrated orchestration/recovery path are implemented.
+prediction/optimization loop, the R10.6 multi-dimensional/reversible optimizer,
+the R10.7 GEP-arbitrated orchestration/recovery path and the R10.8 persistent
+supervisor/durable journal are implemented.
 Real R9-C read/compute overlap is validated for the legacy CPU layer engine, and
 R10.3 transition foundations are implemented for managed releases. Continuous
 batching admits arrivals during decode, removes terminal sequences through
@@ -3008,6 +3022,112 @@ must not duplicate their acceptance criteria.
   priority medians 2007/1501.5/729/0 ms, 396 events/128 retained/268 dropped.
 - **Blockers/limits:** bounded soak, not multi-hour; no formal starvation proof.
 - **References:** R10 `EXECUTION_SCENARIOS.md`.
+
+### R10-H-13 — Persistent supervisor lifecycle
+
+- **Status:** validated
+- **Priority:** P0
+- **Phase:** R10.8
+- **Description:** Foreground persistent supervisor with explicit lifecycle,
+  bounded workload registry, heartbeat, graceful/interrupted shutdown and
+  operational state.
+- **Rationale:** Session-level orchestration does not provide durable supervision.
+- **Dependencies:** H-09/11, G-11.
+- **Acceptance:** initialize/supervise/shutdown; multiple workloads isolated;
+  state observable; restart distinguishes interruption; tests.
+- **Implementation evidence:** `RuntimeSupervisor`, `SupervisorSnapshot`,
+  lifecycle tests, real supervisor run (w1 completed, clean shutdown) and
+  interrupted run (state recovery-required).
+- **Blockers/limits:** foreground only; no system service.
+- **References:** R10 `TARGET_ARCHITECTURE.md`.
+
+### R10-H-14 — Durable event journal and conservative recovery
+
+- **Status:** partially_implemented
+- **Priority:** P0
+- **Phase:** R10.8
+- **Description:** Checksummed append-only journal, bounded retention, partial
+  write/corruption detection, snapshot atomicity and conservative recovery.
+- **Rationale:** In-memory events are not crash-safe and uncertain work must not
+  be replayed.
+- **Dependencies:** H-13, H-08.
+- **Acceptance:** events survive restart; partial/corrupt records handled;
+  uncertain intent classified; no blind replay; bounded journal.
+- **Implementation evidence:** `DurableJournal` line checksums, fsync append,
+  temp+rename snapshot, recovery `unknown-outcome`/`RecoveryRequired`,
+  `replayed_operations=0`, corrupt journal health counters; tests.
+- **Blockers/limits:** single-writer only; no multi-process lock; durability is
+  fsync/rename, not a formal crash-consistency proof.
+- **References:** R10 `VALIDATION_STRATEGY.md`.
+
+### R10-H-15 — GEP supervision at safe boundaries
+
+- **Status:** partially_implemented
+- **Priority:** P1
+- **Phase:** R10.8
+- **Description:** GEP arbitration of workload admission at tick boundaries
+  using slots, host/VRAM budgets, priority/weight and quality readiness.
+- **Rationale:** Supervision decisions should use the global planner.
+- **Dependencies:** H-11, E-11.
+- **Acceptance:** real admission decision through GEP; deferrals explained;
+  committed operations unchanged; measured planning cost.
+- **Implementation evidence:** `UnifiedPlanner::arbitrate_supervision`; weighted
+  run admitted high then low, GEP planning ~5.95 µs, decisions persisted.
+- **Blockers/limits:** tick/safe-boundary only; no per-token GEP.
+- **References:** R10 `GLOBAL_EXECUTION_PLANNER.md`.
+
+### R10-F-09 — Workload compatibility framework
+
+- **Status:** partially_implemented
+- **Priority:** P1
+- **Phase:** R10.8
+- **Description:** Exact/compatible-family/weak/incompatible workload scope with
+  evidence-backed transfer and abstention.
+- **Rationale:** Exact-only scope is safe but limits reuse; unsafe transfer is
+  unacceptable.
+- **Dependencies:** F-03/08, G-12.
+- **Acceptance:** exact reliable; incompatible rejected; family transfer only
+  with evidence; abstention otherwise.
+- **Implementation evidence:** exact-scope promotion and refusal retained;
+  R10.8 supervisor workload identity supports scope but family transfer was not
+  enabled because calibration evidence is insufficient.
+- **Blockers/limits:** no validated family compatibility metric.
+- **References:** R10 `RESOURCE_MODEL.md`.
+
+### R10-E-11 — Weighted supervision fairness
+
+- **Status:** partially_implemented
+- **Priority:** P2
+- **Phase:** R10.8
+- **Description:** Weighted workload admission using served-token/weight fair
+  score and priority, with observable service shares.
+- **Rationale:** Priority-only admission can under-serve low-priority classes.
+- **Dependencies:** E-07/10, H-15.
+- **Acceptance:** weights affect admission; low-priority progress; metrics.
+- **Implementation evidence:** weights low=1/high=4 with one slot admitted high
+  first then low; both completed; fairness shares exposed. Service shares equal
+  for equal-size whole workloads.
+- **Blockers/limits:** admission-level, not token-level weighted service; no
+  formal starvation proof.
+- **References:** R10 `EXECUTION_SCENARIOS.md`.
+
+### R10-E-12 — Supervisor reliability and observability soak
+
+- **Status:** partially_implemented
+- **Priority:** P1
+- **Phase:** R10.8
+- **Description:** Persistent supervisor soak, restart/fault injection,
+  journal health, reservation/sequence cleanup and operational CLI.
+- **Rationale:** Lifecycle correctness needs repeated real operation.
+- **Dependencies:** E-09/10, H-13/14.
+- **Acceptance:** repeated soaks no leaks; restart recovery verified; health
+  observable; corruption handled.
+- **Implementation evidence:** 128/128 requests, 0 failed/rejected, ledger 0,
+  sequences 0, 660 iterations, 396 events/128 retained/268 dropped; supervisor
+  real execution, clean shutdown, interrupted recovery and corrupt journal health.
+- **Blockers/limits:** bounded soak, not multi-hour; no process kill injection
+  during a native execute beyond the admitted-before-intent scenario.
+- **References:** R10 `VALIDATION_STRATEGY.md`.
 
 ## R10 ordering and phase summary
 
