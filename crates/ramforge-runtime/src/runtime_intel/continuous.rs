@@ -368,6 +368,79 @@ pub struct ContinuousIteration {
     pub explanation: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StageCalibrationRecord {
+    pub stage: String,
+    pub predicted_ns: f64,
+    pub observed_ns: f64,
+    pub interval_low_ns: f64,
+    pub interval_high_ns: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StageCalibrationReport {
+    pub samples: usize,
+    pub mae_ns: f64,
+    pub mape_bps: u32,
+    pub coverage_bps: u32,
+    pub mean_width_bps: u32,
+    pub underpredictions: usize,
+    pub overpredictions: usize,
+    pub insufficient_evidence: bool,
+}
+
+pub fn evaluate_stage_calibration(records: &[StageCalibrationRecord]) -> StageCalibrationReport {
+    if records.is_empty() {
+        return StageCalibrationReport {
+            samples: 0,
+            mae_ns: 0.0,
+            mape_bps: 0,
+            coverage_bps: 0,
+            mean_width_bps: 0,
+            underpredictions: 0,
+            overpredictions: 0,
+            insufficient_evidence: true,
+        };
+    }
+    let mut abs_error = 0.0;
+    let mut rel_error = 0.0;
+    let mut covered = 0usize;
+    let mut width = 0.0;
+    let mut under = 0usize;
+    let mut over = 0usize;
+    for record in records {
+        let error = (record.predicted_ns - record.observed_ns).abs();
+        abs_error += error;
+        if record.observed_ns > 0.0 {
+            rel_error += error / record.observed_ns;
+        }
+        if record.observed_ns >= record.interval_low_ns
+            && record.observed_ns <= record.interval_high_ns
+        {
+            covered += 1;
+        }
+        if record.observed_ns > record.predicted_ns {
+            under += 1;
+        } else if record.observed_ns < record.predicted_ns {
+            over += 1;
+        }
+        if record.predicted_ns > 0.0 {
+            width += (record.interval_high_ns - record.interval_low_ns) / record.predicted_ns;
+        }
+    }
+    let n = records.len() as f64;
+    StageCalibrationReport {
+        samples: records.len(),
+        mae_ns: abs_error / n,
+        mape_bps: ((rel_error / n) * 10_000.0) as u32,
+        coverage_bps: ((covered as f64 / n) * 10_000.0) as u32,
+        mean_width_bps: ((width / n) * 10_000.0) as u32,
+        underpredictions: under,
+        overpredictions: over,
+        insufficient_evidence: records.len() < 10,
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StageCostEstimate {
     pub prefill_ns_per_token: u64,
@@ -387,6 +460,14 @@ pub struct StageCostEstimate {
     pub prefill_drift_bps: u64,
     #[serde(default)]
     pub decode_drift_bps: u64,
+    #[serde(default)]
+    pub prefill_interval_low_ns: u64,
+    #[serde(default)]
+    pub prefill_interval_high_ns: u64,
+    #[serde(default)]
+    pub decode_interval_low_ns: u64,
+    #[serde(default)]
+    pub decode_interval_high_ns: u64,
     pub prefill_uncertainty_bps: u16,
     pub decode_uncertainty_bps: u16,
     pub prefill_stale: bool,
@@ -398,6 +479,10 @@ pub struct StageCostEstimate {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContinuousObservation {
     pub measured: bool,
+    #[serde(default)]
+    pub configuration_version: u64,
+    #[serde(default)]
+    pub estimator_version: String,
     pub source: String,
     pub iterations: u64,
     pub max_active: usize,
@@ -452,6 +537,8 @@ pub struct ContinuousTotals {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ContinuousSessionReport {
     pub schema_version: u32,
+    #[serde(default)]
+    pub configuration_version: u64,
     pub session_id: String,
     pub workload_id: String,
     pub plan_id: String,
@@ -548,6 +635,8 @@ impl ContinuousGepGate {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ContinuousRunInput {
+    #[serde(default)]
+    pub configuration_version: u64,
     pub session_id: String,
     pub workload_id: String,
     pub plan_id: String,
@@ -677,6 +766,10 @@ pub fn run_continuous_session<E: ContinuousEngine>(
     let mut decode_mad_bps = 10_000u64;
     let mut prefill_drift_bps = 0u64;
     let mut decode_drift_bps = 0u64;
+    let mut prefill_interval_low_ns = 0u64;
+    let mut prefill_interval_high_ns = 0u64;
+    let mut decode_interval_low_ns = 0u64;
+    let mut decode_interval_high_ns = 0u64;
     let mut decode_samples = 0u64;
     let mut session_state = ControllerState::Received;
     push_session_transition(
@@ -1093,6 +1186,18 @@ pub fn run_continuous_session<E: ContinuousEngine>(
             robust_stage_stats(&prefill_cost_window);
         (decode_median, decode_mad_bps, decode_drift_bps) =
             robust_stage_stats(&decode_cost_window);
+        let prefill_spread = prefill_median
+            .saturating_mul(prefill_mad_bps)
+            .saturating_div(10_000)
+            .max(prefill_median / 10);
+        let decode_spread = decode_median
+            .saturating_mul(decode_mad_bps)
+            .saturating_div(10_000)
+            .max(decode_median / 10);
+        prefill_interval_low_ns = prefill_median.saturating_sub(prefill_spread.saturating_mul(2));
+        prefill_interval_high_ns = prefill_median.saturating_add(prefill_spread.saturating_mul(2));
+        decode_interval_low_ns = decode_median.saturating_sub(decode_spread.saturating_mul(2));
+        decode_interval_high_ns = decode_median.saturating_add(decode_spread.saturating_mul(2));
         let prefill_unit_ns = if prefill_median > 0 {
             prefill_median
         } else if prefill_wall_ewma > 0 {
@@ -1155,7 +1260,12 @@ pub fn run_continuous_session<E: ContinuousEngine>(
         // from the same iteration budget that admits prefill tokens. When
         // estimates are unavailable the ratio defaults to 1:1 (token fallback).
         let capacity_tokens = effective_prefill_budget.min(input.config.max_batch_tokens);
-        let budget_decode_unit_ns = decode_unit_ns
+        let conservative_decode_ns = if decode_mad_bps > 2_000 {
+            decode_interval_high_ns.max(decode_unit_ns)
+        } else {
+            decode_unit_ns
+        };
+        let budget_decode_unit_ns = conservative_decode_ns
             .min(prefill_unit_ns.saturating_mul(MAX_BUDGET_DECODE_PREFILL_RATIO));
         let mut prefill_budget = cost_normalized_prefill_budget(
             capacity_tokens,
@@ -1836,6 +1946,10 @@ pub fn run_continuous_session<E: ContinuousEngine>(
             decode_mad_bps,
             prefill_drift_bps,
             decode_drift_bps,
+            prefill_interval_low_ns,
+            prefill_interval_high_ns,
+            decode_interval_low_ns,
+            decode_interval_high_ns,
             prefill_uncertainty_bps: if prefill_samples == 0 {
                 10_000
             } else {
@@ -1868,6 +1982,8 @@ pub fn run_continuous_session<E: ContinuousEngine>(
         max_vram_reserved_bytes: max_vram_reserved,
         sequence_slots: input.config.max_active,
         session_wall_ns: wall_ns,
+        configuration_version: input.configuration_version,
+        estimator_version: "robust-median-mad-v1".to_string(),
         stage_cost,
         event_stats: events.stats(),
         notes: vec![
@@ -1931,6 +2047,7 @@ pub fn run_continuous_session<E: ContinuousEngine>(
     }
     let report = ContinuousSessionReport {
         schema_version: CONTINUOUS_SCHEMA_VERSION,
+        configuration_version: input.configuration_version,
         session_id: input.session_id,
         workload_id: input.workload_id,
         plan_id: input.plan_id,
@@ -2266,6 +2383,7 @@ mod tests {
 
     fn input(requests: Vec<ContinuousRequest>, host_budget: u64) -> ContinuousRunInput {
         ContinuousRunInput {
+            configuration_version: 0,
             session_id: "session".to_string(),
             workload_id: "workload".to_string(),
             plan_id: "plan".to_string(),
@@ -2694,5 +2812,20 @@ mod tests {
         assert_eq!(median, 1_000);
         assert!(mad_bps > 0);
         assert!(drift_bps > 0);
+    }
+
+    #[test]
+    fn stage_calibration_reports_coverage_and_error() {
+        let records = vec![
+            StageCalibrationRecord { stage: "decode".to_string(), predicted_ns: 100.0, observed_ns: 105.0, interval_low_ns: 90.0, interval_high_ns: 110.0 },
+            StageCalibrationRecord { stage: "decode".to_string(), predicted_ns: 100.0, observed_ns: 120.0, interval_low_ns: 90.0, interval_high_ns: 110.0 },
+            StageCalibrationRecord { stage: "decode".to_string(), predicted_ns: 100.0, observed_ns: 95.0, interval_low_ns: 90.0, interval_high_ns: 110.0 },
+        ];
+        let report = evaluate_stage_calibration(&records);
+        assert_eq!(report.samples, 3);
+        assert_eq!(report.coverage_bps, 6_666);
+        assert_eq!(report.underpredictions, 2);
+        assert!(report.mae_ns > 0.0);
+        assert!(report.insufficient_evidence);
     }
 }

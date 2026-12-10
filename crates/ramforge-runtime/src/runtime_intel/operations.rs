@@ -315,6 +315,10 @@ pub fn verdict_state(verdict: SupervisionVerdict) -> GlobalOperationState {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OperationRegistrySnapshot {
     pub schema_version: u32,
+    #[serde(default)]
+    pub generation: u64,
+    #[serde(default)]
+    pub previous_generation: Option<u64>,
     pub journal_sequence: u64,
     pub checksum: u64,
     pub created_at_unix_ms: u64,
@@ -335,6 +339,23 @@ fn snapshot_files(journal_path: &std::path::Path) -> (std::path::PathBuf, std::p
         std::path::PathBuf::from(format!("{}.ops.json", journal_path.to_string_lossy())),
         std::path::PathBuf::from(format!("{}.ops.manifest", journal_path.to_string_lossy())),
     )
+}
+
+fn generation_file(journal_path: &std::path::Path, generation: u64) -> std::path::PathBuf {
+    std::path::PathBuf::from(format!(
+        "{}.ops.gen.{}",
+        journal_path.to_string_lossy(),
+        generation
+    ))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OperationRegistryManifest {
+    pub schema_version: u32,
+    pub generation: u64,
+    pub previous_generation: Option<u64>,
+    pub journal_sequence: u64,
+    pub checksum: u64,
 }
 
 fn write_atomic(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
@@ -364,44 +385,113 @@ fn write_atomic(path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
+fn snapshot_checksum(snapshot: &OperationRegistrySnapshot) -> Result<u64, String> {
+    let mut check = snapshot.clone();
+    check.checksum = 0;
+    let body = serde_json::to_vec(&check).map_err(|error| error.to_string())?;
+    Ok(fnv1a(&body))
+}
+
+fn load_manifest(journal_path: &std::path::Path) -> Result<Option<OperationRegistryManifest>, String> {
+    let (_, manifest_path) = snapshot_files(journal_path);
+    if !manifest_path.exists() {
+        return Ok(None);
+    }
+    let bytes = std::fs::read(&manifest_path).map_err(|error| error.to_string())?;
+    let manifest: OperationRegistryManifest =
+        serde_json::from_slice(&bytes).map_err(|error| format!("operation manifest: {error}"))?;
+    if manifest.schema_version != OPERATION_SCHEMA_VERSION {
+        return Err(format!(
+            "unsupported operation manifest schema {}",
+            manifest.schema_version
+        ));
+    }
+    Ok(Some(manifest))
+}
+
 pub fn save_registry_snapshot(
     journal_path: &std::path::Path,
     registry: &GlobalOperationRegistry,
     journal_sequence: u64,
 ) -> Result<OperationRegistrySnapshot, String> {
+    save_registry_snapshot_with_hook(journal_path, registry, journal_sequence, &mut |_| {})
+}
+
+pub fn save_registry_snapshot_with_hook(
+    journal_path: &std::path::Path,
+    registry: &GlobalOperationRegistry,
+    journal_sequence: u64,
+    hook: &mut dyn FnMut(&str),
+) -> Result<OperationRegistrySnapshot, String> {
+    let previous = load_manifest(journal_path)?;
+    let generation = previous
+        .as_ref()
+        .map(|manifest| manifest.generation.saturating_add(1))
+        .unwrap_or(1);
     let mut snapshot = OperationRegistrySnapshot {
         schema_version: OPERATION_SCHEMA_VERSION,
+        generation,
+        previous_generation: previous.as_ref().map(|manifest| manifest.generation),
         journal_sequence,
         checksum: 0,
         created_at_unix_ms: crate::profiling::now_unix_ms().unwrap_or(0),
         operations: registry.operations.clone(),
     };
-    let body = serde_json::to_vec(&snapshot).map_err(|error| error.to_string())?;
-    snapshot.checksum = fnv1a(&body);
-    let (path, manifest) = snapshot_files(journal_path);
+    snapshot.checksum = snapshot_checksum(&snapshot)?;
     let bytes = serde_json::to_vec(&snapshot).map_err(|error| error.to_string())?;
-    write_atomic(&path, &bytes)?;
-    let manifest_body = serde_json::json!({
-        "schema_version": snapshot.schema_version,
-        "journal_sequence": snapshot.journal_sequence,
-        "checksum": snapshot.checksum,
-        "operations": snapshot.operations.len(),
-    });
-    write_atomic(
-        &manifest,
-        format!("{}\n", manifest_body).as_bytes(),
-    )?;
+    let generation_path = generation_file(journal_path, generation);
+    write_atomic(&generation_path, &bytes)?;
+    hook("registry-after-generation");
+    let manifest = OperationRegistryManifest {
+        schema_version: OPERATION_SCHEMA_VERSION,
+        generation,
+        previous_generation: snapshot.previous_generation,
+        journal_sequence,
+        checksum: snapshot.checksum,
+    };
+    let manifest_bytes = serde_json::to_vec(&manifest).map_err(|error| error.to_string())?;
+    let (_, manifest_path) = snapshot_files(journal_path);
+    write_atomic(&manifest_path, &manifest_bytes)?;
+    hook("registry-after-manifest");
+    let (primary, _) = snapshot_files(journal_path);
+    write_atomic(&primary, &bytes)?;
+    hook("registry-after-primary");
+    cleanup_registry_generations(journal_path, generation);
     Ok(snapshot)
 }
 
-pub fn load_registry_snapshot(
-    journal_path: &std::path::Path,
-) -> Result<Option<OperationRegistrySnapshot>, String> {
-    let (path, _) = snapshot_files(journal_path);
-    if !path.exists() {
-        return Ok(None);
+fn cleanup_registry_generations(journal_path: &std::path::Path, current: u64) {
+    let keep_from = current.saturating_sub(2);
+    if let Some(parent) = journal_path.parent() {
+        let parent = if parent.as_os_str().is_empty() {
+            std::path::Path::new(".")
+        } else {
+            parent
+        };
+        let prefix = format!(
+            "{}.ops.gen.",
+            journal_path
+                .file_name()
+                .map(|name| name.to_string_lossy().to_string())
+                .unwrap_or_default()
+        );
+        if let Ok(entries) = std::fs::read_dir(parent) {
+            for entry in entries.flatten() {
+                let name = entry.file_name().to_string_lossy().to_string();
+                if let Some(suffix) = name.strip_prefix(&prefix) {
+                    if let Ok(generation) = suffix.parse::<u64>() {
+                        if generation < keep_from {
+                            let _ = std::fs::remove_file(entry.path());
+                        }
+                    }
+                }
+            }
+        }
     }
-    let bytes = std::fs::read(&path).map_err(|error| error.to_string())?;
+}
+
+fn read_snapshot_file(path: &std::path::Path) -> Result<OperationRegistrySnapshot, String> {
+    let bytes = std::fs::read(path).map_err(|error| error.to_string())?;
     let snapshot: OperationRegistrySnapshot =
         serde_json::from_slice(&bytes).map_err(|error| format!("operation snapshot: {error}"))?;
     if snapshot.schema_version != OPERATION_SCHEMA_VERSION {
@@ -410,13 +500,55 @@ pub fn load_registry_snapshot(
             snapshot.schema_version
         ));
     }
-    let mut check = snapshot.clone();
-    check.checksum = 0;
-    let body = serde_json::to_vec(&check).map_err(|error| error.to_string())?;
-    if fnv1a(&body) != snapshot.checksum {
+    if snapshot_checksum(&snapshot)? != snapshot.checksum {
         return Err("operation snapshot checksum mismatch".to_string());
     }
-    Ok(Some(snapshot))
+    Ok(snapshot)
+}
+
+pub fn load_registry_snapshot(
+    journal_path: &std::path::Path,
+) -> Result<Option<OperationRegistrySnapshot>, String> {
+    let manifest = load_manifest(journal_path)?;
+    if let Some(manifest) = manifest {
+        let mut candidates = vec![manifest.generation];
+        if let Some(previous) = manifest.previous_generation {
+            candidates.push(previous);
+        }
+        let mut errors = Vec::new();
+        for generation in candidates {
+            match read_snapshot_file(&generation_file(journal_path, generation)) {
+                Ok(snapshot) => {
+                    if snapshot.journal_sequence > manifest.journal_sequence
+                        && generation == manifest.generation
+                    {
+                        errors.push(format!(
+                            "generation {generation} sequence {} exceeds manifest {}",
+                            snapshot.journal_sequence, manifest.journal_sequence
+                        ));
+                        continue;
+                    }
+                    return Ok(Some(snapshot));
+                }
+                Err(error) => errors.push(error),
+            }
+        }
+        let (primary, _) = snapshot_files(journal_path);
+        if primary.exists() {
+            if let Ok(snapshot) = read_snapshot_file(&primary) {
+                return Ok(Some(snapshot));
+            }
+        }
+        return Err(format!(
+            "no valid operation registry generation: {}",
+            errors.join("; ")
+        ));
+    }
+    let (primary, _) = snapshot_files(journal_path);
+    if !primary.exists() {
+        return Ok(None);
+    }
+    read_snapshot_file(&primary).map(Some)
 }
 
 impl GlobalOperationRegistry {
@@ -668,14 +800,90 @@ mod tests {
         ));
         let registry = GlobalOperationRegistry::from_journal(&[]);
         save_registry_snapshot(&journal_path, &registry, 0).unwrap();
-        let path = format!("{}.ops.json", journal_path.to_string_lossy());
+        let path = format!("{}.ops.gen.1", journal_path.to_string_lossy());
         let mut value: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         value["journal_sequence"] = serde_json::json!(99);
         std::fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
+        let primary = format!("{}.ops.json", journal_path.to_string_lossy());
+        std::fs::write(&primary, b"{corrupt").unwrap();
         assert!(load_registry_snapshot(&journal_path).is_err());
         let _ = std::fs::remove_file(&journal_path);
         let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(&primary);
+        let _ = std::fs::remove_file(format!("{}.ops.manifest", journal_path.to_string_lossy()));
+    }
+
+    #[test]
+    fn newest_registry_generation_corruption_falls_back_to_previous() {
+        let journal_path = std::env::temp_dir().join(format!(
+            "ramforge-ops-fallback-{}.jsonl",
+            std::process::id()
+        ));
+        let registry = GlobalOperationRegistry::from_journal(&[]);
+        save_registry_snapshot(&journal_path, &registry, 1).unwrap();
+        save_registry_snapshot(&journal_path, &registry, 2).unwrap();
+        let manifest = load_manifest(&journal_path).unwrap().unwrap();
+        assert_eq!(manifest.generation, 2);
+        assert_eq!(manifest.previous_generation, Some(1));
+        let newest = format!("{}.ops.gen.2", journal_path.to_string_lossy());
+        std::fs::write(&newest, b"truncated").unwrap();
+        let loaded = load_registry_snapshot(&journal_path).unwrap().unwrap();
+        assert_eq!(loaded.generation, 1);
+        assert_eq!(loaded.journal_sequence, 1);
+        for generation in 1..=2 {
+            let _ = std::fs::remove_file(format!(
+                "{}.ops.gen.{}",
+                journal_path.to_string_lossy(),
+                generation
+            ));
+        }
+        let _ = std::fs::remove_file(format!("{}.ops.json", journal_path.to_string_lossy()));
+        let _ = std::fs::remove_file(format!("{}.ops.manifest", journal_path.to_string_lossy()));
+    }
+
+    #[test]
+    fn registry_snapshot_scales_to_thousands_of_operations() {
+        let journal_path = std::env::temp_dir().join(format!(
+            "ramforge-ops-growth-{}.jsonl",
+            std::process::id()
+        ));
+        let mut registry = GlobalOperationRegistry::default();
+        for index in 0..2_000u64 {
+            let mut operation = GlobalOperationRecord::proposal(
+                format!("op-{index}"),
+                format!("p-{index}"),
+                "w1",
+                GlobalOperationKind::RecoveryRestart,
+                "growth",
+                index.saturating_mul(4).saturating_add(1),
+                None,
+            );
+            operation.state = GlobalOperationState::Completed;
+            operation.updated_sequence = index.saturating_mul(4).saturating_add(4);
+            operation.decision = Some(SupervisionVerdict::Admit);
+            registry
+                .operations
+                .insert(operation.operation_id.clone(), operation);
+        }
+        let started = std::time::Instant::now();
+        let snapshot = save_registry_snapshot(&journal_path, &registry, 8_000).unwrap();
+        let saved = started.elapsed();
+        let started = std::time::Instant::now();
+        let loaded = load_registry_snapshot(&journal_path).unwrap().unwrap();
+        let restored = started.elapsed();
+        assert_eq!(loaded.operations.len(), 2_000);
+        assert_eq!(snapshot.journal_sequence, 8_000);
+        assert!(saved.as_secs_f64() < 5.0);
+        assert!(restored.as_secs_f64() < 5.0);
+        for generation in 1..=snapshot.generation {
+            let _ = std::fs::remove_file(format!(
+                "{}.ops.gen.{}",
+                journal_path.to_string_lossy(),
+                generation
+            ));
+        }
+        let _ = std::fs::remove_file(format!("{}.ops.json", journal_path.to_string_lossy()));
         let _ = std::fs::remove_file(format!("{}.ops.manifest", journal_path.to_string_lossy()));
     }
 }

@@ -2150,6 +2150,34 @@ fn adaptation_bundle_applies_rejects_rolls_back_and_snapshots_registry() {
     assert!(snapshot.status.success(), "{}", String::from_utf8_lossy(&snapshot.stderr));
     let snapshot: serde_json::Value = serde_json::from_slice(&snapshot.stdout).unwrap();
     assert_eq!(snapshot["operations"], 3);
+    assert_eq!(snapshot["generation"], 1);
+    let killed = Command::new(env!("CARGO_BIN_EXE_ramforge"))
+        .args([
+            "supervisor",
+            "operations-snapshot",
+            "--journal",
+            journal.to_str().unwrap(),
+            "--fault-window",
+            "registry-after-generation",
+            "--json",
+        ])
+        .output()
+        .expect("registry snapshot fault");
+    assert_eq!(killed.status.code(), Some(137));
+    let recovered = Command::new(env!("CARGO_BIN_EXE_ramforge"))
+        .args([
+            "supervisor",
+            "operations",
+            "--journal",
+            journal.to_str().unwrap(),
+            "--json",
+        ])
+        .output()
+        .expect("operations after registry fault");
+    assert!(recovered.status.success(), "{}", String::from_utf8_lossy(&recovered.stderr));
+    let recovered: serde_json::Value = serde_json::from_slice(&recovered.stdout).unwrap();
+    assert_eq!(recovered["snapshot_generation"], 1);
+    assert!(recovered["snapshot_error"].is_null());
     let operations = Command::new(env!("CARGO_BIN_EXE_ramforge"))
         .args([
             "supervisor",
@@ -2165,7 +2193,7 @@ fn adaptation_bundle_applies_rejects_rolls_back_and_snapshots_registry() {
     assert_eq!(operations["snapshot_sequence"], snapshot["journal_sequence"]);
     assert_eq!(operations["replayed_records"], 0);
     assert!(operations["problems"].as_array().unwrap().is_empty());
-    let ops_path = format!("{}.ops.json", journal.to_string_lossy());
+    let ops_path = format!("{}.ops.manifest", journal.to_string_lossy());
     std::fs::write(&ops_path, b"{corrupt").unwrap();
     let fallback = Command::new(env!("CARGO_BIN_EXE_ramforge"))
         .args([
@@ -2185,5 +2213,145 @@ fn adaptation_bundle_applies_rejects_rolls_back_and_snapshots_registry() {
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_file(format!("{}.ops.json", path.to_string_lossy()));
         let _ = std::fs::remove_file(format!("{}.ops.manifest", path.to_string_lossy()));
+    }
+}
+
+#[test]
+#[ignore = "requires FORGE_TEST_MODEL and native llama.cpp libraries"]
+fn live_runtime_config_is_versioned_attributed_and_immutable_in_flight() {
+    let base = std::env::temp_dir().join(format!("ramforge-r114-live-{}", std::process::id()));
+    let config = base.with_extension("config.json");
+    let journal = base.with_extension("ops.jsonl");
+    let requests = base.with_extension("requests.json");
+    let _ = std::fs::remove_file(&config);
+    let _ = std::fs::remove_file(&journal);
+    std::fs::write(
+        &requests,
+        serde_json::to_vec(&serde_json::json!(
+            (0..24).map(|i| serde_json::json!({
+                "prompt":"The capital of France is",
+                "max_tokens":32,
+                "seed":i+1
+            })).collect::<Vec<_>>()
+        ))
+        .unwrap(),
+    )
+    .unwrap();
+    let make_bundle = |name: &str, version: u64, prefill: u64, active: u64| {
+        let path = base.with_extension(format!("{name}.json"));
+        let bundle = serde_json::json!({
+            "schema_version": 1,
+            "proposal_id": format!("p-{name}"),
+            "operation_id": format!("op-{name}"),
+            "base_version": version,
+            "workload_scope": "smollm2",
+            "authorization": "test",
+            "reversible": true,
+            "expiry_unix_ms": null,
+            "changes": [
+                {"parameter":"prefill_budget_tokens","from":if version==0 {256} else {64},"to":prefill,
+                 "min_value":1,"max_value":4096,"confidence_bps":9000,"evidence_count":6,
+                 "stale":false,"resource_delta_host_bytes":0,"resource_delta_vram_bytes":0},
+                {"parameter":"active_sequences","from":if version==0 {4} else {2},"to":active,
+                 "min_value":1,"max_value":64,"confidence_bps":9000,"evidence_count":6,
+                 "stale":false,"resource_delta_host_bytes":0,"resource_delta_vram_bytes":0}
+            ]
+        });
+        std::fs::write(&path, serde_json::to_vec(&bundle).unwrap()).unwrap();
+        path
+    };
+    let apply = |file: &std::path::Path| {
+        let output = Command::new(env!("CARGO_BIN_EXE_ramforge"))
+            .args([
+                "optimize-continuous",
+                "bundle",
+                "--file",
+                file.to_str().unwrap(),
+                "--config",
+                config.to_str().unwrap(),
+                "--journal",
+                journal.to_str().unwrap(),
+                "--host-budget",
+                "10000000",
+                "--confirm",
+                "--json",
+            ])
+            .output()
+            .expect("apply live bundle");
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
+    };
+    let first = apply(&make_bundle("v1", 0, 64, 2));
+    assert_eq!(first["state"], "applied");
+    let child = Command::new(env!("CARGO_BIN_EXE_ramforge"))
+        .args([
+            "schedule",
+            "continuous",
+            &model(),
+            "--context",
+            "512",
+            "--batch",
+            "512",
+            "--ubatch",
+            "512",
+            "--runtime-config",
+            config.to_str().unwrap(),
+            "--max-tokens",
+            "32",
+            "--host-budget",
+            "512MiB",
+            "--headroom",
+            "32MiB",
+            "--requests-json",
+            requests.to_str().unwrap(),
+            "--confirm",
+            "--json",
+        ])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("start in-flight continuous session");
+    std::thread::sleep(std::time::Duration::from_millis(120));
+    let second = apply(&make_bundle("v2", 1, 32, 2));
+    assert_eq!(second["state"], "applied");
+    assert_eq!(second["applied_version"], 2);
+    let output = child.wait_with_output().expect("wait continuous session");
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let inflight: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(inflight["configuration_version"], 1);
+    assert_eq!(inflight["config"]["max_prefill_tokens_per_iteration"], 64);
+    assert_eq!(inflight["config"]["max_active"], 2);
+    let after = Command::new(env!("CARGO_BIN_EXE_ramforge"))
+        .args([
+            "schedule",
+            "continuous",
+            &model(),
+            "--context",
+            "512",
+            "--batch",
+            "512",
+            "--ubatch",
+            "512",
+            "--runtime-config",
+            config.to_str().unwrap(),
+            "--max-tokens",
+            "4",
+            "--host-budget",
+            "512MiB",
+            "--headroom",
+            "32MiB",
+            "--request",
+            "Hello",
+            "--confirm",
+            "--json",
+        ])
+        .output()
+        .expect("subsequent continuous session");
+    assert!(after.status.success(), "{}", String::from_utf8_lossy(&after.stderr));
+    let after: serde_json::Value = serde_json::from_slice(&after.stdout).unwrap();
+    assert_eq!(after["configuration_version"], 2);
+    assert_eq!(after["config"]["max_prefill_tokens_per_iteration"], 32);
+    for path in [config, journal, requests] {
+        let _ = std::fs::remove_file(&path);
     }
 }

@@ -1,0 +1,880 @@
+{
+  "date": "2026-12-10",
+  "campaign": "R10.14",
+  "live_config": {
+    "apply_v1": {
+      "schema_version": 1,
+      "operation_id": "live-op1",
+      "proposal_id": "live1",
+      "state": "applied",
+      "applied_version": 1,
+      "baseline_version": 0,
+      "effective": {
+        "schema_version": 1,
+        "version": 1,
+        "config": {
+          "max_active": 2,
+          "max_batch_tokens": 512,
+          "max_prefill_tokens": 64,
+          "policy": "balanced"
+        },
+        "updated_at_unix_ms": 1796940450730
+      },
+      "selected_changes": [
+        "live1-ActiveSequences",
+        "live1-PrefillBudgetTokens"
+      ],
+      "rejected_changes": [],
+      "conflicts": [],
+      "verification": "effective readback matched the applied configuration",
+      "detail": "selected 2 compatible adaptation(s); rejected 0 candidate(s)",
+      "planning_ns": 127911
+    },
+    "run_v1": {
+      "configuration_version": 1,
+      "config": {
+        "max_active": 2,
+        "max_batch_tokens": 512,
+        "max_prefill_tokens_per_iteration": 64,
+        "policy": "balanced"
+      },
+      "totals": {
+        "submitted": 1,
+        "admitted": 1,
+        "completed": 1,
+        "failed": 0,
+        "cancelled": 0,
+        "rejected": 0,
+        "generated_tokens": 8,
+        "prompt_tokens": 5,
+        "prefill_tokens": 5,
+        "decode_tokens": 7,
+        "deadline_misses": 0,
+        "deadline_expired": 0,
+        "iterations": 8,
+        "wall_ns": 107222420,
+        "tokens_per_second": 74.61126133881328
+      }
+    },
+    "apply_v2": {
+      "schema_version": 1,
+      "operation_id": "live-op2",
+      "proposal_id": "live2",
+      "state": "applied",
+      "applied_version": 2,
+      "baseline_version": 1,
+      "effective": {
+        "schema_version": 1,
+        "version": 2,
+        "config": {
+          "max_active": 2,
+          "max_batch_tokens": 512,
+          "max_prefill_tokens": 32,
+          "policy": "balanced"
+        },
+        "updated_at_unix_ms": 1796940461190
+      },
+      "selected_changes": [
+        "live2-PrefillBudgetTokens"
+      ],
+      "rejected_changes": [],
+      "conflicts": [],
+      "verification": "effective readback matched the applied configuration",
+      "detail": "selected 1 compatible adaptation(s); rejected 0 candidate(s)",
+      "planning_ns": 83422
+    },
+    "inflight_v1": {
+      "configuration_version": 1,
+      "config": {
+        "max_active": 2,
+        "max_batch_tokens": 512,
+        "max_prefill_tokens_per_iteration": 64,
+        "policy": "balanced"
+      },
+      "totals": {
+        "submitted": 16,
+        "admitted": 16,
+        "completed": 16,
+        "failed": 0,
+        "cancelled": 0,
+        "rejected": 0,
+        "generated_tokens": 512,
+        "prompt_tokens": 80,
+        "prefill_tokens": 80,
+        "decode_tokens": 496,
+        "deadline_misses": 0,
+        "deadline_expired": 0,
+        "iterations": 256,
+        "wall_ns": 1987644735,
+        "tokens_per_second": 257.59130441386446
+      }
+    },
+    "run_v2": {
+      "configuration_version": 2,
+      "config": {
+        "max_active": 2,
+        "max_batch_tokens": 512,
+        "max_prefill_tokens_per_iteration": 32,
+        "policy": "balanced"
+      },
+      "totals": {
+        "submitted": 1,
+        "admitted": 1,
+        "completed": 1,
+        "failed": 0,
+        "cancelled": 0,
+        "rejected": 0,
+        "generated_tokens": 8,
+        "prompt_tokens": 1,
+        "prefill_tokens": 1,
+        "decode_tokens": 7,
+        "deadline_misses": 0,
+        "deadline_expired": 0,
+        "iterations": 8,
+        "wall_ns": 57512155,
+        "tokens_per_second": 139.1010300344336
+      }
+    }
+  },
+  "calibration": {
+    "report": {
+      "samples": 38,
+      "mae_ns": 312942.94736842107,
+      "mape_bps": 1617,
+      "coverage_bps": 8421,
+      "mean_width_bps": 4142,
+      "underpredictions": 19,
+      "overpredictions": 19,
+      "insufficient_evidence": false
+    },
+    "records": [
+      {
+        "stage": "prefill",
+        "predicted_ns": 1314135.0,
+        "observed_ns": 1431016.0,
+        "interval_low_ns": 1051309.0,
+        "interval_high_ns": 1576961.0
+      },
+      {
+        "stage": "decode",
+        "predicted_ns": 2684532.0,
+        "observed_ns": 2646805.0,
+        "interval_low_ns": 2147626.0,
+        "interval_high_ns": 3221438.0
+      },
+      {
+        "stage": "prefill",
+        "predicted_ns": 1431016.0,
+        "observed_ns": 1324890.0,
+        "interval_low_ns": 1144814.0,
+        "interval_high_ns": 1717218.0
+      },
+      {
+        "stage": "decode",
+        "predicted_ns": 2646805.0,
+        "observed_ns": 2615089.0,
+        "interval_low_ns": 2117445.0,
+        "interval_high_ns": 3176165.0
+      },
+      {
+        "stage": "prefill",
+        "predicted_ns": 1324890.0,
+        "observed_ns": 1380513.0,
+        "interval_low_ns": 1059912.0,
+        "interval_high_ns": 1589868.0
+      },
+      {
+        "stage": "decode",
+        "predicted_ns": 2615089.0,
+        "observed_ns": 2800319.0,
+        "interval_low_ns": 1924183.0,
+        "interval_high_ns": 3305995.0
+      },
+      {
+        "stage": "prefill",
+        "predicted_ns": 1380513.0,
+        "observed_ns": 1278413.0,
+        "interval_low_ns": 1104411.0,
+        "interval_high_ns": 1656615.0
+      },
+      {
+        "stage": "decode",
+        "predicted_ns": 2800319.0,
+        "observed_ns": 2447853.0,
+        "interval_low_ns": 2240257.0,
+        "interval_high_ns": 3360381.0
+      },
+      {
+        "stage": "prefill",
+        "predicted_ns": 1278413.0,
+        "observed_ns": 1573716.0,
+        "interval_low_ns": 1022731.0,
+        "interval_high_ns": 1534095.0
+      },
+      {
+        "stage": "decode",
+        "predicted_ns": 2447853.0,
+        "observed_ns": 2766215.0,
+        "interval_low_ns": 1958283.0,
+        "interval_high_ns": 2937423.0
+      },
+      {
+        "stage": "prefill",
+        "predicted_ns": 1573716.0,
+        "observed_ns": 1329080.0,
+        "interval_low_ns": 1258974.0,
+        "interval_high_ns": 1888458.0
+      },
+      {
+        "stage": "decode",
+        "predicted_ns": 2766215.0,
+        "observed_ns": 2790696.0,
+        "interval_low_ns": 2212973.0,
+        "interval_high_ns": 3319457.0
+      },
+      {
+        "stage": "prefill",
+        "predicted_ns": 1329080.0,
+        "observed_ns": 1292831.0,
+        "interval_low_ns": 1063264.0,
+        "interval_high_ns": 1594896.0
+      },
+      {
+        "stage": "decode",
+        "predicted_ns": 2790696.0,
+        "observed_ns": 2502021.0,
+        "interval_low_ns": 2232558.0,
+        "interval_high_ns": 3348834.0
+      },
+      {
+        "stage": "prefill",
+        "predicted_ns": 1292831.0,
+        "observed_ns": 1483043.0,
+        "interval_low_ns": 1034265.0,
+        "interval_high_ns": 1551397.0
+      },
+      {
+        "stage": "decode",
+        "predicted_ns": 2502021.0,
+        "observed_ns": 2827883.0,
+        "interval_low_ns": 2001617.0,
+        "interval_high_ns": 3002425.0
+      },
+      {
+        "stage": "prefill",
+        "predicted_ns": 1483043.0,
+        "observed_ns": 2420890.0,
+        "interval_low_ns": 1186435.0,
+        "interval_high_ns": 1779651.0
+      },
+      {
+        "stage": "decode",
+        "predicted_ns": 2827883.0,
+        "observed_ns": 2961016.0,
+        "interval_low_ns": 2262307.0,
+        "interval_high_ns": 3393459.0
+      },
+      {
+        "stage": "prefill",
+        "predicted_ns": 2420890.0,
+        "observed_ns": 1274411.0,
+        "interval_low_ns": 1936712.0,
+        "interval_high_ns": 2905068.0
+      },
+      {
+        "stage": "decode",
+        "predicted_ns": 2961016.0,
+        "observed_ns": 2503064.0,
+        "interval_low_ns": 2107652.0,
+        "interval_high_ns": 3814380.0
+      },
+      {
+        "stage": "prefill",
+        "predicted_ns": 1274411.0,
+        "observed_ns": 1352062.0,
+        "interval_low_ns": 1019529.0,
+        "interval_high_ns": 1529293.0
+      },
+      {
+        "stage": "decode",
+        "predicted_ns": 2503064.0,
+        "observed_ns": 2613539.0,
+        "interval_low_ns": 2002452.0,
+        "interval_high_ns": 3003676.0
+      },
+      {
+        "stage": "prefill",
+        "predicted_ns": 1352062.0,
+        "observed_ns": 1315079.0,
+        "interval_low_ns": 1081650.0,
+        "interval_high_ns": 1622474.0
+      },
+      {
+        "stage": "decode",
+        "predicted_ns": 2613539.0,
+        "observed_ns": 2809225.0,
+        "interval_low_ns": 2090833.0,
+        "interval_high_ns": 3136245.0
+      },
+      {
+        "stage": "prefill",
+        "predicted_ns": 1315079.0,
+        "observed_ns": 3365074.0,
+        "interval_low_ns": 1052065.0,
+        "interval_high_ns": 1578093.0
+      },
+      {
+        "stage": "decode",
+        "predicted_ns": 2809225.0,
+        "observed_ns": 3104511.0,
+        "interval_low_ns": 2010845.0,
+        "interval_high_ns": 3607605.0
+      },
+      {
+        "stage": "prefill",
+        "predicted_ns": 3365074.0,
+        "observed_ns": 1354866.0,
+        "interval_low_ns": 2692060.0,
+        "interval_high_ns": 4038088.0
+      },
+      {
+        "stage": "decode",
+        "predicted_ns": 3104511.0,
+        "observed_ns": 3139424.0,
+        "interval_low_ns": 2376193.0,
+        "interval_high_ns": 3832829.0
+      },
+      {
+        "stage": "prefill",
+        "predicted_ns": 1354866.0,
+        "observed_ns": 1411856.0,
+        "interval_low_ns": 1083894.0,
+        "interval_high_ns": 1625838.0
+      },
+      {
+        "stage": "decode",
+        "predicted_ns": 3139424.0,
+        "observed_ns": 2332601.0,
+        "interval_low_ns": 2511540.0,
+        "interval_high_ns": 3767308.0
+      },
+      {
+        "stage": "prefill",
+        "predicted_ns": 1411856.0,
+        "observed_ns": 1295481.0,
+        "interval_low_ns": 1129486.0,
+        "interval_high_ns": 1694226.0
+      },
+      {
+        "stage": "decode",
+        "predicted_ns": 2332601.0,
+        "observed_ns": 2167132.0,
+        "interval_low_ns": 1866081.0,
+        "interval_high_ns": 2799121.0
+      },
+      {
+        "stage": "prefill",
+        "predicted_ns": 1295481.0,
+        "observed_ns": 1333931.0,
+        "interval_low_ns": 1036385.0,
+        "interval_high_ns": 1554577.0
+      },
+      {
+        "stage": "decode",
+        "predicted_ns": 2167132.0,
+        "observed_ns": 2385475.0,
+        "interval_low_ns": 1733706.0,
+        "interval_high_ns": 2600558.0
+      },
+      {
+        "stage": "prefill",
+        "predicted_ns": 1333931.0,
+        "observed_ns": 1312326.0,
+        "interval_low_ns": 1067145.0,
+        "interval_high_ns": 1600717.0
+      },
+      {
+        "stage": "decode",
+        "predicted_ns": 2385475.0,
+        "observed_ns": 2177500.0,
+        "interval_low_ns": 1908381.0,
+        "interval_high_ns": 2862569.0
+      },
+      {
+        "stage": "prefill",
+        "predicted_ns": 1312326.0,
+        "observed_ns": 1251910.0,
+        "interval_low_ns": 1049862.0,
+        "interval_high_ns": 1574790.0
+      },
+      {
+        "stage": "decode",
+        "predicted_ns": 2177500.0,
+        "observed_ns": 2176371.0,
+        "interval_low_ns": 1742000.0,
+        "interval_high_ns": 2613000.0
+      }
+    ]
+  },
+  "registry": {
+    "gen1": {
+      "checksum": 6046212026933209049,
+      "generation": 1,
+      "hit": false,
+      "journal_sequence": 8,
+      "operations": 2,
+      "previous_generation": null,
+      "schema_version": 1
+    },
+    "gen2": {
+      "checksum": 13188097419609688569,
+      "generation": 2,
+      "hit": false,
+      "journal_sequence": 8,
+      "operations": 2,
+      "previous_generation": 1,
+      "schema_version": 1
+    },
+    "state": {
+      "active": [],
+      "journal_sequence": 8,
+      "operations": [
+        {
+          "authorization": "operator",
+          "created_sequence": 1,
+          "decision": "admit",
+          "detail": "selected 2 compatible adaptation(s); rejected 0 candidate(s)",
+          "expiry_unix_ms": null,
+          "kind": "recovery_intervene",
+          "operation_id": "live-op1",
+          "proposal_id": "live1",
+          "schema_version": 1,
+          "source": "adaptation.controller",
+          "state": "completed",
+          "updated_sequence": 4,
+          "workload_id": "smollm2"
+        },
+        {
+          "authorization": "operator",
+          "created_sequence": 5,
+          "decision": "admit",
+          "detail": "selected 1 compatible adaptation(s); rejected 0 candidate(s)",
+          "expiry_unix_ms": null,
+          "kind": "recovery_intervene",
+          "operation_id": "live-op2",
+          "proposal_id": "live2",
+          "schema_version": 1,
+          "source": "adaptation.controller",
+          "state": "completed",
+          "updated_sequence": 8,
+          "workload_id": "smollm2"
+        }
+      ],
+      "problems": [],
+      "reconstruction_ns": 251328,
+      "replayed_records": 0,
+      "snapshot_error": null,
+      "snapshot_generation": 2,
+      "snapshot_previous_generation": 1,
+      "snapshot_sequence": 8
+    }
+  },
+  "restart_storm": {
+    "cycles": [
+      {
+        "cycle": 1,
+        "fault_exit": 137,
+        "recover": "recovery_required",
+        "authorize": true,
+        "run": true,
+        "served_tokens": 2
+      },
+      {
+        "cycle": 2,
+        "fault_exit": 137,
+        "recover": "recovery_required",
+        "authorize": true,
+        "run": true,
+        "served_tokens": 2
+      },
+      {
+        "cycle": 3,
+        "fault_exit": 137,
+        "recover": "recovery_required",
+        "authorize": true,
+        "run": true,
+        "served_tokens": 2
+      },
+      {
+        "cycle": 4,
+        "fault_exit": 137,
+        "recover": "recovery_required",
+        "authorize": true,
+        "run": true,
+        "served_tokens": 2
+      },
+      {
+        "cycle": 5,
+        "fault_exit": 137,
+        "recover": "recovery_required",
+        "authorize": true,
+        "run": true,
+        "served_tokens": 2
+      },
+      {
+        "cycle": 6,
+        "fault_exit": 137,
+        "recover": "recovery_required",
+        "authorize": true,
+        "run": true,
+        "served_tokens": 2
+      },
+      {
+        "cycle": 7,
+        "fault_exit": 137,
+        "recover": "recovery_required",
+        "authorize": true,
+        "run": true,
+        "served_tokens": 2
+      },
+      {
+        "cycle": 8,
+        "fault_exit": 137,
+        "recover": "recovery_required",
+        "authorize": true,
+        "run": true,
+        "served_tokens": 2
+      },
+      {
+        "cycle": 9,
+        "fault_exit": 137,
+        "recover": "recovery_required",
+        "authorize": true,
+        "run": true,
+        "served_tokens": 2
+      },
+      {
+        "cycle": 10,
+        "fault_exit": 137,
+        "recover": "recovery_required",
+        "authorize": true,
+        "run": true,
+        "served_tokens": 2
+      }
+    ],
+    "registry_operations": 10,
+    "registry_problems": [],
+    "journal_sequence": 190,
+    "all_ok": true
+  },
+  "soak": {
+    "sessions": 26,
+    "elapsed_seconds": 1752,
+    "all_completed": true,
+    "total_tokens": 345040,
+    "wall_median_s": 61.9895677245,
+    "wall_range_s": [
+      48.463759496,
+      103.415952229
+    ],
+    "decode_us_median": 4726.584,
+    "decode_us_range": [
+      2781.475,
+      6286.243
+    ],
+    "runs": [
+      {
+        "completed": 256,
+        "failed": 0,
+        "rejected": 0,
+        "tokens": 13280,
+        "wall_s": 78.88301968,
+        "ledger": 0,
+        "seq": 0,
+        "decode_us": 4758.038,
+        "prefill_us": 2572.862
+      },
+      {
+        "completed": 256,
+        "failed": 0,
+        "rejected": 0,
+        "tokens": 13232,
+        "wall_s": 103.415952229,
+        "ledger": 0,
+        "seq": 0,
+        "decode_us": 6211.652,
+        "prefill_us": 2846.212
+      },
+      {
+        "completed": 256,
+        "failed": 0,
+        "rejected": 0,
+        "tokens": 13280,
+        "wall_s": 82.317972578,
+        "ledger": 0,
+        "seq": 0,
+        "decode_us": 4009.368,
+        "prefill_us": 2570.512
+      },
+      {
+        "completed": 256,
+        "failed": 0,
+        "rejected": 0,
+        "tokens": 13280,
+        "wall_s": 56.709441774,
+        "ledger": 0,
+        "seq": 0,
+        "decode_us": 4949.37,
+        "prefill_us": 1924.477
+      },
+      {
+        "completed": 256,
+        "failed": 0,
+        "rejected": 0,
+        "tokens": 13280,
+        "wall_s": 72.045762779,
+        "ledger": 0,
+        "seq": 0,
+        "decode_us": 5891.582,
+        "prefill_us": 2058.134
+      },
+      {
+        "completed": 256,
+        "failed": 0,
+        "rejected": 0,
+        "tokens": 13280,
+        "wall_s": 60.789419369,
+        "ledger": 0,
+        "seq": 0,
+        "decode_us": 4342.84,
+        "prefill_us": 1893.38
+      },
+      {
+        "completed": 256,
+        "failed": 0,
+        "rejected": 0,
+        "tokens": 13280,
+        "wall_s": 90.111007965,
+        "ledger": 0,
+        "seq": 0,
+        "decode_us": 5464.845,
+        "prefill_us": 2489.712
+      },
+      {
+        "completed": 256,
+        "failed": 0,
+        "rejected": 0,
+        "tokens": 13280,
+        "wall_s": 80.27554764,
+        "ledger": 0,
+        "seq": 0,
+        "decode_us": 6286.243,
+        "prefill_us": 2399.618
+      },
+      {
+        "completed": 256,
+        "failed": 0,
+        "rejected": 0,
+        "tokens": 13264,
+        "wall_s": 60.913801269,
+        "ledger": 0,
+        "seq": 0,
+        "decode_us": 2956.804,
+        "prefill_us": 1916.34
+      },
+      {
+        "completed": 256,
+        "failed": 0,
+        "rejected": 0,
+        "tokens": 13216,
+        "wall_s": 63.06533418,
+        "ledger": 0,
+        "seq": 0,
+        "decode_us": 5696.714,
+        "prefill_us": 1871.765
+      },
+      {
+        "completed": 256,
+        "failed": 0,
+        "rejected": 0,
+        "tokens": 13216,
+        "wall_s": 59.724127853,
+        "ledger": 0,
+        "seq": 0,
+        "decode_us": 4610.883,
+        "prefill_us": 1790.565
+      },
+      {
+        "completed": 256,
+        "failed": 0,
+        "rejected": 0,
+        "tokens": 13280,
+        "wall_s": 53.897051814,
+        "ledger": 0,
+        "seq": 0,
+        "decode_us": 3361.166,
+        "prefill_us": 1845.741
+      },
+      {
+        "completed": 256,
+        "failed": 0,
+        "rejected": 0,
+        "tokens": 13280,
+        "wall_s": 63.817012151,
+        "ledger": 0,
+        "seq": 0,
+        "decode_us": 4481.006,
+        "prefill_us": 1821.172
+      },
+      {
+        "completed": 256,
+        "failed": 0,
+        "rejected": 0,
+        "tokens": 13280,
+        "wall_s": 49.344029726,
+        "ledger": 0,
+        "seq": 0,
+        "decode_us": 4416.952,
+        "prefill_us": 1533.025
+      },
+      {
+        "completed": 256,
+        "failed": 0,
+        "rejected": 0,
+        "tokens": 13280,
+        "wall_s": 56.9254591,
+        "ledger": 0,
+        "seq": 0,
+        "decode_us": 5793.68,
+        "prefill_us": 1932.705
+      },
+      {
+        "completed": 256,
+        "failed": 0,
+        "rejected": 0,
+        "tokens": 13280,
+        "wall_s": 69.802271522,
+        "ledger": 0,
+        "seq": 0,
+        "decode_us": 5561.693,
+        "prefill_us": 2009.129
+      },
+      {
+        "completed": 256,
+        "failed": 0,
+        "rejected": 0,
+        "tokens": 13232,
+        "wall_s": 68.035212733,
+        "ledger": 0,
+        "seq": 0,
+        "decode_us": 5636.592,
+        "prefill_us": 2079.686
+      },
+      {
+        "completed": 256,
+        "failed": 0,
+        "rejected": 0,
+        "tokens": 13280,
+        "wall_s": 67.096097809,
+        "ledger": 0,
+        "seq": 0,
+        "decode_us": 4695.13,
+        "prefill_us": 1770.589
+      },
+      {
+        "completed": 256,
+        "failed": 0,
+        "rejected": 0,
+        "tokens": 13280,
+        "wall_s": 50.889774008,
+        "ledger": 0,
+        "seq": 0,
+        "decode_us": 4569.776,
+        "prefill_us": 1600.323
+      },
+      {
+        "completed": 256,
+        "failed": 0,
+        "rejected": 0,
+        "tokens": 13280,
+        "wall_s": 51.701510949,
+        "ledger": 0,
+        "seq": 0,
+        "decode_us": 2781.475,
+        "prefill_us": 1718.117
+      },
+      {
+        "completed": 256,
+        "failed": 0,
+        "rejected": 0,
+        "tokens": 13280,
+        "wall_s": 48.463759496,
+        "ledger": 0,
+        "seq": 0,
+        "decode_us": 4562.536,
+        "prefill_us": 1484.895
+      },
+      {
+        "completed": 256,
+        "failed": 0,
+        "rejected": 0,
+        "tokens": 13280,
+        "wall_s": 48.726956433,
+        "ledger": 0,
+        "seq": 0,
+        "decode_us": 3027.415,
+        "prefill_us": 1631.632
+      },
+      {
+        "completed": 256,
+        "failed": 0,
+        "rejected": 0,
+        "tokens": 13280,
+        "wall_s": 65.817648041,
+        "ledger": 0,
+        "seq": 0,
+        "decode_us": 5270.775,
+        "prefill_us": 1841.915
+      },
+      {
+        "completed": 256,
+        "failed": 0,
+        "rejected": 0,
+        "tokens": 13280,
+        "wall_s": 66.956835053,
+        "ledger": 0,
+        "seq": 0,
+        "decode_us": 5572.383,
+        "prefill_us": 1871.386
+      },
+      {
+        "completed": 256,
+        "failed": 0,
+        "rejected": 0,
+        "tokens": 13280,
+        "wall_s": 60.838420013,
+        "ledger": 0,
+        "seq": 0,
+        "decode_us": 4926.341,
+        "prefill_us": 1762.718
+      },
+      {
+        "completed": 256,
+        "failed": 0,
+        "rejected": 0,
+        "tokens": 13280,
+        "wall_s": 59.995878729,
+        "ledger": 0,
+        "seq": 0,
+        "decode_us": 4619.563,
+        "prefill_us": 1743.542
+      }
+    ],
+    "elapsed_minutes": 29.2
+  },
+  "tests": {
+    "workspace": "1100 passed; 0 failed; 79 ignored",
+    "runtime_real_ignored": "27 passed; 0 failed",
+    "kv_sequences_real_ignored": "1 passed; 0 failed"
+  }
+}

@@ -557,6 +557,9 @@ enum ScheduleCommands {
         /// Optional profile store for prediction evidence and promoted configs
         #[arg(long, value_name = "PATH")]
         performance_profile: Option<PathBuf>,
+        /// Versioned live runtime configuration applied to this execution
+        #[arg(long, value_name = "PATH")]
+        runtime_config: Option<PathBuf>,
         /// Apply the promoted continuous configuration from the profile store
         #[arg(long)]
         use_promoted: bool,
@@ -711,6 +714,13 @@ enum OptimizeCommands {
         max_latency_regression_bps: u32,
         #[arg(long)]
         confirm: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Evaluate predictive interval coverage and error on a JSON record set
+    Calibration {
+        #[arg(long, value_name = "PATH")]
+        file: PathBuf,
         #[arg(long)]
         json: bool,
     },
@@ -871,6 +881,9 @@ enum SupervisorCommands {
         host_budget: String,
         #[arg(long, default_value = "0")]
         vram_budget: String,
+        /// Versioned live runtime configuration passed to executed workloads
+        #[arg(long, value_name = "PATH")]
+        runtime_config: Option<PathBuf>,
         #[arg(long, default_value_t = 2)]
         max_active: usize,
         #[arg(long, default_value_t = 1)]
@@ -953,6 +966,9 @@ enum SupervisorCommands {
     OperationsSnapshot {
         #[arg(long, value_name = "PATH")]
         journal: PathBuf,
+        /// Inject a child-process exit at a registry snapshot phase
+        #[arg(long)]
+        fault_window: Option<String>,
         #[arg(long)]
         json: bool,
     },
@@ -17300,6 +17316,7 @@ fn run_schedule_continuous(
     vram_budget: Option<String>,
     headroom: String,
     performance_profile: Option<PathBuf>,
+    runtime_config: Option<PathBuf>,
     use_promoted: bool,
     confirm: bool,
     json: bool,
@@ -17331,6 +17348,24 @@ fn run_schedule_continuous(
         promoted_workload_key = promoted.workload_key.clone();
         policy = ramforge_runtime::runtime_intel::SchedulerPolicy::parse(&promoted.policy)
             .ok_or_else(|| anyhow::anyhow!("promoted policy {} is unknown", promoted.policy))?;
+    }
+    let mut configuration_version = 0u64;
+    if let Some(path) = runtime_config.as_ref() {
+        if use_promoted {
+            return Err(anyhow::anyhow!(
+                "--runtime-config and --use-promoted are mutually exclusive"
+            ));
+        }
+        let store = ramforge_runtime::runtime_intel::ConfigStore::new(path.clone());
+        let active = store.load().map_err(|error| anyhow::anyhow!(error))?;
+        configuration_version = active.version;
+        max_active = active.config.max_active as usize;
+        max_batch_tokens = active.config.max_batch_tokens as u32;
+        max_prefill_tokens = active.config.max_prefill_tokens as u32;
+        policy = ramforge_runtime::runtime_intel::SchedulerPolicy::parse(&active.config.policy)
+            .ok_or_else(|| {
+                anyhow::anyhow!("runtime policy {} is unknown", active.config.policy)
+            })?;
     }
     if request.is_empty() && requests_json.is_none() {
         return Err(anyhow::anyhow!(
@@ -17601,6 +17636,7 @@ fn run_schedule_continuous(
             max_iterations,
             ..ramforge_runtime::runtime_intel::ContinuousConfig::default()
         },
+        configuration_version,
         policy: autonomy,
         confirmed: confirm,
         host_budget_bytes: host_limit,
@@ -18884,6 +18920,7 @@ fn load_supervisor_workloads(
 struct SupervisorCliExecutor {
     host_budget: String,
     vram_budget: Option<String>,
+    runtime_config: Option<String>,
 }
 
 impl ramforge_runtime::runtime_intel::WorkloadExecutor for SupervisorCliExecutor {
@@ -18993,6 +19030,9 @@ impl ramforge_runtime::runtime_intel::WorkloadExecutor for SupervisorCliExecutor
         ]);
         if let Some(vram) = self.vram_budget.as_deref() {
             command.args(["--vram-budget", vram]);
+        }
+        if let Some(config) = self.runtime_config.as_deref() {
+            command.args(["--runtime-config", config]);
         }
         let output = command
             .output()
@@ -19132,6 +19172,7 @@ fn run_supervisor(command: SupervisorCommands) -> anyhow::Result<()> {
             workloads,
             host_budget,
             vram_budget,
+            runtime_config,
             max_active,
             ticks,
             skip_register,
@@ -19169,6 +19210,9 @@ fn run_supervisor(command: SupervisorCommands) -> anyhow::Result<()> {
             let mut executor = SupervisorCliExecutor {
                 host_budget: format!("{host}"),
                 vram_budget: if vram > 0 { Some(format!("{vram}")) } else { None },
+                runtime_config: runtime_config
+                    .as_ref()
+                    .map(|path| path.to_string_lossy().to_string()),
             };
             let mut tick_reports = Vec::new();
             for _ in 0..ticks {
@@ -19538,6 +19582,7 @@ fn run_supervisor(command: SupervisorCommands) -> anyhow::Result<()> {
             let mut executor = SupervisorCliExecutor {
                 host_budget: format!("{host}"),
                 vram_budget: None,
+                runtime_config: None,
             };
             let mut hit = false;
             let mut hook = |phase: &str| {
@@ -19635,6 +19680,8 @@ fn run_supervisor(command: SupervisorCommands) -> anyhow::Result<()> {
                         "active": registry.active(),
                         "problems": problems,
                         "snapshot_sequence": snapshot.as_ref().map(|snapshot| snapshot.journal_sequence),
+                        "snapshot_generation": snapshot.as_ref().map(|snapshot| snapshot.generation),
+                        "snapshot_previous_generation": snapshot.as_ref().and_then(|snapshot| snapshot.previous_generation),
                         "journal_sequence": journal.last_sequence(),
                         "replayed_records": journal.records().iter().filter(|record| snapshot.as_ref().map(|snapshot| record.sequence > snapshot.journal_sequence).unwrap_or(true)).count(),
                         "reconstruction_ns": reconstruction_ns,
@@ -19688,7 +19735,11 @@ fn run_supervisor(command: SupervisorCommands) -> anyhow::Result<()> {
             }
             Ok(())
         }
-        SupervisorCommands::OperationsSnapshot { journal, json } => {
+        SupervisorCommands::OperationsSnapshot {
+            journal,
+            fault_window,
+            json,
+        } => {
             let journal_path = journal.clone();
             let journal = ramforge_runtime::runtime_intel::DurableJournal::open(
                 &journal_path,
@@ -19704,10 +19755,19 @@ fn run_supervisor(command: SupervisorCommands) -> anyhow::Result<()> {
                     "operation registry is inconsistent: {problems:?}"
                 ));
             }
-            let snapshot = ramforge_runtime::runtime_intel::save_registry_snapshot(
+            let mut hit = false;
+            let target = fault_window.clone();
+            let mut hook = |phase: &str| {
+                if target.as_deref() == Some(phase) {
+                    hit = true;
+                    std::process::exit(137);
+                }
+            };
+            let snapshot = ramforge_runtime::runtime_intel::save_registry_snapshot_with_hook(
                 &journal_path,
                 &registry,
                 journal.last_sequence(),
+                &mut hook,
             )
             .map_err(|error| anyhow::anyhow!(error))?;
             if json {
@@ -19715,9 +19775,12 @@ fn run_supervisor(command: SupervisorCommands) -> anyhow::Result<()> {
                     "{}",
                     serde_json::to_string_pretty(&serde_json::json!({
                         "schema_version": snapshot.schema_version,
+                        "generation": snapshot.generation,
+                        "previous_generation": snapshot.previous_generation,
                         "journal_sequence": snapshot.journal_sequence,
                         "operations": snapshot.operations.len(),
                         "checksum": snapshot.checksum,
+                        "hit": hit,
                     }))?
                 );
             } else {
@@ -20321,6 +20384,28 @@ fn run_optimize(command: OptimizeCommands) -> anyhow::Result<()> {
             confirm,
             json,
         ),
+        OptimizeCommands::Calibration { file, json } => {
+            let text = std::fs::read_to_string(&file)
+                .map_err(|error| anyhow::anyhow!("read calibration records: {error}"))?;
+            let records: Vec<ramforge_runtime::runtime_intel::StageCalibrationRecord> =
+                serde_json::from_str(&text)
+                    .map_err(|error| anyhow::anyhow!("parse calibration records: {error}"))?;
+            let report = ramforge_runtime::runtime_intel::evaluate_stage_calibration(&records);
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                println!(
+                    "calibration: samples={} coverage_bps={} mae_ns={:.2} mape_bps={} width_bps={} insufficient={}",
+                    report.samples,
+                    report.coverage_bps,
+                    report.mae_ns,
+                    report.mape_bps,
+                    report.mean_width_bps,
+                    report.insufficient_evidence
+                );
+            }
+            Ok(())
+        }
         OptimizeCommands::Validation {
             performance_profile,
             json,
@@ -21325,6 +21410,7 @@ fn run_schedule(command: ScheduleCommands) -> anyhow::Result<()> {
             vram_budget,
             headroom,
             performance_profile,
+            runtime_config,
             use_promoted,
             confirm,
             json,
@@ -21354,6 +21440,7 @@ fn run_schedule(command: ScheduleCommands) -> anyhow::Result<()> {
             vram_budget,
             headroom,
             performance_profile,
+            runtime_config,
             use_promoted,
             confirm,
             json,

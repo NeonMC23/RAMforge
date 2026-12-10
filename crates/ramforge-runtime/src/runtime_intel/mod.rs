@@ -30,7 +30,8 @@ pub use capability_model::{
     CAPABILITY_SCHEMA_VERSION,
 };
 pub use continuous::{
-    run_continuous_session, ContinuousConfig, ContinuousEngine, ContinuousGepGate,
+    evaluate_stage_calibration, run_continuous_session, ContinuousConfig, ContinuousEngine,
+    ContinuousGepGate, StageCalibrationRecord, StageCalibrationReport,
     ContinuousIteration,
     ContinuousObservation, ContinuousReconciliation, ContinuousRequest, ContinuousRequestOutcome,
     ContinuousRequestState, ContinuousRunInput, ContinuousSessionReport, ContinuousStep,
@@ -46,9 +47,10 @@ pub use controller::{
     ReconciliationCheck, ReconciliationStatus, CONTROLLER_SCHEMA_VERSION,
 };
 pub use operations::{
-    load_registry_snapshot, save_registry_snapshot, GlobalOperationRecord,
-    GlobalOperationRegistry, GlobalOperationState, OperationRegistrySnapshot,
-    OPERATION_SCHEMA_VERSION,
+    load_registry_snapshot, save_registry_snapshot, save_registry_snapshot_with_hook,
+    GlobalOperationRecord,
+    GlobalOperationRegistry, GlobalOperationState, OperationRegistryManifest,
+    OperationRegistrySnapshot, OPERATION_SCHEMA_VERSION,
 };
 pub use optimization::{
     arbitrate_optimization_proposals, candidate_signature, classify_workload_compatibility,

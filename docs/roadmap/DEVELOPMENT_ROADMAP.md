@@ -84,7 +84,7 @@ direction is not merely "run a model", but:
 | R7 — Core scheduler stabilization | validated | Lifecycle, bounded batching, admission, independent stopping |
 | R8 — Residency correction/stabilization | partially implemented | Supported/advisory scope corrected; native reclaim/migration absent |
 | R9 — Oversized I/O | partially implemented | Legacy CPU out-of-core execution and evidence; ForgeCore streaming and VRAM paths blocked |
-| R10 — Adaptive Runtime & Intelligent Resource Orchestration | partially implemented | R10.0–R10.13: atomic multi-parameter adaptation, compacted operation registry, robust stage costs, durable streaming operations, conflict arbitration and crash-tested persistence; native migration, exact resume, shared streaming and heterogeneous execution blocked |
+| R10 — Adaptive Runtime & Intelligent Resource Orchestration | partially implemented | R10.0–R10.14: live versioned runtime config with attribution, multi-generation operation registry, empirical interval coverage, robust cost scheduling and crash-tested persistence; native migration, exact resume, shared streaming and heterogeneous execution blocked |
 
 ## 2.2 Current test and evidence baseline
 
@@ -184,6 +184,13 @@ At R10.13 implementation:
 ```text
 cargo test --workspace
 1097 passed; 0 failed; 78 ignored
+```
+
+At R10.14 implementation:
+
+```text
+cargo test --workspace
+1100 passed; 0 failed; 79 ignored
 ```
 
 R10.13 adds atomic adaptation bundles, operation-registry snapshots, robust
@@ -3885,6 +3892,112 @@ must not duplicate their acceptance criteria.
   must remain unchanged.
 - **References:** R10_13 report.
 
+### R10-H-30 — Versioned live runtime configuration
+
+- **Status:** validated
+- **Priority:** P0
+- **Phase:** R10.14
+- **Description:** A versioned config document loaded at execution start, applied to
+  the continuous scheduler, reported with each execution and immutable in flight.
+- **Rationale:** A persisted JSON bundle is insufficient if the scheduler ignores it.
+- **Dependencies:** H-27.
+- **Acceptance:** config values govern live scheduler; version attributed to run;
+  in-flight run retains original version; subsequent run uses new version;
+  rollback reflected in later execution.
+- **Implementation evidence:** `--runtime-config` overrides scheduler policy,
+  active/batch/prefill limits; version 1 (`active=2,prefill=64`) applied, an
+  in-flight 24-request session still reported v1 while v2 was applied, and the
+  next session reported v2 (`prefill=32`).
+- **Blockers/limits:** config applies at execution start; mid-session live mutation
+  is intentionally rejected (immutable per-execution config).
+- **References:** R10_14 report.
+
+### R10-H-31 — Multi-generation operation-registry snapshots
+
+- **Status:** validated
+- **Priority:** P1
+- **Phase:** R10.14
+- **Description:** Generation files plus a manifest with current/previous
+  generation, checksum and journal boundary; newest-valid load with previous
+  fallback and bounded retention.
+- **Rationale:** One snapshot generation cannot survive corruption.
+- **Dependencies:** H-28.
+- **Acceptance:** multiple generations; corrupt newest falls back; manifest
+  validation; journal-tail replay; bounded retention; growth test.
+- **Implementation evidence:** generation files and manifest, corrupt-newest
+  fallback test, 2,000-operation snapshot/load test (0.23 s test run), real
+  registry-fault child exit with fallback to previous generation.
+- **Blockers/limits:** retention of 3 generations; no full process-kill matrix at
+  every registry transition.
+- **References:** R10_14 report.
+
+### R10-E-29 — Empirical predictive-interval calibration
+
+- **Status:** partially_implemented
+- **Priority:** P1
+- **Phase:** R10.14
+- **Description:** Stage-cost intervals with chronological empirical coverage,
+  error metrics and width/under-over reporting.
+- **Rationale:** Dispersion is not calibrated uncertainty.
+- **Dependencies:** E-27.
+- **Acceptance:** chronological records; coverage/MAE/MAPE; insufficient-evidence
+  flag; scheduler response to noisy intervals.
+- **Implementation evidence:** 20 real runs produced 38 chronological records;
+  coverage 84.21%, MAPE 16.17%, mean width 41.42%, 19/19 under/over predictions.
+- **Blockers/limits:** empirical evidence is a single short campaign, not a
+  guarantee; intervals remain dispersion-based and are labelled as such.
+- **References:** R10_14 report.
+
+### R10-E-30 — Sustained soak and live adaptation under load
+
+- **Status:** partially_implemented
+- **Priority:** P1
+- **Phase:** R10.14
+- **Description:** Long-running mixed soak with registry growth, config versions
+  and repeated sessions; adaptation demonstrated under an in-flight session.
+- **Rationale:** Seconds-scale soaks cannot establish long-term stability.
+- **Dependencies:** E-28, H-30.
+- **Acceptance:** materially longer duration; no leaks; config attribution;
+  registry integrity; failure reporting.
+- **Implementation evidence:** 26 sequential 256-request sessions over 29.2 min
+  (345,040 tokens, 256/256 each, ledger/sequences zero); live config applied while
+  a session was in flight without changing its version.
+- **Blockers/limits:** actual duration may be limited by workstation/campaign
+  execution constraints; no multi-hour single-session run.
+- **References:** R10_14 report.
+
+### R10-H-32 — Bounded adaptive feedback loop
+
+- **Status:** partially_implemented
+- **Priority:** P2
+- **Phase:** R10.14
+- **Description:** Observe → attribute → update estimator → candidate → GEP →
+  apply → evaluate with cooldown/hysteresis.
+- **Rationale:** Adaptation must be driven by attributed observations.
+- **Dependencies:** E-29, H-30.
+- **Acceptance:** no wrong-version attribution; bounded candidates; cooldown;
+  abstention; stability.
+- **Implementation evidence:** per-execution version/estimator attribution and
+  empirical calibration records; no automatic candidate generator was added.
+- **Blockers/limits:** feedback remains operator/CLI-driven; automatic
+  proposal generation is not implemented.
+- **References:** R10_14 report.
+
+### R10-D-13 — Shared native streaming reassessment
+
+- **Status:** blocked
+- **Priority:** P2
+- **Phase:** R10.14
+- **Description:** Reassess forgeCORE/native capabilities for shared streaming and
+  cancellation.
+- **Rationale:** Avoid faking native capability.
+- **Dependencies:** D-12.
+- **Acceptance:** capability classification; safe implementation if available.
+- **Implementation evidence:** re-audit found no verified exposed async shared
+  pipeline/cancellation; no forgeCORE change justified.
+- **Blockers/limits:** missing native abstraction; protected native state.
+- **References:** R10_14 report.
+
 ## R10 ordering and phase summary
 
 1. R10.0 foundations (FND-01..08) precede any execution authority.
@@ -3913,6 +4026,9 @@ must not duplicate their acceptance criteria.
 12. R10.13 (H-27/28/29, E-27/28, D-12) adds atomic adaptation, registry snapshots,
     robust stage costs and durable streaming operations. It must not claim
     hardware-level atomicity, calibrated uncertainty or shared native streaming.
+13. R10.14 (H-30/31/32, E-29/30, D-13) adds live versioned config, multi-generation
+    registry snapshots and empirical interval coverage. It must not claim
+    mid-session mutation, formal calibration or shared native streaming.
 
 No R10 objective may be marked validated from a plan, ledger, interface or
 advisory model alone.
