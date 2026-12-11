@@ -84,7 +84,7 @@ direction is not merely "run a model", but:
 | R7 — Core scheduler stabilization | validated | Lifecycle, bounded batching, admission, independent stopping |
 | R8 — Residency correction/stabilization | partially implemented | Supported/advisory scope corrected; native reclaim/migration absent |
 | R9 — Oversized I/O | partially implemented | Legacy CPU out-of-core execution and evidence; ForgeCore streaming and VRAM paths blocked |
-| R10 — Adaptive Runtime & Intelligent Resource Orchestration | partially implemented | R10.0–R10.16: session-transition contracts, automatic candidate generation, config/operation reconciliation, versioned runtime identity and crash-tested persistence; running-session drain, exact resume, shared streaming and heterogeneous execution blocked |
+| R10 — Adaptive Runtime & Intelligent Resource Orchestration | partially implemented | R10.0–R10.17: drain-boundary admission pause, unified runtime status, transition contracts, automatic candidates and config/operation reconciliation; supervisor drain/restart, two-hour soak, exact resume, shared streaming and heterogeneous execution blocked |
 
 ## 2.2 Current test and evidence baseline
 
@@ -205,6 +205,13 @@ At R10.16 implementation:
 ```text
 cargo test --workspace
 1110 passed; 0 failed; 80 ignored
+```
+
+At R10.17 implementation:
+
+```text
+cargo test --workspace
+1111 passed; 0 failed; 81 ignored
 ```
 
 R10.13 adds atomic adaptation bundles, operation-registry snapshots, robust
@@ -4203,6 +4210,87 @@ must not duplicate their acceptance criteria.
 - **Blockers/limits:** no two-hour run.
 - **References:** R10_16 report.
 
+### R10-H-42 — Drain-boundary admission pause
+
+- **Status:** validated
+- **Priority:** P0
+- **Phase:** R10.17
+- **Description:** Pause new admissions at a chosen continuous iteration boundary,
+  finish active work, reject pending arrivals explicitly and reconcile resources.
+- **Rationale:** Session transitions need a real drain barrier.
+- **Dependencies:** H-38.
+- **Acceptance:** boundary pause; active completion; explicit rejections; no
+  reservation/sequence leaks; report flag.
+- **Implementation evidence:** `drain_at_iteration`; real run completed 1,
+  rejected 1 with "admission paused at the drain boundary", ledger/sequences zero;
+  real ignored test.
+- **Blockers/limits:** session-level barrier only; no supervisor session swap.
+- **References:** R10_17 report.
+
+### R10-H-43 — Unified runtime status
+
+- **Status:** validated
+- **Priority:** P1
+- **Phase:** R10.17
+- **Description:** One command aggregating supervisor state/health, active
+  configuration, journal health, operation registry generation/problems and
+  feedback state.
+- **Rationale:** Operators assembled the picture manually.
+- **Dependencies:** H-37, H-40.
+- **Acceptance:** coherent human/JSON output; real state only; health sections.
+- **Implementation evidence:** `supervisor runtime-status`; real invocation
+  reported supervisor, config v4, journal, registry and feedback sections.
+- **Blockers/limits:** no live session/request-level metrics or GPU telemetry.
+- **References:** R10_17 report.
+
+### R10-H-44 — Supervisor-driven drain and session replacement
+
+- **Status:** partially_implemented
+- **Priority:** P0
+- **Phase:** R10.17
+- **Description:** Orchestrate admission pause, drain observation, resource
+  release, target-session startup, effective verification and admission resume.
+- **Rationale:** A drain barrier alone does not swap sessions.
+- **Dependencies:** H-38, H-42.
+- **Acceptance:** real transition across a running supervisor; failure recovery;
+  durable phase records; no request loss.
+- **Implementation evidence:** typed transition plans and drain barrier validated;
+  no supervisor orchestrator.
+- **Blockers/limits:** no running-session replacement implementation.
+- **References:** R10_17 report.
+
+### R10-H-45 — Automatic post-application evaluation and promotion
+
+- **Status:** partially_implemented
+- **Priority:** P1
+- **Phase:** R10.17
+- **Description:** After applying a candidate, run real verification, evaluate,
+  and promote/reject/rollback automatically under policy.
+- **Rationale:** Feedback still requires explicit reports.
+- **Dependencies:** H-35, H-39.
+- **Acceptance:** one real verification execution; evidence gates; promotion or
+  rollback; durable lifecycle.
+- **Implementation evidence:** feedback gates and autotune apply exist; no
+  automatic verification run.
+- **Blockers/limits:** evaluation step remains operator-driven.
+- **References:** R10_17 report.
+
+### R10-E-33 — Two-hour continuous soak
+
+- **Status:** partially_implemented
+- **Priority:** P0
+- **Phase:** R10.17
+- **Description:** At least two uninterrupted hours of runtime operation with
+  mixed workload and activity.
+- **Rationale:** 29.2 minutes is not multi-hour durability.
+- **Dependencies:** E-32, H-42.
+- **Acceptance:** ≥2 h uninterrupted or explicit failure; no leaks; degradation
+  analysis.
+- **Implementation evidence:** 30-session attempt stopped after one session due
+  campaign window; R10.14 29.2-minute campaign remains longest.
+- **Blockers/limits:** no two-hour run.
+- **References:** R10_17 report.
+
 ## R10 ordering and phase summary
 
 1. R10.0 foundations (FND-01..08) precede any execution authority.
@@ -4240,6 +4328,9 @@ must not duplicate their acceptance criteria.
 15. R10.16 (H-38/39/40/41, E-32) adds transition contracts, automatic candidate
     generation, reconciliation and repair. Running-session drain and the
     two-hour soak remain incomplete.
+16. R10.17 (H-42/43/44/45, E-33) adds a drain barrier and unified runtime status.
+    Supervisor drain/restart, automatic post-apply promotion and the two-hour
+    soak remain incomplete.
 
 No R10 objective may be marked validated from a plan, ledger, interface or
 advisory model alone.
