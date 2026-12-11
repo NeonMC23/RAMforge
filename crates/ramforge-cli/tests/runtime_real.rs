@@ -2370,3 +2370,84 @@ fn live_runtime_config_is_versioned_attributed_and_immutable_in_flight() {
         let _ = std::fs::remove_file(&path);
     }
 }
+
+#[test]
+#[ignore = "requires FORGE_TEST_MODEL and native llama.cpp libraries"]
+fn configuration_write_without_operation_is_detected_and_repaired() {
+    let base = std::env::temp_dir().join(format!("ramforge-r116-rec-{}", std::process::id()));
+    let config = base.with_extension("config.json");
+    let journal = base.with_extension("journal.jsonl");
+    let bundle = base.with_extension("bundle.json");
+    for path in [&config, &journal, &bundle] {
+        let _ = std::fs::remove_file(path);
+    }
+    let request = serde_json::json!({
+        "schema_version": 1,
+        "proposal_id": "rec",
+        "operation_id": "rec-op",
+        "base_version": 0,
+        "workload_scope": "smollm2",
+        "authorization": "test",
+        "reversible": true,
+        "expiry_unix_ms": null,
+        "changes": [{
+            "parameter":"prefill_budget_tokens","from":256,"to":128,"min_value":1,"max_value":4096,
+            "confidence_bps":9000,"evidence_count":6,"stale":false,
+            "resource_delta_host_bytes":0,"resource_delta_vram_bytes":0
+        }]
+    });
+    std::fs::write(&bundle, serde_json::to_vec(&request).unwrap()).unwrap();
+    let faulted = Command::new(env!("CARGO_BIN_EXE_ramforge"))
+        .args([
+            "optimize-continuous",
+            "bundle",
+            "--file",
+            bundle.to_str().unwrap(),
+            "--config",
+            config.to_str().unwrap(),
+            "--journal",
+            journal.to_str().unwrap(),
+            "--fault-after-config",
+            "--confirm",
+        ])
+        .output()
+        .expect("faulted configuration write");
+    assert_eq!(faulted.status.code(), Some(137));
+    let before = Command::new(env!("CARGO_BIN_EXE_ramforge"))
+        .args([
+            "supervisor",
+            "reconcile",
+            "--config",
+            config.to_str().unwrap(),
+            "--journal",
+            journal.to_str().unwrap(),
+            "--json",
+        ])
+        .output()
+        .expect("reconcile before repair");
+    assert!(before.status.success());
+    let before: serde_json::Value = serde_json::from_slice(&before.stdout).unwrap();
+    assert_eq!(before["consistent"], false);
+    assert_eq!(before["missing_operation_versions"][0], 1);
+    let repair = Command::new(env!("CARGO_BIN_EXE_ramforge"))
+        .args([
+            "supervisor",
+            "reconcile",
+            "--config",
+            config.to_str().unwrap(),
+            "--journal",
+            journal.to_str().unwrap(),
+            "--repair",
+            "--confirm",
+            "--json",
+        ])
+        .output()
+        .expect("reconcile repair");
+    assert!(repair.status.success(), "{}", String::from_utf8_lossy(&repair.stderr));
+    let after: serde_json::Value = serde_json::from_slice(&repair.stdout).unwrap();
+    assert_eq!(after["consistent"], true);
+    assert!(after["missing_operation_versions"].as_array().unwrap().is_empty());
+    for path in [config, journal, bundle] {
+        let _ = std::fs::remove_file(&path);
+    }
+}

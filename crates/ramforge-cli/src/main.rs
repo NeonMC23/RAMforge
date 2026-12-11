@@ -717,6 +717,34 @@ enum OptimizeCommands {
         #[arg(long)]
         json: bool,
     },
+    /// Generate and arbitrate bounded runtime candidates from an execution report
+    Autotune {
+        #[arg(long, value_name = "PATH")]
+        config: PathBuf,
+        #[arg(long, value_name = "PATH")]
+        observations: PathBuf,
+        #[arg(long, value_name = "PATH")]
+        memory: PathBuf,
+        #[arg(long, value_name = "PATH")]
+        policy: Option<PathBuf>,
+        #[arg(long, default_value_t = 10_000_000_000)]
+        host_budget: u64,
+        #[arg(long, default_value_t = 0)]
+        vram_budget: u64,
+        #[arg(long)]
+        apply: bool,
+        #[arg(long)]
+        confirm: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Plan a typed session/configuration transition
+    Transition {
+        #[arg(long, value_name = "PATH")]
+        file: PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
     /// Inspect runtime parameter mutability and supported application boundary
     Mutability {
         #[arg(long)]
@@ -881,6 +909,9 @@ enum OptimizeCommands {
         /// Inject a failure after apply to verify bounded rollback
         #[arg(long)]
         fail_after_apply: bool,
+        /// Exit after the configuration write but before the journal record
+        #[arg(long)]
+        fault_after_config: bool,
         #[arg(long)]
         confirm: bool,
         #[arg(long)]
@@ -977,6 +1008,20 @@ enum SupervisorCommands {
     JournalVerify {
         #[arg(long, value_name = "PATH")]
         journal: PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Compare the active configuration version with durable operation records
+    Reconcile {
+        #[arg(long, value_name = "PATH")]
+        config: PathBuf,
+        #[arg(long, value_name = "PATH")]
+        journal: PathBuf,
+        /// Append durable reconciliation records for config versions without operations
+        #[arg(long)]
+        repair: bool,
+        #[arg(long)]
+        confirm: bool,
         #[arg(long)]
         json: bool,
     },
@@ -19685,6 +19730,153 @@ fn run_supervisor(command: SupervisorCommands) -> anyhow::Result<()> {
             }
             Ok(())
         }
+        SupervisorCommands::Reconcile {
+            config,
+            journal,
+            repair,
+            confirm,
+            json,
+        } => {
+            if repair && !confirm {
+                return Err(anyhow::anyhow!("reconcile --repair requires --confirm"));
+            }
+            let store = ramforge_runtime::runtime_intel::ConfigStore::new(config.clone());
+            let active = store.load().map_err(|error| anyhow::anyhow!(error))?;
+            let journal_path = journal.clone();
+            let journal = ramforge_runtime::runtime_intel::DurableJournal::open(
+                &journal_path,
+                ramforge_runtime::runtime_intel::DEFAULT_JOURNAL_CAPACITY,
+            )
+            .map_err(|error| anyhow::anyhow!(error))?;
+            let snapshot = ramforge_runtime::runtime_intel::load_registry_snapshot(&journal_path)
+                .ok()
+                .flatten();
+            let registry = ramforge_runtime::runtime_intel::GlobalOperationRegistry::from_snapshot_and_journal(
+                snapshot.as_ref(),
+                journal.records(),
+            );
+            let mut recorded_versions = Vec::new();
+            for operation in registry.operations.values() {
+                if let Some(detail) = operation.detail.as_deref() {
+                    if let Some(value) = detail.split("applied_version=").nth(1) {
+                        if let Some(value) = value.split_whitespace().next() {
+                            if let Ok(version) = value.parse::<u64>() {
+                                recorded_versions.push(version);
+                            }
+                        }
+                    }
+                }
+            }
+            let mut missing = if active.version == 0 {
+                Vec::new()
+            } else {
+                (1..=active.version)
+                    .filter(|version| !recorded_versions.contains(version))
+                    .collect::<Vec<_>>()
+            };
+            if repair && !missing.is_empty() {
+                let _lock = ramforge_runtime::runtime_intel::JournalLock::acquire(
+                    &journal_path,
+                    2_000,
+                    600_000,
+                )
+                .map_err(|error| anyhow::anyhow!(error))?;
+                let mut writable = ramforge_runtime::runtime_intel::DurableJournal::open(
+                    &journal_path,
+                    ramforge_runtime::runtime_intel::DEFAULT_JOURNAL_CAPACITY,
+                )
+                .map_err(|error| anyhow::anyhow!(error))?;
+                for version in &missing {
+                    let operation_id = format!("config-v{version}:reconciled");
+                    let mut operation = ramforge_runtime::runtime_intel::GlobalOperationRecord::proposal(
+                        operation_id.clone(),
+                        format!("config-v{version}:reconcile"),
+                        "runtime-config",
+                        ramforge_runtime::runtime_intel::GlobalOperationKind::RecoveryIntervene,
+                        "reconcile",
+                        writable.last_sequence().saturating_add(1),
+                        None,
+                    );
+                    operation.authorization = Some("reconcile".to_string());
+                    writable
+                        .append(
+                            "reconcile",
+                            ramforge_runtime::runtime_intel::JournalKind::OperationProposed,
+                            Some("runtime-config".to_string()),
+                            None,
+                            Some(operation_id.clone()),
+                            Some("proposed".to_string()),
+                            Some(serde_json::to_string(&operation)?),
+                        )
+                        .map_err(|error| anyhow::anyhow!(error))?;
+                    for (kind, state, verdict) in [
+                        (
+                            ramforge_runtime::runtime_intel::JournalKind::OperationArbitrated,
+                            ramforge_runtime::runtime_intel::GlobalOperationState::Selected,
+                            Some(ramforge_runtime::runtime_intel::SupervisionVerdict::Admit),
+                        ),
+                        (
+                            ramforge_runtime::runtime_intel::JournalKind::OperationAuthorized,
+                            ramforge_runtime::runtime_intel::GlobalOperationState::Authorized,
+                            Some(ramforge_runtime::runtime_intel::SupervisionVerdict::Admit),
+                        ),
+                        (
+                            ramforge_runtime::runtime_intel::JournalKind::OperationCompleted,
+                            ramforge_runtime::runtime_intel::GlobalOperationState::Completed,
+                            Some(ramforge_runtime::runtime_intel::SupervisionVerdict::Admit),
+                        ),
+                    ] {
+                        operation
+                            .transition(
+                                state,
+                                writable.last_sequence().saturating_add(1),
+                                verdict,
+                                Some("reconcile".to_string()),
+                                Some(format!(
+                                    "reconciled configuration version {version} applied_version={version}"
+                                )),
+                            )
+                            .map_err(|error| anyhow::anyhow!(error))?;
+                        writable
+                            .append(
+                                "reconcile",
+                                kind,
+                                Some("runtime-config".to_string()),
+                                None,
+                                Some(operation_id.clone()),
+                                Some(operation.state.label().to_string()),
+                                Some(serde_json::to_string(&operation)?),
+                            )
+                            .map_err(|error| anyhow::anyhow!(error))?;
+                    }
+                    recorded_versions.push(*version);
+                }
+                missing.clear();
+            }
+            let problems = registry.verify();
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "active_configuration_version": active.version,
+                        "recorded_operation_versions": recorded_versions,
+                        "missing_operation_versions": missing,
+                        "registry_problems": problems,
+                        "consistent": missing.is_empty() && problems.is_empty(),
+                    }))?
+                );
+            } else {
+                println!(
+                    "reconcile: active_configuration_version={} recorded={:?} missing={:?} problems={:?} consistent={}",
+                    active.version,
+                    recorded_versions,
+                    missing,
+                    problems,
+                    missing.is_empty() && problems.is_empty()
+                );
+            }
+            Ok(())
+        }
         SupervisorCommands::Operations { journal, json } => {
             let journal_path = journal.clone();
             let journal = ramforge_runtime::runtime_intel::DurableJournal::open(
@@ -20220,6 +20412,7 @@ fn run_optimize(command: OptimizeCommands) -> anyhow::Result<()> {
             vram_used,
             decode_latency_degraded,
             fail_after_apply,
+            fault_after_config,
             confirm,
             json,
         } => {
@@ -20248,6 +20441,9 @@ fn run_optimize(command: OptimizeCommands) -> anyhow::Result<()> {
                 fail_after_apply,
             )
             .map_err(|error| anyhow::anyhow!(error))?;
+            if fault_after_config {
+                std::process::exit(137);
+            }
             if let Some(journal) = journal.as_ref() {
                 ramforge_runtime::runtime_intel::record_adaptation_operation(
                     journal, &bundle, &outcome,
@@ -20579,6 +20775,192 @@ fn run_optimize(command: OptimizeCommands) -> anyhow::Result<()> {
                     decision.improvement_bps,
                     decision.latency_regression_bps
                 );
+            }
+            Ok(())
+        }
+        OptimizeCommands::Autotune {
+            config,
+            observations,
+            memory,
+            policy,
+            host_budget,
+            vram_budget,
+            apply,
+            confirm,
+            json,
+        } => {
+            if apply && !confirm {
+                return Err(anyhow::anyhow!("autotune --apply requires --confirm"));
+            }
+            let store = ramforge_runtime::runtime_intel::ConfigStore::new(config.clone());
+            let active = store.load().map_err(|error| anyhow::anyhow!(error))?;
+            let report_text = std::fs::read_to_string(&observations)
+                .map_err(|error| anyhow::anyhow!("read observations: {error}"))?;
+            let report: serde_json::Value = serde_json::from_str(&report_text)
+                .map_err(|error| anyhow::anyhow!("parse observations: {error}"))?;
+            let outcomes = report["outcomes"].as_array().cloned().unwrap_or_default();
+            let mut latencies = outcomes
+                .iter()
+                .filter_map(|outcome| {
+                    let admitted = outcome["admitted_at_ns"].as_u64()?;
+                    let completed = outcome["completed_at_ns"].as_u64()?;
+                    Some(completed.saturating_sub(admitted) as f64 / 1_000_000.0)
+                })
+                .collect::<Vec<_>>();
+            latencies.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+            let p95 = latencies
+                .get((latencies.len() * 95 / 100).min(latencies.len().saturating_sub(1)))
+                .copied()
+                .unwrap_or(0.0);
+            let mut waits = outcomes
+                .iter()
+                .filter_map(|outcome| outcome["queue_wait_ms"].as_f64())
+                .collect::<Vec<_>>();
+            waits.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+            let queue_wait_median = waits.get(waits.len() / 2).copied().unwrap_or(0.0);
+            let signal = ramforge_runtime::runtime_intel::WorkloadSignal {
+                workload_scope: "runtime-config".to_string(),
+                samples: outcomes.len() as u32,
+                throughput_tokens_per_second: report["totals"]["tokens_per_second"]
+                    .as_f64()
+                    .unwrap_or(0.0),
+                p95_latency_ms: p95,
+                queue_wait_median_ms: queue_wait_median,
+            };
+            let policy = match policy.as_ref() {
+                Some(path) => {
+                    let text = std::fs::read_to_string(path)
+                        .map_err(|error| anyhow::anyhow!("read candidate policy: {error}"))?;
+                    serde_json::from_str(&text)
+                        .map_err(|error| anyhow::anyhow!("parse candidate policy: {error}"))?
+                }
+                None => ramforge_runtime::runtime_intel::CandidatePolicy::default(),
+            };
+            let mut memory_value =
+                ramforge_runtime::runtime_intel::ExperimentMemory::load(&memory)
+                    .map_err(|error| anyhow::anyhow!(error))?;
+            let now = ramforge_runtime::profiling::now_unix_ms().unwrap_or(0);
+            let candidates = ramforge_runtime::runtime_intel::generate_runtime_candidates(
+                &active,
+                &signal,
+                &policy,
+                &memory_value,
+                now,
+            );
+            let snapshot = ramforge_runtime::runtime_intel::AdaptationSnapshot {
+                host_budget_bytes: host_budget,
+                host_used_bytes: 0,
+                vram_budget_bytes: vram_budget,
+                vram_used_bytes: 0,
+                decode_latency_ok: p95 < 2_000.0,
+                recovery_pending: false,
+                min_confidence_bps: 6_000,
+                min_evidence_count: 3,
+            };
+            let mut generation = ramforge_runtime::runtime_intel::arbitrate_candidates(
+                &candidates,
+                &snapshot,
+                active.version.saturating_add(1),
+                &signal.workload_scope,
+            );
+            let mut applied = None;
+            if apply {
+                if let Some(selected_id) = generation.selected.first() {
+                    if let Some(candidate) = generation
+                        .generated
+                        .iter()
+                        .find(|candidate| &candidate.proposal_id == selected_id)
+                    {
+                    let bundle = ramforge_runtime::runtime_intel::AdaptationBundle {
+                        schema_version: ramforge_runtime::runtime_intel::ADAPTATION_SCHEMA_VERSION,
+                        proposal_id: candidate.proposal_id.clone(),
+                        operation_id: format!("autotune-{now}"),
+                        base_version: active.version,
+                        workload_scope: signal.workload_scope.clone(),
+                        authorization: "autotune".to_string(),
+                        reversible: true,
+                        expiry_unix_ms: None,
+                        changes: candidate.changes.clone(),
+                    };
+                    let outcome = ramforge_runtime::runtime_intel::execute_adaptation(
+                        &bundle,
+                        &store,
+                        &snapshot,
+                        false,
+                    )
+                    .map_err(|error| anyhow::anyhow!(error))?;
+                    let outcome_name = if outcome.state
+                        == ramforge_runtime::runtime_intel::AdaptationOutcomeState::Applied
+                    {
+                        "promoted"
+                    } else {
+                        "failed"
+                    };
+                    memory_value.record(
+                        ramforge_runtime::runtime_intel::ExperimentRecord {
+                            signature: ramforge_runtime::runtime_intel::signature_of(candidate),
+                            workload_scope: signal.workload_scope.clone(),
+                            configuration_version: active.version,
+                            outcome: outcome_name.to_string(),
+                            recorded_at_unix_ms: now,
+                            retry_after_unix_ms: now.saturating_add(policy.failure_cooldown_ms),
+                            reason: outcome.detail.clone(),
+                        },
+                        policy.max_failure_memory,
+                    );
+                        applied = Some(outcome);
+                    }
+                }
+            }
+            memory_value
+                .save(&memory)
+                .map_err(|error| anyhow::anyhow!(error))?;
+            generation.abstained = generation.selected.is_empty();
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "active_version": active.version,
+                        "signal": signal,
+                        "generation": generation,
+                        "applied": applied,
+                        "memory_entries": memory_value.entries.len(),
+                    }))?
+                );
+            } else {
+                println!(
+                    "autotune: active_version={} candidates={} selected={:?} abstained={}",
+                    active.version,
+                    generation.generated.len(),
+                    generation.selected,
+                    generation.abstained
+                );
+            }
+            Ok(())
+        }
+        OptimizeCommands::Transition { file, json } => {
+            let text = std::fs::read_to_string(&file)
+                .map_err(|error| anyhow::anyhow!("read transition request: {error}"))?;
+            let request: ramforge_runtime::runtime_intel::SessionTransitionRequest =
+                serde_json::from_str(&text)
+                    .map_err(|error| anyhow::anyhow!("parse transition request: {error}"))?;
+            let plan = ramforge_runtime::runtime_intel::plan_session_transition(&request)
+                .map_err(|error| anyhow::anyhow!(error))?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&plan)?);
+            } else {
+                println!(
+                    "session transition: id={} state={:?} strategy={:?} compatibility={:?} paused={} downtime_ms={}",
+                    plan.transition_id,
+                    plan.state,
+                    plan.strategy,
+                    plan.compatibility,
+                    plan.requires_pause,
+                    plan.estimated_downtime_ms
+                );
+                for reason in &plan.reasons {
+                    println!("  reason={reason}");
+                }
             }
             Ok(())
         }
