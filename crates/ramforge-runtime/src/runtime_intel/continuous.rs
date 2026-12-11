@@ -564,6 +564,8 @@ pub struct ContinuousSessionReport {
     pub observation: ContinuousObservation,
     pub reconciliation: ContinuousReconciliation,
     pub totals: ContinuousTotals,
+    #[serde(default)]
+    pub drained: bool,
     pub session_error: Option<String>,
     pub limitations: Vec<String>,
 }
@@ -657,6 +659,8 @@ pub struct ContinuousRunInput {
     pub vram_budget_bytes: u64,
     pub headroom_bytes: u64,
     pub vram_domain: MemoryDomain,
+    #[serde(default)]
+    pub drain_at_iteration: Option<u64>,
 }
 
 struct ActiveRequest {
@@ -836,6 +840,9 @@ pub fn run_continuous_session<E: ContinuousEngine>(
         let now_ms = crate::profiling::now_unix_ms().unwrap_or(started_ms);
         let elapsed_ms = duration_ms(started.elapsed());
         let active_before = active.len();
+        let admission_paused = input
+            .drain_at_iteration
+            .is_some_and(|drain| iteration >= drain);
 
         // Arrivals are accepted only at this safe iteration boundary.
         let mut due = Vec::new();
@@ -847,7 +854,7 @@ pub fn run_continuous_session<E: ContinuousEngine>(
             let time_due = request
                 .arrival_after_ms
                 .is_none_or(|arrival| arrival <= elapsed_ms);
-            if iteration_due && time_due {
+            if iteration_due && time_due && !admission_paused {
                 due.push(request);
             } else {
                 still_pending.push_back(request);
@@ -1386,6 +1393,9 @@ pub fn run_continuous_session<E: ContinuousEngine>(
                 break;
             }
             if active.is_empty() && !pending.is_empty() {
+                if admission_paused {
+                    break;
+                }
                 // Future arrivals still exist. Advance the iteration clock
                 // without ending the session or failing work that has not
                 // arrived yet. A short sleep avoids a hot idle loop for
@@ -1800,6 +1810,9 @@ pub fn run_continuous_session<E: ContinuousEngine>(
         }
     }
     // Pending requests that never arrived are rejected explicitly.
+    let drained = input.drain_at_iteration.is_some()
+        && active.is_empty()
+        && scheduler.queued_count() == 0;
     for request in pending {
         totals.rejected += 1;
         outcomes.insert(
@@ -1815,7 +1828,11 @@ pub fn run_continuous_session<E: ContinuousEngine>(
                 generated_tokens: Vec::new(),
                 text: None,
                 stop_reason: None,
-                error: Some("arrival was not reached within the session boundary".to_string()),
+                error: Some(if input.drain_at_iteration.is_some() {
+                    "admission paused at the drain boundary".to_string()
+                } else {
+                    "arrival was not reached within the session boundary".to_string()
+                }),
                 admitted_iteration: None,
                 admitted_at_ms: None,
                 admitted_at_ns: None,
@@ -2094,6 +2111,7 @@ pub fn run_continuous_session<E: ContinuousEngine>(
         observation,
         reconciliation,
         totals,
+        drained,
         session_error: engine_error,
         limitations: vec![
             "sequence removal releases native KV cells, not measured physical pages".to_string(),
@@ -2440,6 +2458,7 @@ mod tests {
             vram_budget_bytes: 0,
             headroom_bytes: 0,
             vram_domain: MemoryDomain::Device("gpu0".to_string()),
+            drain_at_iteration: None,
         }
     }
 
@@ -2872,5 +2891,26 @@ mod tests {
             assert_eq!(outcome.configuration_identity, "runtime-config-v7");
             assert_eq!(outcome.policy_version, "autonomy-default-v1");
         }
+    }
+
+    #[test]
+    fn drain_boundary_pauses_admission_and_finishes_active_work() {
+        let mut input = input(
+            vec![
+                request(1, 2, Some(0)),
+                request(2, 2, Some(10)),
+                request(3, 2, Some(20)),
+            ],
+            1_000_000,
+        );
+        input.drain_at_iteration = Some(2);
+        let mut engine = FakeEngine::new();
+        let report = run_continuous_session(&mut engine, input).unwrap();
+        assert_eq!(report.outcomes.iter().find(|o| o.request_id == 1).unwrap().state, ContinuousRequestState::Completed);
+        assert_eq!(report.outcomes.iter().find(|o| o.request_id == 2).unwrap().state, ContinuousRequestState::Rejected);
+        assert_eq!(report.outcomes.iter().find(|o| o.request_id == 3).unwrap().state, ContinuousRequestState::Rejected);
+        assert!(report.drained);
+        assert_eq!(report.reconciliation.ledger_active_bytes, 0);
+        assert_eq!(report.reconciliation.sequences_remaining, 0);
     }
 }

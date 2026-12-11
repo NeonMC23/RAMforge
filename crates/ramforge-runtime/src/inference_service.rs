@@ -411,6 +411,8 @@ pub struct ContinuousGenerationInput {
     pub vram_domain: MemoryDomain,
     #[serde(default)]
     pub configuration_version: u64,
+    #[serde(default)]
+    pub drain_at_iteration: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1526,6 +1528,7 @@ impl InferenceService {
             headroom_bytes: input.headroom_bytes,
             vram_domain: input.vram_domain,
             configuration_version: input.configuration_version,
+            drain_at_iteration: input.drain_at_iteration,
         };
         let mut engine = ForgeCoreContinuousEngine {
             session,
