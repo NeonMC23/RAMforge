@@ -214,6 +214,13 @@ cargo test --workspace
 1111 passed; 0 failed; 81 ignored
 ```
 
+At R10.17-C4 implementation:
+
+```text
+cargo test --workspace
+1111 passed; 0 failed; 82 ignored
+```
+
 R10.13 adds atomic adaptation bundles, operation-registry snapshots, robust
 stage-cost estimation, durable streaming operations and restart-storm evidence.
 
@@ -4279,6 +4286,24 @@ must not duplicate their acceptance criteria.
 - **Blockers/limits:** bounded heuristic candidate directions; no broad search.
 - **References:** R10_17 report.
 
+### R10-H-46 — Independent soak harness
+
+- **Status:** validated
+- **Priority:** P0
+- **Phase:** R10.17
+- **Description:** Durable soak experiment with manifest, ownership lock, PID
+  verification, detached monitor, periodic checkpoints and start/status/stop/verify.
+- **Rationale:** Soak must outlive one agent session.
+- **Dependencies:** E-33.
+- **Acceptance:** duplicate start rejected; status verifies PID; stop records
+  stopped; verify checks duration/integrity; smoke experiment.
+- **Implementation evidence:** `ramforge soak start/status/stop/verify/monitor`;
+  smoke experiment `soak-1796974244944`, duplicate start rejected, status alive,
+  stop recorded. Workload at `docs/handoff/R10_17C4_SOAK_WORKLOAD.json`.
+- **Blockers/limits:** 7,200 s run not yet executed; live counters are
+  post-run only.
+- **References:** R10_17C4 report.
+
 ### R10-E-33 — Two-hour continuous soak
 
 - **Status:** partially_implemented
@@ -4290,10 +4315,12 @@ must not duplicate their acceptance criteria.
 - **Dependencies:** E-32, H-42.
 - **Acceptance:** ≥2 h uninterrupted or explicit failure; no leaks; degradation
   analysis.
-- **Implementation evidence:** single continuous 1.5B mixed-request soak launched
-  with 256 requests/256–512 tokens; execution window did not permit 7200 s;
-  R10.14 29.2-minute campaign remains longest.
-- **Blockers/limits:** no two-hour run.
+- **Implementation evidence:** independent soak harness (`ramforge soak`) with
+  manifest/lock/PID checkpoints and start/status/stop/verify smoke-tested; reusable
+  256-request workload committed. A 7,200 s run has not been executed; R10.14
+  29.2-minute campaign remains longest.
+- **Blockers/limits:** no two-hour run; harness monitor lacks live request counters
+  until the final report.
 - **References:** R10_17 report.
 
 ## R10 ordering and phase summary

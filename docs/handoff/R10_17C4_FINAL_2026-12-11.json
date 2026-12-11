@@ -1,0 +1,391 @@
+{
+  "date": "2026-12-11",
+  "campaign": "R10.17-C4",
+  "soak_harness": {
+    "smoke_start": {
+      "experiment": "soak-1796974244944",
+      "path": "/tmp/r117c4_soak/soak-1796974244944",
+      "pid": 250501,
+      "target_seconds": 60
+    },
+    "duplicate_error": "Error: another soak is running: soak-1796974244944 pid 250501",
+    "status": {
+      "alive": true,
+      "elapsed_seconds": 2,
+      "manifest": {
+        "batch": 512,
+        "command": [
+          "schedule",
+          "continuous",
+          "/home/neon/Documents/CODE LOCAL/forge/models/SmolLM2-135M-Instruct-Q4_K_M/SmolLM2-135M-Instruct-Q4_K_M.gguf",
+          "--context",
+          "512",
+          "--batch",
+          "512",
+          "--ubatch",
+          "512",
+          "--max-active",
+          "4",
+          "--max-queue",
+          "512",
+          "--max-prefill-tokens",
+          "128",
+          "--max-tokens",
+          "8",
+          "--host-budget",
+          "512MiB",
+          "--headroom",
+          "32MiB",
+          "--requests-json",
+          "/tmp/r117c4_smoke_requests.json",
+          "--confirm",
+          "--json"
+        ],
+        "context": 512,
+        "experiment_id": "soak-1796974244944",
+        "host_budget": "512MiB",
+        "max_active": 4,
+        "max_tokens": 8,
+        "model": "/home/neon/Documents/CODE LOCAL/forge/models/SmolLM2-135M-Instruct-Q4_K_M/SmolLM2-135M-Instruct-Q4_K_M.gguf",
+        "pid": 250501,
+        "report_path": "/tmp/r117c4_soak/soak-1796974244944/report.json",
+        "requests_json": "/tmp/r117c4_smoke_requests.json",
+        "runtime_config": null,
+        "schema_version": 1,
+        "started_unix_ms": 1796974244944,
+        "status": "running",
+        "stderr_path": "/tmp/r117c4_soak/soak-1796974244944/stderr.log",
+        "stopped_unix_ms": null,
+        "target_seconds": 60,
+        "ubatch": 512
+      },
+      "process": {
+        "alive": true,
+        "rss_kb": 268504
+      }
+    },
+    "workload_manifest": "docs/handoff/R10_17C4_SOAK_WORKLOAD.json",
+    "target_command": "ramforge soak start <model> --requests-json docs/handoff/R10_17C4_SOAK_WORKLOAD.json --host-budget 768MiB --max-active 4 --max-tokens 512 --target-seconds 7200 --dir /tmp/ramforge-soak --confirm",
+    "verification_command": "ramforge soak verify <experiment-path>"
+  },
+  "two_hour_soak": {
+    "completed": false,
+    "achieved_seconds": 0,
+    "reason": "independent harness delivered and smoke-validated; 7200s run not executed in this environment"
+  },
+  "auto_cycle": {
+    "bundle_path": "/tmp/r117_ac_memory.bundle.json",
+    "closed_loop": {
+      "applied": {
+        "applied_version": 10,
+        "baseline_version": 9,
+        "conflicts": [],
+        "detail": "selected 1 compatible adaptation(s); rejected 0 candidate(s)",
+        "effective": {
+          "config": {
+            "max_active": 5,
+            "max_batch_tokens": 512,
+            "max_prefill_tokens": 48,
+            "policy": "balanced"
+          },
+          "schema_version": 1,
+          "updated_at_unix_ms": 1796970238009,
+          "version": 10
+        },
+        "operation_id": "auto-cycle-1796970237819",
+        "planning_ns": 29395,
+        "proposal_id": "auto-10-0",
+        "rejected_changes": [],
+        "schema_version": 1,
+        "selected_changes": [
+          "auto-10-0-ActiveSequences"
+        ],
+        "state": "applied",
+        "verification": "effective readback matched the applied configuration"
+      },
+      "baseline": {
+        "configuration_version": 4,
+        "failed": 0,
+        "p95_latency_ms": 1005.260239,
+        "quality_bps": 10000,
+        "samples": 256,
+        "throughput_tokens_per_second": 202.8836345693083
+      },
+      "candidate": {
+        "configuration_version": 10,
+        "failed": 0,
+        "p95_latency_ms": 1482.332452,
+        "quality_bps": 10000,
+        "samples": 256,
+        "throughput_tokens_per_second": 256.5339041085829
+      },
+      "decision": {
+        "autonomy": "operator-authoritative",
+        "baseline_version": 4,
+        "candidate_version": 10,
+        "evaluated_at_unix_ms": 1796970290436,
+        "improvement_bps": 2644,
+        "latency_regression_bps": 4745,
+        "reason": "improvement 2644 bps with bounded regression",
+        "schema_version": 1,
+        "verdict": "promote"
+      },
+      "rollback": null,
+      "state": {
+        "active_configuration_version": 10,
+        "consecutive_changes": 1,
+        "last_change_unix_ms": 1796970290436,
+        "last_decision_unix_ms": 1796970290436,
+        "rollbacks": 0,
+        "schema_version": 1,
+        "status": "promoted"
+      }
+    },
+    "generation": {
+      "abstained": false,
+      "blocked_by_memory": [],
+      "generated": [
+        {
+          "changes": [
+            {
+              "confidence_bps": 9000,
+              "evidence_count": 256,
+              "from": 4,
+              "max_value": 4096,
+              "min_value": 1,
+              "parameter": "active_sequences",
+              "resource_delta_host_bytes": 0,
+              "resource_delta_vram_bytes": 0,
+              "stale": false,
+              "to": 5
+            }
+          ],
+          "confidence_bps": 9000,
+          "expected_benefit_bps": 0,
+          "proposal_id": "auto-10-0",
+          "rationale": "auto candidate from queue_wait=22388.0ms p95=1005.3ms samples=256"
+        },
+        {
+          "changes": [
+            {
+              "confidence_bps": 9000,
+              "evidence_count": 256,
+              "from": 512,
+              "max_value": 8192,
+              "min_value": 1,
+              "parameter": "decode_batch_tokens",
+              "resource_delta_host_bytes": 0,
+              "resource_delta_vram_bytes": 0,
+              "stale": false,
+              "to": 640
+            }
+          ],
+          "confidence_bps": 9000,
+          "expected_benefit_bps": 0,
+          "proposal_id": "auto-10-1",
+          "rationale": "auto candidate from queue_wait=22388.0ms p95=1005.3ms samples=256"
+        },
+        {
+          "changes": [
+            {
+              "confidence_bps": 9000,
+              "evidence_count": 256,
+              "from": 48,
+              "max_value": 4096,
+              "min_value": 1,
+              "parameter": "prefill_budget_tokens",
+              "resource_delta_host_bytes": 0,
+              "resource_delta_vram_bytes": 0,
+              "stale": false,
+              "to": 24
+            }
+          ],
+          "confidence_bps": 9000,
+          "expected_benefit_bps": 0,
+          "proposal_id": "auto-10-2",
+          "rationale": "auto candidate from queue_wait=22388.0ms p95=1005.3ms samples=256"
+        }
+      ],
+      "reason": "selected 3 candidate(s) for version 10",
+      "rejected": [],
+      "schema_version": 1,
+      "selected": [
+        "auto-10-0",
+        "auto-10-1",
+        "auto-10-2"
+      ],
+      "workload_scope": "auto-cycle"
+    },
+    "generation_path": "/tmp/r117_ac_memory.generation.json"
+  },
+  "transition_fault_matrix": {
+    "before-pause": {
+      "fault_exit": 137,
+      "resume_exit": 0,
+      "evidence": {
+        "session_generation": 1,
+        "configuration_version": 4,
+        "workloads": [
+          [
+            "w1",
+            "completed",
+            2
+          ],
+          [
+            "w2",
+            "completed",
+            2
+          ]
+        ]
+      },
+      "error": ""
+    },
+    "after-pause": {
+      "fault_exit": 137,
+      "resume_exit": 0,
+      "evidence": {
+        "session_generation": 1,
+        "configuration_version": 4,
+        "workloads": [
+          [
+            "w1",
+            "completed",
+            2
+          ],
+          [
+            "w2",
+            "completed",
+            2
+          ]
+        ]
+      },
+      "error": ""
+    },
+    "after-drain": {
+      "fault_exit": 137,
+      "resume_exit": 0,
+      "evidence": {
+        "session_generation": 1,
+        "configuration_version": 4,
+        "workloads": [
+          [
+            "w1",
+            "completed",
+            2
+          ],
+          [
+            "w2",
+            "completed",
+            2
+          ]
+        ]
+      },
+      "error": ""
+    },
+    "before-commit": {
+      "fault_exit": 137,
+      "resume_exit": 0,
+      "evidence": {
+        "session_generation": 1,
+        "configuration_version": 4,
+        "workloads": [
+          [
+            "w1",
+            "completed",
+            2
+          ],
+          [
+            "w2",
+            "completed",
+            2
+          ]
+        ]
+      },
+      "error": ""
+    },
+    "after-commit": {
+      "fault_exit": 137,
+      "resume_exit": 0,
+      "evidence": {
+        "session_generation": 1,
+        "configuration_version": 4,
+        "workloads": [
+          [
+            "w1",
+            "completed",
+            2
+          ],
+          [
+            "w2",
+            "completed",
+            2
+          ]
+        ]
+      },
+      "error": ""
+    },
+    "before-resume": {
+      "fault_exit": 137,
+      "resume_exit": 0,
+      "evidence": {
+        "session_generation": 1,
+        "configuration_version": 4,
+        "workloads": [
+          [
+            "w1",
+            "completed",
+            2
+          ],
+          [
+            "w2",
+            "completed",
+            2
+          ]
+        ]
+      },
+      "error": ""
+    },
+    "after-resume": {
+      "fault_exit": 137,
+      "resume_exit": 0,
+      "evidence": {
+        "session_generation": 1,
+        "configuration_version": 4,
+        "workloads": [
+          [
+            "w1",
+            "completed",
+            2
+          ],
+          [
+            "w2",
+            "completed",
+            2
+          ]
+        ]
+      },
+      "error": ""
+    }
+  },
+  "combined_persistence": {
+    "config_operation_reconcile": true,
+    "transition_phases": 7,
+    "registry_fault_windows": 6,
+    "status": "partial"
+  },
+  "calibration_inherited": {
+    "samples": 38,
+    "mae_ns": 312942.94736842107,
+    "mape_bps": 1617,
+    "coverage_bps": 8421,
+    "mean_width_bps": 4142,
+    "underpredictions": 19,
+    "overpredictions": 19,
+    "insufficient_evidence": false
+  },
+  "tests": {
+    "workspace": "1111 passed; 0 failed; 82 ignored",
+    "runtime_real_ignored": "30 passed; 0 failed (225.5 s serial)",
+    "kv_sequences_real_ignored": "1 passed; 0 failed"
+  }
+}
