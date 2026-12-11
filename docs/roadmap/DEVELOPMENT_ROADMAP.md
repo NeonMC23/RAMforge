@@ -84,7 +84,7 @@ direction is not merely "run a model", but:
 | R7 — Core scheduler stabilization | validated | Lifecycle, bounded batching, admission, independent stopping |
 | R8 — Residency correction/stabilization | partially implemented | Supported/advisory scope corrected; native reclaim/migration absent |
 | R9 — Oversized I/O | partially implemented | Legacy CPU out-of-core execution and evidence; ForgeCore streaming and VRAM paths blocked |
-| R10 — Adaptive Runtime & Intelligent Resource Orchestration | partially implemented | R10.0–R10.15: versioned runtime config with per-request identity, multi-generation registry fault tests, bounded feedback, empirical interval coverage and crash-tested persistence; mid-session mutation, exact resume, shared streaming and heterogeneous execution blocked |
+| R10 — Adaptive Runtime & Intelligent Resource Orchestration | partially implemented | R10.0–R10.16: session-transition contracts, automatic candidate generation, config/operation reconciliation, versioned runtime identity and crash-tested persistence; running-session drain, exact resume, shared streaming and heterogeneous execution blocked |
 
 ## 2.2 Current test and evidence baseline
 
@@ -198,6 +198,13 @@ At R10.15 implementation:
 ```text
 cargo test --workspace
 1105 passed; 0 failed; 79 ignored
+```
+
+At R10.16 implementation:
+
+```text
+cargo test --workspace
+1110 passed; 0 failed; 80 ignored
 ```
 
 R10.13 adds atomic adaptation bundles, operation-registry snapshots, robust
@@ -4110,6 +4117,92 @@ must not duplicate their acceptance criteria.
 - **Blockers/limits:** campaign window/workstation time; no two-hour run.
 - **References:** R10_15 report.
 
+### R10-H-38 — Session transition contract
+
+- **Status:** partially_implemented
+- **Priority:** P0
+- **Phase:** R10.16
+- **Description:** Typed transition from a source configuration/session to a
+  target, with new-session adoption, drain-then-restart, migration rejection and
+  resource-overlap rejection.
+- **Rationale:** Config adoption must not silently change active requests.
+- **Dependencies:** H-30, H-33, H-34.
+- **Acceptance:** states; strategy; compatibility; request identity preservation;
+  resource checks; rollback provenance; real plans.
+- **Implementation evidence:** `plan_session_transition` and CLI
+  `optimize-continuous transition`; drain, migration-rejection and
+  resource-rejection plans produced.
+- **Blockers/limits:** drain orchestration is not executed automatically; no KV
+  migration.
+- **References:** R10_16 report.
+
+### R10-H-39 — Automatic candidate generation
+
+- **Status:** partially_implemented
+- **Priority:** P1
+- **Phase:** R10.16
+- **Description:** Bounded candidate generation from active config and workload
+  signal, failure/cooldown memory, adaptation arbitration and optional apply.
+- **Rationale:** Feedback evaluation existed but candidates were operator-supplied.
+- **Dependencies:** H-35, H-30.
+- **Acceptance:** bounded candidates; memory skip; arbitration; real apply;
+  durable operation.
+- **Implementation evidence:** `autotune` generated 3 candidates from a real
+  256-request report, selected all, applied `active_sequences 2→3` as config v4.
+- **Blockers/limits:** heuristic direction; no automatic post-apply evaluation;
+  failure memory only by signature/cooldown.
+- **References:** R10_16 report.
+
+### R10-H-40 — Cross-subsystem configuration/operation reconciliation
+
+- **Status:** validated
+- **Priority:** P0
+- **Phase:** R10.16
+- **Description:** Compare active configuration version with durable operation
+  records; detect config-without-operation and append durable repair operations.
+- **Rationale:** A config file can be updated before the operation journal record.
+- **Dependencies:** H-27, H-36.
+- **Acceptance:** real fault detection; missing-version report; repair via durable
+  proposed/arbitrated/authorized/completed records; consistency after repair.
+- **Implementation evidence:** `--fault-after-config` child exit 137; reconcile
+  reported missing version 1 and inconsistent; repair created records; second
+  reconcile consistent with no problems.
+- **Blockers/limits:** repair is explicit; no automatic startup reconciliation.
+- **References:** R10_16 report.
+
+### R10-H-41 — Unified runtime diagnostics
+
+- **Status:** partially_implemented
+- **Priority:** P2
+- **Phase:** R10.16
+- **Description:** Consolidate configuration, mutability, transition, feedback,
+  operation and recovery diagnostics.
+- **Rationale:** Operators must distinguish planned, applied, observed and
+  unsupported state.
+- **Dependencies:** H-34/35/38/40.
+- **Acceptance:** coherent bounded output; no fabricated active state.
+- **Implementation evidence:** `transition`, `autotune`, `reconcile`, `mutability`,
+  `feedback`, `operations`, supervisor health.
+- **Blockers/limits:** no single `runtime status` aggregation.
+- **References:** R10_16 report.
+
+### R10-E-32 — Two-hour sustained reliability
+
+- **Status:** partially_implemented
+- **Priority:** P1
+- **Phase:** R10.16
+- **Description:** At least two hours of continuous operation with adaptation,
+  registry growth, snapshots and controlled failures.
+- **Rationale:** 29.2 minutes is not multi-hour durability.
+- **Dependencies:** E-31, H-35, H-40.
+- **Acceptance:** actual duration ≥2 h or explicit limiting condition; no leaks;
+  degradation analysis.
+- **Implementation evidence:** 30-session soak launched with updated release and
+  stopped after one session due the campaign execution window; R10.14 29.2-minute
+  campaign remains the longest evidence.
+- **Blockers/limits:** no two-hour run.
+- **References:** R10_16 report.
+
 ## R10 ordering and phase summary
 
 1. R10.0 foundations (FND-01..08) precede any execution authority.
@@ -4144,6 +4237,9 @@ must not duplicate their acceptance criteria.
 14. R10.15 (H-33/34/35/36/37, E-31) matures identity, mutability, feedback and
     registry fault coverage. Mid-session mutation and a two-hour soak remain
     incomplete.
+15. R10.16 (H-38/39/40/41, E-32) adds transition contracts, automatic candidate
+    generation, reconciliation and repair. Running-session drain and the
+    two-hour soak remain incomplete.
 
 No R10 objective may be marked validated from a plan, ledger, interface or
 advisory model alone.

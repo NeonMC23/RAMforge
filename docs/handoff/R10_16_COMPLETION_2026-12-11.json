@@ -1,0 +1,401 @@
+{
+  "date": "2026-12-11",
+  "campaign": "R10.16",
+  "session_transitions": {
+    "drain": {
+      "schema_version": 1,
+      "transition_id": "t1",
+      "state": "validated",
+      "strategy": "drain_then_restart",
+      "compatibility": "requires_drain",
+      "reasons": [
+        "active requests retain their original configuration identity",
+        "new admissions pause until the target session is created",
+        "existing requests drain; no KV/request migration is performed"
+      ],
+      "active_requests_preserved": true,
+      "requires_pause": true,
+      "estimated_downtime_ms": 250,
+      "source_configuration_version": 1,
+      "target_configuration_version": 2,
+      "rollback_configuration_version": 1
+    },
+    "migration": {
+      "schema_version": 1,
+      "transition_id": "t1",
+      "state": "requires_intervention",
+      "strategy": "migrate",
+      "compatibility": "incompatible",
+      "reasons": [
+        "native context/request migration is not implemented; no request may silently change configuration"
+      ],
+      "active_requests_preserved": false,
+      "requires_pause": true,
+      "estimated_downtime_ms": 0,
+      "source_configuration_version": 1,
+      "target_configuration_version": 2,
+      "rollback_configuration_version": 1
+    },
+    "resource": {
+      "schema_version": 1,
+      "transition_id": "t1",
+      "state": "rejected",
+      "strategy": "drain_then_restart",
+      "compatibility": "incompatible",
+      "reasons": [
+        "transition overlap would exceed a hard resource budget"
+      ],
+      "active_requests_preserved": false,
+      "requires_pause": true,
+      "estimated_downtime_ms": 0,
+      "source_configuration_version": 1,
+      "target_configuration_version": 2,
+      "rollback_configuration_version": 1
+    }
+  },
+  "autotune": {
+    "active_version": 3,
+    "applied": {
+      "applied_version": 4,
+      "baseline_version": 3,
+      "conflicts": [],
+      "detail": "selected 1 compatible adaptation(s); rejected 0 candidate(s)",
+      "effective": {
+        "config": {
+          "max_active": 3,
+          "max_batch_tokens": 512,
+          "max_prefill_tokens": 48,
+          "policy": "balanced"
+        },
+        "schema_version": 1,
+        "updated_at_unix_ms": 1796947303377,
+        "version": 4
+      },
+      "operation_id": "autotune-1796947303377",
+      "planning_ns": 2097,
+      "proposal_id": "auto-4-0",
+      "rejected_changes": [],
+      "schema_version": 1,
+      "selected_changes": [
+        "auto-4-0-ActiveSequences"
+      ],
+      "state": "applied",
+      "verification": "effective readback matched the applied configuration"
+    },
+    "generation": {
+      "abstained": false,
+      "blocked_by_memory": [],
+      "generated": [
+        {
+          "changes": [
+            {
+              "confidence_bps": 9000,
+              "evidence_count": 256,
+              "from": 2,
+              "max_value": 4096,
+              "min_value": 1,
+              "parameter": "active_sequences",
+              "resource_delta_host_bytes": 0,
+              "resource_delta_vram_bytes": 0,
+              "stale": false,
+              "to": 3
+            }
+          ],
+          "confidence_bps": 9000,
+          "expected_benefit_bps": 0,
+          "proposal_id": "auto-4-0",
+          "rationale": "auto candidate from queue_wait=16849.0ms p95=1452.1ms samples=256"
+        },
+        {
+          "changes": [
+            {
+              "confidence_bps": 9000,
+              "evidence_count": 256,
+              "from": 512,
+              "max_value": 8192,
+              "min_value": 1,
+              "parameter": "decode_batch_tokens",
+              "resource_delta_host_bytes": 0,
+              "resource_delta_vram_bytes": 0,
+              "stale": false,
+              "to": 640
+            }
+          ],
+          "confidence_bps": 9000,
+          "expected_benefit_bps": 0,
+          "proposal_id": "auto-4-1",
+          "rationale": "auto candidate from queue_wait=16849.0ms p95=1452.1ms samples=256"
+        },
+        {
+          "changes": [
+            {
+              "confidence_bps": 9000,
+              "evidence_count": 256,
+              "from": 48,
+              "max_value": 4096,
+              "min_value": 1,
+              "parameter": "prefill_budget_tokens",
+              "resource_delta_host_bytes": 0,
+              "resource_delta_vram_bytes": 0,
+              "stale": false,
+              "to": 24
+            }
+          ],
+          "confidence_bps": 9000,
+          "expected_benefit_bps": 0,
+          "proposal_id": "auto-4-2",
+          "rationale": "auto candidate from queue_wait=16849.0ms p95=1452.1ms samples=256"
+        }
+      ],
+      "reason": "selected 3 candidate(s) for version 4",
+      "rejected": [],
+      "schema_version": 1,
+      "selected": [
+        "auto-4-0",
+        "auto-4-1",
+        "auto-4-2"
+      ],
+      "workload_scope": "runtime-config"
+    },
+    "memory_entries": 1,
+    "signal": {
+      "p95_latency_ms": 1452.104555,
+      "queue_wait_median_ms": 16849.0,
+      "samples": 256,
+      "throughput_tokens_per_second": 233.2875344346586,
+      "workload_scope": "runtime-config"
+    }
+  },
+  "reconcile": {
+    "before": {
+      "active_configuration_version": 1,
+      "consistent": false,
+      "missing_operation_versions": [
+        1
+      ],
+      "recorded_operation_versions": [],
+      "registry_problems": []
+    },
+    "repair": {
+      "active_configuration_version": 1,
+      "consistent": true,
+      "missing_operation_versions": [],
+      "recorded_operation_versions": [
+        1
+      ],
+      "registry_problems": []
+    },
+    "after": {
+      "active_configuration_version": 1,
+      "consistent": true,
+      "missing_operation_versions": [],
+      "recorded_operation_versions": [
+        1
+      ],
+      "registry_problems": []
+    }
+  },
+  "feedback_r10_15": {
+    "promote": {
+      "applied": {
+        "applied_version": 3,
+        "baseline_version": 2,
+        "conflicts": [],
+        "detail": "selected 1 compatible adaptation(s); rejected 0 candidate(s)",
+        "effective": {
+          "config": {
+            "max_active": 2,
+            "max_batch_tokens": 512,
+            "max_prefill_tokens": 48,
+            "policy": "balanced"
+          },
+          "schema_version": 1,
+          "updated_at_unix_ms": 1796944392922,
+          "version": 3
+        },
+        "operation_id": "fb-op1",
+        "planning_ns": 69676,
+        "proposal_id": "fb1",
+        "rejected_changes": [],
+        "schema_version": 1,
+        "selected_changes": [
+          "fb1-PrefillBudgetTokens"
+        ],
+        "state": "applied",
+        "verification": "effective readback matched the applied configuration"
+      },
+      "baseline": {
+        "configuration_version": 0,
+        "failed": 0,
+        "p95_latency_ms": 1452.104555,
+        "quality_bps": 10000,
+        "samples": 256,
+        "throughput_tokens_per_second": 233.2875344346586
+      },
+      "candidate": {
+        "configuration_version": 0,
+        "failed": 0,
+        "p95_latency_ms": 1012.070152,
+        "quality_bps": 10000,
+        "samples": 256,
+        "throughput_tokens_per_second": 269.1308365721618
+      },
+      "decision": {
+        "autonomy": "operator-authorized",
+        "baseline_version": 0,
+        "candidate_version": 0,
+        "evaluated_at_unix_ms": 1796944392921,
+        "improvement_bps": 1536,
+        "latency_regression_bps": -3030,
+        "reason": "improvement 1536 bps with bounded regression",
+        "schema_version": 1,
+        "verdict": "promote"
+      },
+      "state": {
+        "active_configuration_version": 3,
+        "consecutive_changes": 1,
+        "last_change_unix_ms": 1796944392921,
+        "last_decision_unix_ms": 1796944392921,
+        "rollbacks": 0,
+        "schema_version": 1,
+        "status": "promoted"
+      }
+    },
+    "reject": {
+      "applied": null,
+      "baseline": {
+        "configuration_version": 0,
+        "failed": 0,
+        "p95_latency_ms": 1012.070152,
+        "quality_bps": 10000,
+        "samples": 256,
+        "throughput_tokens_per_second": 269.1308365721618
+      },
+      "candidate": {
+        "configuration_version": 0,
+        "failed": 0,
+        "p95_latency_ms": 1452.104555,
+        "quality_bps": 10000,
+        "samples": 256,
+        "throughput_tokens_per_second": 233.2875344346586
+      },
+      "decision": {
+        "autonomy": "operator-authorized",
+        "baseline_version": 0,
+        "candidate_version": 0,
+        "evaluated_at_unix_ms": 1796944404529,
+        "improvement_bps": -1331,
+        "latency_regression_bps": 4347,
+        "reason": "latency regression 4347 bps",
+        "schema_version": 1,
+        "verdict": "reject"
+      },
+      "state": {
+        "active_configuration_version": null,
+        "consecutive_changes": 0,
+        "last_change_unix_ms": null,
+        "last_decision_unix_ms": 1796944404529,
+        "rollbacks": 0,
+        "schema_version": 1,
+        "status": "idle"
+      }
+    },
+    "abstain": {
+      "applied": null,
+      "baseline": {
+        "configuration_version": 1,
+        "failed": 0,
+        "p95_latency_ms": 106.977832,
+        "quality_bps": 10000,
+        "samples": 1,
+        "throughput_tokens_per_second": 74.61126133881328
+      },
+      "candidate": {
+        "configuration_version": 1,
+        "failed": 0,
+        "p95_latency_ms": 106.977832,
+        "quality_bps": 10000,
+        "samples": 1,
+        "throughput_tokens_per_second": 74.61126133881328
+      },
+      "decision": {
+        "autonomy": "operator-authorized",
+        "baseline_version": 1,
+        "candidate_version": 1,
+        "evaluated_at_unix_ms": 1796944399869,
+        "improvement_bps": 0,
+        "latency_regression_bps": 0,
+        "reason": "insufficient observations",
+        "schema_version": 1,
+        "verdict": "abstain"
+      },
+      "state": {
+        "active_configuration_version": null,
+        "consecutive_changes": 0,
+        "last_change_unix_ms": null,
+        "last_decision_unix_ms": 1796944399869,
+        "rollbacks": 0,
+        "schema_version": 1,
+        "status": "idle"
+      }
+    },
+    "cooldown": {
+      "applied": null,
+      "baseline": {
+        "configuration_version": 0,
+        "failed": 0,
+        "p95_latency_ms": 1452.104555,
+        "quality_bps": 10000,
+        "samples": 256,
+        "throughput_tokens_per_second": 233.2875344346586
+      },
+      "candidate": {
+        "configuration_version": 0,
+        "failed": 0,
+        "p95_latency_ms": 1012.070152,
+        "quality_bps": 10000,
+        "samples": 256,
+        "throughput_tokens_per_second": 269.1308365721618
+      },
+      "decision": {
+        "autonomy": "operator-authorized",
+        "baseline_version": 0,
+        "candidate_version": 0,
+        "evaluated_at_unix_ms": 1796944400258,
+        "improvement_bps": 1536,
+        "latency_regression_bps": -3030,
+        "reason": "cooldown remaining 52663 ms",
+        "schema_version": 1,
+        "verdict": "cooldown"
+      },
+      "state": {
+        "active_configuration_version": 3,
+        "consecutive_changes": 1,
+        "last_change_unix_ms": 1796944392921,
+        "last_decision_unix_ms": 1796944400258,
+        "rollbacks": 0,
+        "schema_version": 1,
+        "status": "promoted"
+      }
+    }
+  },
+  "calibration_inherited": {
+    "samples": 38,
+    "mae_ns": 312942.94736842107,
+    "mape_bps": 1617,
+    "coverage_bps": 8421,
+    "mean_width_bps": 4142,
+    "underpredictions": 19,
+    "overpredictions": 19,
+    "insufficient_evidence": false
+  },
+  "soak": {
+    "r10_14_sessions": 26,
+    "r10_14_minutes": 29.2,
+    "r10_14_tokens": 345040,
+    "r10_16_attempted_target_sessions": 30,
+    "r10_16_completed_sessions": 1,
+    "r10_16_stopped_reason": "campaign execution window; not a two-hour claim"
+  },
+  "tests": null
+}
