@@ -1,0 +1,937 @@
+{
+  "date": "2026-12-11",
+  "campaign": "R10.17-C3",
+  "auto_cycle": {
+    "bundle_path": "/tmp/r117_ac_memory.bundle.json",
+    "closed_loop": {
+      "applied": {
+        "applied_version": 10,
+        "baseline_version": 9,
+        "conflicts": [],
+        "detail": "selected 1 compatible adaptation(s); rejected 0 candidate(s)",
+        "effective": {
+          "config": {
+            "max_active": 5,
+            "max_batch_tokens": 512,
+            "max_prefill_tokens": 48,
+            "policy": "balanced"
+          },
+          "schema_version": 1,
+          "updated_at_unix_ms": 1796970238009,
+          "version": 10
+        },
+        "operation_id": "auto-cycle-1796970237819",
+        "planning_ns": 29395,
+        "proposal_id": "auto-10-0",
+        "rejected_changes": [],
+        "schema_version": 1,
+        "selected_changes": [
+          "auto-10-0-ActiveSequences"
+        ],
+        "state": "applied",
+        "verification": "effective readback matched the applied configuration"
+      },
+      "baseline": {
+        "configuration_version": 4,
+        "failed": 0,
+        "p95_latency_ms": 1005.260239,
+        "quality_bps": 10000,
+        "samples": 256,
+        "throughput_tokens_per_second": 202.8836345693083
+      },
+      "candidate": {
+        "configuration_version": 10,
+        "failed": 0,
+        "p95_latency_ms": 1482.332452,
+        "quality_bps": 10000,
+        "samples": 256,
+        "throughput_tokens_per_second": 256.5339041085829
+      },
+      "decision": {
+        "autonomy": "operator-authoritative",
+        "baseline_version": 4,
+        "candidate_version": 10,
+        "evaluated_at_unix_ms": 1796970290436,
+        "improvement_bps": 2644,
+        "latency_regression_bps": 4745,
+        "reason": "improvement 2644 bps with bounded regression",
+        "schema_version": 1,
+        "verdict": "promote"
+      },
+      "rollback": null,
+      "state": {
+        "active_configuration_version": 10,
+        "consecutive_changes": 1,
+        "last_change_unix_ms": 1796970290436,
+        "last_decision_unix_ms": 1796970290436,
+        "rollbacks": 0,
+        "schema_version": 1,
+        "status": "promoted"
+      }
+    },
+    "generation": {
+      "abstained": false,
+      "blocked_by_memory": [],
+      "generated": [
+        {
+          "changes": [
+            {
+              "confidence_bps": 9000,
+              "evidence_count": 256,
+              "from": 4,
+              "max_value": 4096,
+              "min_value": 1,
+              "parameter": "active_sequences",
+              "resource_delta_host_bytes": 0,
+              "resource_delta_vram_bytes": 0,
+              "stale": false,
+              "to": 5
+            }
+          ],
+          "confidence_bps": 9000,
+          "expected_benefit_bps": 0,
+          "proposal_id": "auto-10-0",
+          "rationale": "auto candidate from queue_wait=22388.0ms p95=1005.3ms samples=256"
+        },
+        {
+          "changes": [
+            {
+              "confidence_bps": 9000,
+              "evidence_count": 256,
+              "from": 512,
+              "max_value": 8192,
+              "min_value": 1,
+              "parameter": "decode_batch_tokens",
+              "resource_delta_host_bytes": 0,
+              "resource_delta_vram_bytes": 0,
+              "stale": false,
+              "to": 640
+            }
+          ],
+          "confidence_bps": 9000,
+          "expected_benefit_bps": 0,
+          "proposal_id": "auto-10-1",
+          "rationale": "auto candidate from queue_wait=22388.0ms p95=1005.3ms samples=256"
+        },
+        {
+          "changes": [
+            {
+              "confidence_bps": 9000,
+              "evidence_count": 256,
+              "from": 48,
+              "max_value": 4096,
+              "min_value": 1,
+              "parameter": "prefill_budget_tokens",
+              "resource_delta_host_bytes": 0,
+              "resource_delta_vram_bytes": 0,
+              "stale": false,
+              "to": 24
+            }
+          ],
+          "confidence_bps": 9000,
+          "expected_benefit_bps": 0,
+          "proposal_id": "auto-10-2",
+          "rationale": "auto candidate from queue_wait=22388.0ms p95=1005.3ms samples=256"
+        }
+      ],
+      "reason": "selected 3 candidate(s) for version 10",
+      "rejected": [],
+      "schema_version": 1,
+      "selected": [
+        "auto-10-0",
+        "auto-10-1",
+        "auto-10-2"
+      ],
+      "workload_scope": "auto-cycle"
+    },
+    "generation_path": "/tmp/r117_ac_memory.generation.json"
+  },
+  "session_transition": {
+    "success": {
+      "drain_ticks": [
+        {
+          "admitted": [],
+          "completed": [
+            "w1"
+          ],
+          "deferred": [],
+          "failed": [],
+          "gep_explanation": "no workload was admitted at this supervision boundary",
+          "gep_planning_ns": 3074,
+          "gep_selected": [],
+          "journal_sequence": 11,
+          "remaining": 0,
+          "state": "idle"
+        }
+      ],
+      "new_configuration_version": 4,
+      "new_session": "session-v4-1796950345770",
+      "new_ticks": [
+        {
+          "admitted": [
+            "w2"
+          ],
+          "completed": [
+            "w2"
+          ],
+          "deferred": [],
+          "failed": [],
+          "gep_explanation": "admitted 1 workload(s) at the supervision boundary",
+          "gep_planning_ns": 6586,
+          "gep_selected": [
+            "w2"
+          ],
+          "journal_sequence": 20,
+          "remaining": 0,
+          "state": "idle"
+        }
+      ],
+      "old_configuration_version": 3,
+      "old_session": "session-0",
+      "snapshot": {
+        "active_session_id": "session-v4-1796950345770",
+        "admission_paused": false,
+        "clean_shutdown": false,
+        "configuration_version": 4,
+        "generation": 0,
+        "journal_path": "/tmp/r117_t2_journal.jsonl",
+        "last_gep_decision": {
+          "abstained": false,
+          "arbitration_id": "supervision-arb-1796950345773",
+          "committed_operations_unchanged": true,
+          "decisions": [
+            {
+              "fair_score": 0,
+              "reason": "fits current slots and resource budget",
+              "verdict": "admit",
+              "workload_id": "w2"
+            }
+          ],
+          "explanation": "admitted 1 workload(s) at the supervision boundary",
+          "feasible": true,
+          "planning_ns": 6586,
+          "schema_version": 1,
+          "selected": [
+            "w2"
+          ]
+        },
+        "last_heartbeat_unix_ms": 1796950345773,
+        "limitations": [
+          "foreground supervisor only; no system service installation",
+          "committed native operations are never replayed after interruption"
+        ],
+        "pending_recovery": [],
+        "policy": {
+          "automatic_recovery": false,
+          "host_budget_bytes": 536870912,
+          "max_active_workloads": 1,
+          "max_queue": 32,
+          "policy_id": "default-supervisor",
+          "recovery_cooldown_ms": 60000,
+          "schema_version": 1,
+          "version": 1,
+          "vram_budget_bytes": 0,
+          "weights": {}
+        },
+        "schema_version": 1,
+        "sequence": 20,
+        "session_generation": 1,
+        "started_at_unix_ms": 1796950345177,
+        "state": "idle",
+        "supervisor_id": "supervisor-1796950345177",
+        "transition_phase": "idle",
+        "workloads": [
+          {
+            "admitted_at_unix_ms": 1796950345180,
+            "attempts": 0,
+            "completed_at_unix_ms": 1796950345769,
+            "created_at_unix_ms": 1796950345178,
+            "error": null,
+            "estimated_host_bytes": 8388608,
+            "estimated_vram_bytes": 0,
+            "execution": {
+              "batch": 512,
+              "context": 512,
+              "execution_kind": "continuous",
+              "headroom_bytes": 33554432,
+              "max_tokens": 8,
+              "model_path": "/home/neon/Documents/CODE LOCAL/forge/models/SmolLM2-135M-Instruct-Q4_K_M/SmolLM2-135M-Instruct-Q4_K_M.gguf",
+              "prompt": null,
+              "requests_json": "/tmp/r117_requests.json",
+              "ubatch": 512
+            },
+            "last_reconciled_unix_ms": 1796950345769,
+            "operation_id": "w1:attempt-1",
+            "outcome": {
+              "completed": 1,
+              "detail": "reconciled",
+              "failed": 0,
+              "generated_tokens": 2,
+              "ledger_active_bytes": 0,
+              "sequences_remaining": 0,
+              "session_id": "continuous-1796950345720",
+              "state": "completed"
+            },
+            "output_exposed": false,
+            "parent_operation_id": null,
+            "parent_result_id": null,
+            "priority": 1,
+            "provenance": {
+              "acknowledged_tokens": 0,
+              "attempt": 1,
+              "committed_tokens": 2,
+              "exposed_tokens": 0,
+              "generated_tokens": 2,
+              "output_state": "persisted",
+              "parent_result_id": null,
+              "persisted_tokens": 2,
+              "result_id": "w1:result:attempt-1",
+              "text_persisted": false
+            },
+            "recovery_decision": null,
+            "recovery_required": false,
+            "served_tokens": 2,
+            "state": "completed",
+            "weight": 4,
+            "workload_id": "w1",
+            "workload_key": null
+          },
+          {
+            "admitted_at_unix_ms": 1796950345773,
+            "attempts": 0,
+            "completed_at_unix_ms": 1796950346270,
+            "created_at_unix_ms": 1796950345772,
+            "error": null,
+            "estimated_host_bytes": 8388608,
+            "estimated_vram_bytes": 0,
+            "execution": {
+              "batch": 512,
+              "context": 512,
+              "execution_kind": "continuous",
+              "headroom_bytes": 33554432,
+              "max_tokens": 8,
+              "model_path": "/home/neon/Documents/CODE LOCAL/forge/models/SmolLM2-135M-Instruct-Q4_K_M/SmolLM2-135M-Instruct-Q4_K_M.gguf",
+              "prompt": null,
+              "requests_json": "/tmp/r117_requests.json",
+              "ubatch": 512
+            },
+            "last_reconciled_unix_ms": 1796950346270,
+            "operation_id": "w2:attempt-1",
+            "outcome": {
+              "completed": 1,
+              "detail": "reconciled",
+              "failed": 0,
+              "generated_tokens": 2,
+              "ledger_active_bytes": 0,
+              "sequences_remaining": 0,
+              "session_id": "continuous-1796950346218",
+              "state": "completed"
+            },
+            "output_exposed": false,
+            "parent_operation_id": null,
+            "parent_result_id": null,
+            "priority": 1,
+            "provenance": {
+              "acknowledged_tokens": 0,
+              "attempt": 1,
+              "committed_tokens": 2,
+              "exposed_tokens": 0,
+              "generated_tokens": 2,
+              "output_state": "persisted",
+              "parent_result_id": null,
+              "persisted_tokens": 2,
+              "result_id": "w2:result:attempt-1",
+              "text_persisted": false
+            },
+            "recovery_decision": null,
+            "recovery_required": false,
+            "served_tokens": 2,
+            "state": "completed",
+            "weight": 4,
+            "workload_id": "w2",
+            "workload_key": null
+          }
+        ]
+      }
+    },
+    "failure_resume": {
+      "drain_ticks": [
+        {
+          "admitted": [],
+          "completed": [
+            "w1"
+          ],
+          "deferred": [],
+          "failed": [],
+          "gep_explanation": "no workload was admitted at this supervision boundary",
+          "gep_planning_ns": 2563,
+          "gep_selected": [],
+          "journal_sequence": 32,
+          "remaining": 0,
+          "state": "idle"
+        }
+      ],
+      "new_configuration_version": 4,
+      "new_session": "session-v4-1796950439673",
+      "new_ticks": [
+        {
+          "admitted": [
+            "w2"
+          ],
+          "completed": [
+            "w2"
+          ],
+          "deferred": [],
+          "failed": [],
+          "gep_explanation": "admitted 1 workload(s) at the supervision boundary",
+          "gep_planning_ns": 5053,
+          "gep_selected": [
+            "w2"
+          ],
+          "journal_sequence": 41,
+          "remaining": 0,
+          "state": "idle"
+        }
+      ],
+      "old_configuration_version": 3,
+      "old_session": "session-0",
+      "snapshot": {
+        "active_session_id": "session-v4-1796950439673",
+        "admission_paused": false,
+        "clean_shutdown": false,
+        "configuration_version": 4,
+        "generation": 19,
+        "journal_path": "/tmp/r117_f_journal.jsonl",
+        "last_gep_decision": {
+          "abstained": false,
+          "arbitration_id": "supervision-arb-1796950439675",
+          "committed_operations_unchanged": true,
+          "decisions": [
+            {
+              "fair_score": 0,
+              "reason": "fits current slots and resource budget",
+              "verdict": "admit",
+              "workload_id": "w2"
+            }
+          ],
+          "explanation": "admitted 1 workload(s) at the supervision boundary",
+          "feasible": true,
+          "planning_ns": 5053,
+          "schema_version": 1,
+          "selected": [
+            "w2"
+          ]
+        },
+        "last_heartbeat_unix_ms": 1796950439675,
+        "limitations": [
+          "foreground supervisor only; no system service installation",
+          "committed native operations are never replayed after interruption"
+        ],
+        "pending_recovery": [],
+        "policy": {
+          "automatic_recovery": false,
+          "host_budget_bytes": 536870912,
+          "max_active_workloads": 1,
+          "max_queue": 32,
+          "policy_id": "default-supervisor",
+          "recovery_cooldown_ms": 60000,
+          "schema_version": 1,
+          "version": 1,
+          "vram_budget_bytes": 0,
+          "weights": {}
+        },
+        "schema_version": 1,
+        "sequence": 41,
+        "session_generation": 1,
+        "started_at_unix_ms": 1796950388875,
+        "state": "idle",
+        "supervisor_id": "supervisor-1796950388875",
+        "transition_phase": "idle",
+        "workloads": [
+          {
+            "admitted_at_unix_ms": 1796950439139,
+            "attempts": 1,
+            "completed_at_unix_ms": 1796950439671,
+            "created_at_unix_ms": 1796950388876,
+            "error": null,
+            "estimated_host_bytes": 8388608,
+            "estimated_vram_bytes": 0,
+            "execution": {
+              "batch": 512,
+              "context": 512,
+              "execution_kind": "continuous",
+              "headroom_bytes": 33554432,
+              "max_tokens": 8,
+              "model_path": "/home/neon/Documents/CODE LOCAL/forge/models/SmolLM2-135M-Instruct-Q4_K_M/SmolLM2-135M-Instruct-Q4_K_M.gguf",
+              "prompt": null,
+              "requests_json": "/tmp/r117_requests.json",
+              "ubatch": 512
+            },
+            "last_reconciled_unix_ms": 1796950439671,
+            "operation_id": "w1:attempt-2",
+            "outcome": {
+              "completed": 1,
+              "detail": "reconciled",
+              "failed": 0,
+              "generated_tokens": 2,
+              "ledger_active_bytes": 0,
+              "sequences_remaining": 0,
+              "session_id": "continuous-1796950439620",
+              "state": "completed"
+            },
+            "output_exposed": false,
+            "parent_operation_id": "w1:attempt-1",
+            "parent_result_id": null,
+            "priority": 1,
+            "provenance": {
+              "acknowledged_tokens": 0,
+              "attempt": 2,
+              "committed_tokens": 2,
+              "exposed_tokens": 0,
+              "generated_tokens": 2,
+              "output_state": "persisted",
+              "parent_result_id": null,
+              "persisted_tokens": 2,
+              "result_id": "w1:result:attempt-2",
+              "text_persisted": false
+            },
+            "recovery_decision": "restart-from-beginning authorized by transition-recovery",
+            "recovery_required": false,
+            "served_tokens": 2,
+            "state": "completed",
+            "weight": 4,
+            "workload_id": "w1",
+            "workload_key": null
+          },
+          {
+            "admitted_at_unix_ms": 1796950439675,
+            "attempts": 0,
+            "completed_at_unix_ms": 1796950440170,
+            "created_at_unix_ms": 1796950439674,
+            "error": null,
+            "estimated_host_bytes": 8388608,
+            "estimated_vram_bytes": 0,
+            "execution": {
+              "batch": 512,
+              "context": 512,
+              "execution_kind": "continuous",
+              "headroom_bytes": 33554432,
+              "max_tokens": 8,
+              "model_path": "/home/neon/Documents/CODE LOCAL/forge/models/SmolLM2-135M-Instruct-Q4_K_M/SmolLM2-135M-Instruct-Q4_K_M.gguf",
+              "prompt": null,
+              "requests_json": "/tmp/r117_requests.json",
+              "ubatch": 512
+            },
+            "last_reconciled_unix_ms": 1796950440170,
+            "operation_id": "w2:attempt-1",
+            "outcome": {
+              "completed": 1,
+              "detail": "reconciled",
+              "failed": 0,
+              "generated_tokens": 2,
+              "ledger_active_bytes": 0,
+              "sequences_remaining": 0,
+              "session_id": "continuous-1796950440119",
+              "state": "completed"
+            },
+            "output_exposed": false,
+            "parent_operation_id": null,
+            "parent_result_id": null,
+            "priority": 1,
+            "provenance": {
+              "acknowledged_tokens": 0,
+              "attempt": 1,
+              "committed_tokens": 2,
+              "exposed_tokens": 0,
+              "generated_tokens": 2,
+              "output_state": "persisted",
+              "parent_result_id": null,
+              "persisted_tokens": 2,
+              "result_id": "w2:result:attempt-1",
+              "text_persisted": false
+            },
+            "recovery_decision": null,
+            "recovery_required": false,
+            "served_tokens": 2,
+            "state": "completed",
+            "weight": 4,
+            "workload_id": "w2",
+            "workload_key": null
+          }
+        ]
+      }
+    },
+    "fault_matrix": {
+      "before-pause": {
+        "fault_exit": 137,
+        "resume_exit": 0,
+        "evidence": {
+          "session_generation": 1,
+          "configuration_version": 4,
+          "workloads": [
+            [
+              "w1",
+              "completed",
+              2
+            ],
+            [
+              "w2",
+              "completed",
+              2
+            ]
+          ]
+        },
+        "error": ""
+      },
+      "after-pause": {
+        "fault_exit": 137,
+        "resume_exit": 0,
+        "evidence": {
+          "session_generation": 1,
+          "configuration_version": 4,
+          "workloads": [
+            [
+              "w1",
+              "completed",
+              2
+            ],
+            [
+              "w2",
+              "completed",
+              2
+            ]
+          ]
+        },
+        "error": ""
+      },
+      "after-drain": {
+        "fault_exit": 137,
+        "resume_exit": 0,
+        "evidence": {
+          "session_generation": 1,
+          "configuration_version": 4,
+          "workloads": [
+            [
+              "w1",
+              "completed",
+              2
+            ],
+            [
+              "w2",
+              "completed",
+              2
+            ]
+          ]
+        },
+        "error": ""
+      },
+      "before-commit": {
+        "fault_exit": 137,
+        "resume_exit": 0,
+        "evidence": {
+          "session_generation": 1,
+          "configuration_version": 4,
+          "workloads": [
+            [
+              "w1",
+              "completed",
+              2
+            ],
+            [
+              "w2",
+              "completed",
+              2
+            ]
+          ]
+        },
+        "error": ""
+      },
+      "after-commit": {
+        "fault_exit": 137,
+        "resume_exit": 0,
+        "evidence": {
+          "session_generation": 1,
+          "configuration_version": 4,
+          "workloads": [
+            [
+              "w1",
+              "completed",
+              2
+            ],
+            [
+              "w2",
+              "completed",
+              2
+            ]
+          ]
+        },
+        "error": ""
+      },
+      "before-resume": {
+        "fault_exit": 137,
+        "resume_exit": 0,
+        "evidence": {
+          "session_generation": 1,
+          "configuration_version": 4,
+          "workloads": [
+            [
+              "w1",
+              "completed",
+              2
+            ],
+            [
+              "w2",
+              "completed",
+              2
+            ]
+          ]
+        },
+        "error": ""
+      },
+      "after-resume": {
+        "fault_exit": 137,
+        "resume_exit": 0,
+        "evidence": {
+          "session_generation": 1,
+          "configuration_version": 4,
+          "workloads": [
+            [
+              "w1",
+              "completed",
+              2
+            ],
+            [
+              "w2",
+              "completed",
+              2
+            ]
+          ]
+        },
+        "error": ""
+      }
+    }
+  },
+  "closed_loop_reject": {
+    "applied": {
+      "applied_version": 7,
+      "baseline_version": 6,
+      "conflicts": [],
+      "detail": "selected 1 compatible adaptation(s); rejected 0 candidate(s)",
+      "effective": {
+        "config": {
+          "max_active": 4,
+          "max_batch_tokens": 512,
+          "max_prefill_tokens": 48,
+          "policy": "balanced"
+        },
+        "schema_version": 1,
+        "updated_at_unix_ms": 1796950739070,
+        "version": 7
+      },
+      "operation_id": "cl-op2",
+      "planning_ns": 27203,
+      "proposal_id": "cl2",
+      "rejected_changes": [],
+      "schema_version": 1,
+      "selected_changes": [
+        "cl2-ActiveSequences"
+      ],
+      "state": "applied",
+      "verification": "effective readback matched the applied configuration"
+    },
+    "baseline": {
+      "configuration_version": 4,
+      "failed": 0,
+      "p95_latency_ms": 1005.260239,
+      "quality_bps": 10000,
+      "samples": 256,
+      "throughput_tokens_per_second": 202.8836345693083
+    },
+    "candidate": {
+      "configuration_version": 7,
+      "failed": 0,
+      "p95_latency_ms": 1349.646504,
+      "quality_bps": 10000,
+      "samples": 256,
+      "throughput_tokens_per_second": 204.5953785688965
+    },
+    "decision": {
+      "autonomy": "operator-authorized",
+      "baseline_version": 4,
+      "candidate_version": 7,
+      "evaluated_at_unix_ms": 1796950804768,
+      "improvement_bps": 84,
+      "latency_regression_bps": 3425,
+      "reason": "latency regression 3425 bps",
+      "schema_version": 1,
+      "verdict": "reject"
+    },
+    "rollback": {
+      "applied_version": 8,
+      "baseline_version": 7,
+      "conflicts": [],
+      "detail": "selected 1 compatible adaptation(s); rejected 0 candidate(s)",
+      "effective": {
+        "config": {
+          "max_active": 3,
+          "max_batch_tokens": 512,
+          "max_prefill_tokens": 48,
+          "policy": "balanced"
+        },
+        "schema_version": 1,
+        "updated_at_unix_ms": 1796950804768,
+        "version": 8
+      },
+      "operation_id": "cl-op2-rollback",
+      "planning_ns": 11205,
+      "proposal_id": "cl2-rollback",
+      "rejected_changes": [],
+      "schema_version": 1,
+      "selected_changes": [
+        "cl2-rollback-ActiveSequences"
+      ],
+      "state": "applied",
+      "verification": "effective readback matched the applied configuration"
+    },
+    "state": {
+      "active_configuration_version": null,
+      "consecutive_changes": 0,
+      "last_change_unix_ms": 1796950804768,
+      "last_decision_unix_ms": 1796950804768,
+      "rollbacks": 1,
+      "schema_version": 1,
+      "status": "rollback"
+    }
+  },
+  "closed_loop_promote": {
+    "applied": {
+      "applied_version": 9,
+      "baseline_version": 8,
+      "conflicts": [],
+      "detail": "selected 1 compatible adaptation(s); rejected 0 candidate(s)",
+      "effective": {
+        "config": {
+          "max_active": 4,
+          "max_batch_tokens": 512,
+          "max_prefill_tokens": 48,
+          "policy": "balanced"
+        },
+        "schema_version": 1,
+        "updated_at_unix_ms": 1796950826398,
+        "version": 9
+      },
+      "operation_id": "cl-op3",
+      "planning_ns": 30140,
+      "proposal_id": "cl3",
+      "rejected_changes": [],
+      "schema_version": 1,
+      "selected_changes": [
+        "cl3-ActiveSequences"
+      ],
+      "state": "applied",
+      "verification": "effective readback matched the applied configuration"
+    },
+    "baseline": {
+      "configuration_version": 4,
+      "failed": 0,
+      "p95_latency_ms": 1005.260239,
+      "quality_bps": 10000,
+      "samples": 256,
+      "throughput_tokens_per_second": 202.8836345693083
+    },
+    "candidate": {
+      "configuration_version": 9,
+      "failed": 0,
+      "p95_latency_ms": 1137.555933,
+      "quality_bps": 10000,
+      "samples": 256,
+      "throughput_tokens_per_second": 254.36092000747325
+    },
+    "decision": {
+      "autonomy": "operator-authoritative",
+      "baseline_version": 4,
+      "candidate_version": 9,
+      "evaluated_at_unix_ms": 1796950879184,
+      "improvement_bps": 2537,
+      "latency_regression_bps": 1316,
+      "reason": "improvement 2537 bps with bounded regression",
+      "schema_version": 1,
+      "verdict": "promote"
+    },
+    "rollback": null,
+    "state": {
+      "active_configuration_version": 9,
+      "consecutive_changes": 1,
+      "last_change_unix_ms": 1796950879184,
+      "last_decision_unix_ms": 1796950879184,
+      "rollbacks": 0,
+      "schema_version": 1,
+      "status": "promoted"
+    }
+  },
+  "runtime_status": {
+    "active_configuration": {
+      "config": {
+        "max_active": 3,
+        "max_batch_tokens": 512,
+        "max_prefill_tokens": 48,
+        "policy": "balanced"
+      },
+      "schema_version": 1,
+      "updated_at_unix_ms": 1796947303377,
+      "version": 4
+    },
+    "feedback": null,
+    "health": null,
+    "journal_health": {
+      "corrupt_records": 0,
+      "duplicate_records": 0,
+      "last_sequence": 0,
+      "max_records": 4096,
+      "out_of_order_records": 0,
+      "records": 0,
+      "retained": 0,
+      "trailing_incomplete": 0
+    },
+    "operation_registry": {
+      "active_operations": 0,
+      "operations": 0,
+      "problems": [],
+      "snapshot_generation": null,
+      "snapshot_sequence": null
+    },
+    "supervisor": null
+  },
+  "reconcile": {
+    "before": {
+      "active_configuration_version": 1,
+      "consistent": false,
+      "missing_operation_versions": [
+        1
+      ],
+      "recorded_operation_versions": [],
+      "registry_problems": []
+    },
+    "after": {
+      "active_configuration_version": 1,
+      "consistent": true,
+      "missing_operation_versions": [],
+      "recorded_operation_versions": [
+        1
+      ],
+      "registry_problems": []
+    }
+  },
+  "soak": {
+    "start": 1796970426,
+    "end": 1796970751,
+    "elapsed_seconds": 325,
+    "completed": false,
+    "reason": "campaign execution window; single 1.5B run stopped after 5.4 min, did not finish workload"
+  },
+  "tests": {
+    "workspace": "1111 passed; 0 failed; 82 ignored",
+    "runtime_real_ignored": "30 passed; 0 failed (225.5 s serial)",
+    "kv_sequences_real_ignored": "1 passed; 0 failed"
+  }
+}

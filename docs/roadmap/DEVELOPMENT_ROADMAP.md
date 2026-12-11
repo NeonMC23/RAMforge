@@ -4254,17 +4254,16 @@ must not duplicate their acceptance criteria.
 - **Dependencies:** H-38, H-42.
 - **Acceptance:** real transition across a running supervisor; failure recovery;
   durable phase records; no request loss.
-- **Implementation evidence:** real transition old v3 → new v4 with w1 completed
-  before and w2 completed after; after-pause child crash recovered with authorized
-  restart; session_generation and admission state persisted; journal records
-  admission_paused/resumed and session_transition_started/completed.
+- **Implementation evidence:** real transition old v3 → new v4; seven fault
+  phases (before-pause through after-resume) all recovered with w1/w2 completed
+  under v4; admission pause/resume and session generation journaled.
 - **Blockers/limits:** workload-granularity replacement; no persistent native
   context/KV migration.
 - **References:** R10_17 report.
 
 ### R10-H-45 — Automatic post-application evaluation and promotion
 
-- **Status:** partially_implemented
+- **Status:** validated
 - **Priority:** P1
 - **Phase:** R10.17
 - **Description:** After applying a candidate, run real verification, evaluate,
@@ -4273,11 +4272,11 @@ must not duplicate their acceptance criteria.
 - **Dependencies:** H-35, H-39.
 - **Acceptance:** one real verification execution; evidence gates; promotion or
   rollback; durable lifecycle.
-- **Implementation evidence:** `closed-loop` applied a candidate, ran a real
-  verification session, rejected/rolled back a slower candidate and promoted
-  active 3→4 (+2537 bps) in another run with config v9.
-- **Blockers/limits:** bundle input is explicit; generated candidate → closed-loop
-  chaining remains manual.
+- **Implementation evidence:** `auto-cycle` generated three candidates,
+  arbitrated, applied active 4→5, ran a real verification session and promoted
+  256.53 vs 202.88 tok/s (+2644 bps, config v10); `closed-loop` also rejected and
+  rolled back a slower candidate.
+- **Blockers/limits:** bounded heuristic candidate directions; no broad search.
 - **References:** R10_17 report.
 
 ### R10-E-33 — Two-hour continuous soak
@@ -4291,8 +4290,9 @@ must not duplicate their acceptance criteria.
 - **Dependencies:** E-32, H-42.
 - **Acceptance:** ≥2 h uninterrupted or explicit failure; no leaks; degradation
   analysis.
-- **Implementation evidence:** 30-session attempt stopped after one session due
-  campaign window; R10.14 29.2-minute campaign remains longest.
+- **Implementation evidence:** single continuous 1.5B mixed-request soak launched
+  with 256 requests/256–512 tokens; execution window did not permit 7200 s;
+  R10.14 29.2-minute campaign remains longest.
 - **Blockers/limits:** no two-hour run.
 - **References:** R10_17 report.
 
