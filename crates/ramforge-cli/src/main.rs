@@ -1289,6 +1289,120 @@ enum SupervisorCommands {
 }
 
 #[derive(Subcommand)]
+enum SoakCommands {
+    /// Start an independently monitored continuous soak experiment
+    Start {
+        model: PathBuf,
+        #[arg(long, value_name = "PATH")]
+        requests_json: PathBuf,
+        #[arg(long, value_name = "PATH")]
+        runtime_config: Option<PathBuf>,
+        #[arg(long, default_value = "512MiB")]
+        host_budget: String,
+        #[arg(long, default_value_t = 4)]
+        max_active: usize,
+        #[arg(long, default_value_t = 512)]
+        context: u32,
+        #[arg(long, default_value_t = 512)]
+        batch: u32,
+        #[arg(long, default_value_t = 512)]
+        ubatch: u32,
+        #[arg(long, default_value_t = 16)]
+        max_tokens: u32,
+        #[arg(long, default_value_t = 7200)]
+        target_seconds: u64,
+        #[arg(long, default_value = "/tmp/ramforge-soak")]
+        dir: PathBuf,
+        #[arg(long)]
+        confirm: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show experiment status and append a durable checkpoint
+    Status {
+        experiment: PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Stop a running experiment (recorded as stopped, not completed)
+    Stop {
+        experiment: PathBuf,
+        #[arg(long)]
+        confirm: bool,
+    },
+    /// Verify duration and integrity of a finished experiment
+    Verify {
+        experiment: PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Internal detached monitor loop
+    #[command(hide = true)]
+    Monitor {
+        experiment: PathBuf,
+        #[arg(long, default_value_t = 60)]
+        interval_seconds: u64,
+    },
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct SoakManifest {
+    schema_version: u32,
+    experiment_id: String,
+    status: String,
+    model: String,
+    requests_json: String,
+    runtime_config: Option<String>,
+    host_budget: String,
+    max_active: usize,
+    context: u32,
+    batch: u32,
+    ubatch: u32,
+    max_tokens: u32,
+    target_seconds: u64,
+    started_unix_ms: u64,
+    stopped_unix_ms: Option<u64>,
+    pid: u32,
+    command: Vec<String>,
+    report_path: String,
+    stderr_path: String,
+}
+
+fn soak_manifest_path(experiment: &std::path::Path) -> PathBuf { experiment.join("manifest.json") }
+fn soak_now_ms() -> u64 { ramforge_runtime::profiling::now_unix_ms().unwrap_or(0) }
+fn soak_process_alive(pid: u32) -> bool {
+    std::path::Path::new(&format!("/proc/{pid}")).exists()
+}
+fn soak_read_manifest(experiment: &std::path::Path) -> anyhow::Result<SoakManifest> {
+    let text = std::fs::read_to_string(soak_manifest_path(experiment))?;
+    Ok(serde_json::from_str(&text)?)
+}
+fn soak_write_manifest(experiment: &std::path::Path, manifest: &SoakManifest) -> anyhow::Result<()> {
+    std::fs::create_dir_all(experiment)?;
+    std::fs::write(soak_manifest_path(experiment), serde_json::to_vec_pretty(manifest)?)?;
+    Ok(())
+}
+fn soak_process_stats(pid: u32) -> serde_json::Value {
+    if !soak_process_alive(pid) { return serde_json::json!({"alive": false}); }
+    let rss = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()
+        .and_then(|text| text.lines().find(|line| line.starts_with("VmRSS:"))
+            .and_then(|line| line.split_whitespace().nth(1).and_then(|v| v.parse::<u64>().ok())));
+    serde_json::json!({"alive": true, "rss_kb": rss})
+}
+fn soak_append_checkpoint(experiment: &std::path::Path, manifest: &SoakManifest, elapsed: u64, alive: bool) -> anyhow::Result<()> {
+    let line = serde_json::json!({
+        "at_unix_ms": soak_now_ms(),
+        "elapsed_seconds": elapsed,
+        "alive": alive,
+        "process": soak_process_stats(manifest.pid),
+    });
+    use std::io::Write;
+    let mut file = std::fs::OpenOptions::new().create(true).append(true).open(experiment.join("checkpoints.jsonl"))?;
+    writeln!(file, "{}", line)?;
+    Ok(())
+}
+
+#[derive(Subcommand)]
 enum ResidencyCommands {
     /// Print the native residency capability contracts
     Capabilities {
@@ -2533,6 +2647,11 @@ enum Commands {
     Supervisor {
         #[command(subcommand)]
         command: SupervisorCommands,
+    },
+    /// Independently managed continuous soak experiment
+    Soak {
+        #[command(subcommand)]
+        command: SoakCommands,
     },
     /// R8 residency capability, planning and real transfer diagnostics
     Residency {
@@ -3848,6 +3967,12 @@ fn main() {
         }
         Commands::Supervisor { command } => {
             if let Err(error) = run_supervisor(command) {
+                eprintln!("Error: {error}");
+                std::process::exit(1);
+            }
+        }
+        Commands::Soak { command } => {
+            if let Err(error) = run_soak(command) {
                 eprintln!("Error: {error}");
                 std::process::exit(1);
             }
@@ -20826,6 +20951,117 @@ fn run_supervisor(command: SupervisorCommands) -> anyhow::Result<()> {
                         share["share_bps"]
                     );
                 }
+            }
+            Ok(())
+        }
+    }
+}
+
+fn run_soak(command: SoakCommands) -> anyhow::Result<()> {
+    match command {
+        SoakCommands::Start { model, requests_json, runtime_config, host_budget, max_active, context, batch, ubatch, max_tokens, target_seconds, dir, confirm, json } => {
+            if !confirm { return Err(anyhow::anyhow!("soak start requires --confirm")); }
+            if !model.exists() { return Err(anyhow::anyhow!("model does not exist: {}", model.display())); }
+            if !requests_json.exists() { return Err(anyhow::anyhow!("requests JSON does not exist")); }
+            if let Some(config) = runtime_config.as_ref() { if !config.exists() { return Err(anyhow::anyhow!("runtime config does not exist")); } }
+            std::fs::create_dir_all(&dir)?;
+            for entry in std::fs::read_dir(&dir)? {
+                let entry = entry?;
+                if entry.path().is_dir() {
+                    if let Ok(manifest) = soak_read_manifest(&entry.path()) {
+                        if manifest.status == "running" && soak_process_alive(manifest.pid) {
+                            return Err(anyhow::anyhow!("another soak is running: {} pid {}", manifest.experiment_id, manifest.pid));
+                        }
+                    }
+                }
+            }
+            let now = soak_now_ms();
+            let experiment_id = format!("soak-{now}");
+            let experiment = dir.join(&experiment_id);
+            std::fs::create_dir_all(&experiment)?;
+            let report_path = experiment.join("report.json");
+            let stderr_path = experiment.join("stderr.log");
+            let exe = std::env::current_exe()?;
+            let mut args = vec!["schedule".to_string(), "continuous".to_string(), model.to_string_lossy().to_string(),
+                "--context".to_string(), context.to_string(), "--batch".to_string(), batch.to_string(),
+                "--ubatch".to_string(), ubatch.to_string(), "--max-active".to_string(), max_active.to_string(),
+                "--max-queue".to_string(), "512".to_string(), "--max-prefill-tokens".to_string(), "128".to_string(),
+                "--max-tokens".to_string(), max_tokens.to_string(), "--host-budget".to_string(), host_budget.clone(),
+                "--headroom".to_string(), "32MiB".to_string(), "--requests-json".to_string(), requests_json.to_string_lossy().to_string(),
+                "--confirm".to_string(), "--json".to_string()];
+            if let Some(config) = runtime_config.as_ref() {
+                args.push("--runtime-config".to_string()); args.push(config.to_string_lossy().to_string());
+            }
+            let stdout = std::fs::File::create(&report_path)?;
+            let stderr = std::fs::File::create(&stderr_path)?;
+            let child = std::process::Command::new(&exe).args(&args).stdout(stdout).stderr(stderr).spawn()?;
+            let manifest = SoakManifest { schema_version: 1, experiment_id: experiment_id.clone(), status: "running".to_string(),
+                model: model.to_string_lossy().to_string(), requests_json: requests_json.to_string_lossy().to_string(),
+                runtime_config: runtime_config.as_ref().map(|p| p.to_string_lossy().to_string()), host_budget,
+                max_active, context, batch, ubatch, max_tokens, target_seconds, started_unix_ms: now,
+                stopped_unix_ms: None, pid: child.id(), command: args.clone(),
+                report_path: report_path.to_string_lossy().to_string(), stderr_path: stderr_path.to_string_lossy().to_string() };
+            soak_write_manifest(&experiment, &manifest)?;
+            std::fs::write(experiment.join("lock"), format!("{}\n{}\n", experiment_id, child.id()))?;
+            let _ = std::process::Command::new(&exe)
+                .args(["soak", "monitor", experiment.to_str().unwrap(), "--interval-seconds", "60"])
+                .stdout(std::fs::File::create(experiment.join("monitor.log"))?)
+                .stderr(std::fs::File::create(experiment.join("monitor.err"))?)
+                .spawn();
+            if json { println!("{}", serde_json::to_string_pretty(&serde_json::json!({"experiment": experiment_id, "pid": manifest.pid, "path": experiment, "target_seconds": target_seconds}))?); }
+            else { println!("soak started: id={} pid={} path={} target={}s", experiment_id, manifest.pid, experiment.display(), target_seconds); }
+            Ok(())
+        }
+        SoakCommands::Status { experiment, json } => {
+            let mut manifest = soak_read_manifest(&experiment)?;
+            let alive = soak_process_alive(manifest.pid);
+            let elapsed = (soak_now_ms().saturating_sub(manifest.started_unix_ms)) / 1000;
+            soak_append_checkpoint(&experiment, &manifest, elapsed, alive)?;
+            if !alive && manifest.status == "running" {
+                manifest.status = "exited".to_string();
+                manifest.stopped_unix_ms = Some(soak_now_ms());
+                soak_write_manifest(&experiment, &manifest)?;
+            }
+            if json { println!("{}", serde_json::to_string_pretty(&serde_json::json!({"manifest": manifest, "alive": alive, "elapsed_seconds": elapsed, "process": soak_process_stats(manifest.pid)}))?); }
+            else { println!("soak: id={} status={} alive={} elapsed={}s target={}s", manifest.experiment_id, manifest.status, alive, elapsed, manifest.target_seconds); }
+            Ok(())
+        }
+        SoakCommands::Stop { experiment, confirm } => {
+            if !confirm { return Err(anyhow::anyhow!("soak stop requires --confirm")); }
+            let mut manifest = soak_read_manifest(&experiment)?;
+            if soak_process_alive(manifest.pid) { let _ = std::process::Command::new("kill").args(["-TERM", &manifest.pid.to_string()]).status(); }
+            manifest.status = "stopped".to_string();
+            manifest.stopped_unix_ms = Some(soak_now_ms());
+            soak_write_manifest(&experiment, &manifest)?;
+            let _ = std::fs::remove_file(experiment.join("lock"));
+            Ok(())
+        }
+        SoakCommands::Verify { experiment, json } => {
+            let manifest = soak_read_manifest(&experiment)?;
+            if soak_process_alive(manifest.pid) { return Err(anyhow::anyhow!("soak is still running")); }
+            let elapsed = manifest.stopped_unix_ms.unwrap_or_else(soak_now_ms).saturating_sub(manifest.started_unix_ms) / 1000;
+            let report_text = std::fs::read_to_string(&manifest.report_path).map_err(|error| anyhow::anyhow!("read report: {error}"))?;
+            let report: serde_json::Value = serde_json::from_str(&report_text).map_err(|error| anyhow::anyhow!("parse report: {error}"))?;
+            let ledger = report["reconciliation"]["ledger_active_bytes"].as_u64().unwrap_or(u64::MAX);
+            let sequences = report["reconciliation"]["sequences_remaining"].as_u64().unwrap_or(u64::MAX);
+            let completed = report["totals"]["completed"].as_u64().unwrap_or(0);
+            let failed = report["totals"]["failed"].as_u64().unwrap_or(0);
+            let rejected = report["totals"]["rejected"].as_u64().unwrap_or(0);
+            let duration_ok = elapsed >= manifest.target_seconds;
+            let integrity_ok = ledger == 0 && sequences == 0 && failed == 0;
+            if json { println!("{}", serde_json::to_string_pretty(&serde_json::json!({"experiment": manifest.experiment_id, "elapsed_seconds": elapsed, "target_seconds": manifest.target_seconds, "duration_ok": duration_ok, "integrity_ok": integrity_ok, "completed": completed, "failed": failed, "rejected": rejected, "ledger_active_bytes": ledger, "sequences_remaining": sequences}))?); }
+            else { println!("soak verify: id={} elapsed={}s target={}s duration_ok={} integrity_ok={} completed={} failed={} rejected={} ledger={} sequences={}", manifest.experiment_id, elapsed, manifest.target_seconds, duration_ok, integrity_ok, completed, failed, rejected, ledger, sequences); }
+            if !duration_ok || !integrity_ok { return Err(anyhow::anyhow!("soak verification failed")); }
+            Ok(())
+        }
+        SoakCommands::Monitor { experiment, interval_seconds } => {
+            loop {
+                let Ok(mut manifest) = soak_read_manifest(&experiment) else { break; };
+                let alive = soak_process_alive(manifest.pid);
+                let elapsed = (soak_now_ms().saturating_sub(manifest.started_unix_ms)) / 1000;
+                let _ = soak_append_checkpoint(&experiment, &manifest, elapsed, alive);
+                if !alive { if manifest.status == "running" { manifest.status = "exited".to_string(); manifest.stopped_unix_ms = Some(soak_now_ms()); let _ = soak_write_manifest(&experiment, &manifest); } break; }
+                std::thread::sleep(std::time::Duration::from_secs(interval_seconds.max(1)));
             }
             Ok(())
         }
