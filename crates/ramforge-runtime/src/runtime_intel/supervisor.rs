@@ -322,6 +322,16 @@ pub struct SupervisorSnapshot {
     pub journal_path: String,
     #[serde(default)]
     pub last_gep_decision: Option<super::unified::SupervisionArbitration>,
+    #[serde(default)]
+    pub admission_paused: bool,
+    #[serde(default)]
+    pub active_session_id: String,
+    #[serde(default)]
+    pub session_generation: u64,
+    #[serde(default)]
+    pub configuration_version: u64,
+    #[serde(default)]
+    pub transition_phase: String,
     pub limitations: Vec<String>,
 }
 
@@ -366,6 +376,10 @@ pub enum JournalKind {
     WorkloadCancelled,
     WorkloadRecoveryRequired,
     WorkloadRecoveryAuthorized,
+    AdmissionPaused,
+    AdmissionResumed,
+    SessionTransitionStarted,
+    SessionTransitionCompleted,
     OperationProposed,
     OperationArbitrated,
     OperationAuthorized,
@@ -1292,6 +1306,11 @@ impl RuntimeSupervisor {
                 pending_recovery: Vec::new(),
                 journal_path: journal_path.to_string_lossy().to_string(),
                 last_gep_decision: None,
+                admission_paused: false,
+                active_session_id: "session-0".to_string(),
+                session_generation: 0,
+                configuration_version: 0,
+                transition_phase: "idle".to_string(),
                 limitations: vec![
                     "foreground supervisor only; no system service installation".to_string(),
                     "committed native operations are never replayed after interruption".to_string(),
@@ -1440,18 +1459,21 @@ impl RuntimeSupervisor {
                 )
             })
             .count();
-        let candidates = self
-            .snapshot
-            .workloads
-            .iter()
-            .filter(|workload| {
-                matches!(
-                    workload.state,
-                    WorkloadState::Registered | WorkloadState::Deferred
-                )
-            })
-            .cloned()
-            .collect::<Vec<_>>();
+        let candidates = if self.snapshot.admission_paused {
+            Vec::new()
+        } else {
+            self.snapshot
+                .workloads
+                .iter()
+                .filter(|workload| {
+                    matches!(
+                        workload.state,
+                        WorkloadState::Registered | WorkloadState::Deferred
+                    )
+                })
+                .cloned()
+                .collect::<Vec<_>>()
+        };
         let used_host = self
             .snapshot
             .workloads
@@ -2187,6 +2209,11 @@ impl RuntimeSupervisor {
         self.snapshot
             .pending_recovery
             .retain(|id| id != workload_id);
+        if self.snapshot.pending_recovery.is_empty()
+            && self.snapshot.state == SupervisorState::RecoveryRequired
+        {
+            self.snapshot.state = SupervisorState::Active;
+        }
         let record = self.journal.append(
             &self.snapshot.supervisor_id,
             JournalKind::WorkloadRecoveryAuthorized,
@@ -2356,6 +2383,144 @@ impl RuntimeSupervisor {
 
     pub fn health(&self, journal_health: &JournalHealth) -> SupervisorHealthReport {
         supervisor_health(&self.snapshot, journal_health)
+    }
+
+    pub fn adopt_initial_configuration(&mut self, version: u64) -> Result<(), String> {
+        if version == 0 {
+            return Err("initial configuration version must be positive".to_string());
+        }
+        if self.snapshot.configuration_version != 0
+            && self.snapshot.configuration_version != version
+        {
+            return Err("supervisor already has a different configuration version".to_string());
+        }
+        if self.snapshot.configuration_version == version {
+            return Ok(());
+        }
+        self.snapshot.configuration_version = version;
+        let record = self.journal.append(
+            &self.snapshot.supervisor_id,
+            JournalKind::SessionTransitionCompleted,
+            None,
+            None,
+            None,
+            Some("initial".to_string()),
+            Some(format!("initial configuration version {version}")),
+        )?;
+        self.snapshot.sequence = record.sequence;
+        self.persist()
+    }
+
+    pub fn pause_admission(&mut self) -> Result<(), String> {
+        if self.snapshot.admission_paused {
+            return Ok(());
+        }
+        self.snapshot.admission_paused = true;
+        self.snapshot.transition_phase = "draining".to_string();
+        let record = self.journal.append(
+            &self.snapshot.supervisor_id,
+            JournalKind::AdmissionPaused,
+            None,
+            None,
+            None,
+            Some("paused".to_string()),
+            Some("session transition admission pause".to_string()),
+        )?;
+        self.snapshot.sequence = record.sequence;
+        self.persist()
+    }
+
+    pub fn resume_admission(&mut self) -> Result<(), String> {
+        if !self.snapshot.admission_paused {
+            return Err("admission is not paused".to_string());
+        }
+        self.snapshot.admission_paused = false;
+        self.snapshot.transition_phase = "idle".to_string();
+        let record = self.journal.append(
+            &self.snapshot.supervisor_id,
+            JournalKind::AdmissionResumed,
+            None,
+            None,
+            None,
+            Some("resumed".to_string()),
+            Some("session transition admission resume".to_string()),
+        )?;
+        self.snapshot.sequence = record.sequence;
+        self.persist()
+    }
+
+    pub fn admit_existing_for_drain(&mut self) -> Result<SupervisorTick, String> {
+        let paused = self.snapshot.admission_paused;
+        self.snapshot.admission_paused = false;
+        let result = self.tick(None);
+        self.snapshot.admission_paused = paused;
+        if result.is_ok() {
+            self.persist()?;
+        }
+        result
+    }
+
+    pub fn unresolved_workloads(&self) -> Vec<String> {
+        self.snapshot
+            .workloads
+            .iter()
+            .filter(|workload| !workload.state.terminal())
+            .map(|workload| workload.workload_id.clone())
+            .collect()
+    }
+
+    pub fn commit_session_transition(
+        &mut self,
+        target_config: &super::adaptation::VersionedAdaptationConfig,
+        new_session_id: &str,
+    ) -> Result<(), String> {
+        if !self.snapshot.admission_paused {
+            return Err("session transition requires paused admission".to_string());
+        }
+        let unresolved = self.unresolved_workloads();
+        if !unresolved.is_empty() {
+            return Err(format!(
+                "cannot commit session transition with unresolved workloads: {unresolved:?}"
+            ));
+        }
+        if target_config.version <= self.snapshot.configuration_version {
+            return Err("target configuration version must advance".to_string());
+        }
+        if new_session_id.trim().is_empty() {
+            return Err("new session id is empty".to_string());
+        }
+        let old_session = self.snapshot.active_session_id.clone();
+        let record = self.journal.append(
+            &self.snapshot.supervisor_id,
+            JournalKind::SessionTransitionStarted,
+            None,
+            None,
+            Some(new_session_id.to_string()),
+            Some("transition".to_string()),
+            Some(format!(
+                "old_session={old_session} new_session={new_session_id} old_version={} new_version={}",
+                self.snapshot.configuration_version, target_config.version
+            )),
+        )?;
+        self.snapshot.sequence = record.sequence;
+        self.snapshot.active_session_id = new_session_id.to_string();
+        self.snapshot.session_generation = self.snapshot.session_generation.saturating_add(1);
+        self.snapshot.configuration_version = target_config.version;
+        self.snapshot.transition_phase = "committed".to_string();
+        let record = self.journal.append(
+            &self.snapshot.supervisor_id,
+            JournalKind::SessionTransitionCompleted,
+            None,
+            None,
+            Some(new_session_id.to_string()),
+            Some("committed".to_string()),
+            Some(format!(
+                "session_generation={} configuration_version={}",
+                self.snapshot.session_generation, self.snapshot.configuration_version
+            )),
+        )?;
+        self.snapshot.sequence = record.sequence;
+        self.persist()
     }
 
     pub fn shutdown(&mut self, graceful: bool) -> Result<(), String> {
@@ -2935,6 +3100,11 @@ mod tests {
             pending_recovery: Vec::new(),
             journal_path: journal.to_string_lossy().to_string(),
             last_gep_decision: None,
+            admission_paused: false,
+            active_session_id: "session-0".to_string(),
+            session_generation: 0,
+            configuration_version: 0,
+            transition_phase: "idle".to_string(),
             limitations: Vec::new(),
         };
         save_snapshot(&state, &snapshot).unwrap();
@@ -2971,6 +3141,11 @@ mod tests {
             pending_recovery: Vec::new(),
             journal_path: journal.to_string_lossy().to_string(),
             last_gep_decision: None,
+            admission_paused: false,
+            active_session_id: "session-0".to_string(),
+            session_generation: 0,
+            configuration_version: 0,
+            transition_phase: "idle".to_string(),
             limitations: Vec::new(),
         };
         for index in 0..8u64 {
@@ -3001,6 +3176,11 @@ mod tests {
             pending_recovery: Vec::new(),
             journal_path: journal.to_string_lossy().to_string(),
             last_gep_decision: None,
+            admission_paused: false,
+            active_session_id: "session-0".to_string(),
+            session_generation: 0,
+            configuration_version: 0,
+            transition_phase: "idle".to_string(),
             limitations: Vec::new(),
         };
         save_snapshot(&state, &snapshot).unwrap();
