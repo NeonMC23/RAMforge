@@ -221,6 +221,13 @@ cargo test --workspace
 1111 passed; 0 failed; 82 ignored
 ```
 
+At R10.17-C5 implementation:
+
+```text
+cargo test --workspace
+1111 passed; 0 failed; 83 ignored
+```
+
 R10.13 adds atomic adaptation bundles, operation-registry snapshots, robust
 stage-cost estimation, durable streaming operations and restart-storm evidence.
 
@@ -3970,10 +3977,11 @@ must not duplicate their acceptance criteria.
 - **Dependencies:** E-27.
 - **Acceptance:** chronological records; coverage/MAE/MAPE; insufficient-evidence
   flag; scheduler response to noisy intervals.
-- **Implementation evidence:** 20 real runs produced 38 chronological records;
-  coverage 84.21%, MAPE 16.17%, mean width 41.42%, 19/19 under/over predictions.
-- **Blockers/limits:** empirical evidence is a single short campaign, not a
-  guarantee; intervals remain dispersion-based and are labelled as such.
+- **Implementation evidence:** previous 38 records plus a new 22-record
+  chronological set (12 runs, alternating prefill 64/128): coverage 86.36%, MAPE
+  8.77%, width 56.94%, 10/12 under/over.
+- **Blockers/limits:** small samples; dispersion-based intervals, not formal
+  coverage guarantee.
 - **References:** R10_14 report.
 
 ### R10-E-30 — Sustained soak and live adaptation under load
@@ -4304,6 +4312,40 @@ must not duplicate their acceptance criteria.
   post-run only.
 - **References:** R10_17C4 report.
 
+### R10-H-47 — Soak harness ownership and monitoring hardening
+
+- **Status:** validated
+- **Priority:** P0
+- **Phase:** R10.17
+- **Description:** Verify experiment ownership by process command line, detect
+  identity mismatch/PID reuse, track monitor PID, terminate monitor on stop,
+  persist checkpoint sequence and CPU ticks.
+- **Rationale:** PID liveness alone is unsafe for a long independent experiment.
+- **Dependencies:** H-46.
+- **Acceptance:** cmdline match; mismatch state; monitor lifecycle; checkpoint
+  metadata; smoke validation.
+- **Implementation evidence:** smoke `soak-1796977215912`: running/alive, monitor
+  pid, checkpoint seq=2 with RSS/CPU, stop terminated monitor; verify rejects
+  stopped short run.
+- **Blockers/limits:** request-level counters still post-run only.
+- **References:** R10_17C5 report.
+
+### R10-H-48 — Live runtime status extension
+
+- **Status:** partially_implemented
+- **Priority:** P1
+- **Phase:** R10.17
+- **Description:** Expose session generation/phase/admission, workload states,
+  operation states and explicit unavailable live metrics in runtime-status.
+- **Rationale:** Operators need truthful integrated state.
+- **Dependencies:** H-43.
+- **Acceptance:** session/workload/operation visibility; nulls for unsupported
+  live values; validation across states.
+- **Implementation evidence:** `supervisor runtime-status` extended; `live_metrics`
+  nulls document absent request/queue/KV/GPU path.
+- **Blockers/limits:** no live scheduler/KV/GPU feed.
+- **References:** R10_17C5 report.
+
 ### R10-E-33 — Two-hour continuous soak
 
 - **Status:** partially_implemented
@@ -4315,12 +4357,10 @@ must not duplicate their acceptance criteria.
 - **Dependencies:** E-32, H-42.
 - **Acceptance:** ≥2 h uninterrupted or explicit failure; no leaks; degradation
   analysis.
-- **Implementation evidence:** independent soak harness (`ramforge soak`) with
-  manifest/lock/PID checkpoints and start/status/stop/verify smoke-tested; reusable
-  256-request workload committed. A 7,200 s run has not been executed; R10.14
-  29.2-minute campaign remains longest.
-- **Blockers/limits:** no two-hour run; harness monitor lacks live request counters
-  until the final report.
+- **Implementation evidence:** harness hardened with command-line ownership,
+  identity-mismatch, monitor PID and checkpoint sequence/CPU; smoke validated.
+  A 7,200 s run has not been executed; R10.14 29.2-minute campaign remains longest.
+- **Blockers/limits:** no two-hour run; request-level live counters remain post-run.
 - **References:** R10_17 report.
 
 ## R10 ordering and phase summary

@@ -1,0 +1,314 @@
+{
+  "date": "2026-12-11",
+  "campaign": "R10.17-C5",
+  "soak_harness": {
+    "smoke_start": {
+      "experiment": "soak-1796977215912",
+      "path": "/tmp/r117c5_soak/soak-1796977215912",
+      "pid": 262796,
+      "target_seconds": 60
+    },
+    "status": {
+      "alive": true,
+      "elapsed_seconds": 2,
+      "manifest": {
+        "batch": 512,
+        "command": [
+          "schedule",
+          "continuous",
+          "/home/neon/Documents/CODE LOCAL/forge/models/SmolLM2-135M-Instruct-Q4_K_M/SmolLM2-135M-Instruct-Q4_K_M.gguf",
+          "--context",
+          "512",
+          "--batch",
+          "512",
+          "--ubatch",
+          "512",
+          "--max-active",
+          "4",
+          "--max-queue",
+          "512",
+          "--max-prefill-tokens",
+          "128",
+          "--max-tokens",
+          "8",
+          "--host-budget",
+          "512MiB",
+          "--headroom",
+          "32MiB",
+          "--requests-json",
+          "/tmp/r117c4_smoke_requests.json",
+          "--confirm",
+          "--json"
+        ],
+        "context": 512,
+        "experiment_id": "soak-1796977215912",
+        "host_budget": "512MiB",
+        "last_checkpoint_sequence": 2,
+        "max_active": 4,
+        "max_tokens": 8,
+        "model": "/home/neon/Documents/CODE LOCAL/forge/models/SmolLM2-135M-Instruct-Q4_K_M/SmolLM2-135M-Instruct-Q4_K_M.gguf",
+        "monitor_pid": 262797,
+        "pid": 262796,
+        "report_path": "/tmp/r117c5_soak/soak-1796977215912/report.json",
+        "requests_json": "/tmp/r117c4_smoke_requests.json",
+        "runtime_config": null,
+        "schema_version": 1,
+        "started_unix_ms": 1796977215912,
+        "status": "running",
+        "stderr_path": "/tmp/r117c5_soak/soak-1796977215912/stderr.log",
+        "stopped_unix_ms": null,
+        "target_seconds": 60,
+        "ubatch": 512
+      },
+      "process": {
+        "alive": true,
+        "rss_kb": 268736
+      }
+    },
+    "verify": null,
+    "workload": "docs/handoff/R10_17C4_SOAK_WORKLOAD.json"
+  },
+  "two_hour_soak": {
+    "completed": false,
+    "achieved_seconds": 0,
+    "reason": "not launched; harness hardened and smoke-validated"
+  },
+  "combined_fault": {
+    "transition_phases": 7,
+    "config_registry_repair": true,
+    "status": "partial"
+  },
+  "calibration": {
+    "date": "2026-12-11",
+    "model": "SmolLM2-135M-Instruct-Q4_K_M",
+    "method": "12 chronological runs, alternating prefill 64/128; predicted=previous median, interval=previous \u00b12spread, observed=next median",
+    "records": [
+      {
+        "stage": "prefill",
+        "predicted_ns": 1393549.0,
+        "observed_ns": 1407805.0,
+        "interval_low_ns": 879051.0,
+        "interval_high_ns": 1908047.0
+      },
+      {
+        "stage": "decode",
+        "predicted_ns": 2858510.0,
+        "observed_ns": 3043968.0,
+        "interval_low_ns": 2286808.0,
+        "interval_high_ns": 3430212.0
+      },
+      {
+        "stage": "prefill",
+        "predicted_ns": 1407805.0,
+        "observed_ns": 1363128.0,
+        "interval_low_ns": 1025165.0,
+        "interval_high_ns": 1790445.0
+      },
+      {
+        "stage": "decode",
+        "predicted_ns": 3043968.0,
+        "observed_ns": 3016227.0,
+        "interval_low_ns": 2435176.0,
+        "interval_high_ns": 3652760.0
+      },
+      {
+        "stage": "prefill",
+        "predicted_ns": 1363128.0,
+        "observed_ns": 1082537.0,
+        "interval_low_ns": 950646.0,
+        "interval_high_ns": 1775610.0
+      },
+      {
+        "stage": "decode",
+        "predicted_ns": 3016227.0,
+        "observed_ns": 2385880.0,
+        "interval_low_ns": 2412983.0,
+        "interval_high_ns": 3619471.0
+      },
+      {
+        "stage": "prefill",
+        "predicted_ns": 1082537.0,
+        "observed_ns": 1386709.0,
+        "interval_low_ns": 778779.0,
+        "interval_high_ns": 1386295.0
+      },
+      {
+        "stage": "decode",
+        "predicted_ns": 2385880.0,
+        "observed_ns": 2993899.0,
+        "interval_low_ns": 1908704.0,
+        "interval_high_ns": 2863056.0
+      },
+      {
+        "stage": "prefill",
+        "predicted_ns": 1386709.0,
+        "observed_ns": 1337521.0,
+        "interval_low_ns": 1109369.0,
+        "interval_high_ns": 1664049.0
+      },
+      {
+        "stage": "decode",
+        "predicted_ns": 2993899.0,
+        "observed_ns": 2869849.0,
+        "interval_low_ns": 2395121.0,
+        "interval_high_ns": 3592677.0
+      },
+      {
+        "stage": "prefill",
+        "predicted_ns": 1337521.0,
+        "observed_ns": 1306742.0,
+        "interval_low_ns": 956863.0,
+        "interval_high_ns": 1718179.0
+      },
+      {
+        "stage": "decode",
+        "predicted_ns": 2869849.0,
+        "observed_ns": 2784245.0,
+        "interval_low_ns": 2295881.0,
+        "interval_high_ns": 3443817.0
+      },
+      {
+        "stage": "prefill",
+        "predicted_ns": 1306742.0,
+        "observed_ns": 1370785.0,
+        "interval_low_ns": 441158.0,
+        "interval_high_ns": 2172326.0
+      },
+      {
+        "stage": "decode",
+        "predicted_ns": 2784245.0,
+        "observed_ns": 2879462.0,
+        "interval_low_ns": 2227397.0,
+        "interval_high_ns": 3341093.0
+      },
+      {
+        "stage": "prefill",
+        "predicted_ns": 1370785.0,
+        "observed_ns": 1193568.0,
+        "interval_low_ns": 959551.0,
+        "interval_high_ns": 1782019.0
+      },
+      {
+        "stage": "decode",
+        "predicted_ns": 2879462.0,
+        "observed_ns": 2491240.0,
+        "interval_low_ns": 2303570.0,
+        "interval_high_ns": 3455354.0
+      },
+      {
+        "stage": "prefill",
+        "predicted_ns": 1193568.0,
+        "observed_ns": 1130959.0,
+        "interval_low_ns": 621612.0,
+        "interval_high_ns": 1765524.0
+      },
+      {
+        "stage": "decode",
+        "predicted_ns": 2491240.0,
+        "observed_ns": 2459766.0,
+        "interval_low_ns": 1992992.0,
+        "interval_high_ns": 2989488.0
+      },
+      {
+        "stage": "prefill",
+        "predicted_ns": 1130959.0,
+        "observed_ns": 1148494.0,
+        "interval_low_ns": 603029.0,
+        "interval_high_ns": 1658889.0
+      },
+      {
+        "stage": "decode",
+        "predicted_ns": 2459766.0,
+        "observed_ns": 2549064.0,
+        "interval_low_ns": 1967814.0,
+        "interval_high_ns": 2951718.0
+      },
+      {
+        "stage": "prefill",
+        "predicted_ns": 1148494.0,
+        "observed_ns": 1330915.0,
+        "interval_low_ns": 635118.0,
+        "interval_high_ns": 1661870.0
+      },
+      {
+        "stage": "decode",
+        "predicted_ns": 2549064.0,
+        "observed_ns": 2822781.0,
+        "interval_low_ns": 2039252.0,
+        "interval_high_ns": 3058876.0
+      }
+    ],
+    "report": {
+      "samples": 22,
+      "mae_ns": 171210.68181818182,
+      "mape_bps": 877,
+      "coverage_bps": 8636,
+      "mean_width_bps": 5694,
+      "underpredictions": 10,
+      "overpredictions": 12,
+      "insufficient_evidence": false
+    }
+  },
+  "diagnostics": {
+    "alive": true,
+    "elapsed_seconds": 2,
+    "manifest": {
+      "batch": 512,
+      "command": [
+        "schedule",
+        "continuous",
+        "/home/neon/Documents/CODE LOCAL/forge/models/SmolLM2-135M-Instruct-Q4_K_M/SmolLM2-135M-Instruct-Q4_K_M.gguf",
+        "--context",
+        "512",
+        "--batch",
+        "512",
+        "--ubatch",
+        "512",
+        "--max-active",
+        "4",
+        "--max-queue",
+        "512",
+        "--max-prefill-tokens",
+        "128",
+        "--max-tokens",
+        "8",
+        "--host-budget",
+        "512MiB",
+        "--headroom",
+        "32MiB",
+        "--requests-json",
+        "/tmp/r117c4_smoke_requests.json",
+        "--confirm",
+        "--json"
+      ],
+      "context": 512,
+      "experiment_id": "soak-1796977215912",
+      "host_budget": "512MiB",
+      "last_checkpoint_sequence": 2,
+      "max_active": 4,
+      "max_tokens": 8,
+      "model": "/home/neon/Documents/CODE LOCAL/forge/models/SmolLM2-135M-Instruct-Q4_K_M/SmolLM2-135M-Instruct-Q4_K_M.gguf",
+      "monitor_pid": 262797,
+      "pid": 262796,
+      "report_path": "/tmp/r117c5_soak/soak-1796977215912/report.json",
+      "requests_json": "/tmp/r117c4_smoke_requests.json",
+      "runtime_config": null,
+      "schema_version": 1,
+      "started_unix_ms": 1796977215912,
+      "status": "running",
+      "stderr_path": "/tmp/r117c5_soak/soak-1796977215912/stderr.log",
+      "stopped_unix_ms": null,
+      "target_seconds": 60,
+      "ubatch": 512
+    },
+    "process": {
+      "alive": true,
+      "rss_kb": 268736
+    }
+  },
+  "tests": {
+    "workspace": "1111 passed; 0 failed; 83 ignored",
+    "runtime_real_ignored": "31 passed; 0 failed (115.8 s serial)",
+    "kv_sequences_real_ignored": "1 passed; 0 failed"
+  }
+}
