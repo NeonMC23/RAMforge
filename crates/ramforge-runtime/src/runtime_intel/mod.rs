@@ -1,6 +1,7 @@
 //! R7-R9 unified runtime intelligence: scheduling, residency and I/O.
 
 pub mod adaptation;
+pub mod candidate_gen;
 pub mod capability_model;
 pub mod continuous;
 pub mod controller;
@@ -14,6 +15,7 @@ pub mod registry;
 pub mod residency;
 pub mod resource_model;
 pub mod scheduler;
+pub mod session_transition;
 pub mod shadow_planner;
 pub mod streaming;
 pub mod supervisor;
@@ -25,6 +27,11 @@ pub use adaptation::{
     validate_live_transition, AdaptationBundle, AdaptationChange, AdaptationConfig,
     AdaptationOutcome, AdaptationOutcomeState, ConfigMutability, ConfigStore,
     ParameterMutability, VersionedAdaptationConfig, ADAPTATION_SCHEMA_VERSION,
+};
+pub use candidate_gen::{
+    arbitrate_candidates, generate_runtime_candidates, signature_of, CandidateGenerationReport,
+    CandidatePolicy, ExperimentMemory, ExperimentRecord, GeneratedCandidate, WorkloadSignal,
+    CANDIDATE_SCHEMA_VERSION,
 };
 pub use capability_model::{
     CapabilityCheck, CapabilityContract as OperationCapabilityContract, CapabilityOperation,
@@ -127,6 +134,11 @@ pub use streaming::{
     AccessMechanism, AccessMechanismInfo, EvidenceClass, EvidenceConditions, LayerStreamRange,
     MovementRow, MovementSupport, OutOfCoreEvidence, OverlapConfig, OverlapMode, OverlapReport,
     PolicyStatus, ReadAccounting, StreamingPlan, StreamingPolicyInfo, STREAMING_SCHEMA_VERSION,
+};
+pub use session_transition::{
+    plan_session_transition, SessionTransitionPlan, SessionTransitionRequest,
+    SessionTransitionState, SessionTransitionStrategy, TransitionCompatibility,
+    SESSION_TRANSITION_SCHEMA_VERSION,
 };
 pub use supervisor::{
     load_snapshot, load_snapshot_manifest, save_snapshot, save_snapshot_with_hook,

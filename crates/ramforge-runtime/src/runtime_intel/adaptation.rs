@@ -429,7 +429,10 @@ pub fn record_adaptation_operation(
         sequence.saturating_add(1),
         Some(verdict),
         Some(bundle.authorization.clone()),
-        Some(outcome.detail.clone()),
+        Some(format!(
+            "{} applied_version={:?}",
+            outcome.detail, outcome.applied_version
+        )),
     )?;
     journal.append(
         supervisor_id,
@@ -471,7 +474,10 @@ pub fn record_adaptation_operation(
         journal.last_sequence().saturating_add(1),
         Some(verdict),
         Some(bundle.authorization.clone()),
-        Some(outcome.detail.clone()),
+        Some(format!(
+            "{} applied_version={:?}",
+            outcome.detail, outcome.applied_version
+        )),
     )?;
     let kind = match outcome.state {
         AdaptationOutcomeState::Rejected => JournalKind::OperationFailed,
