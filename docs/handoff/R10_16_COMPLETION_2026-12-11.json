@@ -397,5 +397,9 @@
     "r10_16_completed_sessions": 1,
     "r10_16_stopped_reason": "campaign execution window; not a two-hour claim"
   },
-  "tests": null
+  "tests": {
+    "workspace": "1110 passed; 0 failed; 80 ignored",
+    "runtime_real_ignored": "28 passed; 0 failed (177.7 s serial)",
+    "kv_sequences_real_ignored": "1 passed; 0 failed"
+  }
 }
