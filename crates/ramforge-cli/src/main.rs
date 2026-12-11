@@ -534,6 +534,9 @@ enum ScheduleCommands {
         max_prefill_tokens: u32,
         #[arg(long, default_value_t = 100_000)]
         max_iterations: u64,
+        /// Pause new admissions at this iteration boundary and finish active work
+        #[arg(long)]
+        drain_at_iteration: Option<u64>,
         #[arg(long, default_value_t = 16)]
         max_tokens: u32,
         #[arg(long, default_value_t = 0.0)]
@@ -1008,6 +1011,19 @@ enum SupervisorCommands {
     JournalVerify {
         #[arg(long, value_name = "PATH")]
         journal: PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Unified runtime status across supervisor, config, registry and feedback
+    RuntimeStatus {
+        #[arg(long, value_name = "PATH")]
+        state: PathBuf,
+        #[arg(long, value_name = "PATH")]
+        journal: PathBuf,
+        #[arg(long, value_name = "PATH")]
+        config: PathBuf,
+        #[arg(long, value_name = "PATH")]
+        feedback_state: Option<PathBuf>,
         #[arg(long)]
         json: bool,
     },
@@ -17383,6 +17399,7 @@ fn run_schedule_continuous(
     max_batch_tokens: u32,
     max_prefill_tokens: u32,
     max_iterations: u64,
+    drain_at_iteration: Option<u64>,
     max_tokens: u32,
     temperature: f32,
     priority: u8,
@@ -17714,6 +17731,7 @@ fn run_schedule_continuous(
             ..ramforge_runtime::runtime_intel::ContinuousConfig::default()
         },
         configuration_version,
+        drain_at_iteration,
         policy: autonomy,
         confirmed: confirm,
         host_budget_bytes: host_limit,
@@ -19727,6 +19745,108 @@ fn run_supervisor(command: SupervisorCommands) -> anyhow::Result<()> {
                     result.operation_id,
                     result.reason
                 );
+            }
+            Ok(())
+        }
+        SupervisorCommands::RuntimeStatus {
+            state,
+            journal,
+            config,
+            feedback_state,
+            json,
+        } => {
+            let snapshot = ramforge_runtime::runtime_intel::load_snapshot(&state)
+                .map_err(|error| anyhow::anyhow!(error))?;
+            let journal_path = journal.clone();
+            let journal_handle = ramforge_runtime::runtime_intel::DurableJournal::open(
+                &journal_path,
+                ramforge_runtime::runtime_intel::DEFAULT_JOURNAL_CAPACITY,
+            )
+            .map_err(|error| anyhow::anyhow!(error))?;
+            let registry_snapshot =
+                ramforge_runtime::runtime_intel::load_registry_snapshot(&journal_path)
+                    .ok()
+                    .flatten();
+            let registry =
+                ramforge_runtime::runtime_intel::GlobalOperationRegistry::from_snapshot_and_journal(
+                    registry_snapshot.as_ref(),
+                    journal_handle.records(),
+                );
+            let active = ramforge_runtime::runtime_intel::ConfigStore::new(config.clone())
+                .load()
+                .ok();
+            let feedback = feedback_state
+                .as_ref()
+                .and_then(|path| ramforge_runtime::runtime_intel::FeedbackState::load(path).ok());
+            let health = snapshot
+                .as_ref()
+                .map(|snapshot| {
+                    ramforge_runtime::runtime_intel::supervisor_health(
+                        snapshot,
+                        &journal_handle.health(),
+                    )
+                });
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "supervisor": snapshot,
+                        "health": health,
+                        "journal_health": journal_handle.health(),
+                        "active_configuration": active,
+                        "operation_registry": {
+                            "snapshot_generation": registry_snapshot.as_ref().map(|s| s.generation),
+                            "snapshot_sequence": registry_snapshot.as_ref().map(|s| s.journal_sequence),
+                            "operations": registry.operations.len(),
+                            "active_operations": registry.active().len(),
+                            "problems": registry.verify(),
+                        },
+                        "feedback": feedback,
+                    }))?
+                );
+            } else {
+                if let Some(snapshot) = &snapshot {
+                    println!(
+                        "runtime: supervisor_id={} state={} workloads={} pending_recovery={}",
+                        snapshot.supervisor_id,
+                        snapshot.state.label(),
+                        snapshot.workloads.len(),
+                        snapshot.pending_recovery.len()
+                    );
+                }
+                if let Some(active) = &active {
+                    println!(
+                        "config: version={} active={} batch={} prefill={} policy={}",
+                        active.version,
+                        active.config.max_active,
+                        active.config.max_batch_tokens,
+                        active.config.max_prefill_tokens,
+                        active.config.policy
+                    );
+                }
+                println!(
+                    "journal: records={} last_seq={} corrupt={} degraded={}",
+                    journal_handle.health().records,
+                    journal_handle.health().last_sequence,
+                    journal_handle.health().corrupt_records,
+                    journal_handle.health().degraded()
+                );
+                println!(
+                    "registry: generation={:?} sequence={:?} operations={} problems={:?}",
+                    registry_snapshot.as_ref().map(|s| s.generation),
+                    registry_snapshot.as_ref().map(|s| s.journal_sequence),
+                    registry.operations.len(),
+                    registry.verify()
+                );
+                if let Some(feedback) = &feedback {
+                    println!(
+                        "feedback: status={} consecutive={} rollbacks={} active_version={:?}",
+                        feedback.status,
+                        feedback.consecutive_changes,
+                        feedback.rollbacks,
+                        feedback.active_configuration_version
+                    );
+                }
             }
             Ok(())
         }
@@ -21999,6 +22119,7 @@ fn run_schedule(command: ScheduleCommands) -> anyhow::Result<()> {
             max_batch_tokens,
             max_prefill_tokens,
             max_iterations,
+            drain_at_iteration,
             max_tokens,
             temperature,
             priority,
@@ -22029,6 +22150,7 @@ fn run_schedule(command: ScheduleCommands) -> anyhow::Result<()> {
             max_batch_tokens,
             max_prefill_tokens,
             max_iterations,
+            drain_at_iteration,
             max_tokens,
             temperature,
             priority,

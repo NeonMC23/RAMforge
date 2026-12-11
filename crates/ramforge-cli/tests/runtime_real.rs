@@ -2451,3 +2451,63 @@ fn configuration_write_without_operation_is_detected_and_repaired() {
         let _ = std::fs::remove_file(&path);
     }
 }
+
+#[test]
+#[ignore = "requires FORGE_TEST_MODEL and native llama.cpp libraries"]
+fn continuous_drain_boundary_pauses_new_admissions() {
+    let requests = std::env::temp_dir().join(format!(
+        "ramforge-r117-drain-{}.json",
+        std::process::id()
+    ));
+    std::fs::write(
+        &requests,
+        r#"[{"prompt":"The capital of France is","max_tokens":4,"arrival_iteration":0,"seed":1},
+            {"prompt":"Name colors","max_tokens":4,"arrival_iteration":20,"seed":2}]"#,
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_ramforge"))
+        .args([
+            "schedule",
+            "continuous",
+            &model(),
+            "--context",
+            "512",
+            "--batch",
+            "512",
+            "--ubatch",
+            "512",
+            "--max-active",
+            "2",
+            "--max-prefill-tokens",
+            "64",
+            "--max-tokens",
+            "4",
+            "--host-budget",
+            "512MiB",
+            "--headroom",
+            "32MiB",
+            "--requests-json",
+            requests.to_str().unwrap(),
+            "--drain-at-iteration",
+            "2",
+            "--confirm",
+            "--json",
+        ])
+        .output()
+        .expect("drain continuous session");
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["drained"], true);
+    assert_eq!(report["totals"]["completed"], 1);
+    assert_eq!(report["totals"]["rejected"], 1);
+    let outcomes = report["outcomes"].as_array().unwrap();
+    assert_eq!(outcomes[0]["state"], "completed");
+    assert_eq!(outcomes[1]["state"], "rejected");
+    assert!(outcomes[1]["error"]
+        .as_str()
+        .unwrap()
+        .contains("drain boundary"));
+    assert_eq!(report["reconciliation"]["ledger_active_bytes"], 0);
+    assert_eq!(report["reconciliation"]["sequences_remaining"], 0);
+    let _ = std::fs::remove_file(requests);
+}
