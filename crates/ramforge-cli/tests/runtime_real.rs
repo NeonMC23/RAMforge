@@ -2511,3 +2511,134 @@ fn continuous_drain_boundary_pauses_new_admissions() {
     assert_eq!(report["reconciliation"]["sequences_remaining"], 0);
     let _ = std::fs::remove_file(requests);
 }
+
+#[test]
+#[ignore = "requires FORGE_TEST_MODEL and native llama.cpp libraries"]
+fn supervisor_transition_drains_and_recovers_pause_crash() {
+    let base = std::env::temp_dir().join(format!("ramforge-r117-trans-{}", std::process::id()));
+    let requests = base.with_extension("requests.json");
+    let old_w = base.with_extension("old.json");
+    let new_w = base.with_extension("new.json");
+    let v3 = base.with_extension("v3.json");
+    let v4 = base.with_extension("v4.json");
+    std::fs::write(&requests, r#"[{"prompt":"Hello","max_tokens":2,"seed":1}]"#).unwrap();
+    std::fs::write(
+        &v3,
+        r#"{"schema_version":1,"version":3,"config":{"max_active":2,"max_batch_tokens":512,"max_prefill_tokens":64,"policy":"balanced"},"updated_at_unix_ms":0}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        &v4,
+        r#"{"schema_version":1,"version":4,"config":{"max_active":3,"max_batch_tokens":512,"max_prefill_tokens":48,"policy":"balanced"},"updated_at_unix_ms":0}"#,
+    )
+    .unwrap();
+    let workload = |id: &str| {
+        serde_json::json!([{
+            "workload_id": id,
+            "model_path": model(),
+            "requests_json": requests.to_str().unwrap(),
+            "priority": 1,
+            "weight": 4,
+            "estimated_host_bytes": 8388608,
+            "headroom_bytes": 33554432
+        }])
+    };
+    std::fs::write(&old_w, serde_json::to_vec(&workload("w1")).unwrap()).unwrap();
+    std::fs::write(&new_w, serde_json::to_vec(&workload("w2")).unwrap()).unwrap();
+    let state = base.with_extension("state.json");
+    let journal = base.with_extension("journal.jsonl");
+    for path in [&state, &journal] {
+        let _ = std::fs::remove_file(path);
+    }
+    let run = |fault: Option<&str>, recover: bool| {
+        let mut args = vec![
+            "supervisor".to_string(),
+            "transition".to_string(),
+            "--state".to_string(), state.to_str().unwrap().to_string(),
+            "--journal".to_string(), journal.to_str().unwrap().to_string(),
+            "--old-workloads".to_string(), old_w.to_str().unwrap().to_string(),
+            "--new-workloads".to_string(), new_w.to_str().unwrap().to_string(),
+            "--old-config".to_string(), v3.to_str().unwrap().to_string(),
+            "--new-config".to_string(), v4.to_str().unwrap().to_string(),
+            "--host-budget".to_string(), "512MiB".to_string(),
+            "--max-active".to_string(), "1".to_string(),
+            "--drain-ticks".to_string(), "3".to_string(),
+            "--new-ticks".to_string(), "1".to_string(),
+            "--confirm".to_string(),
+            "--json".to_string(),
+        ];
+        if let Some(fault) = fault {
+            args.push("--fault-at".to_string());
+            args.push(fault.to_string());
+        }
+        if recover {
+            args.push("--recover-old".to_string());
+        }
+        Command::new(env!("CARGO_BIN_EXE_ramforge")).args(args).output().expect("transition")
+    };
+    let success = run(None, false);
+    assert!(success.status.success(), "{}", String::from_utf8_lossy(&success.stderr));
+    let report: serde_json::Value = serde_json::from_slice(&success.stdout).unwrap();
+    assert_eq!(report["old_configuration_version"], 3);
+    assert_eq!(report["new_configuration_version"], 4);
+    assert_eq!(report["snapshot"]["configuration_version"], 4);
+    assert_eq!(report["snapshot"]["admission_paused"], false);
+    assert_eq!(report["snapshot"]["session_generation"], 1);
+    assert_eq!(report["snapshot"]["workloads"][0]["served_tokens"], 2);
+    assert_eq!(report["snapshot"]["workloads"][1]["served_tokens"], 2);
+
+    // Failure after pause, then continuation with authorized restart.
+    let empty = base.with_extension("empty.json");
+    std::fs::write(&empty, b"[]").unwrap();
+    let state2 = base.with_extension("state2.json");
+    let journal2 = base.with_extension("journal2.jsonl");
+    for path in [&state2, &journal2] {
+        let _ = std::fs::remove_file(path);
+    }
+    let faulted = Command::new(env!("CARGO_BIN_EXE_ramforge"))
+        .args([
+            "supervisor", "transition",
+            "--state", state2.to_str().unwrap(),
+            "--journal", journal2.to_str().unwrap(),
+            "--old-workloads", old_w.to_str().unwrap(),
+            "--new-workloads", new_w.to_str().unwrap(),
+            "--old-config", v3.to_str().unwrap(),
+            "--new-config", v4.to_str().unwrap(),
+            "--host-budget", "512MiB",
+            "--max-active", "1",
+            "--drain-ticks", "3",
+            "--new-ticks", "1",
+            "--fault-at", "after-pause",
+            "--confirm",
+        ])
+        .output()
+        .expect("faulted transition");
+    assert_eq!(faulted.status.code(), Some(137));
+    let resume = Command::new(env!("CARGO_BIN_EXE_ramforge"))
+        .args([
+            "supervisor", "transition",
+            "--state", state2.to_str().unwrap(),
+            "--journal", journal2.to_str().unwrap(),
+            "--old-workloads", empty.to_str().unwrap(),
+            "--new-workloads", new_w.to_str().unwrap(),
+            "--old-config", v3.to_str().unwrap(),
+            "--new-config", v4.to_str().unwrap(),
+            "--host-budget", "512MiB",
+            "--max-active", "1",
+            "--drain-ticks", "3",
+            "--new-ticks", "1",
+            "--recover-old",
+            "--confirm",
+            "--json",
+        ])
+        .output()
+        .expect("resume transition");
+    assert!(resume.status.success(), "{}", String::from_utf8_lossy(&resume.stderr));
+    let resume: serde_json::Value = serde_json::from_slice(&resume.stdout).unwrap();
+    assert_eq!(resume["snapshot"]["configuration_version"], 4);
+    assert_eq!(resume["snapshot"]["workloads"][0]["state"], "completed");
+    assert_eq!(resume["snapshot"]["workloads"][0]["attempts"], 1);
+    for path in [requests, old_w, new_w, v3, v4, state, journal, state2, journal2] {
+        let _ = std::fs::remove_file(&path);
+    }
+}

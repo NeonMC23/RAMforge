@@ -753,6 +753,36 @@ enum OptimizeCommands {
         #[arg(long)]
         json: bool,
     },
+    /// Apply a candidate, run a real verification session, evaluate and auto-rollback on failure
+    ClosedLoop {
+        model: PathBuf,
+        #[arg(long, value_name = "PATH")]
+        requests_json: PathBuf,
+        #[arg(long, value_name = "PATH")]
+        baseline: PathBuf,
+        #[arg(long, value_name = "PATH")]
+        config: PathBuf,
+        #[arg(long, value_name = "PATH")]
+        bundle: PathBuf,
+        #[arg(long, value_name = "PATH")]
+        journal: PathBuf,
+        #[arg(long, value_name = "PATH")]
+        state: PathBuf,
+        #[arg(long, value_name = "PATH")]
+        memory: PathBuf,
+        #[arg(long, value_name = "PATH")]
+        policy: Option<PathBuf>,
+        #[arg(long, default_value = "512MiB")]
+        host_budget: String,
+        #[arg(long, default_value = "32MiB")]
+        headroom: String,
+        #[arg(long, default_value_t = 8)]
+        max_tokens: u32,
+        #[arg(long)]
+        confirm: bool,
+        #[arg(long)]
+        json: bool,
+    },
     /// Evaluate bounded feedback between two real execution reports and optionally apply
     Feedback {
         #[arg(long, value_name = "PATH")]
@@ -932,6 +962,41 @@ enum SupervisorCommands {
         journal: PathBuf,
         #[arg(long, default_value_t = 20)]
         limit: usize,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Drain the current session, commit a target config, start a new session and resume
+    Transition {
+        #[arg(long, value_name = "PATH")]
+        state: PathBuf,
+        #[arg(long, value_name = "PATH")]
+        journal: PathBuf,
+        #[arg(long, value_name = "PATH")]
+        old_workloads: Option<PathBuf>,
+        #[arg(long, value_name = "PATH")]
+        new_workloads: PathBuf,
+        #[arg(long, value_name = "PATH")]
+        new_config: PathBuf,
+        #[arg(long, value_name = "PATH")]
+        old_config: Option<PathBuf>,
+        #[arg(long, default_value = "512MiB")]
+        host_budget: String,
+        #[arg(long, default_value = "0")]
+        vram_budget: String,
+        #[arg(long, default_value_t = 1)]
+        max_active: usize,
+        #[arg(long, default_value_t = 8)]
+        drain_ticks: u32,
+        #[arg(long, default_value_t = 1)]
+        new_ticks: u32,
+        /// Authorize restart for recovery-required old workloads before draining
+        #[arg(long)]
+        recover_old: bool,
+        /// Inject a child-process exit at a transition phase
+        #[arg(long)]
+        fault_at: Option<String>,
+        #[arg(long)]
+        confirm: bool,
         #[arg(long)]
         json: bool,
     },
@@ -19261,6 +19326,191 @@ fn run_supervisor(command: SupervisorCommands) -> anyhow::Result<()> {
             }
             Ok(())
         }
+        SupervisorCommands::Transition {
+            state,
+            journal,
+            old_workloads,
+            new_workloads,
+            new_config,
+            old_config,
+            host_budget,
+            vram_budget,
+            max_active,
+            drain_ticks,
+            new_ticks,
+            recover_old,
+            fault_at,
+            confirm,
+            json,
+        } => {
+            if !confirm {
+                return Err(anyhow::anyhow!("supervisor transition requires --confirm"));
+            }
+            let host = parse_memory_size(&host_budget)
+                .map_err(|error| anyhow::anyhow!("invalid --host-budget: {error}"))?;
+            let vram = if vram_budget.trim() == "0" {
+                0
+            } else {
+                parse_memory_size(&vram_budget)
+                    .map_err(|error| anyhow::anyhow!("invalid --vram-budget: {error}"))?
+            };
+            let mut supervisor = ramforge_runtime::runtime_intel::RuntimeSupervisor::start(
+                &state,
+                &journal,
+                supervisor_policy(host, vram, max_active),
+                ramforge_runtime::runtime_intel::DEFAULT_JOURNAL_CAPACITY,
+            )
+            .map_err(|error| anyhow::anyhow!(error))?;
+            if let Some(old) = old_workloads.as_ref() {
+                let old_values = load_supervisor_workloads(old)?;
+                let has_old = !old_values.is_empty();
+                supervisor
+                    .register_workloads(old_values)
+                    .map_err(|error| anyhow::anyhow!(error))?;
+                // Admit the old session's work before pausing further admissions.
+                if has_old {
+                    supervisor
+                        .tick(None)
+                        .map_err(|error| anyhow::anyhow!(error))?;
+                }
+            }
+            let old_session = supervisor.snapshot().active_session_id.clone();
+            if recover_old {
+                let unresolved = supervisor.unresolved_workloads();
+                for workload_id in unresolved {
+                    let workload = supervisor
+                        .snapshot()
+                        .workloads
+                        .iter()
+                        .find(|workload| workload.workload_id == workload_id)
+                        .cloned();
+                    if workload
+                        .as_ref()
+                        .map(|workload| workload.recovery_required)
+                        .unwrap_or(false)
+                    {
+                        supervisor
+                            .authorize_recovery(
+                                &workload_id,
+                                ramforge_runtime::runtime_intel::RecoveryMode::RestartFromBeginning,
+                                "transition-recovery",
+                            )
+                            .map_err(|error| anyhow::anyhow!(error))?;
+                    }
+                }
+                if !supervisor.unresolved_workloads().is_empty() {
+                    supervisor
+                        .admit_existing_for_drain()
+                        .map_err(|error| anyhow::anyhow!(error))?;
+                }
+            }
+            if let Some(old) = old_config.as_ref() {
+                let old_store = ramforge_runtime::runtime_intel::ConfigStore::new(old.clone());
+                let old_value = old_store.load().map_err(|error| anyhow::anyhow!(error))?;
+                supervisor
+                    .adopt_initial_configuration(old_value.version)
+                    .map_err(|error| anyhow::anyhow!(error))?;
+            }
+            let old_version = supervisor.snapshot().configuration_version;
+            if fault_at.as_deref() == Some("before-pause") {
+                std::process::exit(137);
+            }
+            supervisor
+                .pause_admission()
+                .map_err(|error| anyhow::anyhow!(error))?;
+            if fault_at.as_deref() == Some("after-pause") {
+                std::process::exit(137);
+            }
+            let mut drain_reports = Vec::new();
+            if !supervisor.unresolved_workloads().is_empty() {
+                let mut executor = SupervisorCliExecutor {
+                    host_budget: format!("{host}"),
+                    vram_budget: if vram > 0 { Some(format!("{vram}")) } else { None },
+                    runtime_config: old_config
+                        .as_ref()
+                        .map(|path| path.to_string_lossy().to_string()),
+                };
+                for _ in 0..drain_ticks {
+                    if supervisor.unresolved_workloads().is_empty() {
+                        break;
+                    }
+                    drain_reports.push(
+                        supervisor
+                            .tick(Some(&mut executor))
+                            .map_err(|error| anyhow::anyhow!(error))?,
+                    );
+                }
+            }
+            let unresolved = supervisor.unresolved_workloads();
+            if !unresolved.is_empty() {
+                return Err(anyhow::anyhow!(
+                    "drain incomplete; unresolved workloads: {unresolved:?}"
+                ));
+            }
+            let store = ramforge_runtime::runtime_intel::ConfigStore::new(new_config.clone());
+            let target = store.load().map_err(|error| anyhow::anyhow!(error))?;
+            let new_session = format!(
+                "session-v{}-{}",
+                target.version,
+                ramforge_runtime::profiling::now_unix_ms().unwrap_or(0)
+            );
+            supervisor
+                .commit_session_transition(&target, &new_session)
+                .map_err(|error| anyhow::anyhow!(error))?;
+            if fault_at.as_deref() == Some("after-commit") {
+                std::process::exit(137);
+            }
+            if new_workloads.as_os_str().is_empty() {
+                // no-op
+            } else {
+                supervisor
+                    .register_workloads(load_supervisor_workloads(&new_workloads)?)
+                    .map_err(|error| anyhow::anyhow!(error))?;
+            }
+            if fault_at.as_deref() == Some("before-resume") {
+                std::process::exit(137);
+            }
+            supervisor
+                .resume_admission()
+                .map_err(|error| anyhow::anyhow!(error))?;
+            let mut new_executor = SupervisorCliExecutor {
+                host_budget: format!("{host}"),
+                vram_budget: if vram > 0 { Some(format!("{vram}")) } else { None },
+                runtime_config: Some(new_config.to_string_lossy().to_string()),
+            };
+            let mut new_reports = Vec::new();
+            for _ in 0..new_ticks {
+                new_reports.push(
+                    supervisor
+                        .tick(Some(&mut new_executor))
+                        .map_err(|error| anyhow::anyhow!(error))?,
+                );
+            }
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "old_session": old_session,
+                        "old_configuration_version": old_version,
+                        "new_session": new_session,
+                        "new_configuration_version": target.version,
+                        "drain_ticks": drain_reports,
+                        "new_ticks": new_reports,
+                        "snapshot": supervisor.snapshot(),
+                    }))?
+                );
+            } else {
+                println!(
+                    "session transition: old={} v{} -> new={} v{} workloads={}",
+                    old_session,
+                    old_version,
+                    supervisor.snapshot().active_session_id,
+                    supervisor.snapshot().configuration_version,
+                    supervisor.snapshot().workloads.len()
+                );
+            }
+            Ok(())
+        }
         SupervisorCommands::Run {
             state,
             journal,
@@ -20732,6 +20982,257 @@ fn run_optimize(command: OptimizeCommands) -> anyhow::Result<()> {
             confirm,
             json,
         ),
+        OptimizeCommands::ClosedLoop {
+            model,
+            requests_json,
+            baseline,
+            config,
+            bundle,
+            journal,
+            state,
+            memory,
+            policy,
+            host_budget,
+            headroom,
+            max_tokens,
+            confirm,
+            json,
+        } => {
+            if !confirm {
+                return Err(anyhow::anyhow!("closed-loop requires --confirm"));
+            }
+            let observe = |report: &serde_json::Value| {
+                let outcomes = report["outcomes"].as_array().cloned().unwrap_or_default();
+                let mut latencies = outcomes
+                    .iter()
+                    .filter_map(|outcome| {
+                        let admitted = outcome["admitted_at_ns"].as_u64()?;
+                        let completed = outcome["completed_at_ns"].as_u64()?;
+                        Some(completed.saturating_sub(admitted) as f64 / 1_000_000.0)
+                    })
+                    .collect::<Vec<_>>();
+                latencies.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+                let p95 = latencies
+                    .get((latencies.len() * 95 / 100).min(latencies.len().saturating_sub(1)))
+                    .copied()
+                    .unwrap_or(0.0);
+                let submitted = report["totals"]["submitted"].as_u64().unwrap_or(0);
+                let completed = report["totals"]["completed"].as_u64().unwrap_or(0);
+                let failed = report["totals"]["failed"].as_u64().unwrap_or(0)
+                    + report["totals"]["rejected"].as_u64().unwrap_or(0);
+                ramforge_runtime::runtime_intel::FeedbackObservation {
+                    configuration_version: report["configuration_version"].as_u64().unwrap_or(0),
+                    samples: outcomes.len() as u32,
+                    failed: failed as u32,
+                    throughput_tokens_per_second: report["totals"]["tokens_per_second"]
+                        .as_f64()
+                        .unwrap_or(0.0),
+                    p95_latency_ms: p95,
+                    quality_bps: if submitted > 0 && completed == submitted && failed == 0 {
+                        10_000
+                    } else {
+                        0
+                    },
+                }
+            };
+            let baseline_report: serde_json::Value = serde_json::from_slice(
+                &std::fs::read(&baseline).map_err(|error| anyhow::anyhow!("read baseline: {error}"))?,
+            )
+            .map_err(|error| anyhow::anyhow!("parse baseline: {error}"))?;
+            let baseline_obs = observe(&baseline_report);
+            let bundle_text = std::fs::read_to_string(&bundle)
+                .map_err(|error| anyhow::anyhow!("read bundle: {error}"))?;
+            let bundle_value: ramforge_runtime::runtime_intel::AdaptationBundle =
+                serde_json::from_str(&bundle_text)
+                    .map_err(|error| anyhow::anyhow!("parse bundle: {error}"))?;
+            let store = ramforge_runtime::runtime_intel::ConfigStore::new(config.clone());
+            let snapshot = ramforge_runtime::runtime_intel::AdaptationSnapshot {
+                host_budget_bytes: 10_000_000_000,
+                host_used_bytes: 0,
+                vram_budget_bytes: 0,
+                vram_used_bytes: 0,
+                decode_latency_ok: true,
+                recovery_pending: false,
+                min_confidence_bps: 6_000,
+                min_evidence_count: 3,
+            };
+            let apply = ramforge_runtime::runtime_intel::execute_adaptation(
+                &bundle_value,
+                &store,
+                &snapshot,
+                false,
+            )
+            .map_err(|error| anyhow::anyhow!(error))?;
+            if apply.state != ramforge_runtime::runtime_intel::AdaptationOutcomeState::Applied {
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&serde_json::json!({"applied": apply}))?);
+                }
+                return Ok(());
+            }
+            let exe = std::env::current_exe().map_err(|error| anyhow::anyhow!(error))?;
+            let child = std::process::Command::new(exe)
+                .args([
+                    "schedule",
+                    "continuous",
+                    model.to_str().unwrap(),
+                    "--context",
+                    "512",
+                    "--batch",
+                    "512",
+                    "--ubatch",
+                    "512",
+                    "--runtime-config",
+                    config.to_str().unwrap(),
+                    "--max-queue",
+                    "512",
+                    "--max-tokens",
+                    &max_tokens.to_string(),
+                    "--host-budget",
+                    &host_budget,
+                    "--headroom",
+                    &headroom,
+                    "--requests-json",
+                    requests_json.to_str().unwrap(),
+                    "--confirm",
+                    "--json",
+                ])
+                .output()
+                .map_err(|error| anyhow::anyhow!("verification execution: {error}"))?;
+            if !child.status.success() {
+                return Err(anyhow::anyhow!(
+                    "verification execution failed: {}",
+                    String::from_utf8_lossy(&child.stderr)
+                ));
+            }
+            let candidate_report: serde_json::Value = serde_json::from_slice(&child.stdout)
+                .map_err(|error| anyhow::anyhow!("parse verification report: {error}"))?;
+            let candidate_obs = observe(&candidate_report);
+            let mut state_value = ramforge_runtime::runtime_intel::FeedbackState::load(&state)
+                .map_err(|error| anyhow::anyhow!(error))?;
+            let now = ramforge_runtime::profiling::now_unix_ms().unwrap_or(0);
+            let policy = match policy.as_ref() {
+                Some(path) => {
+                    let text = std::fs::read_to_string(path)
+                        .map_err(|error| anyhow::anyhow!("read feedback policy: {error}"))?;
+                    serde_json::from_str(&text)
+                        .map_err(|error| anyhow::anyhow!("parse feedback policy: {error}"))?
+                }
+                None => ramforge_runtime::runtime_intel::FeedbackPolicy::default(),
+            };
+            let decision = ramforge_runtime::runtime_intel::evaluate_feedback(
+                &baseline_obs,
+                &candidate_obs,
+                &policy,
+                &state_value,
+                now,
+            );
+            let mut rollback = None;
+            if decision.verdict != ramforge_runtime::runtime_intel::FeedbackVerdict::Promote {
+                let inverse = ramforge_runtime::runtime_intel::AdaptationBundle {
+                    schema_version: ramforge_runtime::runtime_intel::ADAPTATION_SCHEMA_VERSION,
+                    proposal_id: format!("{}-rollback", bundle_value.proposal_id),
+                    operation_id: format!("{}-rollback", bundle_value.operation_id),
+                    base_version: apply.applied_version.unwrap_or(0),
+                    workload_scope: bundle_value.workload_scope.clone(),
+                    authorization: "closed-loop-rollback".to_string(),
+                    reversible: true,
+                    expiry_unix_ms: None,
+                    changes: bundle_value
+                        .changes
+                        .iter()
+                        .map(|change| ramforge_runtime::runtime_intel::AdaptationChange {
+                            parameter: change.parameter,
+                            from: change.to,
+                            to: change.from,
+                            min_value: change.min_value,
+                            max_value: change.max_value,
+                            confidence_bps: change.confidence_bps,
+                            evidence_count: change.evidence_count,
+                            stale: false,
+                            resource_delta_host_bytes: 0,
+                            resource_delta_vram_bytes: 0,
+                        })
+                        .collect(),
+                };
+                rollback = Some(
+                    ramforge_runtime::runtime_intel::execute_adaptation(
+                        &inverse,
+                        &store,
+                        &snapshot,
+                        false,
+                    )
+                    .map_err(|error| anyhow::anyhow!(error))?,
+                );
+                ramforge_runtime::runtime_intel::record_rollback(&mut state_value, now);
+            } else {
+                ramforge_runtime::runtime_intel::record_promotion(
+                    &mut state_value,
+                    now,
+                    apply.applied_version.unwrap_or(0),
+                );
+            }
+            ramforge_runtime::runtime_intel::record_adaptation_operation(
+                &journal,
+                &bundle_value,
+                &apply,
+            )
+            .map_err(|error| anyhow::anyhow!(error))?;
+            if let Some(rollback) = rollback.as_ref() {
+                ramforge_runtime::runtime_intel::record_adaptation_operation(
+                    &journal,
+                    &ramforge_runtime::runtime_intel::AdaptationBundle {
+                        proposal_id: format!("{}-rollback", bundle_value.proposal_id),
+                        operation_id: format!("{}-rollback", bundle_value.operation_id),
+                        ..bundle_value.clone()
+                    },
+                    rollback,
+                )
+                .map_err(|error| anyhow::anyhow!(error))?;
+            }
+            state_value.save(&state).map_err(|error| anyhow::anyhow!(error))?;
+            let mut memory_value = ramforge_runtime::runtime_intel::ExperimentMemory::load(&memory)
+                .map_err(|error| anyhow::anyhow!(error))?;
+            memory_value.record(
+                ramforge_runtime::runtime_intel::ExperimentRecord {
+                    signature: bundle_value
+                        .changes
+                        .iter()
+                        .map(|change| format!("{:?}:{}->{}", change.parameter, change.from, change.to))
+                        .collect::<Vec<_>>()
+                        .join("|"),
+                    workload_scope: bundle_value.workload_scope.clone(),
+                    configuration_version: bundle_value.base_version,
+                    outcome: format!("{:?}", decision.verdict).to_lowercase(),
+                    recorded_at_unix_ms: now,
+                    retry_after_unix_ms: now.saturating_add(policy.cooldown_ms),
+                    reason: decision.reason.clone(),
+                },
+                64,
+            );
+            memory_value.save(&memory).map_err(|error| anyhow::anyhow!(error))?;
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "baseline": baseline_obs,
+                        "applied": apply,
+                        "candidate": candidate_obs,
+                        "decision": decision,
+                        "rollback": rollback,
+                        "state": state_value,
+                    }))?
+                );
+            } else {
+                println!(
+                    "closed-loop: candidate v{} decision={:?} rollback={} reason={}",
+                    candidate_obs.configuration_version,
+                    decision.verdict,
+                    rollback.is_some(),
+                    decision.reason
+                );
+            }
+            Ok(())
+        }
         OptimizeCommands::Feedback {
             baseline,
             candidate,
