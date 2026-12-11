@@ -4245,7 +4245,7 @@ must not duplicate their acceptance criteria.
 
 ### R10-H-44 — Supervisor-driven drain and session replacement
 
-- **Status:** partially_implemented
+- **Status:** validated
 - **Priority:** P0
 - **Phase:** R10.17
 - **Description:** Orchestrate admission pause, drain observation, resource
@@ -4254,9 +4254,12 @@ must not duplicate their acceptance criteria.
 - **Dependencies:** H-38, H-42.
 - **Acceptance:** real transition across a running supervisor; failure recovery;
   durable phase records; no request loss.
-- **Implementation evidence:** typed transition plans and drain barrier validated;
-  no supervisor orchestrator.
-- **Blockers/limits:** no running-session replacement implementation.
+- **Implementation evidence:** real transition old v3 → new v4 with w1 completed
+  before and w2 completed after; after-pause child crash recovered with authorized
+  restart; session_generation and admission state persisted; journal records
+  admission_paused/resumed and session_transition_started/completed.
+- **Blockers/limits:** workload-granularity replacement; no persistent native
+  context/KV migration.
 - **References:** R10_17 report.
 
 ### R10-H-45 — Automatic post-application evaluation and promotion
@@ -4270,9 +4273,11 @@ must not duplicate their acceptance criteria.
 - **Dependencies:** H-35, H-39.
 - **Acceptance:** one real verification execution; evidence gates; promotion or
   rollback; durable lifecycle.
-- **Implementation evidence:** feedback gates and autotune apply exist; no
-  automatic verification run.
-- **Blockers/limits:** evaluation step remains operator-driven.
+- **Implementation evidence:** `closed-loop` applied a candidate, ran a real
+  verification session, rejected/rolled back a slower candidate and promoted
+  active 3→4 (+2537 bps) in another run with config v9.
+- **Blockers/limits:** bundle input is explicit; generated candidate → closed-loop
+  chaining remains manual.
 - **References:** R10_17 report.
 
 ### R10-E-33 — Two-hour continuous soak
