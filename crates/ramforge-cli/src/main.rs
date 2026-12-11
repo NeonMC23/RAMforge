@@ -1363,6 +1363,10 @@ struct SoakManifest {
     started_unix_ms: u64,
     stopped_unix_ms: Option<u64>,
     pid: u32,
+    #[serde(default)]
+    monitor_pid: Option<u32>,
+    #[serde(default)]
+    last_checkpoint_sequence: u64,
     command: Vec<String>,
     report_path: String,
     stderr_path: String,
@@ -1372,6 +1376,27 @@ fn soak_manifest_path(experiment: &std::path::Path) -> PathBuf { experiment.join
 fn soak_now_ms() -> u64 { ramforge_runtime::profiling::now_unix_ms().unwrap_or(0) }
 fn soak_process_alive(pid: u32) -> bool {
     std::path::Path::new(&format!("/proc/{pid}")).exists()
+}
+fn soak_process_matches(manifest: &SoakManifest) -> bool {
+    if !soak_process_alive(manifest.pid) { return false; }
+    let Ok(bytes) = std::fs::read(format!("/proc/{}/cmdline", manifest.pid)) else { return false; };
+    let cmdline = String::from_utf8_lossy(&bytes).replace('\0', " ");
+    cmdline.contains("schedule")
+        && cmdline.contains("continuous")
+        && cmdline.contains(&manifest.model)
+        && cmdline.contains(&manifest.requests_json)
+}
+fn soak_process_cpu_ticks(pid: u32) -> Option<u64> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let fields = stat.rsplit(')').next()?.split_whitespace().collect::<Vec<_>>();
+    let utime = fields.get(11)?.parse::<u64>().ok()?;
+    let stime = fields.get(12)?.parse::<u64>().ok()?;
+    Some(utime.saturating_add(stime))
+}
+fn soak_checkpoint_sequence(experiment: &std::path::Path) -> u64 {
+    std::fs::read_to_string(experiment.join("checkpoints.jsonl")).ok()
+        .map(|text| text.lines().filter(|line| !line.trim().is_empty()).count() as u64)
+        .unwrap_or(0)
 }
 fn soak_read_manifest(experiment: &std::path::Path) -> anyhow::Result<SoakManifest> {
     let text = std::fs::read_to_string(soak_manifest_path(experiment))?;
@@ -1395,6 +1420,7 @@ fn soak_append_checkpoint(experiment: &std::path::Path, manifest: &SoakManifest,
         "elapsed_seconds": elapsed,
         "alive": alive,
         "process": soak_process_stats(manifest.pid),
+        "cpu_ticks": soak_process_cpu_ticks(manifest.pid),
     });
     use std::io::Write;
     let mut file = std::fs::OpenOptions::new().create(true).append(true).open(experiment.join("checkpoints.jsonl"))?;
@@ -20223,12 +20249,40 @@ fn run_supervisor(command: SupervisorCommands) -> anyhow::Result<()> {
                         &journal_handle.health(),
                     )
                 });
+            let operation_states = registry
+                .operations
+                .values()
+                .fold(std::collections::BTreeMap::<String, usize>::new(), |mut counts, operation| {
+                    *counts.entry(operation.state.label().to_string()).or_insert(0) += 1;
+                    counts
+                });
+            let workload_states = snapshot
+                .as_ref()
+                .map(|snapshot| {
+                    snapshot
+                        .workloads
+                        .iter()
+                        .fold(std::collections::BTreeMap::<String, usize>::new(), |mut counts, workload| {
+                            *counts.entry(workload.state.label().to_string()).or_insert(0) += 1;
+                            counts
+                        })
+                })
+                .unwrap_or_default();
             if json {
                 println!(
                     "{}",
                     serde_json::to_string_pretty(&serde_json::json!({
                         "supervisor": snapshot,
                         "health": health,
+                        "session": snapshot.as_ref().map(|snapshot| serde_json::json!({
+                            "active_session_id": snapshot.active_session_id,
+                            "session_generation": snapshot.session_generation,
+                            "configuration_version": snapshot.configuration_version,
+                            "admission_paused": snapshot.admission_paused,
+                            "transition_phase": snapshot.transition_phase,
+                            "pending_recovery": snapshot.pending_recovery,
+                        })),
+                        "workload_states": workload_states,
                         "journal_health": journal_handle.health(),
                         "active_configuration": active,
                         "operation_registry": {
@@ -20236,9 +20290,17 @@ fn run_supervisor(command: SupervisorCommands) -> anyhow::Result<()> {
                             "snapshot_sequence": registry_snapshot.as_ref().map(|s| s.journal_sequence),
                             "operations": registry.operations.len(),
                             "active_operations": registry.active().len(),
+                            "operation_states": operation_states,
                             "problems": registry.verify(),
                         },
                         "feedback": feedback,
+                        "live_metrics": {
+                            "requests": null,
+                            "queue": null,
+                            "kv": null,
+                            "gpu": null,
+                            "note": "live request/queue/KV/GPU values are not exposed by the current supervisor status path",
+                        },
                     }))?
                 );
             } else {
@@ -20269,12 +20331,14 @@ fn run_supervisor(command: SupervisorCommands) -> anyhow::Result<()> {
                     journal_handle.health().degraded()
                 );
                 println!(
-                    "registry: generation={:?} sequence={:?} operations={} problems={:?}",
+                    "registry: generation={:?} sequence={:?} operations={} states={:?} problems={:?}",
                     registry_snapshot.as_ref().map(|s| s.generation),
                     registry_snapshot.as_ref().map(|s| s.journal_sequence),
                     registry.operations.len(),
+                    operation_states,
                     registry.verify()
                 );
+                println!("workload states: {:?}", workload_states);
                 if let Some(feedback) = &feedback {
                     println!(
                         "feedback: status={} consecutive={} rollbacks={} active_version={:?}",
@@ -20969,7 +21033,7 @@ fn run_soak(command: SoakCommands) -> anyhow::Result<()> {
                 let entry = entry?;
                 if entry.path().is_dir() {
                     if let Ok(manifest) = soak_read_manifest(&entry.path()) {
-                        if manifest.status == "running" && soak_process_alive(manifest.pid) {
+                        if manifest.status == "running" && soak_process_matches(&manifest) {
                             return Err(anyhow::anyhow!("another soak is running: {} pid {}", manifest.experiment_id, manifest.pid));
                         }
                     }
@@ -20995,33 +21059,39 @@ fn run_soak(command: SoakCommands) -> anyhow::Result<()> {
             let stdout = std::fs::File::create(&report_path)?;
             let stderr = std::fs::File::create(&stderr_path)?;
             let child = std::process::Command::new(&exe).args(&args).stdout(stdout).stderr(stderr).spawn()?;
-            let manifest = SoakManifest { schema_version: 1, experiment_id: experiment_id.clone(), status: "running".to_string(),
+            let mut manifest = SoakManifest { schema_version: 1, experiment_id: experiment_id.clone(), status: "running".to_string(),
                 model: model.to_string_lossy().to_string(), requests_json: requests_json.to_string_lossy().to_string(),
                 runtime_config: runtime_config.as_ref().map(|p| p.to_string_lossy().to_string()), host_budget,
                 max_active, context, batch, ubatch, max_tokens, target_seconds, started_unix_ms: now,
-                stopped_unix_ms: None, pid: child.id(), command: args.clone(),
+                stopped_unix_ms: None, pid: child.id(), monitor_pid: None,
+                last_checkpoint_sequence: 0, command: args.clone(),
                 report_path: report_path.to_string_lossy().to_string(), stderr_path: stderr_path.to_string_lossy().to_string() };
             soak_write_manifest(&experiment, &manifest)?;
             std::fs::write(experiment.join("lock"), format!("{}\n{}\n", experiment_id, child.id()))?;
-            let _ = std::process::Command::new(&exe)
+            let monitor = std::process::Command::new(&exe)
                 .args(["soak", "monitor", experiment.to_str().unwrap(), "--interval-seconds", "60"])
                 .stdout(std::fs::File::create(experiment.join("monitor.log"))?)
                 .stderr(std::fs::File::create(experiment.join("monitor.err"))?)
                 .spawn();
+            if let Ok(monitor) = monitor {
+                manifest.monitor_pid = Some(monitor.id());
+                soak_write_manifest(&experiment, &manifest)?;
+            }
             if json { println!("{}", serde_json::to_string_pretty(&serde_json::json!({"experiment": experiment_id, "pid": manifest.pid, "path": experiment, "target_seconds": target_seconds}))?); }
             else { println!("soak started: id={} pid={} path={} target={}s", experiment_id, manifest.pid, experiment.display(), target_seconds); }
             Ok(())
         }
         SoakCommands::Status { experiment, json } => {
             let mut manifest = soak_read_manifest(&experiment)?;
-            let alive = soak_process_alive(manifest.pid);
+            let alive = soak_process_matches(&manifest);
             let elapsed = (soak_now_ms().saturating_sub(manifest.started_unix_ms)) / 1000;
             soak_append_checkpoint(&experiment, &manifest, elapsed, alive)?;
+            manifest.last_checkpoint_sequence = soak_checkpoint_sequence(&experiment);
             if !alive && manifest.status == "running" {
-                manifest.status = "exited".to_string();
+                manifest.status = if soak_process_alive(manifest.pid) { "identity-mismatch".to_string() } else { "exited".to_string() };
                 manifest.stopped_unix_ms = Some(soak_now_ms());
-                soak_write_manifest(&experiment, &manifest)?;
             }
+            soak_write_manifest(&experiment, &manifest)?;
             if json { println!("{}", serde_json::to_string_pretty(&serde_json::json!({"manifest": manifest, "alive": alive, "elapsed_seconds": elapsed, "process": soak_process_stats(manifest.pid)}))?); }
             else { println!("soak: id={} status={} alive={} elapsed={}s target={}s", manifest.experiment_id, manifest.status, alive, elapsed, manifest.target_seconds); }
             Ok(())
@@ -21029,10 +21099,17 @@ fn run_soak(command: SoakCommands) -> anyhow::Result<()> {
         SoakCommands::Stop { experiment, confirm } => {
             if !confirm { return Err(anyhow::anyhow!("soak stop requires --confirm")); }
             let mut manifest = soak_read_manifest(&experiment)?;
-            if soak_process_alive(manifest.pid) { let _ = std::process::Command::new("kill").args(["-TERM", &manifest.pid.to_string()]).status(); }
+            if soak_process_matches(&manifest) { let _ = std::process::Command::new("kill").args(["-TERM", &manifest.pid.to_string()]).status(); }
             manifest.status = "stopped".to_string();
             manifest.stopped_unix_ms = Some(soak_now_ms());
             soak_write_manifest(&experiment, &manifest)?;
+            if let Some(monitor_pid) = manifest.monitor_pid {
+                if soak_process_alive(monitor_pid) {
+                    let _ = std::process::Command::new("kill")
+                        .args(["-TERM", &monitor_pid.to_string()])
+                        .status();
+                }
+            }
             let _ = std::fs::remove_file(experiment.join("lock"));
             Ok(())
         }
@@ -21057,10 +21134,12 @@ fn run_soak(command: SoakCommands) -> anyhow::Result<()> {
         SoakCommands::Monitor { experiment, interval_seconds } => {
             loop {
                 let Ok(mut manifest) = soak_read_manifest(&experiment) else { break; };
-                let alive = soak_process_alive(manifest.pid);
+                let alive = soak_process_matches(&manifest);
                 let elapsed = (soak_now_ms().saturating_sub(manifest.started_unix_ms)) / 1000;
                 let _ = soak_append_checkpoint(&experiment, &manifest, elapsed, alive);
-                if !alive { if manifest.status == "running" { manifest.status = "exited".to_string(); manifest.stopped_unix_ms = Some(soak_now_ms()); let _ = soak_write_manifest(&experiment, &manifest); } break; }
+                manifest.last_checkpoint_sequence = soak_checkpoint_sequence(&experiment);
+                if !alive { if manifest.status == "running" { manifest.status = if soak_process_alive(manifest.pid) { "identity-mismatch".to_string() } else { "exited".to_string() }; manifest.stopped_unix_ms = Some(soak_now_ms()); } let _ = soak_write_manifest(&experiment, &manifest); break; }
+                let _ = soak_write_manifest(&experiment, &manifest);
                 std::thread::sleep(std::time::Duration::from_secs(interval_seconds.max(1)));
             }
             Ok(())
