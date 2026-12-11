@@ -753,6 +753,34 @@ enum OptimizeCommands {
         #[arg(long)]
         json: bool,
     },
+    /// Generate a candidate automatically and run the closed-loop in one command
+    AutoCycle {
+        model: PathBuf,
+        #[arg(long, value_name = "PATH")]
+        requests_json: PathBuf,
+        #[arg(long, value_name = "PATH")]
+        baseline: PathBuf,
+        #[arg(long, value_name = "PATH")]
+        config: PathBuf,
+        #[arg(long, value_name = "PATH")]
+        journal: PathBuf,
+        #[arg(long, value_name = "PATH")]
+        state: PathBuf,
+        #[arg(long, value_name = "PATH")]
+        memory: PathBuf,
+        #[arg(long, value_name = "PATH")]
+        policy: Option<PathBuf>,
+        #[arg(long, default_value = "512MiB")]
+        host_budget: String,
+        #[arg(long, default_value = "32MiB")]
+        headroom: String,
+        #[arg(long, default_value_t = 8)]
+        max_tokens: u32,
+        #[arg(long)]
+        confirm: bool,
+        #[arg(long)]
+        json: bool,
+    },
     /// Apply a candidate, run a real verification session, evaluate and auto-rollback on failure
     ClosedLoop {
         model: PathBuf,
@@ -19374,6 +19402,17 @@ fn run_supervisor(command: SupervisorCommands) -> anyhow::Result<()> {
                         .map_err(|error| anyhow::anyhow!(error))?;
                 }
             }
+            if old_workloads.is_none() && !supervisor.unresolved_workloads().is_empty() {
+                if supervisor.snapshot().admission_paused {
+                    supervisor
+                        .admit_existing_for_drain()
+                        .map_err(|error| anyhow::anyhow!(error))?;
+                } else {
+                    supervisor
+                        .tick(None)
+                        .map_err(|error| anyhow::anyhow!(error))?;
+                }
+            }
             let old_session = supervisor.snapshot().active_session_id.clone();
             if recover_old {
                 let unresolved = supervisor.unresolved_workloads();
@@ -19404,12 +19443,14 @@ fn run_supervisor(command: SupervisorCommands) -> anyhow::Result<()> {
                         .map_err(|error| anyhow::anyhow!(error))?;
                 }
             }
-            if let Some(old) = old_config.as_ref() {
-                let old_store = ramforge_runtime::runtime_intel::ConfigStore::new(old.clone());
-                let old_value = old_store.load().map_err(|error| anyhow::anyhow!(error))?;
-                supervisor
-                    .adopt_initial_configuration(old_value.version)
-                    .map_err(|error| anyhow::anyhow!(error))?;
+            if supervisor.snapshot().configuration_version == 0 {
+                if let Some(old) = old_config.as_ref() {
+                    let old_store = ramforge_runtime::runtime_intel::ConfigStore::new(old.clone());
+                    let old_value = old_store.load().map_err(|error| anyhow::anyhow!(error))?;
+                    supervisor
+                        .adopt_initial_configuration(old_value.version)
+                        .map_err(|error| anyhow::anyhow!(error))?;
+                }
             }
             let old_version = supervisor.snapshot().configuration_version;
             if fault_at.as_deref() == Some("before-pause") {
@@ -19447,6 +19488,11 @@ fn run_supervisor(command: SupervisorCommands) -> anyhow::Result<()> {
                     "drain incomplete; unresolved workloads: {unresolved:?}"
                 ));
             }
+            if fault_at.as_deref() == Some("after-drain")
+                || fault_at.as_deref() == Some("before-commit")
+            {
+                std::process::exit(137);
+            }
             let store = ramforge_runtime::runtime_intel::ConfigStore::new(new_config.clone());
             let target = store.load().map_err(|error| anyhow::anyhow!(error))?;
             let new_session = format!(
@@ -19454,18 +19500,31 @@ fn run_supervisor(command: SupervisorCommands) -> anyhow::Result<()> {
                 target.version,
                 ramforge_runtime::profiling::now_unix_ms().unwrap_or(0)
             );
-            supervisor
-                .commit_session_transition(&target, &new_session)
-                .map_err(|error| anyhow::anyhow!(error))?;
+            let already_committed = supervisor.snapshot().configuration_version == target.version;
+            if !already_committed {
+                supervisor
+                    .commit_session_transition(&target, &new_session)
+                    .map_err(|error| anyhow::anyhow!(error))?;
+            }
             if fault_at.as_deref() == Some("after-commit") {
                 std::process::exit(137);
             }
-            if new_workloads.as_os_str().is_empty() {
-                // no-op
-            } else {
-                supervisor
-                    .register_workloads(load_supervisor_workloads(&new_workloads)?)
-                    .map_err(|error| anyhow::anyhow!(error))?;
+            if !new_workloads.as_os_str().is_empty() {
+                let existing = supervisor
+                    .snapshot()
+                    .workloads
+                    .iter()
+                    .map(|workload| workload.workload_id.clone())
+                    .collect::<std::collections::BTreeSet<_>>();
+                let new_values = load_supervisor_workloads(&new_workloads)?
+                    .into_iter()
+                    .filter(|workload| !existing.contains(&workload.workload_id))
+                    .collect::<Vec<_>>();
+                if !new_values.is_empty() {
+                    supervisor
+                        .register_workloads(new_values)
+                        .map_err(|error| anyhow::anyhow!(error))?;
+                }
             }
             if fault_at.as_deref() == Some("before-resume") {
                 std::process::exit(137);
@@ -19473,6 +19532,9 @@ fn run_supervisor(command: SupervisorCommands) -> anyhow::Result<()> {
             supervisor
                 .resume_admission()
                 .map_err(|error| anyhow::anyhow!(error))?;
+            if fault_at.as_deref() == Some("after-resume") {
+                std::process::exit(137);
+            }
             let mut new_executor = SupervisorCliExecutor {
                 host_budget: format!("{host}"),
                 vram_budget: if vram > 0 { Some(format!("{vram}")) } else { None },
@@ -20982,6 +21044,161 @@ fn run_optimize(command: OptimizeCommands) -> anyhow::Result<()> {
             confirm,
             json,
         ),
+        OptimizeCommands::AutoCycle {
+            model,
+            requests_json,
+            baseline,
+            config,
+            journal,
+            state,
+            memory,
+            policy,
+            host_budget,
+            headroom,
+            max_tokens,
+            confirm,
+            json,
+        } => {
+            if !confirm {
+                return Err(anyhow::anyhow!("auto-cycle requires --confirm"));
+            }
+            let baseline_report: serde_json::Value = serde_json::from_slice(
+                &std::fs::read(&baseline).map_err(|error| anyhow::anyhow!("read baseline: {error}"))?,
+            )
+            .map_err(|error| anyhow::anyhow!("parse baseline: {error}"))?;
+            let outcomes = baseline_report["outcomes"].as_array().cloned().unwrap_or_default();
+            let mut latencies = outcomes
+                .iter()
+                .filter_map(|outcome| {
+                    let admitted = outcome["admitted_at_ns"].as_u64()?;
+                    let completed = outcome["completed_at_ns"].as_u64()?;
+                    Some(completed.saturating_sub(admitted) as f64 / 1_000_000.0)
+                })
+                .collect::<Vec<_>>();
+            latencies.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+            let p95 = latencies
+                .get((latencies.len() * 95 / 100).min(latencies.len().saturating_sub(1)))
+                .copied()
+                .unwrap_or(0.0);
+            let mut waits = outcomes
+                .iter()
+                .filter_map(|outcome| outcome["queue_wait_ms"].as_f64())
+                .collect::<Vec<_>>();
+            waits.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+            let signal = ramforge_runtime::runtime_intel::WorkloadSignal {
+                workload_scope: "auto-cycle".to_string(),
+                samples: outcomes.len() as u32,
+                throughput_tokens_per_second: baseline_report["totals"]["tokens_per_second"]
+                    .as_f64()
+                    .unwrap_or(0.0),
+                p95_latency_ms: p95,
+                queue_wait_median_ms: waits.get(waits.len() / 2).copied().unwrap_or(0.0),
+            };
+            let store = ramforge_runtime::runtime_intel::ConfigStore::new(config.clone());
+            let active = store.load().map_err(|error| anyhow::anyhow!(error))?;
+            let mut memory_value = ramforge_runtime::runtime_intel::ExperimentMemory::load(&memory)
+                .map_err(|error| anyhow::anyhow!(error))?;
+            let now = ramforge_runtime::profiling::now_unix_ms().unwrap_or(0);
+            let candidates = ramforge_runtime::runtime_intel::generate_runtime_candidates(
+                &active,
+                &signal,
+                &ramforge_runtime::runtime_intel::CandidatePolicy::default(),
+                &memory_value,
+                now,
+            );
+            let snapshot = ramforge_runtime::runtime_intel::AdaptationSnapshot {
+                host_budget_bytes: parse_memory_size(&host_budget)
+                    .map_err(|error| anyhow::anyhow!(error))?,
+                host_used_bytes: 0,
+                vram_budget_bytes: 0,
+                vram_used_bytes: 0,
+                decode_latency_ok: p95 < 2_000.0,
+                recovery_pending: false,
+                min_confidence_bps: 6_000,
+                min_evidence_count: 3,
+            };
+            let generation = ramforge_runtime::runtime_intel::arbitrate_candidates(
+                &candidates,
+                &snapshot,
+                active.version.saturating_add(1),
+                &signal.workload_scope,
+            );
+            let Some(selected) = generation.selected.first() else {
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&serde_json::json!({
+                        "abstained": true,
+                        "generation": generation,
+                    }))?);
+                } else {
+                    println!("auto-cycle: abstained; no candidate passed generation/arbitration");
+                }
+                return Ok(());
+            };
+            let candidate = generation
+                .generated
+                .iter()
+                .find(|candidate| &candidate.proposal_id == selected)
+                .ok_or_else(|| anyhow::anyhow!("selected candidate disappeared"))?;
+            let bundle = ramforge_runtime::runtime_intel::AdaptationBundle {
+                schema_version: ramforge_runtime::runtime_intel::ADAPTATION_SCHEMA_VERSION,
+                proposal_id: candidate.proposal_id.clone(),
+                operation_id: format!("auto-cycle-{now}"),
+                base_version: active.version,
+                workload_scope: signal.workload_scope.clone(),
+                authorization: "auto-cycle".to_string(),
+                reversible: true,
+                expiry_unix_ms: None,
+                changes: candidate.changes.clone(),
+            };
+            let bundle_path = memory.with_extension("bundle.json");
+            std::fs::write(&bundle_path, serde_json::to_vec_pretty(&bundle)?)?;
+            let generation_path = memory.with_extension("generation.json");
+            std::fs::write(&generation_path, serde_json::to_vec_pretty(&generation)?)?;
+            let exe = std::env::current_exe().map_err(|error| anyhow::anyhow!(error))?;
+            let mut args = vec![
+                "optimize-continuous".to_string(),
+                "closed-loop".to_string(),
+                model.to_string_lossy().to_string(),
+                "--requests-json".to_string(), requests_json.to_string_lossy().to_string(),
+                "--baseline".to_string(), baseline.to_string_lossy().to_string(),
+                "--config".to_string(), config.to_string_lossy().to_string(),
+                "--bundle".to_string(), bundle_path.to_string_lossy().to_string(),
+                "--journal".to_string(), journal.to_string_lossy().to_string(),
+                "--state".to_string(), state.to_string_lossy().to_string(),
+                "--memory".to_string(), memory.to_string_lossy().to_string(),
+                "--host-budget".to_string(), host_budget.clone(),
+                "--headroom".to_string(), headroom.clone(),
+                "--max-tokens".to_string(), max_tokens.to_string(),
+                "--confirm".to_string(),
+                "--json".to_string(),
+            ];
+            if let Some(policy) = policy.as_ref() {
+                args.push("--policy".to_string());
+                args.push(policy.to_string_lossy().to_string());
+            }
+            let output = std::process::Command::new(exe).args(args).output()
+                .map_err(|error| anyhow::anyhow!("auto-cycle child: {error}"))?;
+            if !output.status.success() {
+                return Err(anyhow::anyhow!(
+                    "auto-cycle closed-loop failed: {}",
+                    String::from_utf8_lossy(&output.stderr)
+                ));
+            }
+            if json {
+                let closed: serde_json::Value = serde_json::from_slice(&output.stdout)
+                    .map_err(|error| anyhow::anyhow!("parse closed-loop: {error}"))?;
+                println!("{}", serde_json::to_string_pretty(&serde_json::json!({
+                    "generation": generation,
+                    "bundle_path": bundle_path,
+                    "generation_path": generation_path,
+                    "closed_loop": closed,
+                }))?);
+            } else {
+                print!("{}", String::from_utf8_lossy(&output.stdout));
+            }
+            let _ = memory_value.save(&memory);
+            Ok(())
+        }
         OptimizeCommands::ClosedLoop {
             model,
             requests_json,
