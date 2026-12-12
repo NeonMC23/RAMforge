@@ -5,6 +5,7 @@
 #   scripts/run_overnight_soak.sh start
 #   scripts/run_overnight_soak.sh status [experiment]
 #   scripts/run_overnight_soak.sh list
+#   scripts/run_overnight_soak.sh resume <experiment>
 #   scripts/run_overnight_soak.sh stop <experiment>
 #   scripts/run_overnight_soak.sh verify <experiment>
 #   scripts/run_overnight_soak.sh report <experiment>
@@ -102,6 +103,7 @@ case "$command" in
     echo "directory:  $path"
     echo "status:     $ROOT/scripts/run_overnight_soak.sh status $id"
     echo "verify:     $ROOT/scripts/run_overnight_soak.sh verify $id"
+    echo "resume:     $ROOT/scripts/run_overnight_soak.sh resume $id"
     echo "stop:       $ROOT/scripts/run_overnight_soak.sh stop $id"
     echo "You may close this terminal. The workload and monitor are detached."
     ;;
@@ -110,6 +112,10 @@ case "$command" in
     ;;
   list)
     "$BIN" soak list --dir "$SOAK_DIR" --json
+    ;;
+  resume)
+    exp="$(resolve_experiment "${1:?experiment required}")"
+    "$BIN" soak resume-monitor "$exp" --json
     ;;
   stop)
     exp="$(resolve_experiment "${1:?experiment required}")"

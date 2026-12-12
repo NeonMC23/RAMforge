@@ -1325,6 +1325,12 @@ enum SoakCommands {
         #[arg(long)]
         json: bool,
     },
+    /// Restart detached monitoring for a running experiment without restarting work
+    ResumeMonitor {
+        experiment: PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
     /// Show experiment status and append a durable checkpoint
     Status {
         experiment: PathBuf,
@@ -21118,6 +21124,31 @@ fn run_soak(command: SoakCommands) -> anyhow::Result<()> {
             experiments.sort_by_key(|value| value["experiment_id"].as_str().unwrap_or("").to_string());
             if json { println!("{}", serde_json::to_string_pretty(&experiments)?); }
             else { for value in &experiments { println!("{} status={} alive={} elapsed={}s target={}s path={}", value["experiment_id"], value["status"], value["alive"], value["elapsed_seconds"], value["target_seconds"], value["path"]); } }
+            Ok(())
+        }
+        SoakCommands::ResumeMonitor { experiment, json } => {
+            let mut manifest = soak_read_manifest(&experiment)?;
+            if !soak_process_matches(&manifest) {
+                return Err(anyhow::anyhow!("workload process is not alive/matching; experiment is interrupted"));
+            }
+            if let Some(monitor_pid) = manifest.monitor_pid {
+                if soak_process_alive(monitor_pid) {
+                    if json { println!("{}", serde_json::to_string_pretty(&serde_json::json!({"monitor_pid": monitor_pid, "already_running": true}))?); }
+                    else { println!("monitor already running: pid {monitor_pid}"); }
+                    return Ok(());
+                }
+            }
+            let exe = std::env::current_exe()?;
+            let monitor = std::process::Command::new("setsid")
+                .arg(&exe)
+                .args(["soak", "monitor", experiment.to_str().unwrap(), "--interval-seconds", "60"])
+                .stdout(std::fs::File::create(experiment.join("monitor.log"))?)
+                .stderr(std::fs::File::create(experiment.join("monitor.err"))?)
+                .spawn()?;
+            manifest.monitor_pid = Some(monitor.id());
+            soak_write_manifest(&experiment, &manifest)?;
+            if json { println!("{}", serde_json::to_string_pretty(&serde_json::json!({"monitor_pid": monitor.id(), "already_running": false}))?); }
+            else { println!("monitor resumed: pid {}", monitor.id()); }
             Ok(())
         }
         SoakCommands::Status { experiment, json } => {
