@@ -1318,6 +1318,13 @@ enum SoakCommands {
         #[arg(long)]
         json: bool,
     },
+    /// List soak experiments in a directory
+    List {
+        #[arg(long, default_value = "/tmp/ramforge-soak")]
+        dir: PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
     /// Show experiment status and append a durable checkpoint
     Status {
         experiment: PathBuf,
@@ -21058,7 +21065,12 @@ fn run_soak(command: SoakCommands) -> anyhow::Result<()> {
             }
             let stdout = std::fs::File::create(&report_path)?;
             let stderr = std::fs::File::create(&stderr_path)?;
-            let child = std::process::Command::new(&exe).args(&args).stdout(stdout).stderr(stderr).spawn()?;
+            let child = std::process::Command::new("setsid")
+                .arg(&exe)
+                .args(&args)
+                .stdout(stdout)
+                .stderr(stderr)
+                .spawn()?;
             let mut manifest = SoakManifest { schema_version: 1, experiment_id: experiment_id.clone(), status: "running".to_string(),
                 model: model.to_string_lossy().to_string(), requests_json: requests_json.to_string_lossy().to_string(),
                 runtime_config: runtime_config.as_ref().map(|p| p.to_string_lossy().to_string()), host_budget,
@@ -21068,7 +21080,8 @@ fn run_soak(command: SoakCommands) -> anyhow::Result<()> {
                 report_path: report_path.to_string_lossy().to_string(), stderr_path: stderr_path.to_string_lossy().to_string() };
             soak_write_manifest(&experiment, &manifest)?;
             std::fs::write(experiment.join("lock"), format!("{}\n{}\n", experiment_id, child.id()))?;
-            let monitor = std::process::Command::new(&exe)
+            let monitor = std::process::Command::new("setsid")
+                .arg(&exe)
                 .args(["soak", "monitor", experiment.to_str().unwrap(), "--interval-seconds", "60"])
                 .stdout(std::fs::File::create(experiment.join("monitor.log"))?)
                 .stderr(std::fs::File::create(experiment.join("monitor.err"))?)
@@ -21079,6 +21092,32 @@ fn run_soak(command: SoakCommands) -> anyhow::Result<()> {
             }
             if json { println!("{}", serde_json::to_string_pretty(&serde_json::json!({"experiment": experiment_id, "pid": manifest.pid, "path": experiment, "target_seconds": target_seconds}))?); }
             else { println!("soak started: id={} pid={} path={} target={}s", experiment_id, manifest.pid, experiment.display(), target_seconds); }
+            Ok(())
+        }
+        SoakCommands::List { dir, json } => {
+            let mut experiments = Vec::new();
+            if dir.exists() {
+                for entry in std::fs::read_dir(&dir)? {
+                    let entry = entry?;
+                    if !entry.path().is_dir() { continue; }
+                    if let Ok(manifest) = soak_read_manifest(&entry.path()) {
+                        let alive = soak_process_matches(&manifest);
+                        let elapsed = (soak_now_ms().saturating_sub(manifest.started_unix_ms)) / 1000;
+                        experiments.push(serde_json::json!({
+                            "experiment_id": manifest.experiment_id,
+                            "status": manifest.status,
+                            "alive": alive,
+                            "elapsed_seconds": elapsed,
+                            "target_seconds": manifest.target_seconds,
+                            "pid": manifest.pid,
+                            "path": entry.path(),
+                        }));
+                    }
+                }
+            }
+            experiments.sort_by_key(|value| value["experiment_id"].as_str().unwrap_or("").to_string());
+            if json { println!("{}", serde_json::to_string_pretty(&experiments)?); }
+            else { for value in &experiments { println!("{} status={} alive={} elapsed={}s target={}s path={}", value["experiment_id"], value["status"], value["alive"], value["elapsed_seconds"], value["target_seconds"], value["path"]); } }
             Ok(())
         }
         SoakCommands::Status { experiment, json } => {

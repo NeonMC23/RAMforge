@@ -136,3 +136,4 @@ vgcore.*
 *.pem
 *.key
 id_*
+artifacts/soak/
