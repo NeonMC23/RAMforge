@@ -228,6 +228,13 @@ cargo test --workspace
 1111 passed; 0 failed; 83 ignored
 ```
 
+At R10.17-C6 implementation:
+
+```text
+cargo test --workspace
+1111 passed; 0 failed; 83 ignored
+```
+
 R10.13 adds atomic adaptation bundles, operation-registry snapshots, robust
 stage-cost estimation, durable streaming operations and restart-storm evidence.
 
@@ -4346,6 +4353,25 @@ must not duplicate their acceptance criteria.
 - **Blockers/limits:** no live scheduler/KV/GPU feed.
 - **References:** R10_17C5 report.
 
+### R10-H-49 — Overnight soak launcher and recovery workflow
+
+- **Status:** validated
+- **Priority:** P0
+- **Phase:** R10.17
+- **Description:** Committed shell entry point over the Rust soak harness with
+  detached workload/monitor, list/status/resume/stop/verify/report, exact model
+  discovery and artifact layout.
+- **Rationale:** The 7,200 s experiment must be user-launchable and survive
+  terminal/OpenCode closure.
+- **Dependencies:** H-46/47.
+- **Acceptance:** start prints IDs/commands; duplicate rejected; monitor resume
+  without workload restart; stop only owned processes; verify rejects short runs.
+- **Implementation evidence:** `scripts/run_overnight_soak.sh`; smoke start
+  `soak-1797072257432`, monitor resume pid 612296, stop, verify rejected
+  duration_ok=false; real suite unchanged.
+- **Blockers/limits:** actual 7200 s run not performed; live counters post-run.
+- **References:** R10_17C6 report.
+
 ### R10-E-33 — Two-hour continuous soak
 
 - **Status:** partially_implemented
@@ -4357,10 +4383,10 @@ must not duplicate their acceptance criteria.
 - **Dependencies:** E-32, H-42.
 - **Acceptance:** ≥2 h uninterrupted or explicit failure; no leaks; degradation
   analysis.
-- **Implementation evidence:** harness hardened with command-line ownership,
-  identity-mismatch, monitor PID and checkpoint sequence/CPU; smoke validated.
-  A 7,200 s run has not been executed; R10.14 29.2-minute campaign remains longest.
-- **Blockers/limits:** no two-hour run; request-level live counters remain post-run.
+- **Implementation evidence:** committed overnight launcher with detached
+  workload/monitor, resume/stop/verify/report; smoke validated. A 7,200 s run has
+  not been executed; R10.14 29.2-minute campaign remains longest.
+- **Blockers/limits:** no two-hour run; live request counters remain post-run.
 - **References:** R10_17 report.
 
 ## R10 ordering and phase summary
