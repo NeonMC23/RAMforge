@@ -3579,3 +3579,81 @@ fn combined_supervisor_session_adaptation_and_registry_recovery() {
         .all(|reservation| reservation["semantics"] == "logical_estimate"));
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+#[ignore = "requires FORGE_TEST_MODEL and native llama.cpp libraries"]
+fn continuous_duration_mode_replenishes_drains_and_reports_target() {
+    let root = std::env::temp_dir().join(format!(
+        "ramforge-r117-duration-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let requests = root.join("requests.json");
+    std::fs::write(
+        &requests,
+        serde_json::to_vec(&serde_json::json!([
+            {"prompt": "The capital of France is", "max_tokens": 4, "seed": 1, "weight": 4},
+            {"prompt": "Name three primary colors:", "max_tokens": 4, "seed": 2, "weight": 2}
+        ]))
+        .unwrap(),
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_ramforge"))
+        .args([
+            "schedule",
+            "continuous",
+            &model(),
+            "--context",
+            "512",
+            "--batch",
+            "512",
+            "--ubatch",
+            "512",
+            "--max-active",
+            "2",
+            "--max-queue",
+            "32",
+            "--max-batch-tokens",
+            "512",
+            "--max-prefill-tokens",
+            "128",
+            "--max-iterations",
+            "50000",
+            "--duration-seconds",
+            "3",
+            "--max-tokens",
+            "4",
+            "--host-budget",
+            "512MiB",
+            "--headroom",
+            "32MiB",
+            "--requests-json",
+            requests.to_str().unwrap(),
+            "--confirm",
+            "--json",
+        ])
+        .output()
+        .expect("run duration continuous session");
+    assert!(
+        output.status.success(),
+        "duration session failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["state"], "completed");
+    assert_eq!(report["target_duration_ms"], 3000);
+    assert_eq!(report["duration_reached"], true);
+    assert_eq!(report["drained"], true);
+    assert_eq!(report["reconciliation"]["ledger_active_bytes"], 0);
+    assert_eq!(report["reconciliation"]["sequences_remaining"], 0);
+    assert_eq!(report["totals"]["failed"], 0);
+    assert_eq!(report["totals"]["rejected"], 0);
+    assert_eq!(report["totals"]["cancelled"], 0);
+    assert!(report["totals"]["wall_ns"].as_u64().unwrap() >= 3_000_000_000);
+    assert!(report["replenished_requests"].as_u64().unwrap() > 0);
+    assert_eq!(report["totals"]["completed"], report["totals"]["submitted"]);
+    assert!(report["outcomes"].as_array().unwrap().len() > 2);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
