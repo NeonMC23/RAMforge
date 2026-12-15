@@ -2398,14 +2398,44 @@ impl RuntimeSupervisor {
             return Ok(());
         }
         self.snapshot.configuration_version = version;
+        let operation_id = format!("initial-config-v{version}");
+        let mut operation = super::operations::GlobalOperationRecord::proposal(
+            operation_id.clone(),
+            format!("initial-config-v{version}:proposal"),
+            "runtime-config",
+            super::unified::GlobalOperationKind::SessionTransition,
+            "supervisor.transition",
+            self.journal.last_sequence().saturating_add(1),
+            None,
+        );
+        operation.authorization = Some("initial".to_string());
         let record = self.journal.append(
             &self.snapshot.supervisor_id,
-            JournalKind::SessionTransitionCompleted,
+            JournalKind::OperationProposed,
+            Some("runtime-config".to_string()),
             None,
+            Some(operation_id.clone()),
+            Some("proposed".to_string()),
+            Some(serde_json::to_string(&operation).map_err(|error| error.to_string())?),
+        )?;
+        self.snapshot.sequence = record.sequence;
+        for (kind, state, verdict) in [
+            (JournalKind::OperationArbitrated, super::operations::GlobalOperationState::Selected, super::unified::SupervisionVerdict::Admit),
+            (JournalKind::OperationAuthorized, super::operations::GlobalOperationState::Authorized, super::unified::SupervisionVerdict::Admit),
+        ] {
+            operation.transition(state, self.journal.last_sequence().saturating_add(1), Some(verdict), Some("initial".to_string()), Some(format!("initial configuration version {version}"))).map_err(|error| error.to_string())?;
+            let record = self.journal.append(&self.snapshot.supervisor_id, kind, Some("runtime-config".to_string()), None, Some(operation_id.clone()), Some(operation.state.label().to_string()), Some(serde_json::to_string(&operation).map_err(|error| error.to_string())?))?;
+            self.snapshot.sequence = record.sequence;
+        }
+        operation.transition(super::operations::GlobalOperationState::Completed, self.journal.last_sequence().saturating_add(1), Some(super::unified::SupervisionVerdict::Admit), Some("initial".to_string()), Some(format!("initial configuration version {version} applied_version={version}"))).map_err(|error| error.to_string())?;
+        let record = self.journal.append(
+            &self.snapshot.supervisor_id,
+            JournalKind::OperationCompleted,
+            Some("runtime-config".to_string()),
             None,
-            None,
+            Some(operation_id.clone()),
             Some("initial".to_string()),
-            Some(format!("initial configuration version {version}")),
+            Some(serde_json::to_string(&operation).map_err(|error| error.to_string())?),
         )?;
         self.snapshot.sequence = record.sequence;
         self.persist()
@@ -2490,6 +2520,62 @@ impl RuntimeSupervisor {
             return Err("new session id is empty".to_string());
         }
         let old_session = self.snapshot.active_session_id.clone();
+        let operation_id = format!("{old_session}->{new_session_id}:transition");
+        let mut operation = super::operations::GlobalOperationRecord::proposal(
+            operation_id.clone(),
+            format!("{new_session_id}:transition-proposal"),
+            "runtime-config",
+            super::unified::GlobalOperationKind::SessionTransition,
+            "supervisor.transition",
+            self.journal.last_sequence().saturating_add(1),
+            None,
+        );
+        operation.authorization = Some("session-transition".to_string());
+        let record = self.journal.append(
+            &self.snapshot.supervisor_id,
+            JournalKind::OperationProposed,
+            Some("runtime-config".to_string()),
+            None,
+            Some(operation_id.clone()),
+            Some("proposed".to_string()),
+            Some(serde_json::to_string(&operation).map_err(|error| error.to_string())?),
+        )?;
+        self.snapshot.sequence = record.sequence;
+        for (kind, state, verdict) in [
+            (
+                JournalKind::OperationArbitrated,
+                super::operations::GlobalOperationState::Selected,
+                super::unified::SupervisionVerdict::Admit,
+            ),
+            (
+                JournalKind::OperationAuthorized,
+                super::operations::GlobalOperationState::Authorized,
+                super::unified::SupervisionVerdict::Admit,
+            ),
+        ] {
+            operation
+                .transition(
+                    state,
+                    self.journal.last_sequence().saturating_add(1),
+                    Some(verdict),
+                    Some("session-transition".to_string()),
+                    Some(format!(
+                        "target_version={} new_session={new_session_id}",
+                        target_config.version
+                    )),
+                )
+                .map_err(|error| error.to_string())?;
+            let record = self.journal.append(
+                &self.snapshot.supervisor_id,
+                kind,
+                Some("runtime-config".to_string()),
+                None,
+                Some(operation_id.clone()),
+                Some(operation.state.label().to_string()),
+                Some(serde_json::to_string(&operation).map_err(|error| error.to_string())?),
+            )?;
+            self.snapshot.sequence = record.sequence;
+        }
         let record = self.journal.append(
             &self.snapshot.supervisor_id,
             JournalKind::SessionTransitionStarted,
@@ -2518,6 +2604,30 @@ impl RuntimeSupervisor {
                 "session_generation={} configuration_version={}",
                 self.snapshot.session_generation, self.snapshot.configuration_version
             )),
+        )?;
+        self.snapshot.sequence = record.sequence;
+        operation
+            .transition(
+                super::operations::GlobalOperationState::Completed,
+                self.journal.last_sequence().saturating_add(1),
+                Some(super::unified::SupervisionVerdict::Admit),
+                Some("session-transition".to_string()),
+                Some(format!(
+                    "session_generation={} configuration_version={} applied_version={}",
+                    self.snapshot.session_generation,
+                    self.snapshot.configuration_version,
+                    target_config.version
+                )),
+            )
+            .map_err(|error| error.to_string())?;
+        let record = self.journal.append(
+            &self.snapshot.supervisor_id,
+            JournalKind::OperationCompleted,
+            Some("runtime-config".to_string()),
+            None,
+            Some(operation_id.clone()),
+            Some("completed".to_string()),
+            Some(serde_json::to_string(&operation).map_err(|error| error.to_string())?),
         )?;
         self.snapshot.sequence = record.sequence;
         self.persist()

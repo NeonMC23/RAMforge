@@ -600,6 +600,7 @@ pub enum GlobalOperationKind {
     RecoveryAbandon,
     RecoveryIntervene,
     RecoveryResume,
+    SessionTransition,
     StreamingAdmit,
     StreamingPause,
     StreamingCancel,
@@ -717,6 +718,12 @@ impl UnifiedPlanner {
                 )
             }
             GlobalOperationKind::RecoveryResume => unreachable!("handled above"),
+            GlobalOperationKind::SessionTransition => {
+                decide(
+                    SupervisionVerdict::Admit,
+                    "authorized session transition at a safe boundary",
+                )
+            }
             GlobalOperationKind::StreamingAdmit => {
                 if snapshot.decode_active > 0 && !snapshot.decode_latency_ok {
                     return decide(
