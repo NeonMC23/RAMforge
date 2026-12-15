@@ -23,9 +23,10 @@ pub mod transition;
 pub mod unified;
 
 pub use adaptation::{
-    execute_adaptation, parameter_mutability_inventory, record_adaptation_operation,
-    validate_live_transition, AdaptationBundle, AdaptationChange, AdaptationConfig,
-    AdaptationOutcome, AdaptationOutcomeState, ConfigMutability, ConfigStore,
+    adaptation_operation_baseline, begin_adaptation_operation, execute_adaptation,
+    finish_adaptation_operation, parameter_mutability_inventory, record_adaptation_operation,
+    restore_config_version, validate_live_transition, AdaptationBundle, AdaptationChange,
+    AdaptationConfig, AdaptationOutcome, AdaptationOutcomeState, ConfigMutability, ConfigStore,
     ParameterMutability, VersionedAdaptationConfig, ADAPTATION_SCHEMA_VERSION,
 };
 pub use candidate_gen::{

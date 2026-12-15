@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use super::operations::{GlobalOperationRecord, GlobalOperationState};
+use super::operations::{GlobalOperationRecord, GlobalOperationRegistry, GlobalOperationState};
 use super::supervisor::{DurableJournal, JournalKind, JournalLock};
 use super::unified::{
     arbitrate_adaptations, AdaptationCandidate, AdaptationParameter, AdaptationSnapshot,
@@ -391,13 +391,22 @@ pub fn execute_adaptation(
 
 /// Record the adaptation lifecycle in the existing supervisor journal so the
 /// operation registry can reconstruct it. This does not create a second store.
-pub fn record_adaptation_operation(
-    journal_path: &Path,
+fn outcome_detail(outcome: &AdaptationOutcome) -> String {
+    format!(
+        "{} applied_version={}",
+        outcome.detail,
+        outcome
+            .applied_version
+            .map(|version| version.to_string())
+            .unwrap_or_else(|| "none".to_string())
+    )
+}
+
+fn append_full_operation(
+    journal: &mut DurableJournal,
     bundle: &AdaptationBundle,
     outcome: &AdaptationOutcome,
 ) -> Result<(), String> {
-    let _lock = JournalLock::acquire(journal_path, 2_000, 600_000)?;
-    let mut journal = DurableJournal::open(journal_path, crate::runtime_intel::DEFAULT_JOURNAL_CAPACITY)?;
     let supervisor_id = "adaptation-controller";
     let mut operation = GlobalOperationRecord::proposal(
         bundle.operation_id.clone(),
@@ -429,10 +438,7 @@ pub fn record_adaptation_operation(
         sequence.saturating_add(1),
         Some(verdict),
         Some(bundle.authorization.clone()),
-        Some(format!(
-            "{} applied_version={:?}",
-            outcome.detail, outcome.applied_version
-        )),
+        Some(outcome_detail(outcome)),
     )?;
     journal.append(
         supervisor_id,
@@ -474,10 +480,7 @@ pub fn record_adaptation_operation(
         journal.last_sequence().saturating_add(1),
         Some(verdict),
         Some(bundle.authorization.clone()),
-        Some(format!(
-            "{} applied_version={:?}",
-            outcome.detail, outcome.applied_version
-        )),
+        Some(outcome_detail(outcome)),
     )?;
     let kind = match outcome.state {
         AdaptationOutcomeState::Rejected => JournalKind::OperationFailed,
@@ -496,6 +499,194 @@ pub fn record_adaptation_operation(
         Some(serde_json::to_string(&operation).map_err(|error| error.to_string())?),
     )?;
     Ok(())
+}
+
+pub fn record_adaptation_operation(
+    journal_path: &Path,
+    bundle: &AdaptationBundle,
+    outcome: &AdaptationOutcome,
+) -> Result<(), String> {
+    let _lock = JournalLock::acquire(journal_path, 2_000, 600_000)?;
+    let mut journal =
+        DurableJournal::open(journal_path, crate::runtime_intel::DEFAULT_JOURNAL_CAPACITY)?;
+    append_full_operation(&mut journal, bundle, outcome)
+}
+
+/// Durably authorize an adaptation before its configuration is applied. The
+/// baseline configuration is stored in the operation context so an interrupted
+/// transaction can be rolled back from the journal alone.
+pub fn begin_adaptation_operation(
+    journal_path: &Path,
+    bundle: &AdaptationBundle,
+    baseline: &VersionedAdaptationConfig,
+) -> Result<(), String> {
+    let _lock = JournalLock::acquire(journal_path, 2_000, 600_000)?;
+    let mut journal =
+        DurableJournal::open(journal_path, crate::runtime_intel::DEFAULT_JOURNAL_CAPACITY)?;
+    let supervisor_id = "adaptation-controller";
+    let mut operation = GlobalOperationRecord::proposal(
+        bundle.operation_id.clone(),
+        bundle.proposal_id.clone(),
+        bundle.workload_scope.clone(),
+        super::unified::GlobalOperationKind::RecoveryIntervene,
+        "adaptation.controller",
+        journal.last_sequence().saturating_add(1),
+        bundle.expiry_unix_ms,
+    );
+    operation.authorization = Some(bundle.authorization.clone());
+    operation.context = Some(
+        serde_json::to_string(baseline).map_err(|error| error.to_string())?,
+    );
+    journal.append(
+        supervisor_id,
+        JournalKind::OperationProposed,
+        Some(bundle.workload_scope.clone()),
+        None,
+        Some(bundle.operation_id.clone()),
+        Some("proposed".to_string()),
+        Some(serde_json::to_string(&operation).map_err(|error| error.to_string())?),
+    )?;
+    operation
+        .transition(
+            GlobalOperationState::Selected,
+            journal.last_sequence().saturating_add(1),
+            Some(SupervisionVerdict::Admit),
+            Some(bundle.authorization.clone()),
+            Some(format!(
+                "adaptation pending base_version={} target_version={}",
+                baseline.version,
+                baseline.version.saturating_add(1)
+            )),
+        )
+        .map_err(|error| error.to_string())?;
+    journal.append(
+        supervisor_id,
+        JournalKind::OperationArbitrated,
+        Some(bundle.workload_scope.clone()),
+        None,
+        Some(bundle.operation_id.clone()),
+        Some("selected".to_string()),
+        Some(serde_json::to_string(&operation).map_err(|error| error.to_string())?),
+    )?;
+    operation
+        .transition(
+            GlobalOperationState::Authorized,
+            journal.last_sequence().saturating_add(1),
+            Some(SupervisionVerdict::Admit),
+            Some(bundle.authorization.clone()),
+            Some("controller authorized".to_string()),
+        )
+        .map_err(|error| error.to_string())?;
+    journal.append(
+        supervisor_id,
+        JournalKind::OperationAuthorized,
+        Some(bundle.workload_scope.clone()),
+        None,
+        Some(bundle.operation_id.clone()),
+        Some("authorized".to_string()),
+        Some(serde_json::to_string(&operation).map_err(|error| error.to_string())?),
+    )?;
+    Ok(())
+}
+
+/// Record the durable terminal outcome for an adaptation transaction started
+/// with `begin_adaptation_operation`. If no pending operation exists (for
+/// example for legacy callers) the complete lifecycle is appended.
+pub fn finish_adaptation_operation(
+    journal_path: &Path,
+    bundle: &AdaptationBundle,
+    outcome: &AdaptationOutcome,
+) -> Result<(), String> {
+    let _lock = JournalLock::acquire(journal_path, 2_000, 600_000)?;
+    let mut journal =
+        DurableJournal::open(journal_path, crate::runtime_intel::DEFAULT_JOURNAL_CAPACITY)?;
+    let registry = GlobalOperationRegistry::from_journal(journal.records());
+    let existing = registry.get(&bundle.operation_id).cloned();
+    let Some(mut operation) = existing else {
+        return append_full_operation(&mut journal, bundle, outcome);
+    };
+    if operation.state.terminal() {
+        return Ok(());
+    }
+    let supervisor_id = "adaptation-controller";
+    let terminal = match outcome.state {
+        AdaptationOutcomeState::Applied => GlobalOperationState::Completed,
+        AdaptationOutcomeState::Rejected
+        | AdaptationOutcomeState::RolledBack
+        | AdaptationOutcomeState::RecoveryRequired => GlobalOperationState::Failed,
+    };
+    // A pending operation is normally Authorized. If an earlier phase produced
+    // Selected, keep the transition legal by cancelling before failure.
+    if operation.state != GlobalOperationState::Authorized {
+        operation
+            .transition(
+                GlobalOperationState::Cancelled,
+                journal.last_sequence().saturating_add(1),
+                Some(SupervisionVerdict::Reject),
+                Some(bundle.authorization.clone()),
+                Some(format!("interrupted before terminal outcome: {}", outcome.detail)),
+            )
+            .map_err(|error| error.to_string())?;
+        journal.append(
+            supervisor_id,
+            JournalKind::OperationCancelled,
+            Some(bundle.workload_scope.clone()),
+            None,
+            Some(bundle.operation_id.clone()),
+            Some("cancelled".to_string()),
+            Some(serde_json::to_string(&operation).map_err(|error| error.to_string())?),
+        )?;
+        return Ok(());
+    }
+    operation
+        .transition(
+            terminal,
+            journal.last_sequence().saturating_add(1),
+            Some(SupervisionVerdict::Admit),
+            Some(bundle.authorization.clone()),
+            Some(outcome_detail(outcome)),
+        )
+        .map_err(|error| error.to_string())?;
+    let kind = if terminal == GlobalOperationState::Completed {
+        JournalKind::OperationCompleted
+    } else {
+        JournalKind::OperationFailed
+    };
+    journal.append(
+        supervisor_id,
+        kind,
+        Some(bundle.workload_scope.clone()),
+        None,
+        Some(bundle.operation_id.clone()),
+        Some(terminal.label().to_string()),
+        Some(serde_json::to_string(&operation).map_err(|error| error.to_string())?),
+    )?;
+    Ok(())
+}
+
+/// Atomically write a recovered configuration version with the given content.
+pub fn restore_config_version(
+    store_path: &Path,
+    version: u64,
+    config: AdaptationConfig,
+) -> Result<VersionedAdaptationConfig, String> {
+    let store = ConfigStore::new(store_path);
+    let restored = VersionedAdaptationConfig {
+        schema_version: ADAPTATION_SCHEMA_VERSION,
+        version,
+        config,
+        updated_at_unix_ms: crate::profiling::now_unix_ms().unwrap_or(0),
+    };
+    store.write(&restored)?;
+    Ok(restored)
+}
+
+/// Decode the baseline configuration stored in a pending adaptation operation.
+pub fn adaptation_operation_baseline(
+    operation: &GlobalOperationRecord,
+) -> Option<VersionedAdaptationConfig> {
+    let context = operation.context.as_deref()?;
+    serde_json::from_str::<VersionedAdaptationConfig>(context).ok()
 }
 
 #[cfg(test)]
@@ -644,10 +835,57 @@ mod tests {
             journal.records(),
         );
         assert!(registry.verify().is_empty());
-        assert_eq!(
-            registry.get("op1").unwrap().state,
-            GlobalOperationState::Completed
+        let operation = registry.get("op1").unwrap();
+        assert_eq!(operation.state, GlobalOperationState::Completed);
+        let detail = operation.detail.as_deref().unwrap();
+        assert!(detail.contains("applied_version=1"), "{detail}");
+        assert!(!detail.contains("Some("), "{detail}");
+        let _ = std::fs::remove_file(store.path());
+        let _ = std::fs::remove_file(&journal_path);
+        let _ = std::fs::remove_file(journal_path.with_extension("lock"));
+    }
+
+    #[test]
+    fn pending_adaptation_round_trips_baseline_context_for_recovery() {
+        let store = store("pending");
+        let journal_path = std::env::temp_dir().join(format!(
+            "ramforge-adapt-pending-{}.jsonl",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&journal_path);
+        let baseline = store.load().unwrap();
+        let bundle = bundle(vec![change(AdaptationParameter::PrefillBudgetTokens, 256, 128)], 0);
+        begin_adaptation_operation(&journal_path, &bundle, &baseline).unwrap();
+        let journal =
+            DurableJournal::open(&journal_path, crate::runtime_intel::DEFAULT_JOURNAL_CAPACITY)
+                .unwrap();
+        let registry = crate::runtime_intel::GlobalOperationRegistry::from_journal(
+            journal.records(),
         );
+        assert!(registry.verify().is_empty());
+        let pending = registry.get("op1").unwrap();
+        assert_eq!(pending.state, GlobalOperationState::Authorized);
+        assert!(!pending.state.terminal());
+        assert_eq!(
+            adaptation_operation_baseline(pending).unwrap().config,
+            baseline.config
+        );
+        let outcome = execute_adaptation(&bundle, &store, &snapshot(), false).unwrap();
+        finish_adaptation_operation(&journal_path, &bundle, &outcome).unwrap();
+        let journal =
+            DurableJournal::open(&journal_path, crate::runtime_intel::DEFAULT_JOURNAL_CAPACITY)
+                .unwrap();
+        let registry = crate::runtime_intel::GlobalOperationRegistry::from_journal(
+            journal.records(),
+        );
+        assert!(registry.verify().is_empty());
+        let finished = registry.get("op1").unwrap();
+        assert_eq!(finished.state, GlobalOperationState::Completed);
+        assert!(finished
+            .detail
+            .as_deref()
+            .unwrap()
+            .contains("applied_version=1"));
         let _ = std::fs::remove_file(store.path());
         let _ = std::fs::remove_file(&journal_path);
         let _ = std::fs::remove_file(journal_path.with_extension("lock"));

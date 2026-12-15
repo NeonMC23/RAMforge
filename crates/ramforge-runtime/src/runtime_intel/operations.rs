@@ -97,6 +97,10 @@ pub struct GlobalOperationRecord {
     pub updated_sequence: u64,
     pub expiry_unix_ms: Option<u64>,
     pub detail: Option<String>,
+    /// Opaque durable context (for example the baseline configuration of a
+    /// pending adaptation transaction) used for crash recovery.
+    #[serde(default)]
+    pub context: Option<String>,
 }
 
 impl GlobalOperationRecord {
@@ -125,6 +129,7 @@ impl GlobalOperationRecord {
             updated_sequence: created_sequence,
             expiry_unix_ms,
             detail: None,
+            context: None,
         }
     }
 
