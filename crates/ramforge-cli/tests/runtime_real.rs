@@ -2799,3 +2799,783 @@ fn registry_tail_replay_and_optimization_interrupted_after_apply() {
         let _ = std::fs::remove_file(format!("{}.ops.manifest", path.to_string_lossy()));
     }
 }
+
+#[test]
+#[ignore = "requires FORGE_TEST_MODEL and native llama.cpp libraries"]
+fn optimization_fault_phases_recover_without_unverified_promotion() {
+    let root = std::env::temp_dir().join(format!(
+        "ramforge-r117c6-faults-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let request = root.join("request.json");
+    let baseline = root.join("baseline.json");
+    let policy = root.join("policy.json");
+    std::fs::write(
+        &request,
+        r#"[{"prompt":"Hello","max_tokens":2,"seed":1}]"#,
+    )
+    .unwrap();
+    std::fs::write(
+        &policy,
+        serde_json::to_vec(&serde_json::json!({
+            "min_samples": 1000,
+            "min_improvement_bps": 300,
+            "max_quality_regression_bps": 500,
+            "max_latency_regression_bps": 1500,
+            "cooldown_ms": 60000,
+            "max_consecutive_changes": 3,
+            "max_rollbacks": 2,
+            "autonomy": "operator-authorized"
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let base_run = Command::new(env!("CARGO_BIN_EXE_ramforge"))
+        .args([
+            "schedule",
+            "continuous",
+            &model(),
+            "--context",
+            "512",
+            "--batch",
+            "512",
+            "--ubatch",
+            "512",
+            "--max-tokens",
+            "2",
+            "--host-budget",
+            "512MiB",
+            "--headroom",
+            "32MiB",
+            "--requests-json",
+            request.to_str().unwrap(),
+            "--confirm",
+            "--json",
+        ])
+        .output()
+        .expect("baseline run");
+    assert!(
+        base_run.status.success(),
+        "baseline failed: {}",
+        String::from_utf8_lossy(&base_run.stderr)
+    );
+    std::fs::write(&baseline, &base_run.stdout).unwrap();
+    let bundle_value = serde_json::json!({
+        "schema_version": 1,
+        "proposal_id": "p1",
+        "operation_id": "p1",
+        "base_version": 0,
+        "workload_scope": "smollm2",
+        "authorization": "test",
+        "reversible": true,
+        "expiry_unix_ms": null,
+        "changes": [{
+            "parameter": "prefill_budget_tokens",
+            "from": 256,
+            "to": 128,
+            "min_value": 1,
+            "max_value": 4096,
+            "confidence_bps": 9000,
+            "evidence_count": 6,
+            "stale": false,
+            "resource_delta_host_bytes": 0,
+            "resource_delta_vram_bytes": 0
+        }]
+    });
+    let cleanup = |paths: &[&std::path::Path]| {
+        for path in paths {
+            let _ = std::fs::remove_file(path);
+            let _ = std::fs::remove_file(format!("{}.ops.json", path.to_string_lossy()));
+            let _ = std::fs::remove_file(format!("{}.ops.manifest", path.to_string_lossy()));
+        }
+    };
+    let phases = [
+        ("after-apply", 1u64, 128u64, false),
+        ("after-verification", 1, 128, false),
+        ("before-rollback", 1, 128, false),
+        ("after-rollback", 2, 256, false),
+        ("after-outcome", 2, 256, true),
+    ];
+    for (phase, expected_version, expected_prefill, durable_outcome) in phases {
+        let dir = root.join(phase);
+        std::fs::create_dir_all(&dir).unwrap();
+        let config = dir.join("config.json");
+        let journal = dir.join("journal.jsonl");
+        let state = dir.join("feedback.json");
+        let memory = dir.join("memory.json");
+        let bundle = dir.join("bundle.json");
+        std::fs::write(&bundle, serde_json::to_vec(&bundle_value).unwrap()).unwrap();
+        let faulted = Command::new(env!("CARGO_BIN_EXE_ramforge"))
+            .args([
+                "optimize-continuous",
+                "closed-loop",
+                &model(),
+                "--requests-json",
+                request.to_str().unwrap(),
+                "--baseline",
+                baseline.to_str().unwrap(),
+                "--config",
+                config.to_str().unwrap(),
+                "--bundle",
+                bundle.to_str().unwrap(),
+                "--journal",
+                journal.to_str().unwrap(),
+                "--state",
+                state.to_str().unwrap(),
+                "--memory",
+                memory.to_str().unwrap(),
+                "--policy",
+                policy.to_str().unwrap(),
+                "--host-budget",
+                "512MiB",
+                "--headroom",
+                "32MiB",
+                "--max-tokens",
+                "2",
+                "--fault-at",
+                phase,
+                "--confirm",
+            ])
+            .output()
+            .expect("faulted closed loop");
+        assert_eq!(
+            faulted.status.code(),
+            Some(137),
+            "phase {phase} did not terminate at hook: {}",
+            String::from_utf8_lossy(&faulted.stderr)
+        );
+        let config_value: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&config).unwrap()).unwrap();
+        assert_eq!(config_value["version"], expected_version, "phase {phase}");
+        assert_eq!(
+            config_value["config"]["max_prefill_tokens"], expected_prefill,
+            "phase {phase}"
+        );
+        if state.exists() {
+            let state_value: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&state).unwrap()).unwrap();
+            assert_ne!(
+                state_value["status"], "promoted",
+                "phase {phase} must not record unverified promotion"
+            );
+            if durable_outcome {
+                assert_eq!(state_value["status"], "rollback");
+                assert_eq!(state_value["rollbacks"], 1);
+            }
+        }
+        let reconcile = Command::new(env!("CARGO_BIN_EXE_ramforge"))
+            .args([
+                "supervisor",
+                "reconcile",
+                "--config",
+                config.to_str().unwrap(),
+                "--journal",
+                journal.to_str().unwrap(),
+                "--json",
+            ])
+            .output()
+            .expect("reconcile");
+        assert!(reconcile.status.success());
+        let reconcile: serde_json::Value = serde_json::from_slice(&reconcile.stdout).unwrap();
+        if durable_outcome {
+            assert_eq!(reconcile["consistent"], true, "phase {phase}");
+            assert!(reconcile["pending_adaptations"]
+                .as_array()
+                .unwrap()
+                .is_empty());
+            let recorded = reconcile["recorded_operation_versions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|value| value.as_u64())
+                .collect::<Vec<_>>();
+            assert!(recorded.contains(&1), "phase {phase}: {recorded:?}");
+            assert!(recorded.contains(&2), "phase {phase}: {recorded:?}");
+            assert!(!memory.exists(), "phase {phase} should stop before memory write");
+        } else {
+            assert_eq!(reconcile["consistent"], false, "phase {phase}");
+            assert_eq!(reconcile["pending_adaptations"][0], "p1", "phase {phase}");
+        }
+        let repair = Command::new(env!("CARGO_BIN_EXE_ramforge"))
+            .args([
+                "supervisor",
+                "reconcile",
+                "--config",
+                config.to_str().unwrap(),
+                "--journal",
+                journal.to_str().unwrap(),
+                "--repair",
+                "--confirm",
+                "--json",
+            ])
+            .output()
+            .expect("reconcile repair");
+        assert!(
+            repair.status.success(),
+            "phase {phase}: {}",
+            String::from_utf8_lossy(&repair.stderr)
+        );
+        let repair: serde_json::Value = serde_json::from_slice(&repair.stdout).unwrap();
+        assert_eq!(repair["consistent"], true, "phase {phase}: {repair}");
+        assert_eq!(
+            repair["effective_configuration"]["config"]["max_prefill_tokens"], 256,
+            "phase {phase} effective configuration must be baseline"
+        );
+        assert!(repair["pending_adaptations"]
+            .as_array()
+            .unwrap()
+            .is_empty());
+        assert!(repair["registry_problems"].as_array().unwrap().is_empty());
+        if !durable_outcome {
+            assert!(
+                !repair["recovery_actions"].as_array().unwrap().is_empty(),
+                "phase {phase} must report a recovery action"
+            );
+            let final_config: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&config).unwrap()).unwrap();
+            assert_eq!(final_config["config"]["max_prefill_tokens"], 256);
+        }
+        let operations = Command::new(env!("CARGO_BIN_EXE_ramforge"))
+            .args([
+                "supervisor",
+                "operations",
+                "--journal",
+                journal.to_str().unwrap(),
+                "--json",
+            ])
+            .output()
+            .expect("operations");
+        assert!(operations.status.success());
+        let operations: serde_json::Value = serde_json::from_slice(&operations.stdout).unwrap();
+        assert!(operations["problems"].as_array().unwrap().is_empty());
+        assert!(!operations["operations"].as_array().unwrap().is_empty());
+        cleanup(&[&config, &journal, &state, &memory, &bundle]);
+    }
+    // Uninterrupted rollback path records both candidate and rollback outcomes
+    // and reconciles cleanly without recovery actions.
+    let dir = root.join("normal-rollback");
+    std::fs::create_dir_all(&dir).unwrap();
+    let config = dir.join("config.json");
+    let journal = dir.join("journal.jsonl");
+    let state = dir.join("feedback.json");
+    let memory = dir.join("memory.json");
+    let bundle = dir.join("bundle.json");
+    std::fs::write(&bundle, serde_json::to_vec(&bundle_value).unwrap()).unwrap();
+    let normal = Command::new(env!("CARGO_BIN_EXE_ramforge"))
+        .args([
+            "optimize-continuous",
+            "closed-loop",
+            &model(),
+            "--requests-json",
+            request.to_str().unwrap(),
+            "--baseline",
+            baseline.to_str().unwrap(),
+            "--config",
+            config.to_str().unwrap(),
+            "--bundle",
+            bundle.to_str().unwrap(),
+            "--journal",
+            journal.to_str().unwrap(),
+            "--state",
+            state.to_str().unwrap(),
+            "--memory",
+            memory.to_str().unwrap(),
+            "--policy",
+            policy.to_str().unwrap(),
+            "--host-budget",
+            "512MiB",
+            "--headroom",
+            "32MiB",
+            "--max-tokens",
+            "2",
+            "--confirm",
+            "--json",
+        ])
+        .output()
+        .expect("normal rollback");
+    assert!(
+        normal.status.success(),
+        "normal rollback failed: {}",
+        String::from_utf8_lossy(&normal.stderr)
+    );
+    let normal_report: serde_json::Value = serde_json::from_slice(&normal.stdout).unwrap();
+    assert_ne!(normal_report["decision"]["verdict"], "promote");
+    let config_value: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&config).unwrap()).unwrap();
+    assert_eq!(config_value["config"]["max_prefill_tokens"], 256);
+    let reconcile = Command::new(env!("CARGO_BIN_EXE_ramforge"))
+        .args([
+            "supervisor",
+            "reconcile",
+            "--config",
+            config.to_str().unwrap(),
+            "--journal",
+            journal.to_str().unwrap(),
+            "--json",
+        ])
+        .output()
+        .expect("reconcile normal rollback");
+    assert!(reconcile.status.success());
+    let reconcile: serde_json::Value = serde_json::from_slice(&reconcile.stdout).unwrap();
+    assert_eq!(reconcile["consistent"], true, "{reconcile}");
+    assert!(reconcile["pending_adaptations"].as_array().unwrap().is_empty());
+    let state_value: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&state).unwrap()).unwrap();
+    assert_eq!(state_value["status"], "rollback");
+    assert_eq!(state_value["rollbacks"], 1);
+    let operations = Command::new(env!("CARGO_BIN_EXE_ramforge"))
+        .args([
+            "supervisor",
+            "operations",
+            "--journal",
+            journal.to_str().unwrap(),
+            "--json",
+        ])
+        .output()
+        .expect("operations normal rollback");
+    assert!(operations.status.success());
+    let operations: serde_json::Value = serde_json::from_slice(&operations.stdout).unwrap();
+    assert!(operations["problems"].as_array().unwrap().is_empty());
+    assert!(operations["operations"].as_array().unwrap().len() >= 2);
+    cleanup(&[&config, &journal, &state, &memory, &bundle]);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+#[ignore = "requires FORGE_TEST_MODEL and native llama.cpp libraries"]
+fn combined_supervisor_session_adaptation_and_registry_recovery() {
+    let root = std::env::temp_dir().join(format!(
+        "ramforge-r117c6-combined-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let requests = root.join("requests.json");
+    let old_workloads = root.join("old-workloads.json");
+    let new_workloads = root.join("new-workloads.json");
+    let config = root.join("config.json");
+    let new_config = root.join("config-v2.json");
+    let journal = root.join("journal.jsonl");
+    let state_path = root.join("state.json");
+    let feedback_state = root.join("feedback.json");
+    let memory = root.join("memory.json");
+    let baseline = root.join("baseline.json");
+    let bundle_a = root.join("bundle-a.json");
+    let bundle_tail = root.join("bundle-tail.json");
+    let bundle_crash = root.join("bundle-crash.json");
+    let policy = root.join("policy.json");
+    std::fs::write(
+        &requests,
+        r#"[{"prompt":"Hello","max_tokens":2,"seed":1}]"#,
+    )
+    .unwrap();
+    let workload = |id: &str| {
+        serde_json::json!([{
+            "workload_id": id,
+            "model_path": model(),
+            "requests_json": requests.to_str().unwrap(),
+            "priority": 1,
+            "weight": 4,
+            "estimated_host_bytes": 8388608,
+            "headroom_bytes": 33554432
+        }])
+    };
+    std::fs::write(
+        &old_workloads,
+        serde_json::to_vec(&workload("w1")).unwrap(),
+    )
+    .unwrap();
+    std::fs::write(
+        &new_workloads,
+        serde_json::to_vec(&workload("w2")).unwrap(),
+    )
+    .unwrap();
+    let bundle = |id: &str, base: u64, from: u64, to: u64| {
+        serde_json::json!({
+            "schema_version": 1,
+            "proposal_id": id,
+            "operation_id": id,
+            "base_version": base,
+            "workload_scope": "smollm2",
+            "authorization": "test",
+            "reversible": true,
+            "expiry_unix_ms": null,
+            "changes": [{
+                "parameter": "prefill_budget_tokens",
+                "from": from,
+                "to": to,
+                "min_value": 1,
+                "max_value": 4096,
+                "confidence_bps": 9000,
+                "evidence_count": 6,
+                "stale": false,
+                "resource_delta_host_bytes": 0,
+                "resource_delta_vram_bytes": 0
+            }]
+        })
+    };
+    std::fs::write(&bundle_a, serde_json::to_vec(&bundle("a", 0, 256, 128)).unwrap()).unwrap();
+    std::fs::write(&new_config, serde_json::to_vec(&serde_json::json!({
+        "schema_version": 1,
+        "version": 2,
+        "config": {"max_active": 4, "max_batch_tokens": 512, "max_prefill_tokens": 64, "policy": "balanced"},
+        "updated_at_unix_ms": 0
+    })).unwrap()).unwrap();
+    std::fs::write(&bundle_tail, serde_json::to_vec(&bundle("tail", 2, 64, 32)).unwrap()).unwrap();
+    std::fs::write(&bundle_crash, serde_json::to_vec(&bundle("crash", 3, 32, 16)).unwrap()).unwrap();
+    std::fs::write(&policy, serde_json::to_vec(&serde_json::json!({
+        "min_samples": 1000,
+        "min_improvement_bps": 300,
+        "max_quality_regression_bps": 500,
+        "max_latency_regression_bps": 1500,
+        "cooldown_ms": 60000,
+        "max_consecutive_changes": 3,
+        "max_rollbacks": 2,
+        "autonomy": "operator-authorized"
+    })).unwrap()).unwrap();
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_ramforge"))
+            .args(args)
+            .output()
+            .expect("ramforge command")
+    };
+    let apply = run(&[
+        "optimize-continuous",
+        "bundle",
+        "--file",
+        bundle_a.to_str().unwrap(),
+        "--config",
+        config.to_str().unwrap(),
+        "--journal",
+        journal.to_str().unwrap(),
+        "--host-budget",
+        "10000000",
+        "--confirm",
+        "--json",
+    ]);
+    assert!(
+        apply.status.success(),
+        "initial adaptation failed: {}",
+        String::from_utf8_lossy(&apply.stderr)
+    );
+    let executed = run(&[
+        "supervisor",
+        "run",
+        "--state",
+        state_path.to_str().unwrap(),
+        "--journal",
+        journal.to_str().unwrap(),
+        "--workloads",
+        old_workloads.to_str().unwrap(),
+        "--runtime-config",
+        config.to_str().unwrap(),
+        "--host-budget",
+        "512MiB",
+        "--max-active",
+        "1",
+        "--ticks",
+        "1",
+        "--execute",
+        "--confirm",
+        "--json",
+    ]);
+    assert!(
+        executed.status.success(),
+        "supervisor run failed: {}",
+        String::from_utf8_lossy(&executed.stderr)
+    );
+    let executed: serde_json::Value = serde_json::from_slice(&executed.stdout).unwrap();
+    assert_eq!(executed["snapshot"]["workloads"][0]["state"], "completed");
+    assert_eq!(executed["snapshot"]["workloads"][0]["served_tokens"], 2);
+    let w1_attempts = executed["snapshot"]["workloads"][0]["attempts"].as_u64().unwrap();
+    let transition = run(&[
+        "supervisor",
+        "transition",
+        "--state",
+        state_path.to_str().unwrap(),
+        "--journal",
+        journal.to_str().unwrap(),
+        "--new-workloads",
+        new_workloads.to_str().unwrap(),
+        "--old-config",
+        config.to_str().unwrap(),
+        "--new-config",
+        new_config.to_str().unwrap(),
+        "--host-budget",
+        "512MiB",
+        "--max-active",
+        "1",
+        "--drain-ticks",
+        "2",
+        "--new-ticks",
+        "1",
+        "--confirm",
+        "--json",
+    ]);
+    assert!(
+        transition.status.success(),
+        "transition failed: {}",
+        String::from_utf8_lossy(&transition.stderr)
+    );
+    let transition: serde_json::Value = serde_json::from_slice(&transition.stdout).unwrap();
+    assert!(transition["snapshot"]["session_generation"].as_u64().unwrap() >= 1);
+    // Align the config store with the transitioned snapshot version.
+    let bundle_b = root.join("bundle-b.json");
+    std::fs::write(&bundle_b, serde_json::to_vec(&bundle("b", 1, 128, 64)).unwrap()).unwrap();
+    let align_b = run(&[
+        "optimize-continuous",
+        "bundle",
+        "--file",
+        bundle_b.to_str().unwrap(),
+        "--config",
+        config.to_str().unwrap(),
+        "--journal",
+        journal.to_str().unwrap(),
+        "--host-budget",
+        "10000000",
+        "--confirm",
+        "--json",
+    ]);
+    assert!(
+        align_b.status.success(),
+        "align adaptation failed: {}",
+        String::from_utf8_lossy(&align_b.stderr)
+    );
+    let snapshot = run(&[
+        "supervisor",
+        "operations-snapshot",
+        "--journal",
+        journal.to_str().unwrap(),
+        "--json",
+    ]);
+    assert!(snapshot.status.success());
+    let snapshot: serde_json::Value = serde_json::from_slice(&snapshot.stdout).unwrap();
+    let snapshot_sequence = snapshot["journal_sequence"].as_u64().unwrap();
+    let tail = run(&[
+        "optimize-continuous",
+        "bundle",
+        "--file",
+        bundle_tail.to_str().unwrap(),
+        "--config",
+        config.to_str().unwrap(),
+        "--journal",
+        journal.to_str().unwrap(),
+        "--host-budget",
+        "10000000",
+        "--confirm",
+        "--json",
+    ]);
+    assert!(
+        tail.status.success(),
+        "tail adaptation failed: {}",
+        String::from_utf8_lossy(&tail.stderr)
+    );
+    let operations = run(&[
+        "supervisor",
+        "operations",
+        "--journal",
+        journal.to_str().unwrap(),
+        "--json",
+    ]);
+    assert!(operations.status.success());
+    let operations: serde_json::Value = serde_json::from_slice(&operations.stdout).unwrap();
+    assert_eq!(operations["snapshot_sequence"], snapshot_sequence);
+    let replayed = operations["replayed_records"].as_u64().unwrap();
+    assert!(replayed > 0, "registry tail was not replayed: {operations}");
+    assert!(operations["problems"].as_array().unwrap().is_empty());
+    assert!(operations["operations"].as_array().unwrap().len() >= 3);
+    // Baseline report for the interrupted closed-loop optimization.
+    let base_run = run(&[
+        "schedule",
+        "continuous",
+        &model(),
+        "--context",
+        "512",
+        "--batch",
+        "512",
+        "--ubatch",
+        "512",
+        "--max-tokens",
+        "2",
+        "--host-budget",
+        "512MiB",
+        "--headroom",
+        "32MiB",
+        "--requests-json",
+        requests.to_str().unwrap(),
+        "--confirm",
+        "--json",
+    ]);
+    assert!(base_run.status.success());
+    std::fs::write(&baseline, &base_run.stdout).unwrap();
+    let crash = run(&[
+        "optimize-continuous",
+        "closed-loop",
+        &model(),
+        "--requests-json",
+        requests.to_str().unwrap(),
+        "--baseline",
+        baseline.to_str().unwrap(),
+        "--config",
+        config.to_str().unwrap(),
+        "--bundle",
+        bundle_crash.to_str().unwrap(),
+        "--journal",
+        journal.to_str().unwrap(),
+        "--state",
+        feedback_state.to_str().unwrap(),
+        "--memory",
+        memory.to_str().unwrap(),
+        "--policy",
+        policy.to_str().unwrap(),
+        "--host-budget",
+        "512MiB",
+        "--headroom",
+        "32MiB",
+        "--max-tokens",
+        "2",
+        "--fault-at",
+        "before-rollback",
+        "--confirm",
+    ]);
+    assert_eq!(crash.status.code(), Some(137));
+    let config_after_crash: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&config).unwrap()).unwrap();
+    assert_eq!(config_after_crash["config"]["max_prefill_tokens"], 16);
+    let reconcile = run(&[
+        "supervisor",
+        "reconcile",
+        "--config",
+        config.to_str().unwrap(),
+        "--journal",
+        journal.to_str().unwrap(),
+        "--json",
+    ]);
+    assert!(reconcile.status.success());
+    let reconcile: serde_json::Value = serde_json::from_slice(&reconcile.stdout).unwrap();
+    assert_eq!(reconcile["consistent"], false);
+    assert_eq!(reconcile["pending_adaptations"][0], "crash");
+    let repair = run(&[
+        "supervisor",
+        "reconcile",
+        "--config",
+        config.to_str().unwrap(),
+        "--journal",
+        journal.to_str().unwrap(),
+        "--repair",
+        "--confirm",
+        "--json",
+    ]);
+    assert!(
+        repair.status.success(),
+        "combined reconcile repair failed: {}",
+        String::from_utf8_lossy(&repair.stderr)
+    );
+    let repair: serde_json::Value = serde_json::from_slice(&repair.stdout).unwrap();
+    assert_eq!(repair["consistent"], true, "{repair}");
+    assert_eq!(
+        repair["effective_configuration"]["config"]["max_prefill_tokens"],
+        32
+    );
+    assert!(repair["pending_adaptations"].as_array().unwrap().is_empty());
+    assert!(repair["registry_problems"].as_array().unwrap().is_empty());
+    assert!(!repair["recovery_actions"].as_array().unwrap().is_empty());
+    let operations = run(&[
+        "supervisor",
+        "operations",
+        "--journal",
+        journal.to_str().unwrap(),
+        "--json",
+    ]);
+    assert!(operations.status.success());
+    let operations: serde_json::Value = serde_json::from_slice(&operations.stdout).unwrap();
+    assert!(operations["problems"].as_array().unwrap().is_empty());
+    let operation_states = operations["operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|operation| operation["state"].as_str().unwrap().to_string())
+        .collect::<Vec<_>>();
+    assert!(operation_states.iter().any(|state| state == "completed"));
+    assert!(operation_states.iter().any(|state| state == "failed"));
+    // Recovery of the supervisor state preserves completed work provenance and
+    // never replays the completed workload.
+    let recovered = run(&[
+        "supervisor",
+        "recover",
+        "--state",
+        state_path.to_str().unwrap(),
+        "--journal",
+        journal.to_str().unwrap(),
+        "--json",
+    ]);
+    assert!(
+        recovered.status.success(),
+        "supervisor recover failed: {}",
+        String::from_utf8_lossy(&recovered.stderr)
+    );
+    let status = run(&[
+        "supervisor",
+        "status",
+        "--state",
+        state_path.to_str().unwrap(),
+        "--journal",
+        journal.to_str().unwrap(),
+        "--json",
+    ]);
+    assert!(status.status.success());
+    let status: serde_json::Value = serde_json::from_slice(&status.stdout).unwrap();
+    let w1 = status["snapshot"]["workloads"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|workload| workload["workload_id"] == "w1")
+        .unwrap();
+    assert_eq!(w1["state"], "completed");
+    assert_eq!(w1["served_tokens"], 2);
+    assert_eq!(w1["attempts"], w1_attempts);
+    assert_eq!(status["journal_health"]["corrupt_records"], 0);
+    assert_eq!(status["journal_health"]["trailing_incomplete"], 0);
+    assert_eq!(status["journal_health"]["duplicate_records"], 0);
+    assert_eq!(status["journal_health"]["out_of_order_records"], 0);
+    let runtime_status = run(&[
+        "supervisor",
+        "runtime-status",
+        "--state",
+        state_path.to_str().unwrap(),
+        "--journal",
+        journal.to_str().unwrap(),
+        "--config",
+        config.to_str().unwrap(),
+        "--feedback-state",
+        feedback_state.to_str().unwrap(),
+        "--json",
+    ]);
+    assert!(
+        runtime_status.status.success(),
+        "runtime status failed: {}",
+        String::from_utf8_lossy(&runtime_status.stderr)
+    );
+    let runtime_status: serde_json::Value =
+        serde_json::from_slice(&runtime_status.stdout).unwrap();
+    assert_eq!(runtime_status["system_memory"]["source"], "procfs:/proc/meminfo");
+    assert_eq!(runtime_status["system_memory"]["units"], "bytes");
+    assert_eq!(runtime_status["system_memory"]["semantics"], "observed");
+    assert!(runtime_status["live_metrics"]["requests"].is_null());
+    assert_eq!(
+        runtime_status["unsupported_metrics"]["requests"]["status"],
+        "unsupported"
+    );
+    assert_eq!(
+        runtime_status["unsupported_metrics"]["kv"]["status"],
+        "unsupported"
+    );
+    assert!(runtime_status["logical_reservations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|reservation| reservation["semantics"] == "logical_estimate"));
+    let _ = std::fs::remove_dir_all(&root);
+}

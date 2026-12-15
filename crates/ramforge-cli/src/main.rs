@@ -848,6 +848,9 @@ enum OptimizeCommands {
         /// Only evaluate records for this stage (prefill/decode)
         #[arg(long)]
         stage: Option<String>,
+        /// Abstain when the relative interval width exceeds this threshold in basis points
+        #[arg(long)]
+        abstain_width_bps: Option<u32>,
         #[arg(long)]
         json: bool,
     },
@@ -1393,6 +1396,136 @@ struct SoakManifest {
 
 fn soak_manifest_path(experiment: &std::path::Path) -> PathBuf { experiment.join("manifest.json") }
 fn soak_now_ms() -> u64 { ramforge_runtime::profiling::now_unix_ms().unwrap_or(0) }
+fn reconcile_recorded_versions(
+    registry: &ramforge_runtime::runtime_intel::operations::GlobalOperationRegistry,
+) -> Vec<u64> {
+    let mut versions = Vec::new();
+    for operation in registry.operations.values() {
+        if let Some(detail) = operation.detail.as_deref() {
+            if let Some(value) = detail.split("applied_version=").nth(1) {
+                if let Some(token) = value.split_whitespace().next() {
+                    if let Ok(version) = token.parse::<u64>() {
+                        versions.push(version);
+                    }
+                }
+            }
+        }
+    }
+    versions.sort_unstable();
+    versions.dedup();
+    versions
+}
+
+fn append_reconcile_completed_operation(
+    journal: &mut ramforge_runtime::runtime_intel::DurableJournal,
+    detail: String,
+    applied_version: u64,
+) -> Result<String, String> {
+    let sequence = journal.last_sequence().saturating_add(1);
+    let operation_id = format!("reconcile-op-v{applied_version}:{sequence}");
+    let mut operation = ramforge_runtime::runtime_intel::operations::GlobalOperationRecord::proposal(
+        operation_id.clone(),
+        format!("{operation_id}:proposal"),
+        "runtime-config",
+        ramforge_runtime::runtime_intel::unified::GlobalOperationKind::RecoveryIntervene,
+        "reconcile",
+        sequence,
+        None,
+    );
+    operation.authorization = Some("reconcile".to_string());
+    journal
+        .append(
+            "reconcile",
+            ramforge_runtime::runtime_intel::supervisor::JournalKind::OperationProposed,
+            Some("runtime-config".to_string()),
+            None,
+            Some(operation_id.clone()),
+            Some("proposed".to_string()),
+            Some(serde_json::to_string(&operation).map_err(|error| error.to_string())?),
+        )
+        .map_err(|error| error.to_string())?;
+    for (kind, state, verdict) in [
+        (
+            ramforge_runtime::runtime_intel::supervisor::JournalKind::OperationArbitrated,
+            ramforge_runtime::runtime_intel::operations::GlobalOperationState::Selected,
+            ramforge_runtime::runtime_intel::unified::SupervisionVerdict::Admit,
+        ),
+        (
+            ramforge_runtime::runtime_intel::supervisor::JournalKind::OperationAuthorized,
+            ramforge_runtime::runtime_intel::operations::GlobalOperationState::Authorized,
+            ramforge_runtime::runtime_intel::unified::SupervisionVerdict::Admit,
+        ),
+        (
+            ramforge_runtime::runtime_intel::supervisor::JournalKind::OperationCompleted,
+            ramforge_runtime::runtime_intel::operations::GlobalOperationState::Completed,
+            ramforge_runtime::runtime_intel::unified::SupervisionVerdict::Admit,
+        ),
+    ] {
+        operation
+            .transition(
+                state,
+                journal.last_sequence().saturating_add(1),
+                Some(verdict),
+                Some("reconcile".to_string()),
+                Some(format!("{detail} applied_version={applied_version}")),
+            )
+            .map_err(|error| error.to_string())?;
+        journal
+            .append(
+                "reconcile",
+                kind,
+                Some("runtime-config".to_string()),
+                None,
+                Some(operation_id.clone()),
+                Some(operation.state.label().to_string()),
+                Some(serde_json::to_string(&operation).map_err(|error| error.to_string())?),
+            )
+            .map_err(|error| error.to_string())?;
+    }
+    Ok(operation_id)
+}
+
+fn append_reconcile_failed_operation(
+    journal: &mut ramforge_runtime::runtime_intel::DurableJournal,
+    operation: &mut ramforge_runtime::runtime_intel::operations::GlobalOperationRecord,
+    detail: String,
+) -> Result<(), String> {
+    let next = if operation.state
+        == ramforge_runtime::runtime_intel::operations::GlobalOperationState::Authorized
+    {
+        ramforge_runtime::runtime_intel::operations::GlobalOperationState::Failed
+    } else {
+        ramforge_runtime::runtime_intel::operations::GlobalOperationState::Cancelled
+    };
+    operation
+        .transition(
+            next,
+            journal.last_sequence().saturating_add(1),
+            Some(ramforge_runtime::runtime_intel::unified::SupervisionVerdict::Reject),
+            Some("reconcile".to_string()),
+            Some(detail),
+        )
+        .map_err(|error| error.to_string())?;
+    let kind = if next
+        == ramforge_runtime::runtime_intel::operations::GlobalOperationState::Failed
+    {
+        ramforge_runtime::runtime_intel::supervisor::JournalKind::OperationFailed
+    } else {
+        ramforge_runtime::runtime_intel::supervisor::JournalKind::OperationCancelled
+    };
+    journal
+        .append(
+            "reconcile",
+            kind,
+            Some(operation.workload_id.clone()),
+            None,
+            Some(operation.operation_id.clone()),
+            Some(next.label().to_string()),
+            Some(serde_json::to_string(operation).map_err(|error| error.to_string())?),
+        )
+        .map_err(|error| error.to_string())?;
+    Ok(())
+}
 fn soak_process_alive(pid: u32) -> bool {
     std::path::Path::new(&format!("/proc/{pid}")).exists()
 }
@@ -20282,6 +20415,7 @@ fn run_supervisor(command: SupervisorCommands) -> anyhow::Result<()> {
                 serde_json::json!({
                     "source": "procfs:/proc/meminfo",
                     "scope": "host",
+                    "units": "bytes",
                     "semantics": "observed",
                     "sampled_at_unix_ms": soak_now_ms(),
                     "total_bytes": total,
@@ -20307,6 +20441,75 @@ fn run_supervisor(command: SupervisorCommands) -> anyhow::Result<()> {
                         })
                 })
                 .unwrap_or_default();
+            let generated_at_unix_ms = soak_now_ms();
+            let workload_metrics = snapshot
+                .as_ref()
+                .map(|snapshot| {
+                    snapshot
+                        .workloads
+                        .iter()
+                        .map(|workload| {
+                            serde_json::json!({
+                                "workload_id": workload.workload_id,
+                                "state": workload.state.label(),
+                                "attempts": workload.attempts,
+                                "served_tokens": workload.served_tokens,
+                                "served_tokens_units": "tokens",
+                                "recovery_required": workload.recovery_required,
+                                "output_exposed": workload.output_exposed,
+                                "output_provenance": workload.provenance,
+                                "recovery_decision": workload.recovery_decision,
+                                "semantics": "persisted",
+                                "source": "supervisor-snapshot",
+                                "freshness_unix_ms": snapshot.last_heartbeat_unix_ms,
+                            })
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            let logical_reservations = snapshot
+                .as_ref()
+                .map(|snapshot| {
+                    snapshot
+                        .workloads
+                        .iter()
+                        .map(|workload| {
+                            serde_json::json!({
+                                "workload_id": workload.workload_id,
+                                "state": workload.state.label(),
+                                "host_estimated_bytes": workload.estimated_host_bytes,
+                                "vram_estimated_bytes": workload.estimated_vram_bytes,
+                                "units": "bytes",
+                                "semantics": "logical_estimate",
+                                "source": "supervisor-snapshot",
+                                "note": "logical reservation estimate; not observed physical allocation",
+                            })
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            let unsupported_metrics = serde_json::json!({
+                "requests": {"status": "unsupported", "source": null, "scope": "live-session", "units": "requests", "reason": "no live request counter is exposed by the persisted supervisor status path"},
+                "queue": {"status": "unsupported", "source": null, "scope": "live-session", "units": "requests", "reason": "no live queue depth is exposed by the persisted supervisor status path"},
+                "kv": {"status": "unsupported", "source": null, "scope": "live-session", "units": "bytes", "reason": "live KV cache allocation is not exposed outside a running continuous session"},
+                "sequences": {"status": "unsupported", "source": null, "scope": "live-session", "units": "sequences", "reason": "active/pending sequence slots exist only inside a running scheduler"},
+                "gpu_vram": {"status": "unsupported", "source": null, "scope": "device", "units": "bytes", "reason": "no device query is performed by runtime-status and logical estimates are not physical VRAM"},
+                "residency": {"status": "unsupported", "source": null, "scope": "runtime", "units": "bytes", "reason": "physical residency is not exposed by the persisted status path"},
+                "estimator_and_prediction": {"status": "unsupported", "source": null, "scope": "runtime", "units": "ns_per_token", "reason": "stage estimator and prediction snapshots are emitted by continuous execution reports, not persisted in supervisor state"},
+                "adaptation": {"status": "observed", "source": "config-store+feedback-state+journal", "scope": "runtime-config", "units": "version", "reason": "active configuration, feedback state and operation registry are reported directly"},
+                "recovery": {"status": "observed", "source": "supervisor-snapshot+journal", "scope": "supervisor", "units": "workloads", "reason": "pending recovery and workload recovery flags come from the persisted snapshot"},
+            });
+            let metric_provenance = serde_json::json!({
+                "generated_at_unix_ms": generated_at_unix_ms,
+                "supervisor": {"source": "persisted-supervisor-snapshot", "scope": "supervisor", "units": "counts/version/state", "semantics": "persisted", "freshness_unix_ms": snapshot.as_ref().and_then(|s| s.last_heartbeat_unix_ms)},
+                "journal": {"source": "durable-journal", "scope": "supervisor", "units": "records/sequence", "semantics": "observed", "freshness_unix_ms": generated_at_unix_ms},
+                "operation_registry": {"source": "journal+registry-snapshot", "scope": "runtime-config", "units": "operations", "semantics": "observed", "freshness_unix_ms": generated_at_unix_ms},
+                "configuration": {"source": "config-store", "scope": "runtime-config", "units": "version/tokens/sequences", "semantics": "persisted", "freshness_unix_ms": generated_at_unix_ms},
+                "feedback": {"source": if feedback.is_some() { "feedback-state" } else { "unavailable" }, "scope": "runtime-config", "units": "version/counts", "semantics": if feedback.is_some() { "persisted" } else { "unsupported" }, "freshness_unix_ms": generated_at_unix_ms},
+                "host_memory": {"source": "procfs:/proc/meminfo", "scope": "host", "units": "bytes", "semantics": "observed", "freshness_unix_ms": generated_at_unix_ms},
+                "workload_resources": {"source": "supervisor-snapshot", "scope": "workload", "units": "bytes", "semantics": "logical_estimate", "note": "estimated_host_bytes/estimated_vram_bytes are logical reservations, not observed physical allocations"},
+                "live_session_metrics": {"source": null, "scope": "live-session", "units": "mixed", "semantics": "unsupported"},
+            });
             if json {
                 println!(
                     "{}",
@@ -20321,7 +20524,12 @@ fn run_supervisor(command: SupervisorCommands) -> anyhow::Result<()> {
                             "transition_phase": snapshot.transition_phase,
                             "pending_recovery": snapshot.pending_recovery,
                         })),
+                        "generated_at_unix_ms": generated_at_unix_ms,
                         "workload_states": workload_states,
+                        "workloads": workload_metrics,
+                        "logical_reservations": logical_reservations,
+                        "unsupported_metrics": unsupported_metrics,
+                        "metric_provenance": metric_provenance,
                         "journal_health": journal_handle.health(),
                         "active_configuration": active,
                         "operation_registry": {
@@ -20341,7 +20549,9 @@ fn run_supervisor(command: SupervisorCommands) -> anyhow::Result<()> {
                             "gpu": null,
                             "residency": null,
                             "estimator": null,
-                            "note": "live request/queue/KV/GPU/residency/estimator values are not exposed by the current supervisor status path",
+                            "sequences": null,
+                            "prediction": null,
+                            "note": "live request/queue/KV/GPU/residency/sequences/estimator/prediction values are not exposed by the current persisted supervisor status path; see unsupported_metrics for explicit reasons",
                         },
                     }))?
                 );
@@ -20404,9 +20614,9 @@ fn run_supervisor(command: SupervisorCommands) -> anyhow::Result<()> {
                 return Err(anyhow::anyhow!("reconcile --repair requires --confirm"));
             }
             let store = ramforge_runtime::runtime_intel::ConfigStore::new(config.clone());
-            let active = store.load().map_err(|error| anyhow::anyhow!(error))?;
+            let mut active = store.load().map_err(|error| anyhow::anyhow!(error))?;
             let journal_path = journal.clone();
-            let journal = ramforge_runtime::runtime_intel::DurableJournal::open(
+            let journal_handle = ramforge_runtime::runtime_intel::DurableJournal::open(
                 &journal_path,
                 ramforge_runtime::runtime_intel::DEFAULT_JOURNAL_CAPACITY,
             )
@@ -20414,34 +20624,140 @@ fn run_supervisor(command: SupervisorCommands) -> anyhow::Result<()> {
             let snapshot = ramforge_runtime::runtime_intel::load_registry_snapshot(&journal_path)
                 .ok()
                 .flatten();
-            let registry = ramforge_runtime::runtime_intel::GlobalOperationRegistry::from_snapshot_and_journal(
-                snapshot.as_ref(),
-                journal.records(),
-            );
-            let mut recorded_versions = Vec::new();
-            for operation in registry.operations.values() {
-                if let Some(detail) = operation.detail.as_deref() {
-                    if let Some(value) = detail.split("applied_version=").nth(1) {
-                        if let Some(value) = value.split_whitespace().next() {
-                            if let Ok(version) = value.parse::<u64>() {
-                                recorded_versions.push(version);
-                            }
-                        }
+            let registry =
+                ramforge_runtime::runtime_intel::GlobalOperationRegistry::from_snapshot_and_journal(
+                    snapshot.as_ref(),
+                    journal_handle.records(),
+                );
+            let mut recorded_versions = reconcile_recorded_versions(&registry);
+            let mut recovery_actions: Vec<serde_json::Value> = Vec::new();
+            let pending_adaptations = |registry: &ramforge_runtime::runtime_intel::operations::GlobalOperationRegistry| {
+                registry
+                    .operations
+                    .values()
+                    .filter(|operation| {
+                        operation.kind
+                            == ramforge_runtime::runtime_intel::unified::GlobalOperationKind::RecoveryIntervene
+                            && !operation.state.terminal()
+                            && operation.source == "adaptation.controller"
+                            && operation.context.is_some()
+                    })
+                    .map(|operation| operation.operation_id.clone())
+                    .collect::<Vec<_>>()
+            };
+            let mut pending = pending_adaptations(&registry);
+            let mut problems = registry.verify();
+            if repair && !pending.is_empty() {
+                let _lock = ramforge_runtime::runtime_intel::supervisor::JournalLock::acquire(
+                    &journal_path,
+                    2_000,
+                    600_000,
+                )
+                .map_err(|error| anyhow::anyhow!(error))?;
+                let mut writable = ramforge_runtime::runtime_intel::DurableJournal::open(
+                    &journal_path,
+                    ramforge_runtime::runtime_intel::DEFAULT_JOURNAL_CAPACITY,
+                )
+                .map_err(|error| anyhow::anyhow!(error))?;
+                let mut operations: Vec<_> = registry
+                    .operations
+                    .values()
+                    .filter(|operation| pending.contains(&operation.operation_id))
+                    .cloned()
+                    .collect();
+                operations.sort_by_key(|operation| operation.created_sequence);
+                for mut operation in operations {
+                    let Some(baseline) =
+                        ramforge_runtime::runtime_intel::adaptation_operation_baseline(&operation)
+                    else {
+                        problems.push(format!(
+                            "pending adaptation {} has an undecodable baseline context",
+                            operation.operation_id
+                        ));
+                        continue;
+                    };
+                    let mut restored_version = None;
+                    if active.config != baseline.config {
+                        let version = active
+                            .version
+                            .saturating_add(1)
+                            .max(baseline.version.saturating_add(1));
+                        active = ramforge_runtime::runtime_intel::restore_config_version(
+                            &config,
+                            version,
+                            baseline.config.clone(),
+                        )
+                        .map_err(|error| anyhow::anyhow!(error))?;
+                        restored_version = Some(version);
                     }
+                    let detail = match restored_version {
+                        Some(version) => format!(
+                            "interrupted adaptation transaction rolled back; baseline_version={} restored_version={version}",
+                            baseline.version
+                        ),
+                        None => format!(
+                            "interrupted adaptation transaction abandoned; baseline_version={} remains effective at version {}",
+                            baseline.version, active.version
+                        ),
+                    };
+                    append_reconcile_failed_operation(&mut writable, &mut operation, detail.clone())
+                        .map_err(|error| anyhow::anyhow!(error))?;
+                    let recorded_applied = restored_version.or_else(|| {
+                        (active.version > baseline.version).then_some(active.version)
+                    });
+                    let recovery_operation = if let Some(version) = recorded_applied {
+                        Some(
+                            append_reconcile_completed_operation(
+                                &mut writable,
+                                format!(
+                                    "recovered interrupted adaptation baseline_version={} restored_from_version={}",
+                                    baseline.version, active.version
+                                ),
+                                version,
+                            )
+                            .map_err(|error| anyhow::anyhow!(error))?,
+                        )
+                    } else {
+                        None
+                    };
+                    recovery_actions.push(serde_json::json!({
+                        "operation_id": operation.operation_id,
+                        "baseline_version": baseline.version,
+                        "effective_version": active.version,
+                        "restored": restored_version.is_some(),
+                        "recovery_operation": recovery_operation,
+                        "action": detail,
+                    }));
                 }
+                let refreshed = ramforge_runtime::runtime_intel::DurableJournal::open(
+                    &journal_path,
+                    ramforge_runtime::runtime_intel::DEFAULT_JOURNAL_CAPACITY,
+                )
+                .map_err(|error| anyhow::anyhow!(error))?;
+                let refreshed_registry =
+                    ramforge_runtime::runtime_intel::GlobalOperationRegistry::from_journal(
+                        refreshed.records(),
+                    );
+                recorded_versions = reconcile_recorded_versions(&refreshed_registry);
+                problems = refreshed_registry.verify();
+                pending = pending_adaptations(&refreshed_registry);
             }
             let mut missing = if active.version == 0 {
                 Vec::new()
             } else if recorded_versions.is_empty() {
                 vec![active.version]
             } else {
-                let first = recorded_versions.iter().copied().min().unwrap_or(active.version);
+                let first = recorded_versions
+                    .iter()
+                    .copied()
+                    .min()
+                    .unwrap_or(active.version);
                 (first..=active.version)
                     .filter(|version| !recorded_versions.contains(version))
                     .collect::<Vec<_>>()
             };
             if repair && !missing.is_empty() {
-                let _lock = ramforge_runtime::runtime_intel::JournalLock::acquire(
+                let _lock = ramforge_runtime::runtime_intel::supervisor::JournalLock::acquire(
                     &journal_path,
                     2_000,
                     600_000,
@@ -20453,92 +20769,57 @@ fn run_supervisor(command: SupervisorCommands) -> anyhow::Result<()> {
                 )
                 .map_err(|error| anyhow::anyhow!(error))?;
                 for version in &missing {
-                    let operation_id = format!("config-v{version}:reconciled");
-                    let mut operation = ramforge_runtime::runtime_intel::GlobalOperationRecord::proposal(
-                        operation_id.clone(),
-                        format!("config-v{version}:reconcile"),
-                        "runtime-config",
-                        ramforge_runtime::runtime_intel::GlobalOperationKind::RecoveryIntervene,
-                        "reconcile",
-                        writable.last_sequence().saturating_add(1),
-                        None,
-                    );
-                    operation.authorization = Some("reconcile".to_string());
-                    writable
-                        .append(
-                            "reconcile",
-                            ramforge_runtime::runtime_intel::JournalKind::OperationProposed,
-                            Some("runtime-config".to_string()),
-                            None,
-                            Some(operation_id.clone()),
-                            Some("proposed".to_string()),
-                            Some(serde_json::to_string(&operation)?),
-                        )
-                        .map_err(|error| anyhow::anyhow!(error))?;
-                    for (kind, state, verdict) in [
-                        (
-                            ramforge_runtime::runtime_intel::JournalKind::OperationArbitrated,
-                            ramforge_runtime::runtime_intel::GlobalOperationState::Selected,
-                            Some(ramforge_runtime::runtime_intel::SupervisionVerdict::Admit),
-                        ),
-                        (
-                            ramforge_runtime::runtime_intel::JournalKind::OperationAuthorized,
-                            ramforge_runtime::runtime_intel::GlobalOperationState::Authorized,
-                            Some(ramforge_runtime::runtime_intel::SupervisionVerdict::Admit),
-                        ),
-                        (
-                            ramforge_runtime::runtime_intel::JournalKind::OperationCompleted,
-                            ramforge_runtime::runtime_intel::GlobalOperationState::Completed,
-                            Some(ramforge_runtime::runtime_intel::SupervisionVerdict::Admit),
-                        ),
-                    ] {
-                        operation
-                            .transition(
-                                state,
-                                writable.last_sequence().saturating_add(1),
-                                verdict,
-                                Some("reconcile".to_string()),
-                                Some(format!(
-                                    "reconciled configuration version {version} applied_version={version}"
-                                )),
-                            )
-                            .map_err(|error| anyhow::anyhow!(error))?;
-                        writable
-                            .append(
-                                "reconcile",
-                                kind,
-                                Some("runtime-config".to_string()),
-                                None,
-                                Some(operation_id.clone()),
-                                Some(operation.state.label().to_string()),
-                                Some(serde_json::to_string(&operation)?),
-                            )
-                            .map_err(|error| anyhow::anyhow!(error))?;
-                    }
-                    recorded_versions.push(*version);
+                    append_reconcile_completed_operation(
+                        &mut writable,
+                        format!("reconciled configuration version {version}"),
+                        *version,
+                    )
+                    .map_err(|error| anyhow::anyhow!(error))?;
+                    recovery_actions.push(serde_json::json!({
+                        "operation_id": format!("reconciled-version-{version}"),
+                        "effective_version": version,
+                        "restored": false,
+                        "action": format!("reconciled configuration version {version}"),
+                    }));
                 }
+                let refreshed = ramforge_runtime::runtime_intel::DurableJournal::open(
+                    &journal_path,
+                    ramforge_runtime::runtime_intel::DEFAULT_JOURNAL_CAPACITY,
+                )
+                .map_err(|error| anyhow::anyhow!(error))?;
+                let refreshed_registry =
+                    ramforge_runtime::runtime_intel::GlobalOperationRegistry::from_journal(
+                        refreshed.records(),
+                    );
+                recorded_versions = reconcile_recorded_versions(&refreshed_registry);
+                problems = refreshed_registry.verify();
+                pending = pending_adaptations(&refreshed_registry);
                 missing.clear();
             }
-            let problems = registry.verify();
+            let consistent = missing.is_empty() && problems.is_empty() && pending.is_empty();
             if json {
                 println!(
                     "{}",
                     serde_json::to_string_pretty(&serde_json::json!({
                         "active_configuration_version": active.version,
+                        "effective_configuration": active,
                         "recorded_operation_versions": recorded_versions,
                         "missing_operation_versions": missing,
+                        "pending_adaptations": pending,
                         "registry_problems": problems,
-                        "consistent": missing.is_empty() && problems.is_empty(),
+                        "recovery_actions": recovery_actions,
+                        "consistent": consistent,
                     }))?
                 );
             } else {
                 println!(
-                    "reconcile: active_configuration_version={} recorded={:?} missing={:?} problems={:?} consistent={}",
+                    "reconcile: active_configuration_version={} recorded={:?} missing={:?} pending={:?} problems={:?} consistent={}",
                     active.version,
                     recorded_versions,
                     missing,
+                    pending,
                     problems,
-                    missing.is_empty() && problems.is_empty()
+                    consistent
                 );
             }
             Ok(())
@@ -21513,7 +21794,7 @@ fn run_optimize(command: OptimizeCommands) -> anyhow::Result<()> {
             };
             let store = ramforge_runtime::runtime_intel::ConfigStore::new(config.clone());
             let active = store.load().map_err(|error| anyhow::anyhow!(error))?;
-            let mut memory_value = ramforge_runtime::runtime_intel::ExperimentMemory::load(&memory)
+            let memory_value = ramforge_runtime::runtime_intel::ExperimentMemory::load(&memory)
                 .map_err(|error| anyhow::anyhow!(error))?;
             let now = ramforge_runtime::profiling::now_unix_ms().unwrap_or(0);
             let candidates = ramforge_runtime::runtime_intel::generate_runtime_candidates(
@@ -21691,6 +21972,13 @@ fn run_optimize(command: OptimizeCommands) -> anyhow::Result<()> {
                 min_confidence_bps: 6_000,
                 min_evidence_count: 3,
             };
+            let baseline_store = store.load().map_err(|error| anyhow::anyhow!(error))?;
+            ramforge_runtime::runtime_intel::begin_adaptation_operation(
+                &journal,
+                &bundle_value,
+                &baseline_store,
+            )
+            .map_err(|error| anyhow::anyhow!(error))?;
             let apply = ramforge_runtime::runtime_intel::execute_adaptation(
                 &bundle_value,
                 &store,
@@ -21699,6 +21987,12 @@ fn run_optimize(command: OptimizeCommands) -> anyhow::Result<()> {
             )
             .map_err(|error| anyhow::anyhow!(error))?;
             if apply.state != ramforge_runtime::runtime_intel::AdaptationOutcomeState::Applied {
+                ramforge_runtime::runtime_intel::finish_adaptation_operation(
+                    &journal,
+                    &bundle_value,
+                    &apply,
+                )
+                .map_err(|error| anyhow::anyhow!(error))?;
                 if json {
                     println!("{}", serde_json::to_string_pretty(&serde_json::json!({"applied": apply}))?);
                 }
@@ -21818,7 +22112,7 @@ fn run_optimize(command: OptimizeCommands) -> anyhow::Result<()> {
                     apply.applied_version.unwrap_or(0),
                 );
             }
-            ramforge_runtime::runtime_intel::record_adaptation_operation(
+            ramforge_runtime::runtime_intel::finish_adaptation_operation(
                 &journal,
                 &bundle_value,
                 &apply,
@@ -21836,10 +22130,10 @@ fn run_optimize(command: OptimizeCommands) -> anyhow::Result<()> {
                 )
                 .map_err(|error| anyhow::anyhow!(error))?;
             }
+            state_value.save(&state).map_err(|error| anyhow::anyhow!(error))?;
             if fault_at.as_deref() == Some("after-outcome") {
                 std::process::exit(137);
             }
-            state_value.save(&state).map_err(|error| anyhow::anyhow!(error))?;
             let mut memory_value = ramforge_runtime::runtime_intel::ExperimentMemory::load(&memory)
                 .map_err(|error| anyhow::anyhow!(error))?;
             memory_value.record(
@@ -22254,7 +22548,7 @@ fn run_optimize(command: OptimizeCommands) -> anyhow::Result<()> {
             }
             Ok(())
         }
-        OptimizeCommands::Calibration { file, stage, json } => {
+        OptimizeCommands::Calibration { file, stage, abstain_width_bps, json } => {
             let text = std::fs::read_to_string(&file)
                 .map_err(|error| anyhow::anyhow!("read calibration records: {error}"))?;
             let mut records: Vec<ramforge_runtime::runtime_intel::StageCalibrationRecord> =
@@ -22262,6 +22556,18 @@ fn run_optimize(command: OptimizeCommands) -> anyhow::Result<()> {
                     .map_err(|error| anyhow::anyhow!("parse calibration records: {error}"))?;
             if let Some(stage) = stage.as_deref() {
                 records.retain(|record| record.stage == stage);
+            }
+            if let Some(threshold) = abstain_width_bps {
+                for record in records.iter_mut() {
+                    if record.predicted_ns > 0.0 {
+                        let width_bps = (((record.interval_high_ns - record.interval_low_ns)
+                            / record.predicted_ns)
+                            * 10_000.0) as u32;
+                        if width_bps > threshold {
+                            record.abstained = true;
+                        }
+                    }
+                }
             }
             let report = ramforge_runtime::runtime_intel::evaluate_stage_calibration(&records);
             if json {
