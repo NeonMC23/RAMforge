@@ -383,11 +383,20 @@ pub struct StageCalibrationRecord {
     pub observed_ns: f64,
     pub interval_low_ns: f64,
     pub interval_high_ns: f64,
+    /// Explicit abstention: the predictor declines to issue an estimate for
+    /// this record (for example because its interval is too wide or its scope
+    /// does not match the current workload).
+    #[serde(default)]
+    pub abstained: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StageCalibrationReport {
     pub samples: usize,
+    #[serde(default)]
+    pub evaluated: usize,
+    #[serde(default)]
+    pub abstentions: usize,
     pub mae_ns: f64,
     pub mape_bps: u32,
     pub coverage_bps: u32,
@@ -395,40 +404,77 @@ pub struct StageCalibrationReport {
     pub underpredictions: usize,
     pub overpredictions: usize,
     #[serde(default)]
+    pub signed_bias_bps: i64,
+    #[serde(default)]
+    pub drift_bps: i64,
+    #[serde(default)]
     pub baseline_mae_ns: f64,
     #[serde(default)]
     pub improvement_vs_baseline_bps: i64,
+    #[serde(default)]
+    pub mean_baseline_mae_ns: f64,
+    #[serde(default)]
+    pub improvement_vs_mean_bps: i64,
     pub insufficient_evidence: bool,
 }
 
+fn bps_improvement(baseline: f64, candidate: f64) -> i64 {
+    if baseline > 0.0 {
+        (((baseline - candidate) / baseline) * 10_000.0) as i64
+    } else {
+        0
+    }
+}
+
 pub fn evaluate_stage_calibration(records: &[StageCalibrationRecord]) -> StageCalibrationReport {
-    if records.is_empty() {
+    let evaluated = records
+        .iter()
+        .filter(|record| !record.abstained)
+        .collect::<Vec<_>>();
+    let abstentions = records.len().saturating_sub(evaluated.len());
+    if evaluated.is_empty() {
         return StageCalibrationReport {
-            samples: 0,
+            samples: records.len(),
+            evaluated: 0,
+            abstentions,
             mae_ns: 0.0,
             mape_bps: 0,
             coverage_bps: 0,
             mean_width_bps: 0,
             underpredictions: 0,
             overpredictions: 0,
+            signed_bias_bps: 0,
+            drift_bps: 0,
             baseline_mae_ns: 0.0,
             improvement_vs_baseline_bps: 0,
+            mean_baseline_mae_ns: 0.0,
+            improvement_vs_mean_bps: 0,
             insufficient_evidence: true,
         };
     }
+    let n = evaluated.len() as f64;
+    let mean_observed =
+        evaluated.iter().map(|record| record.observed_ns).sum::<f64>() / n;
     let mut abs_error = 0.0;
     let mut baseline_error = 0.0;
+    let mut mean_baseline_error = 0.0;
     let mut rel_error = 0.0;
+    let mut signed_rel = Vec::with_capacity(evaluated.len());
     let mut covered = 0usize;
     let mut width = 0.0;
     let mut under = 0usize;
     let mut over = 0usize;
-    for record in records {
+    for record in &evaluated {
         let error = (record.predicted_ns - record.observed_ns).abs();
         abs_error += error;
         baseline_error += record.observed_ns.abs();
+        mean_baseline_error += (record.observed_ns - mean_observed).abs();
         if record.observed_ns > 0.0 {
-            rel_error += error / record.observed_ns;
+            let relative = error / record.observed_ns;
+            rel_error += relative;
+            signed_rel.push((record.predicted_ns - record.observed_ns) / record.observed_ns);
+        } else {
+            signed_rel.push(0.0);
         }
         if record.observed_ns >= record.interval_low_ns
             && record.observed_ns <= record.interval_high_ns
@@ -444,22 +490,36 @@ pub fn evaluate_stage_calibration(records: &[StageCalibrationRecord]) -> StageCa
             width += (record.interval_high_ns - record.interval_low_ns) / record.predicted_ns;
         }
     }
-    let n = records.len() as f64;
     let mae_ns = abs_error / n;
     let baseline_mae_ns = baseline_error / n;
+    let mean_baseline_mae_ns = mean_baseline_error / n;
+    let signed_bias_bps = ((signed_rel.iter().sum::<f64>() / n) * 10_000.0) as i64;
+    let drift_bps = if signed_rel.len() >= 4 {
+        let midpoint = signed_rel.len() / 2;
+        let first = signed_rel[..midpoint].iter().sum::<f64>() / midpoint as f64;
+        let second =
+            signed_rel[midpoint..].iter().sum::<f64>() / (signed_rel.len() - midpoint) as f64;
+        ((second - first) * 10_000.0) as i64
+    } else {
+        0
+    };
     StageCalibrationReport {
         samples: records.len(),
+        evaluated: evaluated.len(),
+        abstentions,
         mae_ns,
         baseline_mae_ns,
-        improvement_vs_baseline_bps: if baseline_mae_ns > 0.0 {
-            (((baseline_mae_ns - mae_ns) / baseline_mae_ns) * 10_000.0) as i64
-        } else { 0 },
+        improvement_vs_baseline_bps: bps_improvement(baseline_mae_ns, mae_ns),
+        mean_baseline_mae_ns,
+        improvement_vs_mean_bps: bps_improvement(mean_baseline_mae_ns, mae_ns),
         mape_bps: ((rel_error / n) * 10_000.0) as u32,
         coverage_bps: ((covered as f64 / n) * 10_000.0) as u32,
         mean_width_bps: ((width / n) * 10_000.0) as u32,
         underpredictions: under,
         overpredictions: over,
-        insufficient_evidence: records.len() < 10,
+        signed_bias_bps,
+        drift_bps,
+        insufficient_evidence: evaluated.len() < 10,
     }
 }
 
@@ -2879,16 +2939,44 @@ mod tests {
     #[test]
     fn stage_calibration_reports_coverage_and_error() {
         let records = vec![
-            StageCalibrationRecord { stage: "decode".to_string(), predicted_ns: 100.0, observed_ns: 105.0, interval_low_ns: 90.0, interval_high_ns: 110.0 },
-            StageCalibrationRecord { stage: "decode".to_string(), predicted_ns: 100.0, observed_ns: 120.0, interval_low_ns: 90.0, interval_high_ns: 110.0 },
-            StageCalibrationRecord { stage: "decode".to_string(), predicted_ns: 100.0, observed_ns: 95.0, interval_low_ns: 90.0, interval_high_ns: 110.0 },
+            StageCalibrationRecord { stage: "decode".to_string(), predicted_ns: 100.0, observed_ns: 105.0, interval_low_ns: 90.0, interval_high_ns: 110.0, abstained: false },
+            StageCalibrationRecord { stage: "decode".to_string(), predicted_ns: 100.0, observed_ns: 120.0, interval_low_ns: 90.0, interval_high_ns: 110.0, abstained: false },
+            StageCalibrationRecord { stage: "decode".to_string(), predicted_ns: 100.0, observed_ns: 95.0, interval_low_ns: 90.0, interval_high_ns: 110.0, abstained: false },
         ];
         let report = evaluate_stage_calibration(&records);
         assert_eq!(report.samples, 3);
         assert_eq!(report.coverage_bps, 6_666);
         assert_eq!(report.underpredictions, 2);
         assert!(report.mae_ns > 0.0);
+        assert_eq!(report.evaluated, 3);
+        assert_eq!(report.abstentions, 0);
+        assert!(report.signed_bias_bps.abs() < 5_000);
+        assert!(report.mean_baseline_mae_ns > 0.0);
         assert!(report.insufficient_evidence);
+    }
+
+    #[test]
+    fn stage_calibration_abstention_and_drift_are_explicit() {
+        let mut records = Vec::new();
+        for index in 0..8 {
+            let observed = 100.0 + index as f64 * 10.0;
+            let predicted = observed * if index < 3 { 0.9 } else { 1.1 };
+            records.push(StageCalibrationRecord {
+                stage: "prefill".to_string(),
+                predicted_ns: predicted,
+                observed_ns: observed,
+                interval_low_ns: predicted * 0.8,
+                interval_high_ns: predicted * 1.2,
+                abstained: index == 7,
+            });
+        }
+        let report = evaluate_stage_calibration(&records);
+        assert_eq!(report.samples, 8);
+        assert_eq!(report.evaluated, 7);
+        assert_eq!(report.abstentions, 1);
+        assert!(report.drift_bps > 0, "underprediction then overprediction drifts positive: {report:?}");
+        assert!(report.signed_bias_bps > 0);
+        assert!(report.improvement_vs_mean_bps != 0);
     }
 
     #[test]
