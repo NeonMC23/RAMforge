@@ -249,6 +249,13 @@ cargo test --workspace
 1113 passed; 0 failed; 86 ignored
 ```
 
+At R10.17-C4 soak endurance follow-up:
+
+```text
+cargo test --workspace
+1118 passed; 0 failed; 87 ignored
+```
+
 R10.13 adds atomic adaptation bundles, operation-registry snapshots, robust
 stage-cost estimation, durable streaming operations and restart-storm evidence.
 
@@ -4398,9 +4405,13 @@ must not duplicate their acceptance criteria.
   without workload restart; stop only owned processes; verify rejects short runs.
 - **Implementation evidence:** `scripts/run_overnight_soak.sh`; smoke start
   `soak-1797072257432`, monitor resume pid 612296, stop, verify rejected
-  duration_ok=false; real suite unchanged.
+  duration_ok=false. C4 endurance follow-up fixed finite-workload premature
+  termination with `--duration-seconds` replenishment/drain and report-based
+  verification diagnostics; real 5400 s Qwen2.5-1.5B run `soak-1797371260620`
+  passed (5424.930 s report wall, 732/732 completed, 476 replenished, drained,
+  ledger/sequences zero, reasons=[]).
 - **Blockers/limits:** actual 7200 s run not performed; live counters post-run.
-- **References:** R10_17C6 report.
+- **References:** R10_17C6 report, R10_17C4_SOAK_90MIN_2026-12-16 report.
 
 ### R10-E-33 — Two-hour continuous soak
 
@@ -4414,11 +4425,16 @@ must not duplicate their acceptance criteria.
 - **Acceptance:** ≥2 h uninterrupted or explicit failure; no leaks; degradation
   analysis.
 - **Implementation evidence:** committed overnight launcher with detached
-  workload/monitor, resume/stop/verify/report; smoke validated. A 7,200 s run has
-  not been executed; R10.14 29.2-minute campaign remains longest.
-- **Blockers/limits:** no two-hour run; live request counters remain post-run.
-  C6C confirmed no experiment or active process exists and did not launch one.
-- **References:** R10_17 report, R10_17C6C report.
+  workload/monitor, resume/stop/verify/report; smoke validated. C6C confirmed no
+  prior experiment existed. On 2026-12-16 a real 5400 s (90-minute) Qwen2.5-1.5B
+  Q4_0 run (`soak-1797371260620`) passed verification after duration-based
+  replenishment/drain: 5424.930 s report wall, 732/732 completed (476
+  replenished), zero failures/rejections/cancellations, drained=true,
+  ledger/sequences zero, `duration_ok=true`, `integrity_ok=true`, `reasons=[]`.
+- **Blockers/limits:** the original two-hour 7,200 s run has not been executed;
+  live request counters remain post-run. R10-E-33 stays partially_implemented.
+- **References:** R10_17 report, R10_17C6C report,
+  R10_17C4_SOAK_90MIN_2026-12-16 report.
 
 ### R10-H-50 — Transition operation reconciliation and optimization interruption recovery
 
