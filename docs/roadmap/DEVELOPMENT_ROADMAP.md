@@ -235,6 +235,13 @@ cargo test --workspace
 1111 passed; 0 failed; 83 ignored
 ```
 
+At R10.17-C6B continuation:
+
+```text
+cargo test --workspace
+1111 passed; 0 failed; 84 ignored
+```
+
 R10.13 adds atomic adaptation bundles, operation-registry snapshots, robust
 stage-cost estimation, durable streaming operations and restart-storm evidence.
 
@@ -3984,11 +3991,12 @@ must not duplicate their acceptance criteria.
 - **Dependencies:** E-27.
 - **Acceptance:** chronological records; coverage/MAE/MAPE; insufficient-evidence
   flag; scheduler response to noisy intervals.
-- **Implementation evidence:** previous 38 records plus a new 22-record
-  chronological set (12 runs, alternating prefill 64/128): coverage 86.36%, MAPE
-  8.77%, width 56.94%, 10/12 under/over.
-- **Blockers/limits:** small samples; dispersion-based intervals, not formal
-  coverage guarantee.
+- **Implementation evidence:** 22-record set (coverage 86.36%) plus expanded
+  46-record cross-scope set (24 runs, 4 configs, short/long prompts): coverage
+  41.30%, MAPE 36.66%, width 49.97%; baseline MAE improvement 68.99%. Cross-scope
+  coverage drop is a drift/scope finding.
+- **Blockers/limits:** small samples, scope incompatibility, narrow cross-scope
+  intervals; no formal guarantee.
 - **References:** R10_14 report.
 
 ### R10-E-30 — Sustained soak and live adaptation under load
@@ -4388,6 +4396,25 @@ must not duplicate their acceptance criteria.
   not been executed; R10.14 29.2-minute campaign remains longest.
 - **Blockers/limits:** no two-hour run; live request counters remain post-run.
 - **References:** R10_17 report.
+
+### R10-H-50 — Transition operation reconciliation and optimization interruption faults
+
+- **Status:** validated
+- **Priority:** P0
+- **Phase:** R10.17
+- **Description:** Session transitions create durable global-operation records with
+  applied_version; optimization closed-loop exposes child-kill phases; registry
+  tail replay and post-apply interruption detection/repair tested.
+- **Rationale:** Configuration, journal and registry must agree across real
+  transitions and interrupted optimization.
+- **Dependencies:** H-40, H-44, H-45.
+- **Acceptance:** transition reconcile consistent; snapshot+tail replay; after-apply
+  kill detected, repaired from journal; no false completion.
+- **Implementation evidence:** transition v4 registry `recorded=[4]`,
+  `missing=[]`, problems `[]`; registry-tail test replayed >0 with 2 operations;
+  closed-loop after-apply exit 137 → reconcile missing [1] → repair consistent.
+- **Blockers/limits:** mid-rollback and combined multi-subsystem kill matrix still partial.
+- **References:** R10_17C6B report.
 
 ## R10 ordering and phase summary
 
