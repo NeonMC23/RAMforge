@@ -394,6 +394,10 @@ pub struct StageCalibrationReport {
     pub mean_width_bps: u32,
     pub underpredictions: usize,
     pub overpredictions: usize,
+    #[serde(default)]
+    pub baseline_mae_ns: f64,
+    #[serde(default)]
+    pub improvement_vs_baseline_bps: i64,
     pub insufficient_evidence: bool,
 }
 
@@ -407,10 +411,13 @@ pub fn evaluate_stage_calibration(records: &[StageCalibrationRecord]) -> StageCa
             mean_width_bps: 0,
             underpredictions: 0,
             overpredictions: 0,
+            baseline_mae_ns: 0.0,
+            improvement_vs_baseline_bps: 0,
             insufficient_evidence: true,
         };
     }
     let mut abs_error = 0.0;
+    let mut baseline_error = 0.0;
     let mut rel_error = 0.0;
     let mut covered = 0usize;
     let mut width = 0.0;
@@ -419,6 +426,7 @@ pub fn evaluate_stage_calibration(records: &[StageCalibrationRecord]) -> StageCa
     for record in records {
         let error = (record.predicted_ns - record.observed_ns).abs();
         abs_error += error;
+        baseline_error += record.observed_ns.abs();
         if record.observed_ns > 0.0 {
             rel_error += error / record.observed_ns;
         }
@@ -437,9 +445,15 @@ pub fn evaluate_stage_calibration(records: &[StageCalibrationRecord]) -> StageCa
         }
     }
     let n = records.len() as f64;
+    let mae_ns = abs_error / n;
+    let baseline_mae_ns = baseline_error / n;
     StageCalibrationReport {
         samples: records.len(),
-        mae_ns: abs_error / n,
+        mae_ns,
+        baseline_mae_ns,
+        improvement_vs_baseline_bps: if baseline_mae_ns > 0.0 {
+            (((baseline_mae_ns - mae_ns) / baseline_mae_ns) * 10_000.0) as i64
+        } else { 0 },
         mape_bps: ((rel_error / n) * 10_000.0) as u32,
         coverage_bps: ((covered as f64 / n) * 10_000.0) as u32,
         mean_width_bps: ((width / n) * 10_000.0) as u32,

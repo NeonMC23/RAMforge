@@ -2697,3 +2697,105 @@ fn combined_config_registry_reconciliation_recovers_consistently() {
         let _ = std::fs::remove_file(format!("{}.ops.manifest", path.to_string_lossy()));
     }
 }
+
+#[test]
+#[ignore = "requires FORGE_TEST_MODEL and native llama.cpp libraries"]
+fn registry_tail_replay_and_optimization_interrupted_after_apply() {
+    let base = std::env::temp_dir().join(format!("ramforge-r117c6-tail-{}", std::process::id()));
+    let requests = base.with_extension("requests.json");
+    let config = base.with_extension("config.json");
+    let journal = base.with_extension("journal.jsonl");
+    let b1 = base.with_extension("b1.json");
+    let b2 = base.with_extension("b2.json");
+    std::fs::write(&requests, r#"[{"prompt":"Hello","max_tokens":2,"seed":1}]"#).unwrap();
+    for path in [&config, &journal] {
+        let _ = std::fs::remove_file(path);
+        let _ = std::fs::remove_file(format!("{}.ops.json", path.to_string_lossy()));
+        let _ = std::fs::remove_file(format!("{}.ops.manifest", path.to_string_lossy()));
+    }
+    let bundle = |id: &str, base_version: u64, from: u64, to: u64| {
+        serde_json::json!({
+            "schema_version":1,"proposal_id":id,"operation_id":id,"base_version":base_version,
+            "workload_scope":"smollm2","authorization":"test","reversible":true,"expiry_unix_ms":null,
+            "changes":[{"parameter":"prefill_budget_tokens","from":from,"to":to,"min_value":1,"max_value":4096,
+              "confidence_bps":9000,"evidence_count":6,"stale":false,"resource_delta_host_bytes":0,"resource_delta_vram_bytes":0}]
+        })
+    };
+    std::fs::write(&b1, serde_json::to_vec(&bundle("b1", 0, 256, 128)).unwrap()).unwrap();
+    std::fs::write(&b2, serde_json::to_vec(&bundle("b2", 1, 128, 64)).unwrap()).unwrap();
+    let apply = |file: &std::path::Path| {
+        Command::new(env!("CARGO_BIN_EXE_ramforge"))
+            .args(["optimize-continuous","bundle","--file",file.to_str().unwrap(),
+                "--config",config.to_str().unwrap(),"--journal",journal.to_str().unwrap(),
+                "--host-budget","10000000","--confirm","--json"])
+            .output().expect("apply bundle")
+    };
+    assert!(apply(&b1).status.success());
+    let snap = Command::new(env!("CARGO_BIN_EXE_ramforge"))
+        .args(["supervisor","operations-snapshot","--journal",journal.to_str().unwrap(),"--json"])
+        .output().expect("snapshot");
+    assert!(snap.status.success());
+    let snap: serde_json::Value = serde_json::from_slice(&snap.stdout).unwrap();
+    assert!(apply(&b2).status.success());
+    let ops = Command::new(env!("CARGO_BIN_EXE_ramforge"))
+        .args(["supervisor","operations","--journal",journal.to_str().unwrap(),"--json"])
+        .output().expect("operations");
+    assert!(ops.status.success());
+    let ops: serde_json::Value = serde_json::from_slice(&ops.stdout).unwrap();
+    assert_eq!(ops["snapshot_sequence"], snap["journal_sequence"]);
+    assert!(ops["replayed_records"].as_u64().unwrap() > 0);
+    assert_eq!(ops["operations"].as_array().unwrap().len(), 2);
+    assert!(ops["problems"].as_array().unwrap().is_empty());
+
+    // Optimization interrupted immediately after candidate application.
+    let config2 = base.with_extension("config2.json");
+    let journal2 = base.with_extension("journal2.jsonl");
+    let state2 = base.with_extension("state2.json");
+    let memory2 = base.with_extension("memory2.json");
+    let baseline = base.with_extension("baseline.json");
+    for path in [&config2, &journal2, &state2, &memory2, &baseline] {
+        let _ = std::fs::remove_file(path);
+        let _ = std::fs::remove_file(format!("{}.ops.json", path.to_string_lossy()));
+        let _ = std::fs::remove_file(format!("{}.ops.manifest", path.to_string_lossy()));
+    }
+    let base_run = Command::new(env!("CARGO_BIN_EXE_ramforge"))
+        .args(["schedule","continuous",&model(),"--context","512","--batch","512","--ubatch","512",
+            "--max-tokens","2","--host-budget","512MiB","--headroom","32MiB",
+            "--requests-json",requests.to_str().unwrap(),"--confirm","--json"])
+        .output().expect("baseline run");
+    assert!(base_run.status.success());
+    std::fs::write(&baseline, &base_run.stdout).unwrap();
+    std::fs::write(&b1, serde_json::to_vec(&bundle("b1", 0, 256, 128)).unwrap()).unwrap();
+    let faulted = Command::new(env!("CARGO_BIN_EXE_ramforge"))
+        .args(["optimize-continuous","closed-loop",&model(),
+            "--requests-json",requests.to_str().unwrap(),
+            "--baseline",baseline.to_str().unwrap(),
+            "--config",config2.to_str().unwrap(),
+            "--bundle",b1.to_str().unwrap(),
+            "--journal",journal2.to_str().unwrap(),
+            "--state",state2.to_str().unwrap(),
+            "--memory",memory2.to_str().unwrap(),
+            "--host-budget","512MiB","--max-tokens","2","--fault-at","after-apply","--confirm"])
+        .output().expect("faulted closed loop");
+    assert_eq!(faulted.status.code(), Some(137));
+    let reconcile = Command::new(env!("CARGO_BIN_EXE_ramforge"))
+        .args(["supervisor","reconcile","--config",config2.to_str().unwrap(),
+            "--journal",journal2.to_str().unwrap(),"--json"])
+        .output().expect("reconcile after apply fault");
+    assert!(reconcile.status.success());
+    let reconcile: serde_json::Value = serde_json::from_slice(&reconcile.stdout).unwrap();
+    assert_eq!(reconcile["consistent"], false);
+    assert_eq!(reconcile["missing_operation_versions"][0], 1);
+    let repair = Command::new(env!("CARGO_BIN_EXE_ramforge"))
+        .args(["supervisor","reconcile","--config",config2.to_str().unwrap(),
+            "--journal",journal2.to_str().unwrap(),"--repair","--confirm","--json"])
+        .output().expect("repair");
+    assert!(repair.status.success(), "{}", String::from_utf8_lossy(&repair.stderr));
+    let repair: serde_json::Value = serde_json::from_slice(&repair.stdout).unwrap();
+    assert_eq!(repair["consistent"], true);
+    for path in [requests, config, journal, b1, b2, config2, journal2, state2, memory2, baseline] {
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(format!("{}.ops.json", path.to_string_lossy()));
+        let _ = std::fs::remove_file(format!("{}.ops.manifest", path.to_string_lossy()));
+    }
+}

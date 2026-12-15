@@ -1,0 +1,410 @@
+{
+  "date": "2026-12-12",
+  "method": "24 chronological SmolLM2 runs across 4 runtime configs and short/long prompts; predicted=previous median, interval=previous \u00b12spread, observed=next median",
+  "records": [
+    {
+      "stage": "prefill",
+      "scope": "smollm2-varied-24",
+      "predicted_ns": 1826086.0,
+      "observed_ns": 1059683.0,
+      "interval_low_ns": 779374.0,
+      "interval_high_ns": 2872798.0
+    },
+    {
+      "stage": "decode",
+      "scope": "smollm2-varied-24",
+      "predicted_ns": 3742533.0,
+      "observed_ns": 4095778.0,
+      "interval_low_ns": 2994027.0,
+      "interval_high_ns": 4491039.0
+    },
+    {
+      "stage": "prefill",
+      "scope": "smollm2-varied-24",
+      "predicted_ns": 1059683.0,
+      "observed_ns": 1570170.0,
+      "interval_low_ns": 845205.0,
+      "interval_high_ns": 1274161.0
+    },
+    {
+      "stage": "decode",
+      "scope": "smollm2-varied-24",
+      "predicted_ns": 4095778.0,
+      "observed_ns": 3157845.0,
+      "interval_low_ns": 3276624.0,
+      "interval_high_ns": 4914932.0
+    },
+    {
+      "stage": "prefill",
+      "scope": "smollm2-varied-24",
+      "predicted_ns": 1570170.0,
+      "observed_ns": 1223956.0,
+      "interval_low_ns": 1256136.0,
+      "interval_high_ns": 1884204.0
+    },
+    {
+      "stage": "decode",
+      "scope": "smollm2-varied-24",
+      "predicted_ns": 3157845.0,
+      "observed_ns": 3134208.0,
+      "interval_low_ns": 2526277.0,
+      "interval_high_ns": 3789413.0
+    },
+    {
+      "stage": "prefill",
+      "scope": "smollm2-varied-24",
+      "predicted_ns": 1223956.0,
+      "observed_ns": 5917981.0,
+      "interval_low_ns": 945384.0,
+      "interval_high_ns": 1502528.0
+    },
+    {
+      "stage": "decode",
+      "scope": "smollm2-varied-24",
+      "predicted_ns": 3134208.0,
+      "observed_ns": 4299055.0,
+      "interval_low_ns": 2507368.0,
+      "interval_high_ns": 3761048.0
+    },
+    {
+      "stage": "prefill",
+      "scope": "smollm2-varied-24",
+      "predicted_ns": 5917981.0,
+      "observed_ns": 1220362.0,
+      "interval_low_ns": 0.0,
+      "interval_high_ns": 14019695.0
+    },
+    {
+      "stage": "decode",
+      "scope": "smollm2-varied-24",
+      "predicted_ns": 4299055.0,
+      "observed_ns": 4276706.0,
+      "interval_low_ns": 3225153.0,
+      "interval_high_ns": 5372957.0
+    },
+    {
+      "stage": "prefill",
+      "scope": "smollm2-varied-24",
+      "predicted_ns": 1220362.0,
+      "observed_ns": 1603406.0,
+      "interval_low_ns": 976290.0,
+      "interval_high_ns": 1464434.0
+    },
+    {
+      "stage": "decode",
+      "scope": "smollm2-varied-24",
+      "predicted_ns": 4276706.0,
+      "observed_ns": 2767326.0,
+      "interval_low_ns": 3421366.0,
+      "interval_high_ns": 5132046.0
+    },
+    {
+      "stage": "prefill",
+      "scope": "smollm2-varied-24",
+      "predicted_ns": 1603406.0,
+      "observed_ns": 1214343.0,
+      "interval_low_ns": 1282726.0,
+      "interval_high_ns": 1924086.0
+    },
+    {
+      "stage": "decode",
+      "scope": "smollm2-varied-24",
+      "predicted_ns": 2767326.0,
+      "observed_ns": 2870738.0,
+      "interval_low_ns": 2213862.0,
+      "interval_high_ns": 3320790.0
+    },
+    {
+      "stage": "prefill",
+      "scope": "smollm2-varied-24",
+      "predicted_ns": 1214343.0,
+      "observed_ns": 1812063.0,
+      "interval_low_ns": 919259.0,
+      "interval_high_ns": 1509427.0
+    },
+    {
+      "stage": "decode",
+      "scope": "smollm2-varied-24",
+      "predicted_ns": 2870738.0,
+      "observed_ns": 3753072.0,
+      "interval_low_ns": 2296592.0,
+      "interval_high_ns": 3444884.0
+    },
+    {
+      "stage": "prefill",
+      "scope": "smollm2-varied-24",
+      "predicted_ns": 1812063.0,
+      "observed_ns": 1236164.0,
+      "interval_low_ns": 1246701.0,
+      "interval_high_ns": 2377425.0
+    },
+    {
+      "stage": "decode",
+      "scope": "smollm2-varied-24",
+      "predicted_ns": 3753072.0,
+      "observed_ns": 4684566.0,
+      "interval_low_ns": 3002458.0,
+      "interval_high_ns": 4503686.0
+    },
+    {
+      "stage": "prefill",
+      "scope": "smollm2-varied-24",
+      "predicted_ns": 1236164.0,
+      "observed_ns": 1542645.0,
+      "interval_low_ns": 988932.0,
+      "interval_high_ns": 1483396.0
+    },
+    {
+      "stage": "decode",
+      "scope": "smollm2-varied-24",
+      "predicted_ns": 4684566.0,
+      "observed_ns": 2846420.0,
+      "interval_low_ns": 3747654.0,
+      "interval_high_ns": 5621478.0
+    },
+    {
+      "stage": "prefill",
+      "scope": "smollm2-varied-24",
+      "predicted_ns": 1542645.0,
+      "observed_ns": 1311906.0,
+      "interval_low_ns": 1234117.0,
+      "interval_high_ns": 1851173.0
+    },
+    {
+      "stage": "decode",
+      "scope": "smollm2-varied-24",
+      "predicted_ns": 2846420.0,
+      "observed_ns": 3230356.0,
+      "interval_low_ns": 2277136.0,
+      "interval_high_ns": 3415704.0
+    },
+    {
+      "stage": "prefill",
+      "scope": "smollm2-varied-24",
+      "predicted_ns": 1311906.0,
+      "observed_ns": 2118863.0,
+      "interval_low_ns": 922534.0,
+      "interval_high_ns": 1701278.0
+    },
+    {
+      "stage": "decode",
+      "scope": "smollm2-varied-24",
+      "predicted_ns": 3230356.0,
+      "observed_ns": 4878636.0,
+      "interval_low_ns": 2584286.0,
+      "interval_high_ns": 3876426.0
+    },
+    {
+      "stage": "prefill",
+      "scope": "smollm2-varied-24",
+      "predicted_ns": 2118863.0,
+      "observed_ns": 1287016.0,
+      "interval_low_ns": 1104353.0,
+      "interval_high_ns": 3133373.0
+    },
+    {
+      "stage": "decode",
+      "scope": "smollm2-varied-24",
+      "predicted_ns": 4878636.0,
+      "observed_ns": 4773064.0,
+      "interval_low_ns": 3902910.0,
+      "interval_high_ns": 5854362.0
+    },
+    {
+      "stage": "prefill",
+      "scope": "smollm2-varied-24",
+      "predicted_ns": 1287016.0,
+      "observed_ns": 1258991.0,
+      "interval_low_ns": 1029614.0,
+      "interval_high_ns": 1544418.0
+    },
+    {
+      "stage": "decode",
+      "scope": "smollm2-varied-24",
+      "predicted_ns": 4773064.0,
+      "observed_ns": 2517550.0,
+      "interval_low_ns": 3818452.0,
+      "interval_high_ns": 5727676.0
+    },
+    {
+      "stage": "prefill",
+      "scope": "smollm2-varied-24",
+      "predicted_ns": 1258991.0,
+      "observed_ns": 1302622.0,
+      "interval_low_ns": 1007193.0,
+      "interval_high_ns": 1510789.0
+    },
+    {
+      "stage": "decode",
+      "scope": "smollm2-varied-24",
+      "predicted_ns": 2517550.0,
+      "observed_ns": 3200645.0,
+      "interval_low_ns": 2014040.0,
+      "interval_high_ns": 3021060.0
+    },
+    {
+      "stage": "prefill",
+      "scope": "smollm2-varied-24",
+      "predicted_ns": 1302622.0,
+      "observed_ns": 1907465.0,
+      "interval_low_ns": 1016046.0,
+      "interval_high_ns": 1589198.0
+    },
+    {
+      "stage": "decode",
+      "scope": "smollm2-varied-24",
+      "predicted_ns": 3200645.0,
+      "observed_ns": 4502721.0,
+      "interval_low_ns": 2560517.0,
+      "interval_high_ns": 3840773.0
+    },
+    {
+      "stage": "prefill",
+      "scope": "smollm2-varied-24",
+      "predicted_ns": 1907465.0,
+      "observed_ns": 1253218.0,
+      "interval_low_ns": 1525973.0,
+      "interval_high_ns": 2288957.0
+    },
+    {
+      "stage": "decode",
+      "scope": "smollm2-varied-24",
+      "predicted_ns": 4502721.0,
+      "observed_ns": 4465499.0,
+      "interval_low_ns": 3602177.0,
+      "interval_high_ns": 5403265.0
+    },
+    {
+      "stage": "prefill",
+      "scope": "smollm2-varied-24",
+      "predicted_ns": 1253218.0,
+      "observed_ns": 1274724.0,
+      "interval_low_ns": 994554.0,
+      "interval_high_ns": 1511882.0
+    },
+    {
+      "stage": "decode",
+      "scope": "smollm2-varied-24",
+      "predicted_ns": 4465499.0,
+      "observed_ns": 2820234.0,
+      "interval_low_ns": 3572401.0,
+      "interval_high_ns": 5358597.0
+    },
+    {
+      "stage": "prefill",
+      "scope": "smollm2-varied-24",
+      "predicted_ns": 1274724.0,
+      "observed_ns": 1089935.0,
+      "interval_low_ns": 1019780.0,
+      "interval_high_ns": 1529668.0
+    },
+    {
+      "stage": "decode",
+      "scope": "smollm2-varied-24",
+      "predicted_ns": 2820234.0,
+      "observed_ns": 3163611.0,
+      "interval_low_ns": 2256188.0,
+      "interval_high_ns": 3384280.0
+    },
+    {
+      "stage": "prefill",
+      "scope": "smollm2-varied-24",
+      "predicted_ns": 1089935.0,
+      "observed_ns": 1802885.0,
+      "interval_low_ns": 791075.0,
+      "interval_high_ns": 1388795.0
+    },
+    {
+      "stage": "decode",
+      "scope": "smollm2-varied-24",
+      "predicted_ns": 3163611.0,
+      "observed_ns": 3917186.0,
+      "interval_low_ns": 2530889.0,
+      "interval_high_ns": 3796333.0
+    },
+    {
+      "stage": "prefill",
+      "scope": "smollm2-varied-24",
+      "predicted_ns": 1802885.0,
+      "observed_ns": 1255725.0,
+      "interval_low_ns": 1034497.0,
+      "interval_high_ns": 2571273.0
+    },
+    {
+      "stage": "decode",
+      "scope": "smollm2-varied-24",
+      "predicted_ns": 3917186.0,
+      "observed_ns": 4501062.0,
+      "interval_low_ns": 3133750.0,
+      "interval_high_ns": 4700622.0
+    },
+    {
+      "stage": "prefill",
+      "scope": "smollm2-varied-24",
+      "predicted_ns": 1255725.0,
+      "observed_ns": 1671178.0,
+      "interval_low_ns": 1004581.0,
+      "interval_high_ns": 1506869.0
+    },
+    {
+      "stage": "decode",
+      "scope": "smollm2-varied-24",
+      "predicted_ns": 4501062.0,
+      "observed_ns": 3154690.0,
+      "interval_low_ns": 3600850.0,
+      "interval_high_ns": 5401274.0
+    },
+    {
+      "stage": "prefill",
+      "scope": "smollm2-varied-24",
+      "predicted_ns": 1671178.0,
+      "observed_ns": 1288085.0,
+      "interval_low_ns": 1336944.0,
+      "interval_high_ns": 2005412.0
+    },
+    {
+      "stage": "decode",
+      "scope": "smollm2-varied-24",
+      "predicted_ns": 3154690.0,
+      "observed_ns": 3223295.0,
+      "interval_low_ns": 2523752.0,
+      "interval_high_ns": 3785628.0
+    }
+  ],
+  "prefill": {
+    "samples": 23,
+    "mae_ns": 814443.2608695652,
+    "mape_bps": 4864,
+    "coverage_bps": 3913,
+    "mean_width_bps": 5952,
+    "underpredictions": 11,
+    "overpredictions": 12,
+    "baseline_mae_ns": 1618408.0869565217,
+    "improvement_vs_baseline_bps": 4967,
+    "insufficient_evidence": false
+  },
+  "decode": {
+    "samples": 23,
+    "mae_ns": 822762.695652174,
+    "mape_bps": 2467,
+    "coverage_bps": 4347,
+    "mean_width_bps": 4043,
+    "underpredictions": 13,
+    "overpredictions": 10,
+    "baseline_mae_ns": 3662359.2608695654,
+    "improvement_vs_baseline_bps": 7753,
+    "insufficient_evidence": false
+  },
+  "all": {
+    "samples": 46,
+    "mae_ns": 818602.9782608695,
+    "mape_bps": 3666,
+    "coverage_bps": 4130,
+    "mean_width_bps": 4997,
+    "underpredictions": 24,
+    "overpredictions": 22,
+    "baseline_mae_ns": 2640383.6739130435,
+    "improvement_vs_baseline_bps": 6899,
+    "insufficient_evidence": false
+  }
+}

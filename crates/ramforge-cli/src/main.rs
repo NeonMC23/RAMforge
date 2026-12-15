@@ -806,6 +806,9 @@ enum OptimizeCommands {
         headroom: String,
         #[arg(long, default_value_t = 8)]
         max_tokens: u32,
+        /// Inject a child-process exit during the closed-loop lifecycle
+        #[arg(long)]
+        fault_at: Option<String>,
         #[arg(long)]
         confirm: bool,
         #[arg(long)]
@@ -842,6 +845,9 @@ enum OptimizeCommands {
     Calibration {
         #[arg(long, value_name = "PATH")]
         file: PathBuf,
+        /// Only evaluate records for this stage (prefill/decode)
+        #[arg(long)]
+        stage: Option<String>,
         #[arg(long)]
         json: bool,
     },
@@ -20262,6 +20268,26 @@ fn run_supervisor(command: SupervisorCommands) -> anyhow::Result<()> {
                         &journal_handle.health(),
                     )
                 });
+            let system_memory = std::fs::read_to_string("/proc/meminfo").ok().map(|text| {
+                let mut total = None;
+                let mut available = None;
+                for line in text.lines() {
+                    if let Some(value) = line.strip_prefix("MemTotal:") {
+                        total = value.split_whitespace().next().and_then(|v| v.parse::<u64>().ok()).map(|kb| kb * 1024);
+                    }
+                    if let Some(value) = line.strip_prefix("MemAvailable:") {
+                        available = value.split_whitespace().next().and_then(|v| v.parse::<u64>().ok()).map(|kb| kb * 1024);
+                    }
+                }
+                serde_json::json!({
+                    "source": "procfs:/proc/meminfo",
+                    "scope": "host",
+                    "semantics": "observed",
+                    "sampled_at_unix_ms": soak_now_ms(),
+                    "total_bytes": total,
+                    "available_bytes": available,
+                })
+            });
             let operation_states = registry
                 .operations
                 .values()
@@ -20307,12 +20333,15 @@ fn run_supervisor(command: SupervisorCommands) -> anyhow::Result<()> {
                             "problems": registry.verify(),
                         },
                         "feedback": feedback,
+                        "system_memory": system_memory,
                         "live_metrics": {
                             "requests": null,
                             "queue": null,
                             "kv": null,
                             "gpu": null,
-                            "note": "live request/queue/KV/GPU values are not exposed by the current supervisor status path",
+                            "residency": null,
+                            "estimator": null,
+                            "note": "live request/queue/KV/GPU/residency/estimator values are not exposed by the current supervisor status path",
                         },
                     }))?
                 );
@@ -20403,8 +20432,11 @@ fn run_supervisor(command: SupervisorCommands) -> anyhow::Result<()> {
             }
             let mut missing = if active.version == 0 {
                 Vec::new()
+            } else if recorded_versions.is_empty() {
+                vec![active.version]
             } else {
-                (1..=active.version)
+                let first = recorded_versions.iter().copied().min().unwrap_or(active.version);
+                (first..=active.version)
                     .filter(|version| !recorded_versions.contains(version))
                     .collect::<Vec<_>>()
             };
@@ -21597,6 +21629,7 @@ fn run_optimize(command: OptimizeCommands) -> anyhow::Result<()> {
             host_budget,
             headroom,
             max_tokens,
+            fault_at,
             confirm,
             json,
         } => {
@@ -21671,6 +21704,9 @@ fn run_optimize(command: OptimizeCommands) -> anyhow::Result<()> {
                 }
                 return Ok(());
             }
+            if fault_at.as_deref() == Some("after-apply") {
+                std::process::exit(137);
+            }
             let exe = std::env::current_exe().map_err(|error| anyhow::anyhow!(error))?;
             let child = std::process::Command::new(exe)
                 .args([
@@ -21709,6 +21745,9 @@ fn run_optimize(command: OptimizeCommands) -> anyhow::Result<()> {
             let candidate_report: serde_json::Value = serde_json::from_slice(&child.stdout)
                 .map_err(|error| anyhow::anyhow!("parse verification report: {error}"))?;
             let candidate_obs = observe(&candidate_report);
+            if fault_at.as_deref() == Some("after-verification") {
+                std::process::exit(137);
+            }
             let mut state_value = ramforge_runtime::runtime_intel::FeedbackState::load(&state)
                 .map_err(|error| anyhow::anyhow!(error))?;
             let now = ramforge_runtime::profiling::now_unix_ms().unwrap_or(0);
@@ -21730,6 +21769,9 @@ fn run_optimize(command: OptimizeCommands) -> anyhow::Result<()> {
             );
             let mut rollback = None;
             if decision.verdict != ramforge_runtime::runtime_intel::FeedbackVerdict::Promote {
+                if fault_at.as_deref() == Some("before-rollback") {
+                    std::process::exit(137);
+                }
                 let inverse = ramforge_runtime::runtime_intel::AdaptationBundle {
                     schema_version: ramforge_runtime::runtime_intel::ADAPTATION_SCHEMA_VERSION,
                     proposal_id: format!("{}-rollback", bundle_value.proposal_id),
@@ -21765,6 +21807,9 @@ fn run_optimize(command: OptimizeCommands) -> anyhow::Result<()> {
                     )
                     .map_err(|error| anyhow::anyhow!(error))?,
                 );
+                if fault_at.as_deref() == Some("after-rollback") {
+                    std::process::exit(137);
+                }
                 ramforge_runtime::runtime_intel::record_rollback(&mut state_value, now);
             } else {
                 ramforge_runtime::runtime_intel::record_promotion(
@@ -21790,6 +21835,9 @@ fn run_optimize(command: OptimizeCommands) -> anyhow::Result<()> {
                     rollback,
                 )
                 .map_err(|error| anyhow::anyhow!(error))?;
+            }
+            if fault_at.as_deref() == Some("after-outcome") {
+                std::process::exit(137);
             }
             state_value.save(&state).map_err(|error| anyhow::anyhow!(error))?;
             let mut memory_value = ramforge_runtime::runtime_intel::ExperimentMemory::load(&memory)
@@ -22206,12 +22254,15 @@ fn run_optimize(command: OptimizeCommands) -> anyhow::Result<()> {
             }
             Ok(())
         }
-        OptimizeCommands::Calibration { file, json } => {
+        OptimizeCommands::Calibration { file, stage, json } => {
             let text = std::fs::read_to_string(&file)
                 .map_err(|error| anyhow::anyhow!("read calibration records: {error}"))?;
-            let records: Vec<ramforge_runtime::runtime_intel::StageCalibrationRecord> =
+            let mut records: Vec<ramforge_runtime::runtime_intel::StageCalibrationRecord> =
                 serde_json::from_str(&text)
                     .map_err(|error| anyhow::anyhow!("parse calibration records: {error}"))?;
+            if let Some(stage) = stage.as_deref() {
+                records.retain(|record| record.stage == stage);
+            }
             let report = ramforge_runtime::runtime_intel::evaluate_stage_calibration(&records);
             if json {
                 println!("{}", serde_json::to_string_pretty(&report)?);
