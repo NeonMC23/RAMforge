@@ -413,6 +413,10 @@ pub struct ContinuousGenerationInput {
     pub configuration_version: u64,
     #[serde(default)]
     pub drain_at_iteration: Option<u64>,
+    /// Optional wall-clock target; enables controlled request replenishment
+    /// and graceful draining for duration-based soak sessions.
+    #[serde(default)]
+    pub target_duration_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1529,6 +1533,7 @@ impl InferenceService {
             vram_domain: input.vram_domain,
             configuration_version: input.configuration_version,
             drain_at_iteration: input.drain_at_iteration,
+            target_duration_ms: input.target_duration_ms,
         };
         let mut engine = ForgeCoreContinuousEngine {
             session,

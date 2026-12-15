@@ -10,6 +10,16 @@
 #   scripts/run_overnight_soak.sh verify <experiment>
 #   scripts/run_overnight_soak.sh report <experiment>
 #
+# Examples:
+#   ./scripts/run_overnight_soak.sh start                         # default 7200 s
+#   SOAK_TARGET_SECONDS=5400 ./scripts/run_overnight_soak.sh start  # 90-minute run
+#
+# The workload runs a duration-targeted continuous session with controlled
+# request replenishment: the workload JSON is a template pool, accepted work is
+# drained at the target, and `soak verify` checks the report's own monotonic
+# `totals.wall_ns`, target enforcement, drained state, request totals, and zero
+# ledger/sequence residuals.
+#
 # The start command detaches the workload and monitor via `setsid` inside the
 # Rust soak harness; the terminal may be closed immediately after it prints the
 # experiment ID and commands.
@@ -147,7 +157,8 @@ lines = [
 if report:
     totals = report.get("totals", {})
     recon = report.get("reconciliation", {})
-    lines += ["", "## Workload", "", f"- submitted: {totals.get('submitted')}", f"- completed: {totals.get('completed')}", f"- failed: {totals.get('failed')}", f"- rejected: {totals.get('rejected')}", f"- generated_tokens: {totals.get('generated_tokens')}", f"- ledger_active_bytes: {recon.get('ledger_active_bytes')}", f"- sequences_remaining: {recon.get('sequences_remaining')}"]
+    wall_seconds = (totals.get("wall_ns") or 0) / 1_000_000_000
+    lines += ["", "## Workload", "", f"- state: {report.get('state')}", f"- drained: {report.get('drained')}", f"- duration_reached: {report.get('duration_reached')}", f"- report_duration_seconds: {wall_seconds:.3f}", f"- replenished_requests: {report.get('replenished_requests')}", f"- submitted: {totals.get('submitted')}", f"- completed: {totals.get('completed')}", f"- failed: {totals.get('failed')}", f"- rejected: {totals.get('rejected')}", f"- cancelled: {totals.get('cancelled')}", f"- generated_tokens: {totals.get('generated_tokens')}", f"- ledger_active_bytes: {recon.get('ledger_active_bytes')}", f"- sequences_remaining: {recon.get('sequences_remaining')}"]
 out = exp / "report.md"
 out.write_text("\n".join(lines) + "\n")
 print(out)

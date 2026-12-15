@@ -537,6 +537,9 @@ enum ScheduleCommands {
         /// Pause new admissions at this iteration boundary and finish active work
         #[arg(long)]
         drain_at_iteration: Option<u64>,
+        /// Keep the session active until this wall-clock duration (seconds) using controlled request replenishment, then drain
+        #[arg(long)]
+        duration_seconds: Option<u64>,
         #[arg(long, default_value_t = 16)]
         max_tokens: u32,
         #[arg(long, default_value_t = 0.0)]
@@ -1320,6 +1323,12 @@ enum SoakCommands {
         max_tokens: u32,
         #[arg(long, default_value_t = 7200)]
         target_seconds: u64,
+        /// Monitor checkpoint/watchdog interval in seconds
+        #[arg(long, default_value_t = 60)]
+        monitor_interval_seconds: u64,
+        /// Grace period after target duration before the monitor watchdog stops a stuck child
+        #[arg(long, default_value_t = 300)]
+        drain_grace_seconds: u64,
         #[arg(long, default_value = "/tmp/ramforge-soak")]
         dir: PathBuf,
         #[arg(long)]
@@ -1367,6 +1376,8 @@ enum SoakCommands {
     },
 }
 
+fn soak_default_drain_grace_seconds() -> u64 { 300 }
+
 #[derive(serde::Serialize, serde::Deserialize)]
 struct SoakManifest {
     schema_version: u32,
@@ -1388,10 +1399,42 @@ struct SoakManifest {
     #[serde(default)]
     monitor_pid: Option<u32>,
     #[serde(default)]
+    monitor_interval_seconds: u64,
+    #[serde(default = "soak_default_drain_grace_seconds")]
+    drain_grace_seconds: u64,
+    #[serde(default)]
     last_checkpoint_sequence: u64,
     command: Vec<String>,
     report_path: String,
     stderr_path: String,
+    #[serde(default)]
+    exit_observed_unix_ms: Option<u64>,
+    #[serde(default)]
+    report_wall_ns: Option<u64>,
+    #[serde(default)]
+    report_state: Option<String>,
+    #[serde(default)]
+    report_drained: Option<bool>,
+    #[serde(default)]
+    report_duration_reached: Option<bool>,
+    #[serde(default)]
+    report_replenished_requests: Option<u64>,
+    #[serde(default)]
+    report_submitted: Option<u64>,
+    #[serde(default)]
+    report_completed: Option<u64>,
+    #[serde(default)]
+    report_failed: Option<u64>,
+    #[serde(default)]
+    report_rejected: Option<u64>,
+    #[serde(default)]
+    report_ledger_active_bytes: Option<u64>,
+    #[serde(default)]
+    report_sequences_remaining: Option<u64>,
+    #[serde(default)]
+    watchdog_terminated: bool,
+    #[serde(default)]
+    completion_reason: Option<String>,
 }
 
 fn soak_manifest_path(experiment: &std::path::Path) -> PathBuf { experiment.join("manifest.json") }
@@ -1554,10 +1597,247 @@ fn soak_read_manifest(experiment: &std::path::Path) -> anyhow::Result<SoakManife
     let text = std::fs::read_to_string(soak_manifest_path(experiment))?;
     Ok(serde_json::from_str(&text)?)
 }
+fn soak_atomic_write(path: &std::path::Path, bytes: &[u8]) -> anyhow::Result<()> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)?;
+        }
+    }
+    let temp = std::path::PathBuf::from(format!(
+        "{}.tmp.{}",
+        path.to_string_lossy(),
+        std::process::id()
+    ));
+    {
+        use std::io::Write;
+        let mut file = std::fs::File::create(&temp)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+    }
+    std::fs::rename(&temp, path)?;
+    if let Some(parent) = path.parent() {
+        if let Ok(directory) = std::fs::File::open(parent) {
+            let _ = directory.sync_all();
+        }
+    }
+    Ok(())
+}
 fn soak_write_manifest(experiment: &std::path::Path, manifest: &SoakManifest) -> anyhow::Result<()> {
     std::fs::create_dir_all(experiment)?;
-    std::fs::write(soak_manifest_path(experiment), serde_json::to_vec_pretty(manifest)?)?;
-    Ok(())
+    soak_atomic_write(
+        &soak_manifest_path(experiment),
+        &serde_json::to_vec_pretty(manifest)?,
+    )
+}
+fn soak_refresh_report_summary(
+    experiment: &std::path::Path,
+    manifest: &mut SoakManifest,
+) {
+    let path = if manifest.report_path.is_empty() {
+        experiment.join("report.json")
+    } else {
+        std::path::PathBuf::from(&manifest.report_path)
+    };
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return;
+    };
+    if text.trim().is_empty() {
+        return;
+    }
+    let Ok(report) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return;
+    };
+    manifest.report_wall_ns = report["totals"]["wall_ns"].as_u64();
+    manifest.report_state = report["state"].as_str().map(|value| value.to_string());
+    manifest.report_drained = report["drained"].as_bool();
+    manifest.report_duration_reached = report["duration_reached"].as_bool();
+    manifest.report_replenished_requests = report["replenished_requests"].as_u64();
+    manifest.report_submitted = report["totals"]["submitted"].as_u64();
+    manifest.report_completed = report["totals"]["completed"].as_u64();
+    manifest.report_failed = report["totals"]["failed"].as_u64();
+    manifest.report_rejected = report["totals"]["rejected"].as_u64();
+    manifest.report_ledger_active_bytes = report["reconciliation"]["ledger_active_bytes"].as_u64();
+    manifest.report_sequences_remaining = report["reconciliation"]["sequences_remaining"].as_u64();
+}
+fn soak_evaluate_verification(
+    experiment: &std::path::Path,
+    manifest: &SoakManifest,
+) -> serde_json::Value {
+    let now = soak_now_ms();
+    let manifest_elapsed_seconds = manifest
+        .stopped_unix_ms
+        .unwrap_or(now)
+        .saturating_sub(manifest.started_unix_ms)
+        / 1000;
+    let expected_target_ms = manifest.target_seconds.saturating_mul(1000);
+    let mut reasons = Vec::<String>::new();
+    if manifest.watchdog_terminated {
+        reasons.push("watchdog_terminated_child".to_string());
+    }
+    if manifest.status == "identity-mismatch" {
+        reasons.push("process_identity_mismatch".to_string());
+    }
+    let report_path = if manifest.report_path.is_empty() {
+        experiment.join("report.json")
+    } else {
+        std::path::PathBuf::from(&manifest.report_path)
+    };
+    let mut report_present = false;
+    let mut report_parse_error: Option<String> = None;
+    let mut report_value: Option<serde_json::Value> = None;
+    match std::fs::read_to_string(&report_path) {
+        Ok(text) if text.trim().is_empty() => {
+            reasons.push("report_missing_or_empty".to_string());
+        }
+        Ok(text) => {
+            report_present = true;
+            match serde_json::from_str::<serde_json::Value>(&text) {
+                Ok(value) => report_value = Some(value),
+                Err(error) => {
+                    report_parse_error = Some(error.to_string());
+                    reasons.push("report_invalid_json".to_string());
+                }
+            }
+        }
+        Err(error) => {
+            reasons.push("report_missing_or_unreadable".to_string());
+            report_parse_error = Some(error.to_string());
+        }
+    }
+    let mut report_wall_ns = None;
+    let mut report_duration_seconds = 0u64;
+    let mut report_target_duration_ms = None;
+    let mut report_duration_reached = None;
+    let mut report_drained = None;
+    let mut report_state = None;
+    let mut session_error = serde_json::Value::Null;
+    let mut replenished_requests = None;
+    let mut submitted = 0u64;
+    let mut completed = 0u64;
+    let mut failed = 0u64;
+    let mut rejected = 0u64;
+    let mut cancelled = 0u64;
+    let mut ledger = u64::MAX;
+    let mut sequences = u64::MAX;
+    if let Some(report) = report_value.as_ref() {
+        report_wall_ns = report["totals"]["wall_ns"].as_u64();
+        report_duration_seconds = report_wall_ns.unwrap_or(0) / 1_000_000_000;
+        report_target_duration_ms = report["target_duration_ms"].as_u64();
+        report_duration_reached = report["duration_reached"].as_bool();
+        report_drained = report["drained"].as_bool();
+        report_state = report["state"].as_str().map(|value| value.to_string());
+        replenished_requests = report["replenished_requests"].as_u64();
+        submitted = report["totals"]["submitted"].as_u64().unwrap_or(0);
+        completed = report["totals"]["completed"].as_u64().unwrap_or(0);
+        failed = report["totals"]["failed"].as_u64().unwrap_or(0);
+        rejected = report["totals"]["rejected"].as_u64().unwrap_or(0);
+        cancelled = report["totals"]["cancelled"].as_u64().unwrap_or(0);
+        ledger = report["reconciliation"]["ledger_active_bytes"]
+            .as_u64()
+            .unwrap_or(u64::MAX);
+        sequences = report["reconciliation"]["sequences_remaining"]
+            .as_u64()
+            .unwrap_or(u64::MAX);
+        session_error = report["session_error"].clone();
+        if report_wall_ns.is_none() {
+            reasons.push("report_missing_wall_ns".to_string());
+        }
+        if report_target_duration_ms.is_none() {
+            reasons.push("workload_target_not_enforced".to_string());
+        } else if report_target_duration_ms != Some(expected_target_ms) {
+            reasons.push("workload_target_mismatch".to_string());
+        }
+        if report_duration_reached != Some(true) {
+            reasons.push("duration_not_reached_flag".to_string());
+        }
+        if report_drained != Some(true) {
+            reasons.push("workload_not_drained".to_string());
+        }
+        if report_state.as_deref() != Some("completed") {
+            reasons.push("session_not_completed".to_string());
+        }
+        if !session_error.is_null() {
+            reasons.push("session_error_present".to_string());
+        }
+        if ledger != 0 {
+            reasons.push("ledger_not_zero".to_string());
+        }
+        if sequences != 0 {
+            reasons.push("sequences_remaining".to_string());
+        }
+        if failed != 0 {
+            reasons.push("workload_failures".to_string());
+        }
+        if rejected != 0 {
+            reasons.push("workload_rejections".to_string());
+        }
+        if cancelled != 0 {
+            reasons.push("workload_cancellations".to_string());
+        }
+        if submitted == 0 || completed == 0 {
+            reasons.push("no_completed_requests".to_string());
+        } else if completed != submitted {
+            reasons.push("incomplete_requests".to_string());
+        }
+        if report_wall_ns.is_some() && report_duration_seconds < manifest.target_seconds {
+            reasons.push("duration_shortfall".to_string());
+        }
+    }
+    let duration_ok = report_wall_ns.is_some()
+        && report_duration_seconds >= manifest.target_seconds;
+    let integrity_ok = report_value.is_some()
+        && report_target_duration_ms == Some(expected_target_ms)
+        && report_duration_reached == Some(true)
+        && report_drained == Some(true)
+        && report_state.as_deref() == Some("completed")
+        && session_error.is_null()
+        && ledger == 0
+        && sequences == 0
+        && submitted > 0
+        && completed == submitted
+        && failed == 0
+        && rejected == 0
+        && cancelled == 0;
+    let passed = duration_ok && integrity_ok && reasons.is_empty();
+    let duration_shortfall_seconds = if report_wall_ns.is_some()
+        && report_duration_seconds < manifest.target_seconds
+    {
+        Some(manifest.target_seconds - report_duration_seconds)
+    } else {
+        None
+    };
+    serde_json::json!({
+        "experiment": manifest.experiment_id,
+        "elapsed_seconds": manifest_elapsed_seconds,
+        "manifest_elapsed_seconds": manifest_elapsed_seconds,
+        "report_duration_seconds": report_duration_seconds,
+        "report_wall_ns": report_wall_ns,
+        "target_seconds": manifest.target_seconds,
+        "duration_ok": duration_ok,
+        "integrity_ok": integrity_ok,
+        "passed": passed,
+        "duration_shortfall_seconds": duration_shortfall_seconds,
+        "status": manifest.status,
+        "report_present": report_present,
+        "report_parse_error": report_parse_error,
+        "report_state": report_state,
+        "drained": report_drained,
+        "duration_reached": report_duration_reached,
+        "target_duration_ms": report_target_duration_ms,
+        "expected_target_duration_ms": expected_target_ms,
+        "replenished_requests": replenished_requests,
+        "submitted": submitted,
+        "completed": completed,
+        "failed": failed,
+        "rejected": rejected,
+        "cancelled": cancelled,
+        "ledger_active_bytes": if ledger == u64::MAX { 0 } else { ledger },
+        "sequences_remaining": if sequences == u64::MAX { 0 } else { sequences },
+        "session_error": session_error,
+        "watchdog_terminated": manifest.watchdog_terminated,
+        "reasons": reasons,
+        "checked_at_unix_ms": now,
+    })
 }
 fn soak_process_stats(pid: u32) -> serde_json::Value {
     if !soak_process_alive(pid) { return serde_json::json!({"alive": false}); }
@@ -17796,6 +18076,7 @@ fn run_schedule_continuous(
     max_prefill_tokens: u32,
     max_iterations: u64,
     drain_at_iteration: Option<u64>,
+    duration_seconds: Option<u64>,
     max_tokens: u32,
     temperature: f32,
     priority: u8,
@@ -17816,6 +18097,17 @@ fn run_schedule_continuous(
             "schedule continuous requires --confirm to authorize a real session"
         ));
     }
+    if duration_seconds == Some(0) {
+        return Err(anyhow::anyhow!("--duration-seconds must be positive"));
+    }
+    let target_duration_ms = match duration_seconds {
+        Some(seconds) => Some(
+            seconds
+                .checked_mul(1_000)
+                .ok_or_else(|| anyhow::anyhow!("--duration-seconds overflow"))?,
+        ),
+        None => None,
+    };
     let mut policy = ramforge_runtime::runtime_intel::SchedulerPolicy::parse(&policy)
         .ok_or_else(|| anyhow::anyhow!("unknown scheduler policy {policy:?}"))?;
     let mut max_active = max_active;
@@ -18128,6 +18420,7 @@ fn run_schedule_continuous(
         },
         configuration_version,
         drain_at_iteration,
+        target_duration_ms,
         policy: autonomy,
         confirmed: confirm,
         host_budget_bytes: host_limit,
@@ -21349,8 +21642,9 @@ fn run_supervisor(command: SupervisorCommands) -> anyhow::Result<()> {
 
 fn run_soak(command: SoakCommands) -> anyhow::Result<()> {
     match command {
-        SoakCommands::Start { model, requests_json, runtime_config, host_budget, max_active, context, batch, ubatch, max_tokens, target_seconds, dir, confirm, json } => {
+        SoakCommands::Start { model, requests_json, runtime_config, host_budget, max_active, context, batch, ubatch, max_tokens, target_seconds, monitor_interval_seconds, drain_grace_seconds, dir, confirm, json } => {
             if !confirm { return Err(anyhow::anyhow!("soak start requires --confirm")); }
+            if target_seconds == 0 { return Err(anyhow::anyhow!("soak target seconds must be positive")); }
             if !model.exists() { return Err(anyhow::anyhow!("model does not exist: {}", model.display())); }
             if !requests_json.exists() { return Err(anyhow::anyhow!("requests JSON does not exist")); }
             if let Some(config) = runtime_config.as_ref() { if !config.exists() { return Err(anyhow::anyhow!("runtime config does not exist")); } }
@@ -21376,8 +21670,11 @@ fn run_soak(command: SoakCommands) -> anyhow::Result<()> {
                 "--context".to_string(), context.to_string(), "--batch".to_string(), batch.to_string(),
                 "--ubatch".to_string(), ubatch.to_string(), "--max-active".to_string(), max_active.to_string(),
                 "--max-queue".to_string(), "512".to_string(), "--max-prefill-tokens".to_string(), "128".to_string(),
+                "--max-iterations".to_string(), "1000000".to_string(),
                 "--max-tokens".to_string(), max_tokens.to_string(), "--host-budget".to_string(), host_budget.clone(),
-                "--headroom".to_string(), "32MiB".to_string(), "--requests-json".to_string(), requests_json.to_string_lossy().to_string(),
+                "--headroom".to_string(), "32MiB".to_string(),
+                "--duration-seconds".to_string(), target_seconds.to_string(),
+                "--requests-json".to_string(), requests_json.to_string_lossy().to_string(),
                 "--confirm".to_string(), "--json".to_string()];
             if let Some(config) = runtime_config.as_ref() {
                 args.push("--runtime-config".to_string()); args.push(config.to_string_lossy().to_string());
@@ -21390,18 +21687,28 @@ fn run_soak(command: SoakCommands) -> anyhow::Result<()> {
                 .stdout(stdout)
                 .stderr(stderr)
                 .spawn()?;
-            let mut manifest = SoakManifest { schema_version: 1, experiment_id: experiment_id.clone(), status: "running".to_string(),
+            let mut manifest = SoakManifest { schema_version: 2, experiment_id: experiment_id.clone(), status: "running".to_string(),
                 model: model.to_string_lossy().to_string(), requests_json: requests_json.to_string_lossy().to_string(),
                 runtime_config: runtime_config.as_ref().map(|p| p.to_string_lossy().to_string()), host_budget,
                 max_active, context, batch, ubatch, max_tokens, target_seconds, started_unix_ms: now,
                 stopped_unix_ms: None, pid: child.id(), monitor_pid: None,
+                monitor_interval_seconds: monitor_interval_seconds.max(1),
+                drain_grace_seconds,
                 last_checkpoint_sequence: 0, command: args.clone(),
-                report_path: report_path.to_string_lossy().to_string(), stderr_path: stderr_path.to_string_lossy().to_string() };
+                report_path: report_path.to_string_lossy().to_string(), stderr_path: stderr_path.to_string_lossy().to_string(),
+                exit_observed_unix_ms: None, report_wall_ns: None, report_state: None, report_drained: None,
+                report_duration_reached: None, report_replenished_requests: None, report_submitted: None,
+                report_completed: None, report_failed: None, report_rejected: None,
+                report_ledger_active_bytes: None, report_sequences_remaining: None,
+                watchdog_terminated: false, completion_reason: None };
             soak_write_manifest(&experiment, &manifest)?;
-            std::fs::write(experiment.join("lock"), format!("{}\n{}\n", experiment_id, child.id()))?;
+            soak_atomic_write(
+                &experiment.join("lock"),
+                format!("{}\n{}\n", experiment_id, child.id()).as_bytes(),
+            )?;
             let monitor = std::process::Command::new("setsid")
                 .arg(&exe)
-                .args(["soak", "monitor", experiment.to_str().unwrap(), "--interval-seconds", "60"])
+                .args(["soak", "monitor", experiment.to_str().unwrap(), "--interval-seconds", &manifest.monitor_interval_seconds.to_string()])
                 .stdout(std::fs::File::create(experiment.join("monitor.log"))?)
                 .stderr(std::fs::File::create(experiment.join("monitor.err"))?)
                 .spawn();
@@ -21409,7 +21716,7 @@ fn run_soak(command: SoakCommands) -> anyhow::Result<()> {
                 manifest.monitor_pid = Some(monitor.id());
                 soak_write_manifest(&experiment, &manifest)?;
             }
-            if json { println!("{}", serde_json::to_string_pretty(&serde_json::json!({"experiment": experiment_id, "pid": manifest.pid, "path": experiment, "target_seconds": target_seconds}))?); }
+            if json { println!("{}", serde_json::to_string_pretty(&serde_json::json!({"experiment": experiment_id, "pid": manifest.pid, "monitor_pid": manifest.monitor_pid, "path": experiment, "target_seconds": target_seconds, "duration_replenishment": true}))?); }
             else { println!("soak started: id={} pid={} path={} target={}s", experiment_id, manifest.pid, experiment.display(), target_seconds); }
             Ok(())
         }
@@ -21428,6 +21735,9 @@ fn run_soak(command: SoakCommands) -> anyhow::Result<()> {
                             "alive": alive,
                             "elapsed_seconds": elapsed,
                             "target_seconds": manifest.target_seconds,
+                            "report_duration_seconds": manifest.report_wall_ns.map(|ns| ns / 1_000_000_000),
+                            "report_state": manifest.report_state,
+                            "report_drained": manifest.report_drained,
                             "pid": manifest.pid,
                             "path": entry.path(),
                         }));
@@ -21452,9 +21762,10 @@ fn run_soak(command: SoakCommands) -> anyhow::Result<()> {
                 }
             }
             let exe = std::env::current_exe()?;
+            let interval = manifest.monitor_interval_seconds.max(1);
             let monitor = std::process::Command::new("setsid")
                 .arg(&exe)
-                .args(["soak", "monitor", experiment.to_str().unwrap(), "--interval-seconds", "60"])
+                .args(["soak", "monitor", experiment.to_str().unwrap(), "--interval-seconds", &interval.to_string()])
                 .stdout(std::fs::File::create(experiment.join("monitor.log"))?)
                 .stderr(std::fs::File::create(experiment.join("monitor.err"))?)
                 .spawn()?;
@@ -21467,12 +21778,22 @@ fn run_soak(command: SoakCommands) -> anyhow::Result<()> {
         SoakCommands::Status { experiment, json } => {
             let mut manifest = soak_read_manifest(&experiment)?;
             let alive = soak_process_matches(&manifest);
-            let elapsed = (soak_now_ms().saturating_sub(manifest.started_unix_ms)) / 1000;
+            let now = soak_now_ms();
+            let elapsed = (now.saturating_sub(manifest.started_unix_ms)) / 1000;
             soak_append_checkpoint(&experiment, &manifest, elapsed, alive)?;
             manifest.last_checkpoint_sequence = soak_checkpoint_sequence(&experiment);
             if !alive && manifest.status == "running" {
                 manifest.status = if soak_process_alive(manifest.pid) { "identity-mismatch".to_string() } else { "exited".to_string() };
-                manifest.stopped_unix_ms = Some(soak_now_ms());
+                manifest.stopped_unix_ms = Some(now);
+                manifest.exit_observed_unix_ms = Some(now);
+                soak_refresh_report_summary(&experiment, &mut manifest);
+                if manifest.status == "exited" {
+                    manifest.completion_reason = Some(if manifest.report_state.as_deref() == Some("completed") && manifest.report_drained == Some(true) {
+                        "completed".to_string()
+                    } else {
+                        "exited_without_complete_drain".to_string()
+                    });
+                }
             }
             soak_write_manifest(&experiment, &manifest)?;
             if json { println!("{}", serde_json::to_string_pretty(&serde_json::json!({"manifest": manifest, "alive": alive, "elapsed_seconds": elapsed, "process": soak_process_stats(manifest.pid)}))?); }
@@ -21485,6 +21806,9 @@ fn run_soak(command: SoakCommands) -> anyhow::Result<()> {
             if soak_process_matches(&manifest) { let _ = std::process::Command::new("kill").args(["-TERM", &manifest.pid.to_string()]).status(); }
             manifest.status = "stopped".to_string();
             manifest.stopped_unix_ms = Some(soak_now_ms());
+            manifest.exit_observed_unix_ms = Some(soak_now_ms());
+            manifest.completion_reason = Some("manually_stopped".to_string());
+            soak_refresh_report_summary(&experiment, &mut manifest);
             soak_write_manifest(&experiment, &manifest)?;
             if let Some(monitor_pid) = manifest.monitor_pid {
                 if soak_process_alive(monitor_pid) {
@@ -21498,30 +21822,94 @@ fn run_soak(command: SoakCommands) -> anyhow::Result<()> {
         }
         SoakCommands::Verify { experiment, json } => {
             let manifest = soak_read_manifest(&experiment)?;
-            if soak_process_alive(manifest.pid) { return Err(anyhow::anyhow!("soak is still running")); }
-            let elapsed = manifest.stopped_unix_ms.unwrap_or_else(soak_now_ms).saturating_sub(manifest.started_unix_ms) / 1000;
-            let report_text = std::fs::read_to_string(&manifest.report_path).map_err(|error| anyhow::anyhow!("read report: {error}"))?;
-            let report: serde_json::Value = serde_json::from_str(&report_text).map_err(|error| anyhow::anyhow!("parse report: {error}"))?;
-            let ledger = report["reconciliation"]["ledger_active_bytes"].as_u64().unwrap_or(u64::MAX);
-            let sequences = report["reconciliation"]["sequences_remaining"].as_u64().unwrap_or(u64::MAX);
-            let completed = report["totals"]["completed"].as_u64().unwrap_or(0);
-            let failed = report["totals"]["failed"].as_u64().unwrap_or(0);
-            let rejected = report["totals"]["rejected"].as_u64().unwrap_or(0);
-            let duration_ok = elapsed >= manifest.target_seconds;
-            let integrity_ok = ledger == 0 && sequences == 0 && failed == 0;
-            if json { println!("{}", serde_json::to_string_pretty(&serde_json::json!({"experiment": manifest.experiment_id, "elapsed_seconds": elapsed, "target_seconds": manifest.target_seconds, "duration_ok": duration_ok, "integrity_ok": integrity_ok, "completed": completed, "failed": failed, "rejected": rejected, "ledger_active_bytes": ledger, "sequences_remaining": sequences}))?); }
-            else { println!("soak verify: id={} elapsed={}s target={}s duration_ok={} integrity_ok={} completed={} failed={} rejected={} ledger={} sequences={}", manifest.experiment_id, elapsed, manifest.target_seconds, duration_ok, integrity_ok, completed, failed, rejected, ledger, sequences); }
-            if !duration_ok || !integrity_ok { return Err(anyhow::anyhow!("soak verification failed")); }
+            if soak_process_matches(&manifest) {
+                return Err(anyhow::anyhow!("soak is still running"));
+            }
+            let result = soak_evaluate_verification(&experiment, &manifest);
+            soak_atomic_write(
+                &experiment.join("verify.json"),
+                &serde_json::to_vec_pretty(&result)?,
+            )?;
+            let passed = result["passed"].as_bool().unwrap_or(false);
+            if json {
+                println!("{}", serde_json::to_string_pretty(&result)?);
+            } else {
+                println!(
+                    "soak verify: id={} elapsed={}s report={}s target={}s duration_ok={} integrity_ok={} passed={} completed={} failed={} rejected={} drained={:?} ledger={} sequences={} reasons={:?}",
+                    result["experiment"].as_str().unwrap_or(""),
+                    result["manifest_elapsed_seconds"].as_u64().unwrap_or(0),
+                    result["report_duration_seconds"].as_u64().unwrap_or(0),
+                    result["target_seconds"].as_u64().unwrap_or(0),
+                    result["duration_ok"].as_bool().unwrap_or(false),
+                    result["integrity_ok"].as_bool().unwrap_or(false),
+                    passed,
+                    result["completed"].as_u64().unwrap_or(0),
+                    result["failed"].as_u64().unwrap_or(0),
+                    result["rejected"].as_u64().unwrap_or(0),
+                    result["drained"].as_bool(),
+                    result["ledger_active_bytes"].as_u64().unwrap_or(0),
+                    result["sequences_remaining"].as_u64().unwrap_or(0),
+                    result["reasons"],
+                );
+            }
+            if !passed {
+                let reasons = result["reasons"]
+                    .as_array()
+                    .map(|items| items.iter().filter_map(|value| value.as_str()).collect::<Vec<_>>().join(","))
+                    .unwrap_or_default();
+                return Err(anyhow::anyhow!("soak verification failed: {reasons}"));
+            }
             Ok(())
         }
         SoakCommands::Monitor { experiment, interval_seconds } => {
             loop {
                 let Ok(mut manifest) = soak_read_manifest(&experiment) else { break; };
                 let alive = soak_process_matches(&manifest);
-                let elapsed = (soak_now_ms().saturating_sub(manifest.started_unix_ms)) / 1000;
+                let now = soak_now_ms();
+                let elapsed = (now.saturating_sub(manifest.started_unix_ms)) / 1000;
                 let _ = soak_append_checkpoint(&experiment, &manifest, elapsed, alive);
                 manifest.last_checkpoint_sequence = soak_checkpoint_sequence(&experiment);
-                if !alive { if manifest.status == "running" { manifest.status = if soak_process_alive(manifest.pid) { "identity-mismatch".to_string() } else { "exited".to_string() }; manifest.stopped_unix_ms = Some(soak_now_ms()); } let _ = soak_write_manifest(&experiment, &manifest); break; }
+                if !alive {
+                    if manifest.status == "running" {
+                        manifest.status = if soak_process_alive(manifest.pid) { "identity-mismatch".to_string() } else { "exited".to_string() };
+                        manifest.stopped_unix_ms = Some(now);
+                        manifest.exit_observed_unix_ms = Some(now);
+                        soak_refresh_report_summary(&experiment, &mut manifest);
+                        if manifest.status == "exited" {
+                            manifest.completion_reason = Some(if manifest.report_state.as_deref() == Some("completed") && manifest.report_drained == Some(true) {
+                                "completed".to_string()
+                            } else {
+                                "exited_without_complete_drain".to_string()
+                            });
+                        }
+                    }
+                    let _ = soak_write_manifest(&experiment, &manifest);
+                    let _ = std::fs::remove_file(experiment.join("lock"));
+                    break;
+                }
+                if manifest.status != "running" {
+                    break;
+                }
+                let watchdog_ms = manifest
+                    .target_seconds
+                    .saturating_mul(1000)
+                    .saturating_add(manifest.drain_grace_seconds.saturating_mul(1000));
+                if now.saturating_sub(manifest.started_unix_ms) > watchdog_ms {
+                    let _ = std::process::Command::new("kill")
+                        .args(["-TERM", &manifest.pid.to_string()])
+                        .status();
+                    manifest.watchdog_terminated = true;
+                    manifest.status = "watchdog-stopped".to_string();
+                    manifest.stopped_unix_ms = Some(now);
+                    manifest.exit_observed_unix_ms = Some(now);
+                    manifest.completion_reason = Some(format!(
+                        "watchdog stopped child after target {}s plus {}s drain grace",
+                        manifest.target_seconds, manifest.drain_grace_seconds
+                    ));
+                    let _ = soak_write_manifest(&experiment, &manifest);
+                    let _ = std::fs::remove_file(experiment.join("lock"));
+                    break;
+                }
                 let _ = soak_write_manifest(&experiment, &manifest);
                 std::thread::sleep(std::time::Duration::from_secs(interval_seconds.max(1)));
             }
@@ -23580,6 +23968,7 @@ fn run_schedule(command: ScheduleCommands) -> anyhow::Result<()> {
             max_prefill_tokens,
             max_iterations,
             drain_at_iteration,
+            duration_seconds,
             max_tokens,
             temperature,
             priority,
@@ -23611,6 +24000,7 @@ fn run_schedule(command: ScheduleCommands) -> anyhow::Result<()> {
             max_prefill_tokens,
             max_iterations,
             drain_at_iteration,
+            duration_seconds,
             max_tokens,
             temperature,
             priority,

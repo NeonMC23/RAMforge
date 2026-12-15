@@ -640,6 +640,12 @@ pub struct ContinuousSessionReport {
     pub totals: ContinuousTotals,
     #[serde(default)]
     pub drained: bool,
+    #[serde(default)]
+    pub target_duration_ms: Option<u64>,
+    #[serde(default)]
+    pub duration_reached: bool,
+    #[serde(default)]
+    pub replenished_requests: u64,
     pub session_error: Option<String>,
     pub limitations: Vec<String>,
 }
@@ -735,6 +741,12 @@ pub struct ContinuousRunInput {
     pub vram_domain: MemoryDomain,
     #[serde(default)]
     pub drain_at_iteration: Option<u64>,
+    /// Optional wall-clock target for a duration-based session. When set, the
+    /// session replenishes from the initial request templates to stay active
+    /// until the target is reached, then stops replenishment, drains accepted
+    /// work and exits.
+    #[serde(default)]
+    pub target_duration_ms: Option<u64>,
 }
 
 struct ActiveRequest {
@@ -762,6 +774,9 @@ pub fn run_continuous_session<E: ContinuousEngine>(
     input: ContinuousRunInput,
 ) -> Result<ContinuousSessionReport, String> {
     input.config.validate()?;
+    if input.target_duration_ms == Some(0) {
+        return Err("continuous target duration must be positive".to_string());
+    }
     input.policy.validate()?;
     if !input.confirmed {
         return Err("continuous execution requires explicit confirmation".to_string());
@@ -821,13 +836,31 @@ pub fn run_continuous_session<E: ContinuousEngine>(
     );
     let mut admission = DualAdmission::new(limits);
     let mut ledger = ReservationLedger::default();
-    let request_lookup: BTreeMap<u64, ContinuousRequest> = input
+    let template_requests = input.requests.clone();
+    let max_initial_request_id = template_requests
+        .iter()
+        .map(|request| request.request_id)
+        .max()
+        .unwrap_or(0);
+    let mut next_replenished_id = max_initial_request_id.saturating_add(1);
+    let mut replenish_cursor = 0usize;
+    let mut replenished_requests = 0u64;
+    let target_duration_ms = input.target_duration_ms;
+    let mut duration_reached = false;
+    let mut request_lookup: BTreeMap<u64, ContinuousRequest> = input
         .requests
         .iter()
         .cloned()
         .map(|request| (request.request_id, request))
         .collect();
-    let mut pending: VecDeque<ContinuousRequest> = input.requests.into_iter().collect();
+    // Finite sessions start with their full request list. Duration sessions
+    // treat the supplied workload as a bounded template pool and feed at most
+    // max_active requests in flight so shutdown can drain cleanly near target.
+    let mut pending: VecDeque<ContinuousRequest> = if target_duration_ms.is_some() {
+        VecDeque::new()
+    } else {
+        input.requests.into_iter().collect()
+    };
     let mut active: BTreeMap<u64, ActiveRequest> = BTreeMap::new();
     let mut outcomes: BTreeMap<u64, ContinuousRequestOutcome> = BTreeMap::new();
     let mut free_sequences: VecDeque<u32> = (0..input.config.max_active as u32).collect();
@@ -900,7 +933,7 @@ pub fn run_continuous_session<E: ContinuousEngine>(
         wall_ns: 0,
         tokens_per_second: 0.0,
     };
-    let submitted_total = pending.len();
+    let mut submitted_total = pending.len();
     let mut max_active = 0usize;
     let mut max_queued = 0usize;
     let mut max_batch_tokens = 0u64;
@@ -914,9 +947,54 @@ pub fn run_continuous_session<E: ContinuousEngine>(
         let now_ms = crate::profiling::now_unix_ms().unwrap_or(started_ms);
         let elapsed_ms = duration_ms(started.elapsed());
         let active_before = active.len();
+        let target_reached = target_duration_ms
+            .is_some_and(|target| duration_ns(started.elapsed()) >= target.saturating_mul(1_000_000));
+        if target_reached {
+            duration_reached = true;
+        }
         let admission_paused = input
             .drain_at_iteration
-            .is_some_and(|drain| iteration >= drain);
+            .is_some_and(|drain| iteration >= drain)
+            || target_reached;
+
+        // Controlled replenishment for duration-based sessions: keep at most
+        // max_active requests in flight, cycling the supplied templates with
+        // fresh ids. Replenishment stops as soon as the target duration is
+        // reached so accepted work can drain cleanly.
+        if target_duration_ms.is_some()
+            && !target_reached
+            && !template_requests.is_empty()
+        {
+            let in_flight = active.len() + pending.len() + scheduler.queued_count();
+            let mut needed = input.config.max_active.max(1).saturating_sub(in_flight);
+            while needed > 0 {
+                let mut template = template_requests[replenish_cursor % template_requests.len()].clone();
+                let round = (replenish_cursor / template_requests.len()) as u64;
+                replenish_cursor = replenish_cursor.saturating_add(1);
+                if round == 0 {
+                    // First pass preserves the original workload request ids.
+                } else {
+                    if next_replenished_id == 0 {
+                        return Err("continuous replenishment request id overflow".to_string());
+                    }
+                    template.request_id = next_replenished_id;
+                    next_replenished_id = next_replenished_id.saturating_add(1);
+                    replenished_requests = replenished_requests.saturating_add(1);
+                }
+                template.arrival_iteration = None;
+                template.arrival_after_ms = None;
+                template.cancel_iteration = None;
+                template.sampling.seed = template
+                    .sampling
+                    .seed
+                    .wrapping_add(round.wrapping_mul(0x9E37_79B9_7F4A_7C15));
+                template.validate()?;
+                request_lookup.insert(template.request_id, template.clone());
+                pending.push_back(template);
+                submitted_total = submitted_total.saturating_add(1);
+                needed = needed.saturating_sub(1);
+            }
+        }
 
         // Arrivals are accepted only at this safe iteration boundary.
         let mut due = Vec::new();
@@ -1463,7 +1541,11 @@ pub fn run_continuous_session<E: ContinuousEngine>(
             remaining_weight = remaining_weight.saturating_sub(weight);
         }
         if steps.is_empty() {
-            if active.is_empty() && pending.is_empty() && scheduler.queued_count() == 0 {
+            if active.is_empty()
+                && pending.is_empty()
+                && scheduler.queued_count() == 0
+                && !(target_duration_ms.is_some() && !duration_reached)
+            {
                 break;
             }
             if active.is_empty() && !pending.is_empty() {
@@ -1846,6 +1928,7 @@ pub fn run_continuous_session<E: ContinuousEngine>(
             && pending.is_empty()
             && scheduler.active_request_ids().is_empty()
             && scheduler.queued_count() == 0
+            && !(target_duration_ms.is_some() && !duration_reached)
         {
             break;
         }
@@ -1884,7 +1967,7 @@ pub fn run_continuous_session<E: ContinuousEngine>(
         }
     }
     // Pending requests that never arrived are rejected explicitly.
-    let drained = input.drain_at_iteration.is_some()
+    let drained = (input.drain_at_iteration.is_some() || duration_reached)
         && active.is_empty()
         && scheduler.queued_count() == 0;
     for request in pending {
@@ -1902,7 +1985,9 @@ pub fn run_continuous_session<E: ContinuousEngine>(
                 generated_tokens: Vec::new(),
                 text: None,
                 stop_reason: None,
-                error: Some(if input.drain_at_iteration.is_some() {
+                error: Some(if duration_reached {
+                    "target duration reached before request arrival".to_string()
+                } else if input.drain_at_iteration.is_some() {
                     "admission paused at the drain boundary".to_string()
                 } else {
                     "arrival was not reached within the session boundary".to_string()
@@ -1955,6 +2040,12 @@ pub fn run_continuous_session<E: ContinuousEngine>(
                     outcome.completed_at_ns = Some(duration_ns(started.elapsed()));
             totals.failed += 1;
         }
+    }
+    let target_incomplete = target_duration_ms.is_some() && !duration_reached;
+    if target_incomplete && engine_error.is_none() {
+        engine_error = Some(
+            "target duration was not reached within the continuous iteration budget".to_string(),
+        );
     }
     let wall_ns = duration_ns(started.elapsed());
     totals.submitted = submitted_total as u64;
@@ -2186,6 +2277,9 @@ pub fn run_continuous_session<E: ContinuousEngine>(
         reconciliation,
         totals,
         drained,
+        target_duration_ms,
+        duration_reached,
+        replenished_requests,
         session_error: engine_error,
         limitations: vec![
             "sequence removal releases native KV cells, not measured physical pages".to_string(),
@@ -2429,6 +2523,7 @@ mod tests {
     struct FakeEngine {
         released: Vec<u32>,
         context_length: u32,
+        step_delay: std::time::Duration,
     }
 
     impl FakeEngine {
@@ -2436,6 +2531,15 @@ mod tests {
             Self {
                 released: Vec::new(),
                 context_length: 64,
+                step_delay: std::time::Duration::ZERO,
+            }
+        }
+
+        fn with_delay(delay: std::time::Duration) -> Self {
+            Self {
+                released: Vec::new(),
+                context_length: 64,
+                step_delay: delay,
             }
         }
     }
@@ -2445,6 +2549,9 @@ mod tests {
             &mut self,
             steps: &[ContinuousStep],
         ) -> Result<Vec<ContinuousStepOutput>, String> {
+            if !self.step_delay.is_zero() {
+                std::thread::sleep(self.step_delay);
+            }
             let mut outputs = Vec::with_capacity(steps.len());
             for step in steps {
                 let logits = if step.want_logits {
@@ -2533,6 +2640,7 @@ mod tests {
             headroom_bytes: 0,
             vram_domain: MemoryDomain::Device("gpu0".to_string()),
             drain_at_iteration: None,
+            target_duration_ms: None,
         }
     }
 
@@ -3012,6 +3120,52 @@ mod tests {
         assert_eq!(report.outcomes.iter().find(|o| o.request_id == 2).unwrap().state, ContinuousRequestState::Rejected);
         assert_eq!(report.outcomes.iter().find(|o| o.request_id == 3).unwrap().state, ContinuousRequestState::Rejected);
         assert!(report.drained);
+        assert_eq!(report.reconciliation.ledger_active_bytes, 0);
+        assert_eq!(report.reconciliation.sequences_remaining, 0);
+    }
+
+    #[test]
+    fn duration_target_replenishes_requests_and_drains_to_completion() {
+        let mut run = input(vec![request(1, 2, None)], 1_000_000);
+        run.config.max_active = 2;
+        run.config.max_iterations = 10_000;
+        run.target_duration_ms = Some(120);
+        let mut engine = FakeEngine::with_delay(std::time::Duration::from_millis(4));
+        let report = run_continuous_session(&mut engine, run).unwrap();
+        assert_eq!(report.state, ControllerState::Completed, "session_error={:?} reconciliation={:?} outcomes={:?}", report.session_error, report.reconciliation, report.outcomes.iter().map(|o| (o.request_id, o.state, o.error.clone())).collect::<Vec<_>>());
+        assert_eq!(report.target_duration_ms, Some(120));
+        assert!(report.duration_reached);
+        assert!(report.replenished_requests > 0);
+        assert!(report.drained);
+        assert!(
+            report.totals.wall_ns >= 120_000_000,
+            "session must stay active for the target duration: {} ns",
+            report.totals.wall_ns
+        );
+        assert!(report.outcomes.len() > 1);
+        assert!(report.outcomes.iter().all(|outcome| outcome.state == ContinuousRequestState::Completed));
+        assert!(report.outcomes.iter().any(|outcome| outcome.request_id > 1));
+        assert_eq!(report.reconciliation.failed, 0);
+        assert_eq!(report.reconciliation.rejected, 0);
+        assert_eq!(report.reconciliation.cancelled, 0);
+        assert_eq!(report.reconciliation.ledger_active_bytes, 0);
+        assert_eq!(report.reconciliation.sequences_remaining, 0);
+        assert_eq!(report.reconciliation.submitted, report.outcomes.len());
+        assert_eq!(report.totals.completed as usize, report.outcomes.len());
+    }
+
+    #[test]
+    fn duration_target_not_reached_is_a_failed_session_not_false_completion() {
+        let mut run = input(vec![request(1, 2, None)], 1_000_000);
+        run.config.max_active = 1;
+        run.config.max_iterations = 1;
+        run.target_duration_ms = Some(5_000);
+        let mut engine = FakeEngine::new();
+        let report = run_continuous_session(&mut engine, run).unwrap();
+        assert_eq!(report.state, ControllerState::Failed);
+        assert!(!report.duration_reached);
+        assert!(!report.drained);
+        assert!(report.session_error.as_deref().unwrap_or("").contains("target duration"));
         assert_eq!(report.reconciliation.ledger_active_bytes, 0);
         assert_eq!(report.reconciliation.sequences_remaining, 0);
     }
