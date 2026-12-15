@@ -242,6 +242,13 @@ cargo test --workspace
 1111 passed; 0 failed; 84 ignored
 ```
 
+At R10.17-C6C continuation:
+
+```text
+cargo test --workspace
+1113 passed; 0 failed; 86 ignored
+```
+
 R10.13 adds atomic adaptation bundles, operation-registry snapshots, robust
 stage-cost estimation, durable streaming operations and restart-storm evidence.
 
@@ -3992,12 +3999,18 @@ must not duplicate their acceptance criteria.
 - **Acceptance:** chronological records; coverage/MAE/MAPE; insufficient-evidence
   flag; scheduler response to noisy intervals.
 - **Implementation evidence:** 22-record set (coverage 86.36%) plus expanded
-  46-record cross-scope set (24 runs, 4 configs, short/long prompts): coverage
-  41.30%, MAPE 36.66%, width 49.97%; baseline MAE improvement 68.99%. Cross-scope
-  coverage drop is a drift/scope finding.
-- **Blockers/limits:** small samples, scope incompatibility, narrow cross-scope
-  intervals; no formal guarantee.
-- **References:** R10_14 report.
+  46-record cross-scope set (24 runs, 4 configs, short/long prompts) with
+  chronological calibration/validation split (23/23 records): full coverage
+  41.30%, MAPE 36.66%, width 49.97%, drift -1034 bps; validation coverage 47.82%,
+  MAPE 27.53%, width 45.26%, drift -175 bps. Baselines: zero predictor improvement
+  68.99% full / 74.87% validation; mean predictor 30.02% full / 44.36% validation
+  (decode worse than mean predictor). Explicit abstention at >5000 bps width:
+  validation 3/23 abstentions, MAPE 24.28%, coverage 45.00%. Evidence:
+  `docs/handoff/R10_17C6B_CALIBRATION.json`, reproducible
+  `scripts/calibrate_stage_costs.sh`.
+- **Blockers/limits:** small samples; narrow cross-scope intervals remain below
+  formal coverage; no statistical significance claim.
+- **References:** R10_14 report, R10_17C6C report.
 
 ### R10-E-30 — Sustained soak and live adaptation under load
 
@@ -4351,15 +4364,24 @@ must not duplicate their acceptance criteria.
 - **Priority:** P1
 - **Phase:** R10.17
 - **Description:** Expose session generation/phase/admission, workload states,
-  operation states and explicit unavailable live metrics in runtime-status.
+  operation states, observed host memory and explicit unavailable live metrics in
+  runtime-status with source, scope, units, semantics and freshness.
 - **Rationale:** Operators need truthful integrated state.
 - **Dependencies:** H-43.
 - **Acceptance:** session/workload/operation visibility; nulls for unsupported
   live values; validation across states.
-- **Implementation evidence:** `supervisor runtime-status` extended; `live_metrics`
-  nulls document absent request/queue/KV/GPU path.
-- **Blockers/limits:** no live scheduler/KV/GPU feed.
-- **References:** R10_17C5 report.
+- **Implementation evidence:** `supervisor runtime-status` reports persisted
+  session/workload/output provenance, journal/registry/configuration/feedback
+  state, `system_memory` from `/proc/meminfo` (source/scope/units/semantics/
+  timestamp), workload logical reservations explicitly marked `logical_estimate`
+  (not physical allocation), `metric_provenance` with source/scope/units/
+  freshness, and `unsupported_metrics` with status/reason for live requests,
+  queue, KV, sequences, GPU VRAM, residency and estimator/prediction; the legacy
+  `live_metrics` fields remain explicit nulls.
+- **Blockers/limits:** no persisted live scheduler/KV/GPU/residency/estimator feed
+  outside a running continuous session; unavailable values are never inferred
+  from logical reservations.
+- **References:** R10_17C5 report, R10_17C6C report.
 
 ### R10-H-49 — Overnight soak launcher and recovery workflow
 
@@ -4395,26 +4417,39 @@ must not duplicate their acceptance criteria.
   workload/monitor, resume/stop/verify/report; smoke validated. A 7,200 s run has
   not been executed; R10.14 29.2-minute campaign remains longest.
 - **Blockers/limits:** no two-hour run; live request counters remain post-run.
-- **References:** R10_17 report.
+  C6C confirmed no experiment or active process exists and did not launch one.
+- **References:** R10_17 report, R10_17C6C report.
 
-### R10-H-50 — Transition operation reconciliation and optimization interruption faults
+### R10-H-50 — Transition operation reconciliation and optimization interruption recovery
 
 - **Status:** validated
 - **Priority:** P0
 - **Phase:** R10.17
-- **Description:** Session transitions create durable global-operation records with
-  applied_version; optimization closed-loop exposes child-kill phases; registry
-  tail replay and post-apply interruption detection/repair tested.
+- **Description:** Session transitions and optimization transactions create durable
+  global-operation records with applied_version and pending baseline context;
+  closed-loop exposes real child-kill phases across apply, verification,
+  decision, rollback and durable outcome; reconcile repairs interrupted
+  transactions from the journal alone.
 - **Rationale:** Configuration, journal and registry must agree across real
-  transitions and interrupted optimization.
+  transitions and interrupted optimization without promoting unverified config.
 - **Dependencies:** H-40, H-44, H-45.
-- **Acceptance:** transition reconcile consistent; snapshot+tail replay; after-apply
-  kill detected, repaired from journal; no false completion.
+- **Acceptance:** transition reconcile consistent; snapshot+tail replay; every
+  optimization phase kill detected, recovered to baseline when unverified, and
+  no false promotion; combined supervisor/session/config/journal/registry
+  recovery preserves provenance and does not replay completed work.
 - **Implementation evidence:** transition v4 registry `recorded=[4]`,
-  `missing=[]`, problems `[]`; registry-tail test replayed >0 with 2 operations;
-  closed-loop after-apply exit 137 → reconcile missing [1] → repair consistent.
-- **Blockers/limits:** mid-rollback and combined multi-subsystem kill matrix still partial.
-- **References:** R10_17C6B report.
+  `missing=[]`, problems `[]`; registry-tail test replayed >0; real child-kill
+  exit 137 matrix covers `after-apply`, `after-verification`,
+  `before-rollback`, `after-rollback`, `after-outcome`: pre-outcome phases leave
+  pending authorized operation and false consistency; reconcile repair restores
+  baseline configuration at a new version and records recovery; rollback and
+  normal rollback reconcile consistent with candidate+rollback applied versions;
+  combined test combines supervisor execution, session transition,
+  registry snapshot+tail replay, interrupted optimization recovery, supervisor
+  recover without workload replay, journal health and runtime-status checks.
+- **Blockers/limits:** none for the tested local child-process matrix; no claim of
+  hardware-level atomicity or node power-loss durability beyond fsync/rename.
+- **References:** R10_17C6B report, R10_17C6C report.
 
 ## R10 ordering and phase summary
 

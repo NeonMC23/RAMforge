@@ -1,0 +1,213 @@
+{
+  "date": "2026-12-15",
+  "campaign": "R10.17-C6C",
+  "soak": {
+    "active_soak": false,
+    "experiments": [],
+    "two_hour_completed": false,
+    "r10_e_33_status": "incomplete",
+    "note": "no artifacts/soak experiment or running soak/monitor/schedule process; launcher syntax checked; user-operated"
+  },
+  "crash_consistency": {
+    "optimization_fault_phases": [
+      {
+        "phase": "after-apply",
+        "exit": 137,
+        "pre_repair_config_version": 1,
+        "pre_repair_prefill": 128,
+        "repair_restored_prefill": 256,
+        "pre_repair_consistent": false
+      },
+      {
+        "phase": "after-verification",
+        "exit": 137,
+        "pre_repair_config_version": 1,
+        "pre_repair_prefill": 128,
+        "repair_restored_prefill": 256,
+        "pre_repair_consistent": false
+      },
+      {
+        "phase": "before-rollback",
+        "exit": 137,
+        "pre_repair_config_version": 1,
+        "pre_repair_prefill": 128,
+        "repair_restored_prefill": 256,
+        "pre_repair_consistent": false
+      },
+      {
+        "phase": "after-rollback",
+        "exit": 137,
+        "pre_repair_config_version": 2,
+        "pre_repair_prefill": 256,
+        "repair_restored_prefill": 256,
+        "pre_repair_consistent": false
+      },
+      {
+        "phase": "after-outcome",
+        "exit": 137,
+        "pre_repair_config_version": 2,
+        "pre_repair_prefill": 256,
+        "journal_versions": [
+          1,
+          2
+        ],
+        "feedback_status": "rollback",
+        "pre_repair_consistent": true
+      }
+    ],
+    "normal_rollback": {
+      "reconcile_consistent": true,
+      "feedback_status": "rollback",
+      "rollbacks": 1,
+      "operations_ge": 2
+    },
+    "combined": {
+      "transition_session_generation_ge": 1,
+      "registry_tail_replayed": true,
+      "reconcile_repair_consistent": true,
+      "effective_prefill": 32,
+      "supervisor_recover_preserved_w1": {
+        "state": "completed",
+        "served_tokens": 2,
+        "attempts_unchanged": true
+      },
+      "journal_health": {
+        "corrupt": 0,
+        "trailing": 0,
+        "duplicates": 0,
+        "out_of_order": 0
+      }
+    }
+  },
+  "calibration": {
+    "evidence_file": "docs/handoff/R10_17C6B_CALIBRATION.json",
+    "reproduction_script": "scripts/calibrate_stage_costs.sh",
+    "full": {
+      "samples": 46,
+      "evaluated": 46,
+      "abstentions": 0,
+      "mae_ns": 818602.9782608695,
+      "mape_bps": 3666,
+      "coverage_bps": 4130,
+      "mean_width_bps": 4997,
+      "underpredictions": 24,
+      "overpredictions": 22,
+      "signed_bias_bps": 1267,
+      "drift_bps": -1034,
+      "baseline_mae_ns": 2640383.6739130435,
+      "improvement_vs_baseline_bps": 6899,
+      "mean_baseline_mae_ns": 1169820.4130434785,
+      "improvement_vs_mean_bps": 3002,
+      "insufficient_evidence": false
+    },
+    "calibration_split": {
+      "samples": 23,
+      "evaluated": 23,
+      "abstentions": 0,
+      "mae_ns": 976320.1739130435,
+      "mape_bps": 4578,
+      "coverage_bps": 3478,
+      "mean_width_bps": 5468,
+      "underpredictions": 12,
+      "overpredictions": 11,
+      "signed_bias_bps": 1785,
+      "drift_bps": -2591,
+      "baseline_mae_ns": 2649896.1739130435,
+      "improvement_vs_baseline_bps": 6315,
+      "mean_baseline_mae_ns": 1150895.3837429113,
+      "improvement_vs_mean_bps": 1516,
+      "insufficient_evidence": false
+    },
+    "validation_split": {
+      "samples": 23,
+      "evaluated": 23,
+      "abstentions": 0,
+      "mae_ns": 660885.7826086957,
+      "mape_bps": 2753,
+      "coverage_bps": 4782,
+      "mean_width_bps": 4526,
+      "underpredictions": 12,
+      "overpredictions": 11,
+      "signed_bias_bps": 750,
+      "drift_bps": -175,
+      "baseline_mae_ns": 2630871.1739130435,
+      "improvement_vs_baseline_bps": 7487,
+      "mean_baseline_mae_ns": 1187918.2684310018,
+      "improvement_vs_mean_bps": 4436,
+      "insufficient_evidence": false
+    },
+    "validation_abstention_5000bps": {
+      "samples": 23,
+      "evaluated": 20,
+      "abstentions": 3,
+      "mae_ns": 655420.8,
+      "mape_bps": 2428,
+      "coverage_bps": 4500,
+      "mean_width_bps": 4026,
+      "underpredictions": 11,
+      "overpredictions": 9,
+      "signed_bias_bps": 519,
+      "drift_bps": 480,
+      "baseline_mae_ns": 2808220.55,
+      "improvement_vs_baseline_bps": 7666,
+      "mean_baseline_mae_ns": 1171021.6949999998,
+      "improvement_vs_mean_bps": 4403,
+      "insufficient_evidence": false
+    },
+    "baselines": {
+      "zero_predictor": "baseline_mae_ns / improvement_vs_baseline_bps in each report (predict 0)",
+      "mean_predictor": "mean_baseline_mae_ns / improvement_vs_mean_bps in each report (predict observed mean)",
+      "full_zero_improvement_bps": 6899,
+      "full_mean_improvement_bps": 3002,
+      "validation_zero_improvement_bps": 7487,
+      "validation_mean_improvement_bps": 4436
+    },
+    "caveats": "Single small local model and 24 runs; intervals are empirical dispersion intervals, not formal coverage guarantees. Timing noise is material and cross-scope generalization is not established."
+  },
+  "diagnostics": {
+    "metric_provenance": true,
+    "system_memory_source": "procfs:/proc/meminfo",
+    "system_memory_units": "bytes",
+    "semantics": "observed",
+    "logical_reservations_semantics": "logical_estimate",
+    "unsupported_metrics": [
+      "requests",
+      "queue",
+      "kv",
+      "sequences",
+      "gpu_vram",
+      "residency",
+      "estimator_and_prediction"
+    ],
+    "live_metrics_nulls": [
+      "requests",
+      "queue",
+      "kv",
+      "gpu",
+      "residency",
+      "estimator",
+      "sequences",
+      "prediction"
+    ]
+  },
+  "tests": {
+    "workspace": "1113 passed; 0 failed; 86 ignored",
+    "runtime_real_qwen2_5_1_5b": "34 passed; 0 failed (113.45 s serial)",
+    "kv_sequences_real_qwen2_5_1_5b": "1 passed; 0 failed (1.50 s)",
+    "clippy": "exit 0; pre-existing warnings only",
+    "soak_script_bash_n": "passed"
+  },
+  "commits": {
+    "RAMforge": [
+      "9adac54",
+      "b6dd5b5",
+      "f663668"
+    ],
+    "forgeCORE": "unchanged",
+    "root_forge": "README documentation follow-up only"
+  },
+  "native": {
+    "pin": "7fe450e19305b828c199d602c23a8337aaa1f03b",
+    "patch_sha256": "d8708f96fda9b0c77f8af5f8e53008481bc5de012ecdba9822a7e06ec5c71d7d"
+  }
+}
