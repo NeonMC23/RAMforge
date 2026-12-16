@@ -38,8 +38,8 @@ use crate::model_requirements::model_file_fingerprint;
 use crate::moe_routing::expert_layout;
 use crate::shared_budget::{SharedBudgetError, SharedBudgetSnapshot, SharedMemoryBudget};
 use crate::weight_streaming::{
-    resolve_weight_unit, WeightLoadReport, WeightStreamingConfig, WeightStreamingError,
-    WeightStreamingManager, WeightStreamingSnapshot, WeightUnitId,
+    resolve_weight_unit, ResidentWeightSegment, WeightLoadReport, WeightStreamingConfig,
+    WeightStreamingError, WeightStreamingManager, WeightStreamingSnapshot, WeightUnitId,
 };
 use crate::ExpertRoutingObservation;
 
@@ -1101,6 +1101,19 @@ impl ExpertCacheManager {
         let state = self.lock_state()?;
         let snapshot = lock_weights(&state.weights)?.snapshot();
         Ok(snapshot)
+    }
+
+    /// Copy the resident tensor segments for one weight unit. Returns `None`
+    /// when the unit is not resident. Copies are owned snapshots; callers must
+    /// still keep the unit pinned via an active expert window when they rely on
+    /// the cache entry remaining present.
+    pub fn resident_segments(
+        &self,
+        id: &WeightUnitId,
+    ) -> Result<Option<Vec<ResidentWeightSegment>>, ExpertCacheError> {
+        let state = self.lock_state()?;
+        let weights = lock_weights(&state.weights)?;
+        Ok(weights.with_resident(id, |unit| unit.segments.clone()))
     }
 
     pub fn snapshot(

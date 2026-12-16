@@ -1,7 +1,13 @@
 # forgeCORE integration contract — MoE expert streaming and prefetch
 
-Status: R11.2 proposal/blocker specification. No forgeCORE or native code was
-modified.
+Status: R11.2 proposal/blocker specification (historical). **Implementation
+update 2026-12-16:** R11.4 implements E1/E2/E3/E4/E5 for CPU host-static
+placement and actual-demand windows, with real DeepSeek validation; E6 (VRAM
+expert tier/device transfer) remains unsupported and no GPU or overlap claim is
+made. See [`../R11_4_EXPERT_BOUNDARY/README.md`](../R11_4_EXPERT_BOUNDARY/README.md)
+and forgeCORE `docs/EXPERT_BOUNDARY.md`.
+
+Originally no forgeCORE or native code was modified by the R11.2 mission.
 
 Inspected baseline: RAMforge pins forge-core rev `631cbae`; the local forgeCORE
 checkout (`f39b4bc` at inspection time) differs from that pin only by
@@ -144,3 +150,23 @@ remaining contract is native/forgeCORE work.
    output parity.
 5. **E6 VRAM tier:** only after hardware/native validation; otherwise keep
    device tiers explicitly unsupported.
+
+## Implementation addendum (2026-12-16, R11.4)
+
+Implemented in the patched pinned native revision + forgeCORE + RAMforge:
+
+- E1: validated static routed-expert slice binding into native-owned aligned
+  host slabs with explicit unbind/generation/consume observation.
+- E2: native pre-layer callback after `ffn_moe_topk` actual-id readback and
+  before MoE weight consumption; RAMforge `ExpertCacheManager` start/complete/
+  cancel window integration; clean abort/retry.
+- E3: host-only static placement readback/classification; shared tensors
+  distinguished; GPU/repacked binding rejected explicitly.
+- E4: window identity, completion/cancel/failure cleanup, panic containment,
+  user-cancel abort path, zero leaked charges after close, concurrent window
+  tests preserved from R11.2/R11.3.
+- E5: bound slice placement/consume counters, cache hits/misses/loads/evictions
+  and native lifecycle counters; native slab bytes separated from RAMforge
+  budget; no VRAM/page-cache residency claim.
+- E6: **not implemented**; explicit device/VRAM expert tiers remain unsupported.
+- No within-layer routing lead time or prefetch benefit claim was added.

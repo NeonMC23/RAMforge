@@ -31,6 +31,7 @@ pub mod calibration;
 pub mod calibration_compatibility;
 pub(crate) mod compute_dispatch;
 pub mod discovery;
+pub mod expert_boundary;
 pub mod expert_cache;
 pub mod execution;
 pub mod execution_candidate;
@@ -136,6 +137,11 @@ pub use crate::execution::{
 pub use crate::streaming_overlap::{
     run_forward_overlap, OverlapForwardReport, OVERLAP_MODEL_SCHEMA_VERSION,
 };
+pub use crate::expert_boundary::{
+    open_expert_boundary, verify_bridge_model, ExpertBoundaryBridge, ExpertBoundaryError,
+    ExpertBoundaryStats, StaticExpertBinding, StaticExpertPlacementReport,
+    EXPERT_BOUNDARY_SCHEMA_VERSION,
+};
 pub use crate::expert_cache::{
     expert_model_id, generate_deterministic_trace, generate_deterministic_trace_for_layers,
     run_expert_trace, AsyncExpertWindowLoad, AsyncPrefetchResult, AsyncPrefetchSubmission,
@@ -176,10 +182,13 @@ pub use crate::forgecore::{
     ForgeCoreModelOptions, ForgeCoreSession,
 };
 pub use forge_core::{
-    ExpertRoutingObservation, ExpertRoutingOptions, ExpertRoutingSummary, NodeDispatchBackend,
-    NodeDispatchEvent, NodeDispatchOptions, NodeDispatchSource, NodeDispatchSummary,
-    NodeSamplingStrategy, PageReleaseResult, PageSample, PageSampleStatus, TensorMappingInfo,
-    MAX_NODE_DISPATCH_EVENTS,
+    ExpertBindOutcome, ExpertBindingInfo, ExpertBoundaryEvent, ExpertBoundaryEventKind,
+    ExpertBoundarySummary, ExpertDemandHandler, ExpertDemandRequest, ExpertLifecycleState,
+    ExpertPlacement, ExpertReleaseRequest, ExpertRoutingObservation, ExpertRoutingOptions,
+    ExpertRoutingSummary, ExpertSlice, ExpertSliceId, ExpertTensorInfo, ExpertTensorKind,
+    ExpertWindowOutcome, ModelExpertInfo, NodeDispatchBackend, NodeDispatchEvent,
+    NodeDispatchOptions, NodeDispatchSource, NodeDispatchSummary, NodeSamplingStrategy,
+    PageReleaseResult, PageSample, PageSampleStatus, TensorMappingInfo, MAX_NODE_DISPATCH_EVENTS,
 };
 pub use cooperative::{
     assess_cooperative, ActivityVerdict, CooperativeEvidence, COOPERATIVE_EVIDENCE_SCHEMA_VERSION,

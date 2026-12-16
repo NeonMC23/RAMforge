@@ -12,11 +12,13 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use forge_core::{
-    BatchBuilder, Context, ContextLifetimeState, ContextTraceOptions, DType,
-    ExpertRoutingObservation, ExpertRoutingOptions, ExpertRoutingSummary, FlashAttnType, GpuLayers,
-    Model, ModelLifetimeState, ModelLoadMode, ModelOptions, NodeDispatchEvent, NodeDispatchOptions,
-    NodeDispatchSummary, PageReleaseResult, ResidencyError, SplitMode, TensorMappingInfo,
-    TraceEvent, TraceSummary,
+    BatchBuilder, Context, ContextLifetimeState, ContextTraceOptions, DType, ExpertBindOutcome,
+    ExpertBindingInfo, ExpertBoundaryEvent, ExpertBoundarySummary, ExpertDemandHandler,
+    ExpertLifecycleState, ExpertRoutingObservation, ExpertRoutingOptions, ExpertRoutingSummary,
+    ExpertSlice, ExpertSliceId, ExpertTensorInfo, FlashAttnType, GpuLayers, Model,
+    ModelExpertInfo, ModelLifetimeState, ModelLoadMode, ModelOptions, NodeDispatchEvent,
+    NodeDispatchOptions, NodeDispatchSummary, PageReleaseResult, ResidencyError, SplitMode,
+    TensorMappingInfo, TraceEvent, TraceSummary,
 };
 
 use crate::context_config::{ContextConfig, FlashAttentionMode, KvCacheType};
@@ -66,6 +68,10 @@ impl fmt::Display for ForgeCoreAdapterError {
 impl std::error::Error for ForgeCoreAdapterError {}
 
 fn map_residency_error(error: ResidencyError) -> ForgeCoreAdapterError {
+    ForgeCoreAdapterError::Residency(error.to_string())
+}
+
+fn map_expert_error(error: forge_core::Error) -> ForgeCoreAdapterError {
     ForgeCoreAdapterError::Residency(error.to_string())
 }
 
@@ -609,6 +615,16 @@ impl ForgeCoreModel {
 
     pub fn instance_id(&self) -> u64 {
         self.model.instance_id()
+    }
+
+    /// Read-only MoE expert metadata and static binding generation.
+    pub fn expert_info(&self) -> Result<ModelExpertInfo, ForgeCoreAdapterError> {
+        self.model.expert_info().map_err(map_expert_error)
+    }
+
+    /// Routed and shared expert tensor descriptors with native layout facts.
+    pub fn expert_tensors(&self) -> Result<Vec<ExpertTensorInfo>, ForgeCoreAdapterError> {
+        self.model.expert_tensors().map_err(map_expert_error)
     }
 
     pub fn lifetime_state(&self) -> Result<ModelLifetimeState, ForgeCoreAdapterError> {
@@ -1243,6 +1259,87 @@ impl ForgeCoreSession {
 
     pub fn routing_summary(&self) -> Option<ExpertRoutingSummary> {
         self.context.routing_summary()
+    }
+
+    /// Install or replace the upper-layer pre-layer expert demand handler.
+    pub fn set_expert_demand_handler(
+        &mut self,
+        handler: Box<dyn ExpertDemandHandler>,
+    ) -> Result<(), ForgeCoreAdapterError> {
+        self.context
+            .set_expert_demand_handler(handler)
+            .map_err(map_expert_error)
+    }
+
+    /// Remove the expert demand handler, if any.
+    pub fn clear_expert_demand_handler(&mut self) -> Result<(), ForgeCoreAdapterError> {
+        self.context
+            .clear_expert_demand_handler()
+            .map_err(map_expert_error)
+    }
+
+    /// Retained Rust-side expert-boundary events.
+    pub fn expert_boundary_events(&self) -> Vec<ExpertBoundaryEvent> {
+        self.context.expert_boundary_events()
+    }
+
+    /// Take retained Rust-side expert-boundary events.
+    pub fn take_expert_boundary_events(&self) -> Vec<ExpertBoundaryEvent> {
+        self.context.take_expert_boundary_events()
+    }
+
+    /// Clear retained Rust-side expert-boundary events.
+    pub fn clear_expert_boundary_events(&self) {
+        self.context.clear_expert_boundary_events();
+    }
+
+    /// Summary of Rust-side expert-boundary events.
+    pub fn expert_boundary_summary(&self) -> Option<ExpertBoundarySummary> {
+        self.context.expert_boundary_summary()
+    }
+
+    /// Native context-level expert lifecycle counters and state.
+    pub fn expert_lifecycle_state(&self) -> Result<ExpertLifecycleState, ForgeCoreAdapterError> {
+        self.context
+            .expert_lifecycle_state()
+            .map_err(map_expert_error)
+    }
+
+    /// Atomically bind routed expert slices into native host slabs.
+    pub fn bind_expert_slices(
+        &self,
+        expected_generation: u64,
+        slices: &[ExpertSlice<'_>],
+    ) -> Result<ExpertBindOutcome, ForgeCoreAdapterError> {
+        self.context
+            .bind_expert_slices(expected_generation, slices)
+            .map_err(map_expert_error)
+    }
+
+    /// Atomically unbind selected expert slices.
+    pub fn unbind_expert_slices(
+        &self,
+        expected_generation: u64,
+        refs: &[ExpertSliceId],
+    ) -> Result<ExpertBindOutcome, ForgeCoreAdapterError> {
+        self.context
+            .unbind_expert_slices(expected_generation, refs)
+            .map_err(map_expert_error)
+    }
+
+    /// Atomically unbind all expert slices.
+    pub fn unbind_all_experts(
+        &self,
+        expected_generation: u64,
+    ) -> Result<ExpertBindOutcome, ForgeCoreAdapterError> {
+        self.context
+            .unbind_all_experts(expected_generation)
+            .map_err(map_expert_error)
+    }
+
+    /// Current bound expert slices with placement and consumption counters.
+    pub fn expert_bindings(&self) -> Result<Vec<ExpertBindingInfo>, ForgeCoreAdapterError> {
+        self.context.expert_bindings().map_err(map_expert_error)
     }
 
     pub fn vocab_size(&self) -> u32 {
