@@ -6,6 +6,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use rand::rngs::StdRng;
 use rand::SeedableRng;
@@ -32,9 +33,11 @@ use crate::host_staging::{
     HostStagingMode, HostStagingReport, HostStagingStatus, PinnedPool, ReadBatching,
 };
 use crate::memory_report::{process_io, process_memory_split, process_rss, ProcessIo};
+use crate::native_kv_state::{NativeKvContextKey, NativeKvStateCache, NativeKvStateConfig};
 use crate::residency_engine::process_faults;
 use crate::runtime_plan::RuntimePlan;
 use crate::sampling::Sampler;
+use crate::shared_budget::SharedMemoryBudget;
 use crate::staging::{Engine, StagingError};
 use crate::staging_plan::{StagingLayerPlan, StagingPlan, StagingPlanState, StagingRequest};
 use crate::ExpertRoutingOptions;
@@ -572,6 +575,7 @@ pub struct InferenceService {
     min_draft_tokens: u32,
     prefix_reuse: bool,
     prefix_cache: Option<PrefixCache>,
+    native_kv_cache: Option<Arc<NativeKvStateCache>>,
     /// Target weights exceed the resident window; used to seed adaptive K.
     storage_bound: bool,
     /// Explicit multi-device offload, in native device-ID order.
@@ -695,6 +699,7 @@ impl InferenceService {
             min_draft_tokens: 4,
             prefix_reuse: false,
             prefix_cache: None,
+            native_kv_cache: None,
             storage_bound: false,
             multi_device_ids: Vec::new(),
             multi_tensor_split: None,
@@ -820,6 +825,34 @@ impl InferenceService {
     pub fn with_prefix_reuse(mut self, enabled: bool) -> Self {
         self.prefix_reuse = enabled;
         self
+    }
+
+    /// Attach an externally owned bounded native KV state cache. The cache can
+    /// be shared across services/contexts over the same model geometry and is
+    /// charged to its own `SharedMemoryBudget`.
+    pub fn with_native_kv_state_cache(mut self, cache: Arc<NativeKvStateCache>) -> Self {
+        self.native_kv_cache = Some(cache);
+        self
+    }
+
+    /// Create and attach a bounded native KV state cache backed by a
+    /// `SharedMemoryBudget` whose capacity is `config.max_bytes`.
+    pub fn with_native_kv_cache(
+        mut self,
+        config: NativeKvStateConfig,
+    ) -> Result<Self, ServiceError> {
+        let budget = Arc::new(
+            SharedMemoryBudget::new(config.max_bytes)
+                .map_err(|error| ServiceError::Configuration(error.to_string()))?,
+        );
+        let cache = NativeKvStateCache::new(config, budget)
+            .map_err(|error| ServiceError::Configuration(error.to_string()))?;
+        self.native_kv_cache = Some(Arc::new(cache));
+        Ok(self)
+    }
+
+    pub fn native_kv_state_cache(&self) -> Option<&Arc<NativeKvStateCache>> {
+        self.native_kv_cache.as_ref()
     }
 
     /// Offload across an explicit ordered device list. The first ID must match
@@ -3413,10 +3446,11 @@ impl InferenceService {
             ));
         }
         // Decide prefix reuse before borrowing the session mutably.
-        let reused = self.reusable_prefix(&prompt_tokens);
+        let mut reused = self.reusable_prefix(&prompt_tokens);
         if reused == 0 {
             self.prefix_cache = None;
         }
+        let native_cache = self.native_kv_cache.clone();
         let session = self
             .session
             .as_mut()
@@ -3431,9 +3465,56 @@ impl InferenceService {
                 session.context_length()
             )));
         }
-        // Generation is repeatable within one live context: reuse a matching
-        // KV prefix when explicitly enabled, otherwise clear only the KV cache.
-        if reused == 0 {
+        let mut restored_from_cache = false;
+        if let Some(cache) = native_cache.as_ref() {
+            let context_key = NativeKvContextKey::from_session(session);
+            let max_prefix_tokens = prompt_tokens.len().saturating_sub(1);
+            let lease = cache
+                .lookup_prefix(&context_key, &prompt_tokens, max_prefix_tokens)
+                .map_err(|error| {
+                    ServiceError::Execution(format!("native KV lookup failed: {error}"))
+                })?;
+            let cache_prefix_len = lease.as_ref().map(|lease| lease.prefix_tokens()).unwrap_or(0);
+            if cache_prefix_len > reused {
+                session.clear_kv();
+                let lease = lease.expect("cache prefix length implies a lease");
+                let import_result = session.import_seq_state(0, lease.snapshot());
+                drop(lease);
+                match import_result {
+                    Ok(()) => {
+                        cache
+                            .record_restore(true, cache_prefix_len as u64)
+                            .map_err(|error| {
+                                ServiceError::Execution(format!(
+                                    "native KV restore accounting failed: {error}"
+                                ))
+                            })?;
+                        reused = cache_prefix_len;
+                        self.prefix_cache = None;
+                        restored_from_cache = true;
+                    }
+                    Err(_) => {
+                        // Fail open: clear the failed restore and re-prefill
+                        // the prompt from position 0. The cache records the
+                        // failure; generation stays correct.
+                        session.clear_kv();
+                        let _ = cache.record_restore(false, 0);
+                        reused = 0;
+                        self.prefix_cache = None;
+                    }
+                }
+            } else {
+                drop(lease);
+                if reused == 0 {
+                    session.clear_kv();
+                } else if let Err(error) = session.remove_kv_range(0, reused as u32, None) {
+                    self.prefix_cache = None;
+                    return Err(ServiceError::Execution(format!(
+                        "prefix reuse could not trim KV: {error}"
+                    )));
+                }
+            }
+        } else if reused == 0 {
             session.clear_kv();
         } else if let Err(error) = session.remove_kv_range(0, reused as u32, None) {
             // Fail closed: a partial trim would leave a prefix claim that is not
@@ -3451,12 +3532,52 @@ impl InferenceService {
         let prompt_started = Instant::now();
         let prompt_io_before = process_io();
         let prompt_faults_before = process_faults();
-        let mut logits = match session.decode_tokens(&prompt_tokens[reused..], reused as u32) {
-            Ok(logits) => logits,
-            Err(error) => {
-                self.state = ServiceState::Ready;
-                self.prefix_cache = None;
-                return Err(ServiceError::Execution(error.to_string()));
+        let mut logits = if let Some(cache) = native_cache.as_ref() {
+            let prompt_len = prompt_tokens.len();
+            let last_index = prompt_len.saturating_sub(1);
+            if prompt_len >= 2 {
+                if reused < last_index {
+                    if let Err(error) =
+                        session.decode_tokens(&prompt_tokens[reused..last_index], reused as u32)
+                    {
+                        self.state = ServiceState::Ready;
+                        self.prefix_cache = None;
+                        return Err(ServiceError::Execution(error.to_string()));
+                    }
+                    session.synchronize();
+                }
+                // Store the native prefix state after positions 0..last_index
+                // are resident, before decoding the final prompt token. Cache
+                // pressure/failure is best-effort and never fails generation.
+                if !(restored_from_cache && reused == last_index) {
+                    let _ = cache.store_from_session(session, 0, &prompt_tokens[..last_index]);
+                }
+                match session.decode_tokens(&prompt_tokens[last_index..], last_index as u32) {
+                    Ok(logits) => logits,
+                    Err(error) => {
+                        self.state = ServiceState::Ready;
+                        self.prefix_cache = None;
+                        return Err(ServiceError::Execution(error.to_string()));
+                    }
+                }
+            } else {
+                match session.decode_tokens(&prompt_tokens[reused..], reused as u32) {
+                    Ok(logits) => logits,
+                    Err(error) => {
+                        self.state = ServiceState::Ready;
+                        self.prefix_cache = None;
+                        return Err(ServiceError::Execution(error.to_string()));
+                    }
+                }
+            }
+        } else {
+            match session.decode_tokens(&prompt_tokens[reused..], reused as u32) {
+                Ok(logits) => logits,
+                Err(error) => {
+                    self.state = ServiceState::Ready;
+                    self.prefix_cache = None;
+                    return Err(ServiceError::Execution(error.to_string()));
+                }
             }
         };
         session.synchronize();
@@ -4130,6 +4251,40 @@ mod tests {
         let error = service.load().unwrap_err();
         assert!(matches!(error, ServiceError::Model(_)));
         assert_eq!(service.state(), ServiceState::Empty);
+    }
+
+    #[test]
+    fn native_kv_cache_builder_attaches_and_validates_config() {
+        use crate::native_kv_state::{NativeKvStateCache, NativeKvStateConfig};
+        use crate::paged_kv::KvEvictionPolicy;
+        use crate::shared_budget::SharedMemoryBudget;
+        let service = InferenceService::new(plan()).expect("service");
+        assert!(service.native_kv_state_cache().is_none());
+        let config = NativeKvStateConfig {
+            max_bytes: 4096,
+            max_entries: 2,
+            max_snapshot_bytes: 2048,
+            min_prefix_tokens: 1,
+            eviction_policy: KvEvictionPolicy::EvictUnreferencedLru,
+        };
+        let service = service
+            .with_native_kv_cache(config.clone())
+            .expect("cache attached");
+        assert!(service.native_kv_state_cache().is_some());
+        let budget = Arc::new(SharedMemoryBudget::new(4096).expect("budget"));
+        let cache = Arc::new(NativeKvStateCache::new(config, budget).expect("cache"));
+        let service = service.with_native_kv_state_cache(cache);
+        assert!(service.native_kv_state_cache().is_some());
+        let bad = NativeKvStateConfig {
+            max_bytes: 0,
+            ..Default::default()
+        };
+        assert!(matches!(
+            InferenceService::new(plan())
+                .expect("service")
+                .with_native_kv_cache(bad),
+            Err(ServiceError::Configuration(_))
+        ));
     }
 
     #[test]
