@@ -1966,6 +1966,25 @@ enum IoCommands {
         #[arg(long)]
         json: bool,
     },
+    /// Demand-load bounded weight units from GGUF storage into a managed RAM cache
+    Weights {
+        /// Path to the GGUF model file
+        model: PathBuf,
+        /// Total managed RAM budget (resident weights + reusable staging buffer)
+        #[arg(long, default_value = "512MiB")]
+        ram: String,
+        /// Maximum resident weight bytes retained by the cache
+        #[arg(long, default_value = "256MiB")]
+        cache: String,
+        /// Reusable staging buffer bytes; the largest read range must fit
+        #[arg(long, default_value = "64MiB")]
+        staging: String,
+        /// Comma-separated units: layer:N, tensor:NAME, or expert:LAYER:EXPERT
+        #[arg(long, value_delimiter = ',')]
+        requests: Vec<String>,
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -28759,6 +28778,162 @@ fn run_io(command: IoCommands) -> anyhow::Result<()> {
                 );
                 println!("  claim: {}", report.claim);
                 for note in &report.notes {
+                    println!("  note: {note}");
+                }
+            }
+            Ok(())
+        }
+        IoCommands::Weights {
+            model,
+            ram,
+            cache,
+            staging,
+            requests,
+            json,
+        } => {
+            let ram_budget = parse_memory_size(&ram)
+                .map_err(|error| anyhow::anyhow!("invalid --ram: {error}"))?;
+            let cache_bytes = parse_memory_size(&cache)
+                .map_err(|error| anyhow::anyhow!("invalid --cache: {error}"))?;
+            let staging_bytes = parse_memory_size(&staging)
+                .map_err(|error| anyhow::anyhow!("invalid --staging: {error}"))?;
+            if requests.is_empty() {
+                return Err(anyhow::anyhow!(
+                    "--requests must name at least one weight unit"
+                ));
+            }
+            let ids = requests
+                .iter()
+                .map(|raw| {
+                    raw.trim()
+                        .parse::<ramforge_runtime::WeightUnitId>()
+                        .map_err(|error| anyhow::anyhow!(error))
+                })
+                .collect::<anyhow::Result<Vec<_>>>()?;
+            let data_source = ramforge_core::GgufDataSource::open(&model)
+                .map_err(|error| anyhow::anyhow!("open {}: {error}", model.display()))?;
+            data_source.set_profiling(true);
+            let mut budget = ramforge_core::MemoryBudget::new(ram_budget)
+                .map_err(|error| anyhow::anyhow!("invalid --ram: {error}"))?;
+            let config = ramforge_runtime::WeightStreamingConfig {
+                resident_capacity_bytes: cache_bytes,
+                staging_bytes,
+            };
+            let mut manager = ramforge_runtime::WeightStreamingManager::new(config)
+                .map_err(|error| anyhow::anyhow!(error))?;
+            let mut reports = Vec::new();
+            for id in &ids {
+                match manager.ensure_resident(id, &data_source, &mut budget) {
+                    Ok(report) => reports.push(report),
+                    Err(error) => {
+                        let _ = manager.close(&mut budget);
+                        return Err(anyhow::anyhow!(
+                            "weight request {id} failed: {error}"
+                        ));
+                    }
+                }
+            }
+            let snapshot = manager.snapshot();
+            let io = data_source.io_profile();
+            let unit_plans = ids
+                .iter()
+                .map(|id| ramforge_runtime::resolve_weight_unit(data_source.model(), id))
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|error| anyhow::anyhow!(error))?;
+            let budget_peak = budget.peak_used_bytes();
+            let budget_used_before_close = budget.used_bytes();
+            manager
+                .close(&mut budget)
+                .map_err(|error| anyhow::anyhow!("close weight manager: {error}"))?;
+            let budget_used_after_close = budget.used_bytes();
+            let boundaries = ramforge_runtime::weight_tier_boundaries();
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&serde_json::json!({
+                        "schema_version": ramforge_runtime::WEIGHT_STREAMING_SCHEMA_VERSION,
+                        "model": model,
+                        "ram_budget_bytes": ram_budget,
+                        "config": snapshot.config,
+                        "tier_boundaries": boundaries,
+                        "requests": reports,
+                        "unit_plans": unit_plans,
+                        "snapshot": snapshot,
+                        "io_profile": {
+                            "bytes_read": io.bytes_read,
+                            "read_operations": io.read_operations,
+                            "read_failures": io.read_failures,
+                            "logical_tensor_reads": io.logical_tensor_reads,
+                            "logical_tensor_bytes": io.logical_tensor_bytes,
+                            "coalesced_ranges": io.coalesced_ranges,
+                            "coalesced_gap_bytes": io.coalesced_gap_bytes,
+                            "read_buffer_reuses": io.read_buffer_reuses,
+                            "read_buffer_growths": io.read_buffer_growths,
+                            "elapsed_ns": io.elapsed.as_nanos().min(u64::MAX as u128) as u64,
+                        },
+                        "budget": {
+                            "peak_used_bytes": budget_peak,
+                            "used_before_close_bytes": budget_used_before_close,
+                            "used_after_close_bytes": budget_used_after_close,
+                        },
+                        "notes": [
+                            "real storage-to-RAM reads through GgufDataSource into MemoryBudget-charged buffers",
+                            "no ForgeCore execution or SSD-to-VRAM streaming is claimed; device-vram boundary is static only"
+                        ]
+                    }))?
+                );
+            } else {
+                let stats = &snapshot.stats;
+                println!(
+                    "Weight streaming: model={} requests={} hits={} misses={} loads={} evictions={} bytes_loaded={} physical_read={} staging_reuses={}",
+                    model.display(),
+                    reports.len(),
+                    stats.hits,
+                    stats.misses,
+                    stats.loads,
+                    stats.evictions,
+                    format_bytes(stats.bytes_loaded),
+                    format_bytes(stats.physical_bytes_read),
+                    stats.staging_reuses
+                );
+                for report in &reports {
+                    println!(
+                        "  {} hit={} state={} segments={} ranges={} coalesced={} bytes={} physical={} evicted={} evicted_bytes={} staging_used={}",
+                        report.unit,
+                        report.hit,
+                        report.state_after.label(),
+                        report.segments,
+                        report.read_ranges,
+                        report.coalesced_ranges,
+                        format_bytes(report.unit_bytes),
+                        format_bytes(report.physical_bytes_read),
+                        report.evicted_units.len(),
+                        format_bytes(report.evicted_bytes),
+                        format_bytes(report.staging_bytes_used)
+                    );
+                }
+                println!(
+                    "  resident entries={} bytes={} / capacity={} peak={} staging_charge={} budget_peak={} budget_after_close={}",
+                    stats.current_entries,
+                    format_bytes(stats.current_bytes),
+                    format_bytes(snapshot.config.resident_capacity_bytes),
+                    format_bytes(stats.peak_bytes),
+                    format_bytes(stats.staging_charge_bytes),
+                    format_bytes(budget_peak),
+                    format_bytes(budget_used_after_close)
+                );
+                for boundary in &boundaries {
+                    println!(
+                        "  tier {}: owner={} live_streaming={}",
+                        boundary.tier.label(),
+                        boundary.owner,
+                        boundary.live_streaming_supported
+                    );
+                }
+                for note in &[
+                    "real storage-to-RAM reads; no ForgeCore execution or SSD-to-VRAM streaming is claimed",
+                    "logical installed RAM bytes may be served from page cache",
+                ] {
                     println!("  note: {note}");
                 }
             }

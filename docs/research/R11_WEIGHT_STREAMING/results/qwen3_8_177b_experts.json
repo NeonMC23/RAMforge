@@ -1,0 +1,550 @@
+{
+  "budget": {
+    "peak_used_bytes": 10107904,
+    "used_after_close_bytes": 0,
+    "used_before_close_bytes": 10107904
+  },
+  "config": {
+    "resident_capacity_bytes": 16777216,
+    "staging_bytes": 4194304
+  },
+  "io_profile": {
+    "bytes_read": 5913600,
+    "coalesced_gap_bytes": 0,
+    "coalesced_ranges": 0,
+    "elapsed_ns": 1218453,
+    "logical_tensor_bytes": 5913600,
+    "logical_tensor_reads": 9,
+    "read_buffer_growths": 0,
+    "read_buffer_reuses": 9,
+    "read_failures": 0,
+    "read_operations": 9
+  },
+  "model": "/mnt/ssd-2tb/models/Qwen3.8-177B-Flash-Next-Uncensored-IQ2_M/Qwen3.8-Flash-Next-Uncensored-IQ2_M-00001-of-00002.gguf",
+  "notes": [
+    "real storage-to-RAM reads through GgufDataSource into MemoryBudget-charged buffers",
+    "no ForgeCore execution or SSD-to-VRAM streaming is claimed; device-vram boundary is static only"
+  ],
+  "ram_budget_bytes": 134217728,
+  "requests": [
+    {
+      "coalesced_ranges": 0,
+      "evicted_bytes": 0,
+      "evicted_units": [],
+      "gap_bytes_read": 0,
+      "hit": false,
+      "load_ns": 7068583,
+      "physical_bytes_read": 1971200,
+      "read_ranges": 3,
+      "resident_bytes_after": 1971200,
+      "resident_entries_after": 1,
+      "schema_version": 1,
+      "segments": 3,
+      "staging_bytes_used": 921600,
+      "staging_reused": false,
+      "state_after": "host_resident",
+      "state_before": "storage_backed",
+      "unit": {
+        "expert": 0,
+        "kind": "expert",
+        "layer": 0
+      },
+      "unit_bytes": 1971200
+    },
+    {
+      "coalesced_ranges": 0,
+      "evicted_bytes": 0,
+      "evicted_units": [],
+      "gap_bytes_read": 0,
+      "hit": false,
+      "load_ns": 6762473,
+      "physical_bytes_read": 1971200,
+      "read_ranges": 3,
+      "resident_bytes_after": 3942400,
+      "resident_entries_after": 2,
+      "schema_version": 1,
+      "segments": 3,
+      "staging_bytes_used": 921600,
+      "staging_reused": true,
+      "state_after": "host_resident",
+      "state_before": "storage_backed",
+      "unit": {
+        "expert": 0,
+        "kind": "expert",
+        "layer": 47
+      },
+      "unit_bytes": 1971200
+    },
+    {
+      "coalesced_ranges": 0,
+      "evicted_bytes": 0,
+      "evicted_units": [],
+      "gap_bytes_read": 0,
+      "hit": false,
+      "load_ns": 6991258,
+      "physical_bytes_read": 1971200,
+      "read_ranges": 3,
+      "resident_bytes_after": 5913600,
+      "resident_entries_after": 3,
+      "schema_version": 1,
+      "segments": 3,
+      "staging_bytes_used": 921600,
+      "staging_reused": true,
+      "state_after": "host_resident",
+      "state_before": "storage_backed",
+      "unit": {
+        "expert": 1,
+        "kind": "expert",
+        "layer": 47
+      },
+      "unit_bytes": 1971200
+    },
+    {
+      "coalesced_ranges": 0,
+      "evicted_bytes": 0,
+      "evicted_units": [],
+      "gap_bytes_read": 0,
+      "hit": true,
+      "load_ns": 0,
+      "physical_bytes_read": 0,
+      "read_ranges": 0,
+      "resident_bytes_after": 5913600,
+      "resident_entries_after": 3,
+      "schema_version": 1,
+      "segments": 3,
+      "staging_bytes_used": 0,
+      "staging_reused": false,
+      "state_after": "host_resident",
+      "state_before": "host_resident",
+      "unit": {
+        "expert": 0,
+        "kind": "expert",
+        "layer": 0
+      },
+      "unit_bytes": 1971200
+    }
+  ],
+  "schema_version": 1,
+  "snapshot": {
+    "config": {
+      "resident_capacity_bytes": 16777216,
+      "staging_bytes": 4194304
+    },
+    "entries": [
+      {
+        "access_count": 2,
+        "bytes": 1971200,
+        "pinned": false,
+        "segments": 3,
+        "state": "host_resident",
+        "unit": {
+          "expert": 0,
+          "kind": "expert",
+          "layer": 0
+        }
+      },
+      {
+        "access_count": 1,
+        "bytes": 1971200,
+        "pinned": false,
+        "segments": 3,
+        "state": "host_resident",
+        "unit": {
+          "expert": 0,
+          "kind": "expert",
+          "layer": 47
+        }
+      },
+      {
+        "access_count": 1,
+        "bytes": 1971200,
+        "pinned": false,
+        "segments": 3,
+        "state": "host_resident",
+        "unit": {
+          "expert": 1,
+          "kind": "expert",
+          "layer": 47
+        }
+      }
+    ],
+    "schema_version": 1,
+    "stats": {
+      "bytes_copied": 5913600,
+      "bytes_loaded": 5913600,
+      "coalesced_ranges": 0,
+      "current_bytes": 5913600,
+      "current_entries": 3,
+      "evicted_bytes": 0,
+      "evictions": 0,
+      "gap_bytes_read": 0,
+      "hits": 1,
+      "load_failures": 0,
+      "loads": 3,
+      "misses": 3,
+      "peak_bytes": 5913600,
+      "peak_entries": 3,
+      "physical_bytes_read": 5913600,
+      "pinned_entries": 0,
+      "read_ns": 1626791,
+      "read_ranges": 9,
+      "staging_allocations": 1,
+      "staging_charge_bytes": 4194304,
+      "staging_reuses": 2
+    }
+  },
+  "tier_boundaries": [
+    {
+      "backing": "GGUF file(s), single or split shards",
+      "live_streaming_supported": true,
+      "notes": [
+        "RAMforge issues bounded positional reads for selected tensor/expert ranges",
+        "reads may be served from the OS page cache; physical bytes are not guaranteed"
+      ],
+      "owner": "RAMforge (GgufDataSource); the OS owns page cache",
+      "tier": "storage"
+    },
+    {
+      "backing": "managed resident byte vectors + one reusable staging buffer",
+      "live_streaming_supported": true,
+      "notes": [
+        "resident units and staging capacity are charged to the caller's MemoryBudget",
+        "logical pins protect a unit from cache eviction; they are not CUDA pinned memory"
+      ],
+      "owner": "RAMforge (MemoryBudget + WeightStreamingManager)",
+      "tier": "host_ram"
+    },
+    {
+      "backing": "static whole-layer staging or explicit staging buffers",
+      "live_streaming_supported": false,
+      "notes": [
+        "no live-graph tensor/layer/expert replacement or per-tensor override API at the pin",
+        "no controlled SSD-to-VRAM streaming during ForgeCore decode; RAMforge does not simulate one"
+      ],
+      "owner": "forgeCORE / forge-staging (not RAMforge live weight replacement)",
+      "tier": "device_vram"
+    }
+  ],
+  "unit_plans": [
+    {
+      "gap_bytes": 0,
+      "id": {
+        "expert": 0,
+        "kind": "expert",
+        "layer": 0
+      },
+      "physical_bytes": 1971200,
+      "read_plan": {
+        "coalesced_ranges": 0,
+        "gap_bytes": 0,
+        "logical_bytes": 1971200,
+        "physical_bytes": 1971200,
+        "ranges": [
+          {
+            "bytes": 921600,
+            "file_offset": 29536327680,
+            "full_tensor_group": false,
+            "gap_bytes": 0,
+            "logical_bytes": 921600,
+            "members": [
+              {
+                "offset_in_range": 0,
+                "segment_index": 0
+              }
+            ]
+          },
+          {
+            "bytes": 524800,
+            "file_offset": 30009108480,
+            "full_tensor_group": false,
+            "gap_bytes": 0,
+            "logical_bytes": 524800,
+            "members": [
+              {
+                "offset_in_range": 0,
+                "segment_index": 1
+              }
+            ]
+          },
+          {
+            "bytes": 524800,
+            "file_offset": 30283584000,
+            "full_tensor_group": false,
+            "gap_bytes": 0,
+            "logical_bytes": 524800,
+            "members": [
+              {
+                "offset_in_range": 0,
+                "segment_index": 2
+              }
+            ]
+          }
+        ]
+      },
+      "segments": [
+        {
+          "bytes": 921600,
+          "descriptor_index": 8,
+          "file_offset": 29536327680,
+          "tensor_name": "blk.0.ffn_down_exps.weight",
+          "tensor_offset": 0
+        },
+        {
+          "bytes": 524800,
+          "descriptor_index": 10,
+          "file_offset": 30009108480,
+          "tensor_name": "blk.0.ffn_gate_exps.weight",
+          "tensor_offset": 0
+        },
+        {
+          "bytes": 524800,
+          "descriptor_index": 14,
+          "file_offset": 30283584000,
+          "tensor_name": "blk.0.ffn_up_exps.weight",
+          "tensor_offset": 0
+        }
+      ],
+      "total_bytes": 1971200
+    },
+    {
+      "gap_bytes": 0,
+      "id": {
+        "expert": 0,
+        "kind": "expert",
+        "layer": 47
+      },
+      "physical_bytes": 1971200,
+      "read_plan": {
+        "coalesced_ranges": 0,
+        "gap_bytes": 0,
+        "logical_bytes": 1971200,
+        "physical_bytes": 1971200,
+        "ranges": [
+          {
+            "bytes": 921600,
+            "file_offset": 79043024256,
+            "full_tensor_group": false,
+            "gap_bytes": 0,
+            "logical_bytes": 921600,
+            "members": [
+              {
+                "offset_in_range": 0,
+                "segment_index": 0
+              }
+            ]
+          },
+          {
+            "bytes": 524800,
+            "file_offset": 79515805056,
+            "full_tensor_group": false,
+            "gap_bytes": 0,
+            "logical_bytes": 524800,
+            "members": [
+              {
+                "offset_in_range": 0,
+                "segment_index": 1
+              }
+            ]
+          },
+          {
+            "bytes": 524800,
+            "file_offset": 79790280576,
+            "full_tensor_group": false,
+            "gap_bytes": 0,
+            "logical_bytes": 524800,
+            "members": [
+              {
+                "offset_in_range": 0,
+                "segment_index": 2
+              }
+            ]
+          }
+        ]
+      },
+      "segments": [
+        {
+          "bytes": 921600,
+          "descriptor_index": 1204,
+          "file_offset": 79043024256,
+          "tensor_name": "blk.47.ffn_down_exps.weight",
+          "tensor_offset": 0
+        },
+        {
+          "bytes": 524800,
+          "descriptor_index": 1206,
+          "file_offset": 79515805056,
+          "tensor_name": "blk.47.ffn_gate_exps.weight",
+          "tensor_offset": 0
+        },
+        {
+          "bytes": 524800,
+          "descriptor_index": 1210,
+          "file_offset": 79790280576,
+          "tensor_name": "blk.47.ffn_up_exps.weight",
+          "tensor_offset": 0
+        }
+      ],
+      "total_bytes": 1971200
+    },
+    {
+      "gap_bytes": 0,
+      "id": {
+        "expert": 1,
+        "kind": "expert",
+        "layer": 47
+      },
+      "physical_bytes": 1971200,
+      "read_plan": {
+        "coalesced_ranges": 0,
+        "gap_bytes": 0,
+        "logical_bytes": 1971200,
+        "physical_bytes": 1971200,
+        "ranges": [
+          {
+            "bytes": 921600,
+            "file_offset": 79043945856,
+            "full_tensor_group": false,
+            "gap_bytes": 0,
+            "logical_bytes": 921600,
+            "members": [
+              {
+                "offset_in_range": 0,
+                "segment_index": 0
+              }
+            ]
+          },
+          {
+            "bytes": 524800,
+            "file_offset": 79516329856,
+            "full_tensor_group": false,
+            "gap_bytes": 0,
+            "logical_bytes": 524800,
+            "members": [
+              {
+                "offset_in_range": 0,
+                "segment_index": 1
+              }
+            ]
+          },
+          {
+            "bytes": 524800,
+            "file_offset": 79790805376,
+            "full_tensor_group": false,
+            "gap_bytes": 0,
+            "logical_bytes": 524800,
+            "members": [
+              {
+                "offset_in_range": 0,
+                "segment_index": 2
+              }
+            ]
+          }
+        ]
+      },
+      "segments": [
+        {
+          "bytes": 921600,
+          "descriptor_index": 1204,
+          "file_offset": 79043945856,
+          "tensor_name": "blk.47.ffn_down_exps.weight",
+          "tensor_offset": 921600
+        },
+        {
+          "bytes": 524800,
+          "descriptor_index": 1206,
+          "file_offset": 79516329856,
+          "tensor_name": "blk.47.ffn_gate_exps.weight",
+          "tensor_offset": 524800
+        },
+        {
+          "bytes": 524800,
+          "descriptor_index": 1210,
+          "file_offset": 79790805376,
+          "tensor_name": "blk.47.ffn_up_exps.weight",
+          "tensor_offset": 524800
+        }
+      ],
+      "total_bytes": 1971200
+    },
+    {
+      "gap_bytes": 0,
+      "id": {
+        "expert": 0,
+        "kind": "expert",
+        "layer": 0
+      },
+      "physical_bytes": 1971200,
+      "read_plan": {
+        "coalesced_ranges": 0,
+        "gap_bytes": 0,
+        "logical_bytes": 1971200,
+        "physical_bytes": 1971200,
+        "ranges": [
+          {
+            "bytes": 921600,
+            "file_offset": 29536327680,
+            "full_tensor_group": false,
+            "gap_bytes": 0,
+            "logical_bytes": 921600,
+            "members": [
+              {
+                "offset_in_range": 0,
+                "segment_index": 0
+              }
+            ]
+          },
+          {
+            "bytes": 524800,
+            "file_offset": 30009108480,
+            "full_tensor_group": false,
+            "gap_bytes": 0,
+            "logical_bytes": 524800,
+            "members": [
+              {
+                "offset_in_range": 0,
+                "segment_index": 1
+              }
+            ]
+          },
+          {
+            "bytes": 524800,
+            "file_offset": 30283584000,
+            "full_tensor_group": false,
+            "gap_bytes": 0,
+            "logical_bytes": 524800,
+            "members": [
+              {
+                "offset_in_range": 0,
+                "segment_index": 2
+              }
+            ]
+          }
+        ]
+      },
+      "segments": [
+        {
+          "bytes": 921600,
+          "descriptor_index": 8,
+          "file_offset": 29536327680,
+          "tensor_name": "blk.0.ffn_down_exps.weight",
+          "tensor_offset": 0
+        },
+        {
+          "bytes": 524800,
+          "descriptor_index": 10,
+          "file_offset": 30009108480,
+          "tensor_name": "blk.0.ffn_gate_exps.weight",
+          "tensor_offset": 0
+        },
+        {
+          "bytes": 524800,
+          "descriptor_index": 14,
+          "file_offset": 30283584000,
+          "tensor_name": "blk.0.ffn_up_exps.weight",
+          "tensor_offset": 0
+        }
+      ],
+      "total_bytes": 1971200
+    }
+  ]
+}
