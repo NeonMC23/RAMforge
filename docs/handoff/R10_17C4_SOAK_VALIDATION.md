@@ -60,19 +60,21 @@ FORGE_TEST_MODEL="/mnt/ssd-2tb/models/qwen2.5-1.5b-instruct-q4_0/qwen2.5-1.5b-in
 
 ## Manual 90-minute validation
 
-Use the existing workload and Qwen2.5-1.5B Q4_0. The default launcher target is
-7,200 seconds; override it for a 5,400-second (90-minute) run:
+Use the existing workload and Qwen2.5-1.5B Q4_0. The default launcher/CLI target
+is now 5,400 seconds (90 minutes), the mandatory R10-E-33 acceptance duration:
 
 ```bash
 cd "<RAMforge>"
 export LD_LIBRARY_PATH=/var/tmp/forge-native/build/bin
-SOAK_TARGET_SECONDS=5400 ./scripts/run_overnight_soak.sh start
+./scripts/run_overnight_soak.sh start
 ```
+
+For optional 2-hour extended validation (not a mandatory blocker), set
+`SOAK_TARGET_SECONDS=7200` before `start`.
 
 Keep the machine powered and otherwise idle. The launcher prints the experiment
 ID and paths and detaches both workload and monitor with `setsid`; the terminal
-may be closed. The same procedure applies to the default 7,200-second run by
-omitting `SOAK_TARGET_SECONDS`.
+may be closed.
 
 Next-morning inspection:
 

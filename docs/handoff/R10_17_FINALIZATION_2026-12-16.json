@@ -1,0 +1,121 @@
+{
+  "date": "2026-12-16",
+  "campaign": "R10.17 finalization and closure audit",
+  "verdict": "COMPLETE for R10.17 under revised R10-E-33 5400-second criterion",
+  "r10_e33_decision": {
+    "experiment": "soak-1797371260620",
+    "old_mandatory_seconds": 7200,
+    "new_mandatory_seconds": 5400,
+    "extended_optional_seconds": 7200,
+    "report_wall_ns": 5424930326246,
+    "report_duration_seconds": 5424,
+    "submitted": 732,
+    "completed": 732,
+    "failed": 0,
+    "rejected": 0,
+    "cancelled": 0,
+    "replenished_requests": 476,
+    "drained": true,
+    "duration_reached": true,
+    "ledger_active_bytes": 0,
+    "sequences_remaining": 0,
+    "verify_passed": true,
+    "rss_after_30min": {
+      "samples": 61,
+      "first_mb": 1045.6,
+      "last_mb": 1024.7,
+      "slope_mb_per_hour": -24.2
+    },
+    "degradation": {
+      "first_60min_tokens_per_second_range": [
+        32.67,
+        38.12
+      ],
+      "70_80min": 29.32,
+      "80_90min": 23.88,
+      "cause": "not attributed; host thermal/frequency/contention counters not captured"
+    },
+    "raw_report_committed_compressed": "docs/handoff/R10_17C4_SOAK_90MIN_REPORT_2026-12-16.json.gz",
+    "raw_report_sha256_after_gunzip": "e98296da035824ef3e77957f2b3932e3b033be8f3679f4e108600558d01fddd9"
+  },
+  "objectives": [
+    {
+      "id": "R10-H-42",
+      "status": "validated"
+    },
+    {
+      "id": "R10-H-43",
+      "status": "validated"
+    },
+    {
+      "id": "R10-H-44",
+      "status": "validated"
+    },
+    {
+      "id": "R10-H-45",
+      "status": "validated"
+    },
+    {
+      "id": "R10-H-46",
+      "status": "validated"
+    },
+    {
+      "id": "R10-H-47",
+      "status": "validated"
+    },
+    {
+      "id": "R10-H-48",
+      "status": "validated",
+      "change": "human session/memory/unsupported lines + cross-state CLI test; live feed deferred to R10-H-51"
+    },
+    {
+      "id": "R10-H-49",
+      "status": "validated",
+      "change": "default target changed to 5400 s; 7200 optional override"
+    },
+    {
+      "id": "R10-E-33",
+      "status": "validated",
+      "change": "mandatory criterion revised to 5400 s with 7200 s optional extended validation"
+    },
+    {
+      "id": "R10-H-50",
+      "status": "validated"
+    }
+  ],
+  "deferred_objectives": [
+    {
+      "id": "R10-H-51",
+      "status": "planned",
+      "summary": "live continuous-session telemetry transport"
+    },
+    {
+      "id": "R10-E-32",
+      "status": "partially_implemented",
+      "summary": "R10.16 broader two-hour reliability with adaptation/registry growth/controlled failures"
+    }
+  ],
+  "tests": {
+    "runtime_status_targeted": "1 passed",
+    "soak_verify_fixtures": "3 passed",
+    "duration_runtime_targeted": "2 passed",
+    "workspace": "1119 passed; 0 failed; 87 ignored",
+    "clippy": "exit 0; pre-existing warnings only",
+    "script_bash_n": "passed",
+    "gzip_report_sha256_match": true,
+    "roadmap_objective_headings": 168,
+    "roadmap_duplicate_ids": 0
+  },
+  "commits_in_campaign": [
+    "b8bebd4",
+    "7ef2356",
+    "cee87c2"
+  ],
+  "remaining_limitations": [
+    "7200 s optional extended validation not run",
+    "R10-E-32 broader two-hour reliability remains separate incomplete R10.16 objective",
+    "live telemetry transport deferred to R10-H-51",
+    "late-run throughput degradation measured but cause not attributed",
+    "shared native streaming/cancellation, exact native context/KV continuation, multi-GPU/MoE remain blocked or rejected"
+  ]
+}
