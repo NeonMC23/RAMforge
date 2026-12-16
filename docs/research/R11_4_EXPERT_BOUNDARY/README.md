@@ -51,10 +51,12 @@ and
   policy (`prefetch_explicit`); no routing prediction is invented here.
 - The ForgeCore adapter forwards expert metadata, handler installation, static
   binding/unbinding, placement/consume readback and lifecycle/event queries.
-- `Cargo.toml` adds a local workspace `[patch]` override to the sibling
-  `../forgeCORE` checkout for these new APIs; the published workspace pin line
-  remains recorded and should be updated to a published forgeCORE revision once
-  that repository is pushed.
+- **Dependency status update (2026-12-16):** the temporary local `[patch]`
+  bridge to `../forgeCORE` was removed after forgeCORE's revision was pushed and
+  verified. RAMforge now pins the full immutable forgeCORE revision
+  `113d30febbec9542a14460d1033fd71aaea13908` from its Git remote, with no
+  sibling checkout required; see
+  [`docs/FORGECORE_INTEGRATION.md`](../../FORGECORE_INTEGRATION.md).
 
 ## 2. Acceptance coverage
 

@@ -7,7 +7,7 @@ RAMforge is the main local inference runtime product and central source of truth
 Dependency direction: `RAMforge Studio → RAMforge → forgeCORE → llama.cpp/ggml → hardware`.
 
 - **RAMforge** (this repository) owns inference orchestration and supervision, memory/resource/device management, model execution and lifecycle, the official `ramforge` CLI and `ramforge-tui`, runtime benchmarks/reliability/operational tooling, and stable integration interfaces.
-- **forgeCORE** (<https://github.com/NeonMC23/forgeCORE>) is the independent foundational native abstraction over llama.cpp/ggml. RAMforge consumes `forge-core` through its pinned Cargo dependency and does not call llama.cpp/ggml FFI directly.
+- **forgeCORE** (<https://github.com/NeonMC23/forgeCORE>) is the independent foundational native abstraction over llama.cpp/ggml. RAMforge consumes `forge-core` through a pinned immutable Git revision (`113d30febbec9542a14460d1033fd71aaea13908`) and does not call llama.cpp/ggml FFI directly. The consumption contract, fresh-checkout steps and deliberate upgrade procedure are in [docs/FORGECORE_INTEGRATION.md](docs/FORGECORE_INTEGRATION.md).
 - **RAMforge Studio** (<https://github.com/NeonMC23/RAMforge-Studio>, renamed from `NeonMC23/forge`) is the future model-engineering environment. Studio consumes RAMforge through stable interfaces; RAMforge does not depend on Studio.
 
 Integration surfaces available today are the official CLI (`--json` outputs), the local JSON-lines service (`ramforge serve --stdio`), and the Rust library crates. See the Studio foundation documentation for the ecosystem map and staged integration strategy: <https://github.com/NeonMC23/RAMforge-Studio/blob/main/docs/studio/INTEGRATION_CONTRACT.md>.
@@ -84,11 +84,15 @@ ramforge run MODEL.gguf --ram 8G --prompt "Hello" --backend forgecore
 Use `ramforge run ... --backend forgecore` to select it. The default
 `--backend legacy` path remains available as the comparison/reference
 `InferenceEngine`; ForgeCore failures never fall back to it implicitly. The
-adapter is pinned to verified ForgeCore commit
-`8d67cb466dba1ee013efc13ee152391602752473` and keeps direct
-`forge-sys` and llama.cpp/ggml FFI out of RAMforge. That ForgeCore revision
-exposes `ModelOptions::use_extra_bufts`, which RAMforge uses to disable CPU
-weight repacking when requested.
+adapter is pinned to verified forgeCORE commit
+`113d30febbec9542a14460d1033fd71aaea13908` through a Git dependency in the
+workspace manifest (no sibling checkout, no local `[patch]` override) and keeps
+direct `forge-sys` and llama.cpp/ggml FFI out of RAMforge. That forgeCORE
+revision exposes `ModelOptions::use_extra_bufts`, which RAMforge uses to
+disable CPU weight repacking when requested, along with the documented
+residency, observation and R11.3 expert-boundary APIs. The exact consumed
+interface and upgrade procedure are documented in
+[docs/FORGECORE_INTEGRATION.md](docs/FORGECORE_INTEGRATION.md).
 
 Phase 2 does not claim GPU, ForgeCore-native per-allocation accounting, or
 migration of the legacy numerical modules. RAMforge GGUF inspection, planning,
@@ -993,19 +997,36 @@ A Mistral 7B Q4_K_M GGUF (about 4.37 GB of weights, represented as llama-compati
 
 ## Build & Test
 
-`scripts/test.sh` resolves `FORGE_LLAMA_DIR` (defaulting to the sibling
-`native/` tree) and supplies the process-local `LD_LIBRARY_PATH` needed by the
-shared llama.cpp/ggml libraries. When
-`$FORGE_LLAMA_DIR/models/tiny-llama.gguf` exists, it also exports
-`FORGE_TEST_MODEL` so the real-adapter tests run instead of skipping. It does
-not modify system configuration.
+Cargo resolves `forge-core` from its pinned forgeCORE Git revision and its
+lockfile; no sibling forgeCORE source checkout is required. The native shared
+libraries are supplied separately through `FORGE_LLAMA_DIR`, pointing at the
+pinned llama.cpp/ggml v0.5.0 tree with forgeCORE's tracked patch applied (see
+forgeCORE `docs/NATIVE.md`). `scripts/test.sh` resolves `FORGE_LLAMA_DIR`
+(existing environment value, then a sibling `native/` tree, then
+`/var/tmp/forge-native`) and supplies the process-local `LD_LIBRARY_PATH`
+needed by the shared libraries. When `$FORGE_LLAMA_DIR/models/tiny-llama.gguf`
+exists, it also exports `FORGE_TEST_MODEL`; an explicit caller value always
+wins. The script does not modify system configuration.
 
 ```bash
-cargo fmt --all -- --check          # known pre-existing diffs; see PROJECT_STATE.md
-cargo check --workspace
+# Fresh checkout: provide the patched native build, then fetch the pinned
+# forgeCORE revision and build/test the workspace.
+export FORGE_LLAMA_DIR=/path/to/patched-native-tree
+cargo fetch --locked
+cargo check --workspace --locked
 scripts/test.sh --workspace --locked
-cargo clippy --workspace --all-targets --all-features -- -D warnings
+
+# Or invoke Cargo directly with the native loader path and fixture variable:
+#   LD_LIBRARY_PATH=$FORGE_LLAMA_DIR/build/bin FORGE_TEST_MODEL=... \
+#     cargo test --workspace --locked
+
+cargo fmt --all -- --check          # known pre-existing diffs; see PROJECT_STATE.md
+cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 ```
+
+See [docs/FORGECORE_INTEGRATION.md](docs/FORGECORE_INTEGRATION.md) for the
+exact pinned revision, supported API surface, ownership boundary and the
+deliberate forgeCORE upgrade procedure.
 
 ## Usage
 
