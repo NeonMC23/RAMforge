@@ -181,12 +181,129 @@
     "manifest": "docs/handoff/R10_17C4_SOAK_90MIN_MANIFEST_2026-12-16.json",
     "verify": "docs/handoff/R10_17C4_SOAK_90MIN_VERIFY_2026-12-16.json",
     "checkpoints": "docs/handoff/R10_17C4_SOAK_90MIN_CHECKPOINTS_2026-12-16.jsonl",
-    "raw_report_preserved_at": "artifacts/soak/soak-1797371260620/report.json"
+    "raw_report_preserved_at": "artifacts/soak/soak-1797371260620/report.json",
+    "raw_report_committed_compressed": "docs/handoff/R10_17C4_SOAK_90MIN_REPORT_2026-12-16.json.gz",
+    "raw_report_compressed_sha256": "74c2667758c92671cc6c41220c158913c36dc180e450af26e1340a575c59b4f2",
+    "raw_report_sha256_after_gunzip": "e98296da035824ef3e77957f2b3932e3b033be8f3679f4e108600558d01fddd9"
   },
   "notes": [
     "Workload remained active via controlled replenishment well past the initial 256 templates (476 replenished requests, 732 total completed).",
     "The child self-terminated after target 5400 s and drained active work, finishing at 5424.930 s report wall time.",
     "Verification used report totals.wall_ns and required timeout/drain/integrity checks with reasons=[].",
     "The full 79.7 MB raw report remains in the artifact directory; its SHA-256 is recorded above."
-  ]
+  ],
+  "degradation_analysis": {
+    "method": "10-minute completion bins from outcome admitted/completed monotonic timestamps; window throughput uses 600 s for full windows and actual first-to-last completion span for the final partial drain window; RSS linear slope over alive checkpoints after 30 min.",
+    "completed_requests": 732,
+    "replenished_requests": 476,
+    "template_cycles_equivalent": 2.86,
+    "overall_tokens_per_second": 33.91,
+    "bins": [
+      {
+        "window": "0-10 min",
+        "completed": 91,
+        "tokens": 22873,
+        "window_tokens_per_second": 38.12,
+        "latency_p50_ms": 22740.3,
+        "latency_p95_ms": 42277.2,
+        "queue_wait_p50_ms": 0.0
+      },
+      {
+        "window": "10-20 min",
+        "completed": 88,
+        "tokens": 22116,
+        "window_tokens_per_second": 36.86,
+        "latency_p50_ms": 29950.3,
+        "latency_p95_ms": 43638.9,
+        "queue_wait_p50_ms": 0.0
+      },
+      {
+        "window": "20-30 min",
+        "completed": 78,
+        "tokens": 19604,
+        "window_tokens_per_second": 32.67,
+        "latency_p50_ms": 33995.7,
+        "latency_p95_ms": 51587.3,
+        "queue_wait_p50_ms": 0.0
+      },
+      {
+        "window": "30-40 min",
+        "completed": 82,
+        "tokens": 20610,
+        "window_tokens_per_second": 34.35,
+        "latency_p50_ms": 31021.8,
+        "latency_p95_ms": 45632.6,
+        "queue_wait_p50_ms": 0.0
+      },
+      {
+        "window": "40-50 min",
+        "completed": 88,
+        "tokens": 22116,
+        "window_tokens_per_second": 36.86,
+        "latency_p50_ms": 29095.2,
+        "latency_p95_ms": 43467.6,
+        "queue_wait_p50_ms": 0.0
+      },
+      {
+        "window": "50-60 min",
+        "completed": 86,
+        "tokens": 21616,
+        "window_tokens_per_second": 36.03,
+        "latency_p50_ms": 29337.7,
+        "latency_p95_ms": 44637.2,
+        "queue_wait_p50_ms": 0.0
+      },
+      {
+        "window": "60-70 min",
+        "completed": 88,
+        "tokens": 22118,
+        "window_tokens_per_second": 36.86,
+        "latency_p50_ms": 28062.8,
+        "latency_p95_ms": 43421.3,
+        "queue_wait_p50_ms": 0.0
+      },
+      {
+        "window": "70-80 min",
+        "completed": 70,
+        "tokens": 17592,
+        "window_tokens_per_second": 29.32,
+        "latency_p50_ms": 30155.7,
+        "latency_p95_ms": 57384.9,
+        "queue_wait_p50_ms": 0.0
+      },
+      {
+        "window": "80-90 min",
+        "completed": 57,
+        "tokens": 14327,
+        "window_tokens_per_second": 23.88,
+        "latency_p50_ms": 45776.6,
+        "latency_p95_ms": 71354.9,
+        "queue_wait_p50_ms": 0.0
+      },
+      {
+        "window": "90-100 min",
+        "completed": 4,
+        "tokens": 1006,
+        "window_tokens_per_second": 82.77,
+        "latency_p50_ms": 31298.0,
+        "latency_p95_ms": 62701.1,
+        "queue_wait_p50_ms": 0.0
+      }
+    ],
+    "rss_kb_after_30min": {
+      "samples": 61,
+      "first": 1045.6,
+      "last": 1024.7,
+      "min": 1022.5,
+      "max": 1056.4,
+      "linear_slope_mb_per_hour": -24.2,
+      "interpretation": "no monotonic RSS growth after startup; slight downward drift over the final 60 minutes"
+    },
+    "observations": [
+      "RSS rises during model load/warm-up then stays around 1.02-1.06 GB from ~25 min onward with a slightly negative slope (-24.2 MB/h), consistent with no leak signal in this run.",
+      "Ledger bytes and remaining sequences are zero at drain; 732/732 requests complete with zero failures/rejections/cancellations; queue wait is 0 ms throughout.",
+      "Per-10-minute throughput is 32.67-38.12 tok/s in the first 60 min, 29.32 tok/s at 70-80 min and 23.88 tok/s at 80-90 min; final partial 90-100 min bin contains only the 4 active requests draining after target.",
+      "The late-run throughput decline (~35% by the final full window) is real measured degradation, not hidden; host thermal/frequency/contention counters were not captured, so its cause is not attributed. The session still completed cleanly and verified."
+    ]
+  }
 }
