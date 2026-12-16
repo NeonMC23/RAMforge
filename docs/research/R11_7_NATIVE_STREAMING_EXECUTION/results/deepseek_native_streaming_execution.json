@@ -1,0 +1,1109 @@
+{
+  "schema_version": 1,
+  "input": {
+    "model_path": "/mnt/ssd-2tb/models/DeepSeek-Coder-V2-Lite-Instruct-Q4_K_M/DeepSeek-Coder-V2-Lite-Instruct-Q4_K_M.gguf",
+    "prompt": "The capital of France is",
+    "context": 256,
+    "batch_tokens": 64,
+    "threads": 4,
+    "max_tokens": 1,
+    "budget_bytes": 1073741824,
+    "expert_cache": {
+      "weight": {
+        "resident_capacity_bytes": 268435456,
+        "staging_bytes": 8388608
+      },
+      "prefetch": {
+        "policy": "demand_only",
+        "lookahead_windows": 1,
+        "max_prefetch_units": 8,
+        "max_prefetch_bytes": 16777216,
+        "max_cache_fraction_bps": 8000,
+        "history_windows": 4,
+        "min_demand_count": 2
+      }
+    },
+    "async_config": {
+      "worker_count": 2,
+      "queue_capacity": 64
+    },
+    "kv_cache": {
+      "max_bytes": 33554432,
+      "max_entries": 4,
+      "max_snapshot_bytes": 33554432,
+      "min_prefix_tokens": 1,
+      "eviction_policy": "evict_unreferenced_lru"
+    },
+    "static_experts_per_layer": 2,
+    "failure_layer": 2,
+    "no_repack": true,
+    "no_prefetch": true
+  },
+  "model_id": "fnv1a64:651218c9f62095b5:size=10364416768",
+  "expert_count": 64,
+  "expert_used_count": 6,
+  "moe_layer_count": 26,
+  "baseline_generation": {
+    "text": " Paris",
+    "token_ids": [
+      8913
+    ],
+    "prompt_tokens": 6,
+    "prompt_reused_tokens": 0,
+    "generated_tokens": 1,
+    "prompt_processing_ns": 3826268690,
+    "time_to_first_token_ns": 3827492034,
+    "decode_ns": 18166,
+    "total_generation_ns": 3827508801,
+    "generation_tokens_per_second": 0.26126654489696627,
+    "decode_tokens_per_second": 0.0
+  },
+  "baseline_routing_observations": 26,
+  "baseline_complete_decode_observations": 1,
+  "selected_static_layer": 1,
+  "selected_static_experts": [
+    4,
+    8
+  ],
+  "routing_selection_complete_for_token": false,
+  "first_run": {
+    "generation": {
+      "text": " Paris",
+      "token_ids": [
+        8913
+      ],
+      "prompt_tokens": 6,
+      "prompt_reused_tokens": 0,
+      "generated_tokens": 1,
+      "prompt_processing_ns": 14255837365,
+      "time_to_first_token_ns": 14256855877,
+      "decode_ns": 13680,
+      "total_generation_ns": 14256868994,
+      "generation_tokens_per_second": 0.07014162790026686,
+      "decode_tokens_per_second": 0.0
+    },
+    "boundary_stats": {
+      "demand_requests": 52,
+      "demand_successes": 52,
+      "demand_failures": 0,
+      "release_completed": 52,
+      "release_cancelled": 0,
+      "release_failures": 0,
+      "active_windows": 0,
+      "experts_requested": 700,
+      "hits": 2,
+      "misses": 698,
+      "bytes_requested": 4001333248,
+      "bytes_loaded": 3988717568,
+      "physical_bytes_read": 3988717568,
+      "evictions": 655,
+      "evicted_bytes": 3733700608,
+      "rolled_back_bytes": 0,
+      "async_demand_windows": 52,
+      "async_requests": 700,
+      "async_joined_requests": 0,
+      "async_load_ns_total": 26487947237,
+      "last_error": null,
+      "injected_failure_layer": null
+    },
+    "async_stats": {
+      "worker_count": 2,
+      "queue_capacity": 64,
+      "submit_calls": 700,
+      "enqueued": 698,
+      "coalesced": 0,
+      "immediate_hits": 2,
+      "demand_submitted": 700,
+      "prefetch_submitted": 0,
+      "priority_upgrades": 0,
+      "prefetch_superseded": 0,
+      "started": 698,
+      "completed": 700,
+      "completed_hits": 2,
+      "completed_loads": 698,
+      "failed": 0,
+      "cancelled_queued": 0,
+      "cancelled_running": 0,
+      "queue_rejected": 0,
+      "worker_panics": 0,
+      "bytes_loaded": 3988717568,
+      "bytes_discarded": 0,
+      "queue_wait_ns_total": 42448708762,
+      "queue_wait_ns_max": 283924461,
+      "queue_wait_ns_min": 18030,
+      "load_ns_total": 26487947237,
+      "load_ns_max": 71658412,
+      "load_ns_min": 17206871,
+      "total_ns_total": 68936655999,
+      "total_ns_max": 301921387,
+      "total_ns_min": 33241086,
+      "current_queue_depth": 0,
+      "peak_queue_depth": 17,
+      "in_flight": 0,
+      "peak_in_flight": 19,
+      "running": 0,
+      "peak_running": 2,
+      "staging_buffers_allocated": 2,
+      "peak_staging_buffers_allocated": 2,
+      "staging_allocations": 2,
+      "staging_buffer_reuses": 696,
+      "staging_bytes_charged": 16777216,
+      "peak_staging_bytes_charged": 16777216,
+      "staging_released_bytes": 0,
+      "shutdown_requested": false,
+      "shutdown_complete": false
+    },
+    "lifecycle": {
+      "observer_installed": true,
+      "active_windows": 0,
+      "demand_windows": 52,
+      "completed_windows": 52,
+      "failed_windows": 0,
+      "cancelled_windows": 0,
+      "aborted_executions": 0
+    },
+    "kv_cache_stats": {
+      "max_bytes": 33554432,
+      "max_entries": 4,
+      "max_snapshot_bytes": 33554432,
+      "entries": 1,
+      "resident_bytes": 1383132,
+      "reserved_export_bytes": 0,
+      "bytes_charged": 1383132,
+      "peak_entries": 1,
+      "peak_bytes_charged": 1383132,
+      "active_leases": 0,
+      "peak_active_leases": 0,
+      "pending_exports": 0,
+      "stores_attempted": 1,
+      "stores_succeeded": 1,
+      "stores_failed": 0,
+      "store_replacements": 0,
+      "store_size_mismatches": 0,
+      "lookups": 1,
+      "lookup_hits": 0,
+      "lookup_misses": 1,
+      "restores_attempted": 0,
+      "restores_succeeded": 0,
+      "restores_failed": 0,
+      "restored_tokens": 0,
+      "evictions": 0,
+      "evicted_bytes": 0,
+      "explicit_releases": 0,
+      "released_bytes": 0,
+      "capacity_rejections": 0,
+      "budget_rejections": 0,
+      "shutdowns": 0
+    },
+    "bindings": [
+      {
+        "tensor_name": "blk.1.ffn_down_exps.weight",
+        "layer": 1,
+        "expert": 4,
+        "bytes": 3063808,
+        "binding_generation": 1,
+        "consume_count": 1,
+        "bound": true,
+        "effective_placement": "host-bound-slab"
+      },
+      {
+        "tensor_name": "blk.1.ffn_down_exps.weight",
+        "layer": 1,
+        "expert": 8,
+        "bytes": 3063808,
+        "binding_generation": 1,
+        "consume_count": 2,
+        "bound": true,
+        "effective_placement": "host-bound-slab"
+      },
+      {
+        "tensor_name": "blk.1.ffn_gate_exps.weight",
+        "layer": 1,
+        "expert": 4,
+        "bytes": 1622016,
+        "binding_generation": 1,
+        "consume_count": 1,
+        "bound": true,
+        "effective_placement": "host-bound-slab"
+      },
+      {
+        "tensor_name": "blk.1.ffn_gate_exps.weight",
+        "layer": 1,
+        "expert": 8,
+        "bytes": 1622016,
+        "binding_generation": 1,
+        "consume_count": 2,
+        "bound": true,
+        "effective_placement": "host-bound-slab"
+      },
+      {
+        "tensor_name": "blk.1.ffn_up_exps.weight",
+        "layer": 1,
+        "expert": 4,
+        "bytes": 1622016,
+        "binding_generation": 1,
+        "consume_count": 1,
+        "bound": true,
+        "effective_placement": "host-bound-slab"
+      },
+      {
+        "tensor_name": "blk.1.ffn_up_exps.weight",
+        "layer": 1,
+        "expert": 8,
+        "bytes": 1622016,
+        "binding_generation": 1,
+        "consume_count": 2,
+        "bound": true,
+        "effective_placement": "host-bound-slab"
+      }
+    ],
+    "static_placement": {
+      "schema_version": 1,
+      "model_id": "fnv1a64:651218c9f62095b5:size=10364416768",
+      "layer": 1,
+      "experts": [
+        4,
+        8
+      ],
+      "bindings": [
+        {
+          "tensor_name": "blk.1.ffn_down_exps.weight",
+          "expert": 4,
+          "bytes": 3063808,
+          "binding_generation": 1,
+          "effective_placement": "host-bound-slab",
+          "consume_count": 0
+        },
+        {
+          "tensor_name": "blk.1.ffn_down_exps.weight",
+          "expert": 8,
+          "bytes": 3063808,
+          "binding_generation": 1,
+          "effective_placement": "host-bound-slab",
+          "consume_count": 0
+        },
+        {
+          "tensor_name": "blk.1.ffn_gate_exps.weight",
+          "expert": 4,
+          "bytes": 1622016,
+          "binding_generation": 1,
+          "effective_placement": "host-bound-slab",
+          "consume_count": 0
+        },
+        {
+          "tensor_name": "blk.1.ffn_gate_exps.weight",
+          "expert": 8,
+          "bytes": 1622016,
+          "binding_generation": 1,
+          "effective_placement": "host-bound-slab",
+          "consume_count": 0
+        },
+        {
+          "tensor_name": "blk.1.ffn_up_exps.weight",
+          "expert": 4,
+          "bytes": 1622016,
+          "binding_generation": 1,
+          "effective_placement": "host-bound-slab",
+          "consume_count": 0
+        },
+        {
+          "tensor_name": "blk.1.ffn_up_exps.weight",
+          "expert": 8,
+          "bytes": 1622016,
+          "binding_generation": 1,
+          "effective_placement": "host-bound-slab",
+          "consume_count": 0
+        }
+      ],
+      "native_binding_generation": 1,
+      "native_copied_bytes": 12615680,
+      "native_slab_bytes": 12615680,
+      "window": {
+        "schema_version": 1,
+        "window_id": 1,
+        "layer": 1,
+        "experts": [
+          {
+            "model": "fnv1a64:651218c9f62095b5:size=10364416768",
+            "layer": 1,
+            "expert": 4
+          },
+          {
+            "model": "fnv1a64:651218c9f62095b5:size=10364416768",
+            "layer": 1,
+            "expert": 8
+          }
+        ],
+        "hits": 0,
+        "misses": 2,
+        "bytes_requested": 12615680,
+        "bytes_loaded": 12615680,
+        "physical_bytes_read": 12615680,
+        "evicted_units": [],
+        "prefetch_useful_units": 0,
+        "prefetch_useful_bytes": 0,
+        "load_ns": 49802816
+      },
+      "completion": {
+        "schema_version": 1,
+        "window_id": 1,
+        "layer": 1,
+        "released_pins": 2,
+        "retained_new_units": [
+          {
+            "model": "fnv1a64:651218c9f62095b5:size=10364416768",
+            "layer": 1,
+            "expert": 4
+          },
+          {
+            "model": "fnv1a64:651218c9f62095b5:size=10364416768",
+            "layer": 1,
+            "expert": 8
+          }
+        ],
+        "rolled_back_units": [],
+        "rolled_back_bytes": 0
+      },
+      "cache_stats_after": {
+        "demand_windows": 1,
+        "completed_windows": 1,
+        "cancelled_windows": 0,
+        "failed_windows": 0,
+        "active_windows": 0,
+        "demand_requests": 2,
+        "demand_hits": 0,
+        "demand_misses": 2,
+        "demand_bytes_requested": 12615680,
+        "demand_bytes_loaded": 12615680,
+        "demand_load_ns": 49698551,
+        "demand_evictions": 0,
+        "demand_evicted_bytes": 0,
+        "window_rollbacks": 0,
+        "window_rollback_evictions": 0,
+        "prefetch": {
+          "runs": 0,
+          "runs_cancelled": 0,
+          "runs_failed": 0,
+          "candidates": 0,
+          "attempted": 0,
+          "loaded_units": 0,
+          "loaded_bytes": 0,
+          "already_resident": 0,
+          "useful_units": 0,
+          "useful_bytes": 0,
+          "wasted_units": 0,
+          "wasted_bytes": 0,
+          "pending_unused_units": 0,
+          "pending_unused_bytes": 0,
+          "skipped_unit_limit": 0,
+          "skipped_byte_limit": 0,
+          "skipped_capacity": 0,
+          "skipped_budget": 0,
+          "skipped_backpressure": 0,
+          "cancelled_units": 0,
+          "failed_units": 0,
+          "failed": 0
+        }
+      },
+      "budget_after": {
+        "schema_version": 1,
+        "total_bytes": 1073741824,
+        "used_bytes": 21004288,
+        "peak_used_bytes": 21004288,
+        "available_bytes": 1052737536,
+        "used_bps": 195,
+        "pressure": "normal",
+        "allocation_count": 7,
+        "categories": [
+          {
+            "category": "model_weights",
+            "bytes": 0
+          },
+          {
+            "category": "experts",
+            "bytes": 12615680
+          },
+          {
+            "category": "staging",
+            "bytes": 8388608
+          },
+          {
+            "category": "kv_cache",
+            "bytes": 0
+          },
+          {
+            "category": "other",
+            "bytes": 0
+          }
+        ]
+      },
+      "notes": [
+        "actual selected slices were loaded through the R11.2 host expert cache and copied into native-owned aligned host slabs",
+        "native_slab_bytes are owned by ForgeCore/native and are separate from the RAMforge SharedMemoryBudget snapshot",
+        "bindings are static host placement only; no GPU/VRAM residency or transfer is claimed"
+      ]
+    },
+    "budget": {
+      "schema_version": 1,
+      "total_bytes": 1073741824,
+      "used_bytes": 294181596,
+      "peak_used_bytes": 294902492,
+      "available_bytes": 779560228,
+      "used_bps": 2739,
+      "pressure": "normal",
+      "allocation_count": 139,
+      "categories": [
+        {
+          "category": "model_weights",
+          "bytes": 0
+        },
+        {
+          "category": "experts",
+          "bytes": 267632640
+        },
+        {
+          "category": "staging",
+          "bytes": 25165824
+        },
+        {
+          "category": "kv_cache",
+          "bytes": 1383132
+        },
+        {
+          "category": "other",
+          "bytes": 0
+        }
+      ]
+    }
+  },
+  "second_run": {
+    "generation": {
+      "text": " Paris",
+      "token_ids": [
+        8913
+      ],
+      "prompt_tokens": 6,
+      "prompt_reused_tokens": 5,
+      "generated_tokens": 1,
+      "prompt_processing_ns": 3242564312,
+      "time_to_first_token_ns": 3243753201,
+      "decode_ns": 40517,
+      "total_generation_ns": 3243788766,
+      "generation_tokens_per_second": 0.30828147950987755,
+      "decode_tokens_per_second": 0.0
+    },
+    "boundary_stats": {
+      "demand_requests": 78,
+      "demand_successes": 78,
+      "demand_failures": 0,
+      "release_completed": 78,
+      "release_cancelled": 0,
+      "release_failures": 0,
+      "active_windows": 0,
+      "experts_requested": 856,
+      "hits": 3,
+      "misses": 853,
+      "bytes_requested": 4894523392,
+      "bytes_loaded": 4875599872,
+      "physical_bytes_read": 4875599872,
+      "evictions": 809,
+      "evicted_bytes": 4617519104,
+      "rolled_back_bytes": 0,
+      "async_demand_windows": 78,
+      "async_requests": 856,
+      "async_joined_requests": 0,
+      "async_load_ns_total": 32098297943,
+      "last_error": null,
+      "injected_failure_layer": null
+    },
+    "async_stats": {
+      "worker_count": 2,
+      "queue_capacity": 64,
+      "submit_calls": 856,
+      "enqueued": 853,
+      "coalesced": 0,
+      "immediate_hits": 3,
+      "demand_submitted": 856,
+      "prefetch_submitted": 0,
+      "priority_upgrades": 0,
+      "prefetch_superseded": 0,
+      "started": 853,
+      "completed": 856,
+      "completed_hits": 3,
+      "completed_loads": 853,
+      "failed": 0,
+      "cancelled_queued": 0,
+      "cancelled_running": 0,
+      "queue_rejected": 0,
+      "worker_panics": 0,
+      "bytes_loaded": 4875599872,
+      "bytes_discarded": 0,
+      "queue_wait_ns_total": 46251960047,
+      "queue_wait_ns_max": 283924461,
+      "queue_wait_ns_min": 18030,
+      "load_ns_total": 32098297943,
+      "load_ns_max": 71658412,
+      "load_ns_min": 17206871,
+      "total_ns_total": 78350257990,
+      "total_ns_max": 301921387,
+      "total_ns_min": 32989169,
+      "current_queue_depth": 0,
+      "peak_queue_depth": 17,
+      "in_flight": 0,
+      "peak_in_flight": 19,
+      "running": 0,
+      "peak_running": 2,
+      "staging_buffers_allocated": 2,
+      "peak_staging_buffers_allocated": 2,
+      "staging_allocations": 2,
+      "staging_buffer_reuses": 851,
+      "staging_bytes_charged": 16777216,
+      "peak_staging_bytes_charged": 16777216,
+      "staging_released_bytes": 0,
+      "shutdown_requested": false,
+      "shutdown_complete": false
+    },
+    "lifecycle": {
+      "observer_installed": true,
+      "active_windows": 0,
+      "demand_windows": 26,
+      "completed_windows": 26,
+      "failed_windows": 0,
+      "cancelled_windows": 0,
+      "aborted_executions": 0
+    },
+    "kv_cache_stats": {
+      "max_bytes": 33554432,
+      "max_entries": 4,
+      "max_snapshot_bytes": 33554432,
+      "entries": 1,
+      "resident_bytes": 1383132,
+      "reserved_export_bytes": 0,
+      "bytes_charged": 1383132,
+      "peak_entries": 1,
+      "peak_bytes_charged": 1383132,
+      "active_leases": 0,
+      "peak_active_leases": 1,
+      "pending_exports": 0,
+      "stores_attempted": 1,
+      "stores_succeeded": 1,
+      "stores_failed": 0,
+      "store_replacements": 0,
+      "store_size_mismatches": 0,
+      "lookups": 2,
+      "lookup_hits": 1,
+      "lookup_misses": 1,
+      "restores_attempted": 1,
+      "restores_succeeded": 1,
+      "restores_failed": 0,
+      "restored_tokens": 5,
+      "evictions": 0,
+      "evicted_bytes": 0,
+      "explicit_releases": 0,
+      "released_bytes": 0,
+      "capacity_rejections": 0,
+      "budget_rejections": 0,
+      "shutdowns": 0
+    },
+    "bindings": [
+      {
+        "tensor_name": "blk.1.ffn_down_exps.weight",
+        "layer": 1,
+        "expert": 4,
+        "bytes": 3063808,
+        "binding_generation": 1,
+        "consume_count": 0,
+        "bound": true,
+        "effective_placement": "host-bound-slab"
+      },
+      {
+        "tensor_name": "blk.1.ffn_down_exps.weight",
+        "layer": 1,
+        "expert": 8,
+        "bytes": 3063808,
+        "binding_generation": 1,
+        "consume_count": 1,
+        "bound": true,
+        "effective_placement": "host-bound-slab"
+      },
+      {
+        "tensor_name": "blk.1.ffn_gate_exps.weight",
+        "layer": 1,
+        "expert": 4,
+        "bytes": 1622016,
+        "binding_generation": 1,
+        "consume_count": 0,
+        "bound": true,
+        "effective_placement": "host-bound-slab"
+      },
+      {
+        "tensor_name": "blk.1.ffn_gate_exps.weight",
+        "layer": 1,
+        "expert": 8,
+        "bytes": 1622016,
+        "binding_generation": 1,
+        "consume_count": 1,
+        "bound": true,
+        "effective_placement": "host-bound-slab"
+      },
+      {
+        "tensor_name": "blk.1.ffn_up_exps.weight",
+        "layer": 1,
+        "expert": 4,
+        "bytes": 1622016,
+        "binding_generation": 1,
+        "consume_count": 0,
+        "bound": true,
+        "effective_placement": "host-bound-slab"
+      },
+      {
+        "tensor_name": "blk.1.ffn_up_exps.weight",
+        "layer": 1,
+        "expert": 8,
+        "bytes": 1622016,
+        "binding_generation": 1,
+        "consume_count": 1,
+        "bound": true,
+        "effective_placement": "host-bound-slab"
+      }
+    ],
+    "static_placement": {
+      "schema_version": 1,
+      "model_id": "fnv1a64:651218c9f62095b5:size=10364416768",
+      "layer": 1,
+      "experts": [
+        4,
+        8
+      ],
+      "bindings": [
+        {
+          "tensor_name": "blk.1.ffn_down_exps.weight",
+          "expert": 4,
+          "bytes": 3063808,
+          "binding_generation": 1,
+          "effective_placement": "host-bound-slab",
+          "consume_count": 0
+        },
+        {
+          "tensor_name": "blk.1.ffn_down_exps.weight",
+          "expert": 8,
+          "bytes": 3063808,
+          "binding_generation": 1,
+          "effective_placement": "host-bound-slab",
+          "consume_count": 0
+        },
+        {
+          "tensor_name": "blk.1.ffn_gate_exps.weight",
+          "expert": 4,
+          "bytes": 1622016,
+          "binding_generation": 1,
+          "effective_placement": "host-bound-slab",
+          "consume_count": 0
+        },
+        {
+          "tensor_name": "blk.1.ffn_gate_exps.weight",
+          "expert": 8,
+          "bytes": 1622016,
+          "binding_generation": 1,
+          "effective_placement": "host-bound-slab",
+          "consume_count": 0
+        },
+        {
+          "tensor_name": "blk.1.ffn_up_exps.weight",
+          "expert": 4,
+          "bytes": 1622016,
+          "binding_generation": 1,
+          "effective_placement": "host-bound-slab",
+          "consume_count": 0
+        },
+        {
+          "tensor_name": "blk.1.ffn_up_exps.weight",
+          "expert": 8,
+          "bytes": 1622016,
+          "binding_generation": 1,
+          "effective_placement": "host-bound-slab",
+          "consume_count": 0
+        }
+      ],
+      "native_binding_generation": 1,
+      "native_copied_bytes": 12615680,
+      "native_slab_bytes": 12615680,
+      "window": {
+        "schema_version": 1,
+        "window_id": 54,
+        "layer": 1,
+        "experts": [
+          {
+            "model": "fnv1a64:651218c9f62095b5:size=10364416768",
+            "layer": 1,
+            "expert": 4
+          },
+          {
+            "model": "fnv1a64:651218c9f62095b5:size=10364416768",
+            "layer": 1,
+            "expert": 8
+          }
+        ],
+        "hits": 0,
+        "misses": 2,
+        "bytes_requested": 12615680,
+        "bytes_loaded": 12615680,
+        "physical_bytes_read": 12615680,
+        "evicted_units": [
+          {
+            "model": "fnv1a64:651218c9f62095b5:size=10364416768",
+            "layer": 19,
+            "expert": 56
+          },
+          {
+            "model": "fnv1a64:651218c9f62095b5:size=10364416768",
+            "layer": 19,
+            "expert": 59
+          },
+          {
+            "model": "fnv1a64:651218c9f62095b5:size=10364416768",
+            "layer": 19,
+            "expert": 60
+          }
+        ],
+        "prefetch_useful_units": 0,
+        "prefetch_useful_bytes": 0,
+        "load_ns": 51608011
+      },
+      "completion": {
+        "schema_version": 1,
+        "window_id": 54,
+        "layer": 1,
+        "released_pins": 2,
+        "retained_new_units": [
+          {
+            "model": "fnv1a64:651218c9f62095b5:size=10364416768",
+            "layer": 1,
+            "expert": 4
+          },
+          {
+            "model": "fnv1a64:651218c9f62095b5:size=10364416768",
+            "layer": 1,
+            "expert": 8
+          }
+        ],
+        "rolled_back_units": [],
+        "rolled_back_bytes": 0
+      },
+      "cache_stats_after": {
+        "demand_windows": 54,
+        "completed_windows": 54,
+        "cancelled_windows": 0,
+        "failed_windows": 0,
+        "active_windows": 0,
+        "demand_requests": 704,
+        "demand_hits": 2,
+        "demand_misses": 702,
+        "demand_bytes_requested": 4026564608,
+        "demand_bytes_loaded": 4013948928,
+        "demand_load_ns": 26589160064,
+        "demand_evictions": 658,
+        "demand_evicted_bytes": 3749380096,
+        "window_rollbacks": 0,
+        "window_rollback_evictions": 0,
+        "prefetch": {
+          "runs": 0,
+          "runs_cancelled": 0,
+          "runs_failed": 0,
+          "candidates": 0,
+          "attempted": 0,
+          "loaded_units": 0,
+          "loaded_bytes": 0,
+          "already_resident": 0,
+          "useful_units": 0,
+          "useful_bytes": 0,
+          "wasted_units": 0,
+          "wasted_bytes": 0,
+          "pending_unused_units": 0,
+          "pending_unused_bytes": 0,
+          "skipped_unit_limit": 0,
+          "skipped_byte_limit": 0,
+          "skipped_capacity": 0,
+          "skipped_budget": 0,
+          "skipped_backpressure": 0,
+          "cancelled_units": 0,
+          "failed_units": 0,
+          "failed": 0
+        }
+      },
+      "budget_after": {
+        "schema_version": 1,
+        "total_bytes": 1073741824,
+        "used_bytes": 291117788,
+        "peak_used_bytes": 294902492,
+        "available_bytes": 782624036,
+        "used_bps": 2711,
+        "pressure": "normal",
+        "allocation_count": 136,
+        "categories": [
+          {
+            "category": "model_weights",
+            "bytes": 0
+          },
+          {
+            "category": "experts",
+            "bytes": 264568832
+          },
+          {
+            "category": "staging",
+            "bytes": 25165824
+          },
+          {
+            "category": "kv_cache",
+            "bytes": 1383132
+          },
+          {
+            "category": "other",
+            "bytes": 0
+          }
+        ]
+      },
+      "notes": [
+        "actual selected slices were loaded through the R11.2 host expert cache and copied into native-owned aligned host slabs",
+        "native_slab_bytes are owned by ForgeCore/native and are separate from the RAMforge SharedMemoryBudget snapshot",
+        "bindings are static host placement only; no GPU/VRAM residency or transfer is claimed"
+      ]
+    },
+    "budget": {
+      "schema_version": 1,
+      "total_bytes": 1073741824,
+      "used_bytes": 294181596,
+      "peak_used_bytes": 294902492,
+      "available_bytes": 779560228,
+      "used_bps": 2739,
+      "pressure": "normal",
+      "allocation_count": 139,
+      "categories": [
+        {
+          "category": "model_weights",
+          "bytes": 0
+        },
+        {
+          "category": "experts",
+          "bytes": 267632640
+        },
+        {
+          "category": "staging",
+          "bytes": 25165824
+        },
+        {
+          "category": "kv_cache",
+          "bytes": 1383132
+        },
+        {
+          "category": "other",
+          "bytes": 0
+        }
+      ]
+    }
+  },
+  "cancellation": {
+    "returned_cancelled": true,
+    "boundary_stats": {
+      "demand_requests": 104,
+      "demand_successes": 104,
+      "demand_failures": 0,
+      "release_completed": 104,
+      "release_cancelled": 0,
+      "release_failures": 0,
+      "active_windows": 0,
+      "experts_requested": 1012,
+      "hits": 3,
+      "misses": 1009,
+      "bytes_requested": 5787713536,
+      "bytes_loaded": 5768790016,
+      "physical_bytes_read": 5768790016,
+      "evictions": 965,
+      "evicted_bytes": 5510709248,
+      "rolled_back_bytes": 0,
+      "async_demand_windows": 104,
+      "async_requests": 1012,
+      "async_joined_requests": 0,
+      "async_load_ns_total": 37716483969,
+      "last_error": null,
+      "injected_failure_layer": null
+    },
+    "lifecycle": {
+      "observer_installed": true,
+      "active_windows": 0,
+      "demand_windows": 52,
+      "completed_windows": 52,
+      "failed_windows": 0,
+      "cancelled_windows": 0,
+      "aborted_executions": 0
+    }
+  },
+  "failure": {
+    "injected_layer": 2,
+    "error": "execution: ForgeCore decode: decode error: execution aborted at expert demand boundary: expert demand handler failed: injected RAMforge expert boundary failure at layer 2",
+    "service_state_after_failure": "Ready",
+    "boundary_stats": {
+      "demand_requests": 105,
+      "demand_successes": 105,
+      "demand_failures": 1,
+      "release_completed": 105,
+      "release_cancelled": 0,
+      "release_failures": 0,
+      "active_windows": 0,
+      "experts_requested": 1018,
+      "hits": 3,
+      "misses": 1015,
+      "bytes_requested": 5825560576,
+      "bytes_loaded": 5806637056,
+      "physical_bytes_read": 5806637056,
+      "evictions": 972,
+      "evicted_bytes": 5551620096,
+      "rolled_back_bytes": 0,
+      "async_demand_windows": 105,
+      "async_requests": 1018,
+      "async_joined_requests": 0,
+      "async_load_ns_total": 37957258388,
+      "last_error": "injected RAMforge expert boundary failure at layer 2",
+      "injected_failure_layer": null
+    },
+    "lifecycle": {
+      "observer_installed": true,
+      "active_windows": 0,
+      "demand_windows": 54,
+      "completed_windows": 53,
+      "failed_windows": 1,
+      "cancelled_windows": 0,
+      "aborted_executions": 1
+    }
+  },
+  "expert_close": {
+    "schema_version": 1,
+    "active_windows_cancelled": 0,
+    "pending_prefetch_wasted_units": 0,
+    "pending_prefetch_wasted_bytes": 0,
+    "async_shutdown": {
+      "schema_version": 1,
+      "worker_count": 2,
+      "workers_joined": 2,
+      "queued_cancelled": 0,
+      "running_cancellation_requested": 0,
+      "remaining_in_flight": 0,
+      "staging_released_bytes": 16777216,
+      "worker_panics": 0,
+      "shutdown_complete": true,
+      "repeated": false
+    }
+  },
+  "kv_shutdown": {
+    "schema_version": 1,
+    "entries_released": 1,
+    "pending_exports_released": 0,
+    "bytes_released": 1383132,
+    "budget_used_before": 1383132,
+    "budget_used_after": 0,
+    "shutdown_complete": true,
+    "repeated": false
+  },
+  "kv_accounting_before_shutdown": {
+    "schema_version": 1,
+    "ok": true,
+    "expected_entries": 1,
+    "expected_pending": 0,
+    "expected_bytes": 1383132,
+    "tracked_bytes": 1383132,
+    "budget_charge_names": 1,
+    "budget_bytes": 1383132,
+    "issues": []
+  },
+  "kv_accounting_after_shutdown": {
+    "schema_version": 1,
+    "ok": true,
+    "expected_entries": 0,
+    "expected_pending": 0,
+    "expected_bytes": 0,
+    "tracked_bytes": 0,
+    "budget_charge_names": 0,
+    "budget_bytes": 0,
+    "issues": []
+  },
+  "budget_before_cleanup": {
+    "schema_version": 1,
+    "total_bytes": 1073741824,
+    "used_bytes": 291117788,
+    "peak_used_bytes": 294902492,
+    "available_bytes": 782624036,
+    "used_bps": 2711,
+    "pressure": "normal",
+    "allocation_count": 136,
+    "categories": [
+      {
+        "category": "model_weights",
+        "bytes": 0
+      },
+      {
+        "category": "experts",
+        "bytes": 264568832
+      },
+      {
+        "category": "staging",
+        "bytes": 25165824
+      },
+      {
+        "category": "kv_cache",
+        "bytes": 1383132
+      },
+      {
+        "category": "other",
+        "bytes": 0
+      }
+    ]
+  },
+  "budget_after_cleanup": {
+    "schema_version": 1,
+    "total_bytes": 1073741824,
+    "used_bytes": 0,
+    "peak_used_bytes": 294902492,
+    "available_bytes": 1073741824,
+    "used_bps": 0,
+    "pressure": "normal",
+    "allocation_count": 0,
+    "categories": [
+      {
+        "category": "model_weights",
+        "bytes": 0
+      },
+      {
+        "category": "experts",
+        "bytes": 0
+      },
+      {
+        "category": "staging",
+        "bytes": 0
+      },
+      {
+        "category": "kv_cache",
+        "bytes": 0
+      },
+      {
+        "category": "other",
+        "bytes": 0
+      }
+    ]
+  },
+  "verification_passed": true,
+  "verification_notes": [
+    "real InferenceService native decode with actual post-top-k MoE routing callbacks; no synthetic trace",
+    "static selected experts were chosen from the baseline's actual routing observation and copied to native host slabs; consume_count proves native MUL_MAT_ID consumption for those slices only",
+    "unbound live demand requests load/pin RAMforge expert cache bytes and use native model-storage fallback; live consumed bytes are not claimed for unbound slices",
+    "R11.3 async runtime and R11.6 native KV snapshot cache share one SharedMemoryBudget during real generation",
+    "cancellation is cooperative between decode steps; native demand callbacks are synchronous",
+    "the second run restores the KV prefix and decodes only the final prompt token; first-token-routed static experts may only be partially consumed on that shorter decode path, while the first run's consume_count proves native consumption of statically bound slices"
+  ],
+  "failure_events": [],
+  "wall_ns": 27221950567,
+  "notes": [
+    "real native model execution integration benchmark; not a sustained throughput benchmark",
+    "no dense weight streaming, dynamic per-layer expert binding, paged KV attention, or GPU/VRAM transfer is implemented or claimed",
+    "native model/context allocations remain outside RAMforge MemoryBudget; budget covers expert cache/staging and native KV snapshots"
+  ]
+}

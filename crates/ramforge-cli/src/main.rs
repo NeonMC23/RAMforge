@@ -2691,6 +2691,55 @@ enum MoeCommands {
         #[arg(long)]
         json: bool,
     },
+    /// Run real native MoE inference with async expert boundary and native KV state cache
+    NativeExecBench {
+        model: PathBuf,
+        #[arg(long, default_value = "The capital of France is")]
+        prompt: String,
+        #[arg(long, default_value_t = 256)]
+        context: u32,
+        #[arg(long, default_value_t = 64)]
+        batch_tokens: u32,
+        /// CPU threads (0 = physical cores)
+        #[arg(long, default_value_t = 0)]
+        threads: u32,
+        #[arg(long, default_value_t = 1)]
+        max_tokens: u32,
+        /// Shared budget total for async expert cache/staging and native KV snapshots
+        #[arg(long, default_value = "1GiB")]
+        ram: String,
+        /// Maximum resident expert cache bytes
+        #[arg(long, default_value = "256MiB")]
+        cache: String,
+        /// Per-worker reusable staging buffer capacity
+        #[arg(long, default_value = "8MiB")]
+        staging: String,
+        /// Number of async storage workers (1..=64)
+        #[arg(long, default_value_t = 2)]
+        workers: u32,
+        /// Maximum queued async requests
+        #[arg(long, default_value_t = 64)]
+        queue_capacity: u32,
+        /// Native KV snapshot cache internal byte cap (shares --ram budget)
+        #[arg(long, default_value = "32MiB")]
+        kv_cache: String,
+        #[arg(long, default_value_t = 4)]
+        kv_max_entries: u32,
+        #[arg(long, default_value_t = 1)]
+        kv_min_prefix_tokens: u32,
+        /// Bind this many actual baseline-routed experts for native consumption proof (0 disables)
+        #[arg(long, default_value_t = 2)]
+        static_experts: u32,
+        /// Injected expert-demand failure layer for cleanup validation (0 disables)
+        #[arg(long, default_value_t = 2)]
+        failure_layer: u32,
+        #[arg(long)]
+        no_repack: bool,
+        #[arg(long)]
+        no_prefetch: bool,
+        #[arg(long)]
+        json: bool,
+    },
     /// Analyze a saved routing report and produce a hot/cold working set
     Profile {
         model: PathBuf,
@@ -31703,6 +31752,205 @@ fn run_moe(command: MoeCommands) -> anyhow::Result<()> {
                 for note in &report.notes {
                     println!("  note: {note}");
                 }
+            }
+            Ok(())
+        }
+        MoeCommands::NativeExecBench {
+            model,
+            prompt,
+            context,
+            batch_tokens,
+            threads,
+            max_tokens,
+            ram,
+            cache,
+            staging,
+            workers,
+            queue_capacity,
+            kv_cache,
+            kv_max_entries,
+            kv_min_prefix_tokens,
+            static_experts,
+            failure_layer,
+            no_repack,
+            no_prefetch,
+            json,
+        } => {
+            let budget_bytes = parse_memory_size(&ram)
+                .map_err(|error| anyhow::anyhow!("invalid --ram: {error}"))?;
+            let cache_bytes = parse_memory_size(&cache)
+                .map_err(|error| anyhow::anyhow!("invalid --cache: {error}"))?;
+            let staging_bytes = parse_memory_size(&staging)
+                .map_err(|error| anyhow::anyhow!("invalid --staging: {error}"))?;
+            let kv_cache_bytes = parse_memory_size(&kv_cache)
+                .map_err(|error| anyhow::anyhow!("invalid --kv-cache: {error}"))?;
+            let threads = resolve_thread_count(threads)?;
+            let input = ramforge_runtime::NativeExecutionBenchmarkInput {
+                model_path: model.to_string_lossy().into_owned(),
+                prompt,
+                context,
+                batch_tokens,
+                threads,
+                max_tokens,
+                budget_bytes,
+                expert_cache: ramforge_runtime::ExpertCacheConfig {
+                    weight: ramforge_runtime::WeightStreamingConfig {
+                        resident_capacity_bytes: cache_bytes,
+                        staging_bytes,
+                    },
+                    prefetch: ramforge_runtime::PrefetchConfig::demand_only(),
+                },
+                async_config: ramforge_runtime::AsyncStreamingConfig {
+                    worker_count: workers,
+                    queue_capacity,
+                },
+                kv_cache: ramforge_runtime::NativeKvStateConfig {
+                    max_bytes: kv_cache_bytes,
+                    max_entries: kv_max_entries,
+                    max_snapshot_bytes: kv_cache_bytes,
+                    min_prefix_tokens: kv_min_prefix_tokens,
+                    eviction_policy: ramforge_runtime::KvEvictionPolicy::EvictUnreferencedLru,
+                },
+                static_experts_per_layer: static_experts,
+                failure_layer: (failure_layer > 0).then_some(failure_layer),
+                no_repack,
+                no_prefetch,
+            };
+            let report = ramforge_runtime::run_native_execution_benchmark(&input)
+                .map_err(|error| anyhow::anyhow!(error))?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                println!(
+                    "Native execution integration (real InferenceService decode with async expert boundary + native KV state; verified={}): model_id={} moe_layers={} expert_count={} used={:?} budget={} wall={:.3}ms",
+                    report.verification_passed,
+                    report.model_id,
+                    report.moe_layer_count,
+                    report.expert_count,
+                    report.expert_used_count,
+                    format_bytes(report.input.budget_bytes),
+                    report.wall_ns as f64 / 1e6
+                );
+                println!(
+                    "  baseline: tokens={:?} prompt_tokens={} generated={} text_len={}",
+                    report.baseline_generation.token_ids,
+                    report.baseline_generation.prompt_tokens,
+                    report.baseline_generation.generated_tokens,
+                    report.baseline_generation.text.len()
+                );
+                println!(
+                    "  selected static placement: layer={:?} experts={:?} complete_obs={:?} routing_observations={}",
+                    report.selected_static_layer,
+                    report.selected_static_experts,
+                    report.routing_selection_complete_for_token,
+                    report.baseline_routing_observations
+                );
+                for (label, run) in [("first", &report.first_run), ("second", &report.second_run)] {
+                    let stats = &run.boundary_stats;
+                    let async_summary = run
+                        .async_stats
+                        .as_ref()
+                        .map(|stats| {
+                            format!(
+                                "completed_loads={} bytes_loaded={} cancelled_q/r={}/{} failed={} peak_running={} peak_staging_buffers={}",
+                                stats.completed_loads,
+                                stats.bytes_loaded,
+                                stats.cancelled_queued,
+                                stats.cancelled_running,
+                                stats.failed,
+                                stats.peak_running,
+                                stats.peak_staging_buffers_allocated
+                            )
+                        })
+                        .unwrap_or_else(|| "none".to_string());
+                    let consumed = run
+                        .bindings
+                        .iter()
+                        .filter(|binding| binding.consume_count > 0)
+                        .count();
+                    println!(
+                        "  {} run: tokens={:?} reused={} prompt_ns={} decode_ns={:?} boundary demand={} success={} fail={} hits={} misses={} bytes_loaded={} active_windows={} async[{}] static_bindings={} consumed={} kv_entries={} kv_stores={} kv_lookups={} kv_hits={} kv_restores_ok={} kv_restores_failed={}",
+                        label,
+                        run.generation.token_ids,
+                        run.generation.prompt_reused_tokens,
+                        run.generation.prompt_processing_ns,
+                        run.generation.decode_ns,
+                        stats.demand_requests,
+                        stats.demand_successes,
+                        stats.demand_failures,
+                        stats.hits,
+                        stats.misses,
+                        stats.bytes_loaded,
+                        stats.active_windows,
+                        async_summary,
+                        run.bindings.len(),
+                        consumed,
+                        run.kv_cache_stats.entries,
+                        run.kv_cache_stats.stores_succeeded,
+                        run.kv_cache_stats.lookups,
+                        run.kv_cache_stats.lookup_hits,
+                        run.kv_cache_stats.restores_succeeded,
+                        run.kv_cache_stats.restores_failed
+                    );
+                    if let Some(placement) = run.static_placement.as_ref() {
+                        println!(
+                            "    placement: layer={} experts={:?} copied_bytes={} slab_bytes={} generation={}",
+                            placement.layer,
+                            placement.experts,
+                            placement.native_copied_bytes,
+                            placement.native_slab_bytes,
+                            placement.native_binding_generation
+                        );
+                    }
+                    println!(
+                        "    budget: used={} / {} peak={} categories={:?}",
+                        format_bytes(run.budget.used_bytes),
+                        format_bytes(run.budget.total_bytes),
+                        format_bytes(run.budget.peak_used_bytes),
+                        run.budget.categories
+                    );
+                }
+                println!(
+                    "  cancellation: returned_cancelled={} active_windows={} demand_requests={}",
+                    report.cancellation.returned_cancelled,
+                    report.cancellation.boundary_stats.active_windows,
+                    report.cancellation.boundary_stats.demand_requests
+                );
+                if let Some(failure) = report.failure.as_ref() {
+                    println!(
+                        "  failure injection: layer={} state_after={} error={} active_windows={} demand_failures={}",
+                        failure.injected_layer,
+                        failure.service_state_after_failure,
+                        failure.error,
+                        failure.boundary_stats.active_windows,
+                        failure.boundary_stats.demand_failures
+                    );
+                }
+                println!(
+                    "  cleanup: expert_close active_windows_cancelled={} async_shutdown={:?} kv_shutdown={:?} kv_accounting_before={} after={} budget_before={} budget_after={}",
+                    report.expert_close.active_windows_cancelled,
+                    report.expert_close.async_shutdown.as_ref().map(|report| report.shutdown_complete),
+                    report.kv_shutdown.shutdown_complete,
+                    report.kv_accounting_before_shutdown.ok,
+                    report.kv_accounting_after_shutdown.ok,
+                    format_bytes(report.budget_before_cleanup.used_bytes),
+                    format_bytes(report.budget_after_cleanup.used_bytes)
+                );
+                for event in &report.failure_events {
+                    println!("  failure: {event}");
+                }
+                for note in &report.verification_notes {
+                    println!("  verified: {note}");
+                }
+                for note in &report.notes {
+                    println!("  note: {note}");
+                }
+            }
+            if !report.verification_passed {
+                return Err(anyhow::anyhow!(
+                    "native execution integration verification failed: {:?}",
+                    report.failure_events
+                ));
             }
             Ok(())
         }
