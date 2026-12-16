@@ -14,8 +14,11 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 use super::optimization::ContinuousWorkloadKey;
+use super::reconciliation::{ReconciliationReport, STARTUP_RECONCILIATION_AUTHORIZATION};
 
 pub const SUPERVISOR_SCHEMA_VERSION: u32 = 1;
+pub const SHUTDOWN_SCHEMA_VERSION: u32 = 1;
+pub const DEFAULT_SHUTDOWN_DRAIN_TIMEOUT_MS: u64 = 30_000;
 pub const JOURNAL_SCHEMA_VERSION: u32 = 1;
 pub const DEFAULT_JOURNAL_CAPACITY: usize = 4096;
 pub const MAX_WORKLOADS: usize = 128;
@@ -332,6 +335,12 @@ pub struct SupervisorSnapshot {
     pub configuration_version: u64,
     #[serde(default)]
     pub transition_phase: String,
+    #[serde(default)]
+    pub config_path: Option<String>,
+    #[serde(default)]
+    pub last_startup_reconciliation: Option<ReconciliationReport>,
+    #[serde(default)]
+    pub last_shutdown: Option<ShutdownReport>,
     pub limitations: Vec<String>,
 }
 
@@ -352,6 +361,38 @@ impl SupervisorSnapshot {
             workload.validate()?;
             if !ids.insert(workload.workload_id.clone()) {
                 return Err(format!("duplicate supervised workload {}", workload.workload_id));
+            }
+        }
+        if self.clean_shutdown {
+            if self.state != SupervisorState::Stopped {
+                return Err("clean shutdown requires stopped supervisor state".to_string());
+            }
+            if !self.pending_recovery.is_empty() {
+                return Err(
+                    "clean shutdown cannot coexist with pending recovery".to_string(),
+                );
+            }
+            for workload in &self.workloads {
+                if matches!(
+                    workload.state,
+                    WorkloadState::Admitted
+                        | WorkloadState::Running
+                        | WorkloadState::RecoveryRequired
+                ) {
+                    return Err(format!(
+                        "clean shutdown cannot coexist with unresolved workload {} ({})",
+                        workload.workload_id,
+                        workload.state.label()
+                    ));
+                }
+                if let Some(outcome) = workload.outcome.as_ref() {
+                    if outcome.ledger_active_bytes != 0 || outcome.sequences_remaining != 0 {
+                        return Err(format!(
+                            "clean shutdown cannot coexist with resource residue on workload {}",
+                            workload.workload_id
+                        ));
+                    }
+                }
             }
         }
         Ok(())
@@ -795,6 +836,10 @@ impl DurableJournal {
         self.compact_to(safe_sequence)
     }
 
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
     pub fn records(&self) -> &[JournalRecord] {
         &self.records
     }
@@ -1217,6 +1262,12 @@ pub struct SupervisorHealthReport {
     pub reasons: Vec<String>,
 }
 
+struct AdmittedExecutionOutcome {
+    completed: Vec<String>,
+    failed: Vec<String>,
+    deadline_exceeded: bool,
+}
+
 pub struct RuntimeSupervisor {
     snapshot_path: PathBuf,
     journal: DurableJournal,
@@ -1252,17 +1303,208 @@ pub struct WorkloadExecutionResult {
     pub detail: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WorkloadExecutorError {
+    DeadlineExceeded(String),
+    Failed(String),
+}
+
+impl std::fmt::Display for WorkloadExecutorError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::DeadlineExceeded(message) | Self::Failed(message) => {
+                formatter.write_str(message)
+            }
+        }
+    }
+}
+
+impl std::error::Error for WorkloadExecutorError {}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct ChildProcessCleanup {
+    pub owned: u64,
+    pub reaped: u64,
+    pub outstanding: u64,
+    pub detail: String,
+}
+
+impl ChildProcessCleanup {
+    pub fn none() -> Self {
+        Self {
+            owned: 0,
+            reaped: 0,
+            outstanding: 0,
+            detail: "no owned child processes".to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChildProcessSummary {
+    pub source: String,
+    pub state: String,
+    pub owned: Option<u64>,
+    pub reaped: Option<u64>,
+    pub outstanding: Option<u64>,
+    pub detail: String,
+}
+
+impl ChildProcessSummary {
+    pub fn none_owned_persisted(detail: impl Into<String>) -> Self {
+        Self {
+            source: "persisted-supervisor".to_string(),
+            state: "none-owned".to_string(),
+            owned: Some(0),
+            reaped: Some(0),
+            outstanding: Some(0),
+            detail: detail.into(),
+        }
+    }
+
+    pub fn unavailable(detail: impl Into<String>) -> Self {
+        Self {
+            source: "persisted-supervisor".to_string(),
+            state: "unavailable".to_string(),
+            owned: None,
+            reaped: None,
+            outstanding: None,
+            detail: detail.into(),
+        }
+    }
+
+    pub fn from_cleanup(cleanup: &ChildProcessCleanup) -> Self {
+        let all_reaped = cleanup.outstanding == 0 && cleanup.reaped == cleanup.owned;
+        Self {
+            source: "workload-executor".to_string(),
+            state: if all_reaped {
+                "all-owned-reaped".to_string()
+            } else {
+                "unreaped-owned".to_string()
+            },
+            owned: Some(cleanup.owned),
+            reaped: Some(cleanup.reaped),
+            outstanding: Some(cleanup.outstanding),
+            detail: cleanup.detail.clone(),
+        }
+    }
+
+    pub fn all_reaped(&self) -> bool {
+        self.state != "unavailable"
+            && self.outstanding.unwrap_or(1) == 0
+            && self.owned == self.reaped
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShutdownOptions {
+    pub schema_version: u32,
+    pub graceful: bool,
+    pub drain_timeout_ms: u64,
+    pub drain_admitted: bool,
+}
+
+impl Default for ShutdownOptions {
+    fn default() -> Self {
+        Self {
+            schema_version: SHUTDOWN_SCHEMA_VERSION,
+            graceful: true,
+            drain_timeout_ms: DEFAULT_SHUTDOWN_DRAIN_TIMEOUT_MS,
+            drain_admitted: false,
+        }
+    }
+}
+
+impl ShutdownOptions {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.schema_version != SHUTDOWN_SCHEMA_VERSION {
+            return Err("unsupported shutdown options schema".to_string());
+        }
+        if self.drain_timeout_ms == 0 {
+            return Err("shutdown drain timeout must be positive".to_string());
+        }
+        if self.drain_admitted && !self.graceful {
+            return Err("drain_admitted requires graceful shutdown".to_string());
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShutdownReport {
+    pub schema_version: u32,
+    pub graceful: bool,
+    pub requested_at_unix_ms: u64,
+    pub completed_at_unix_ms: u64,
+    pub drain_timeout_ms: u64,
+    pub drain_requested: bool,
+    pub drain_state: String,
+    pub deadline_exceeded: bool,
+    pub drained_workloads: Vec<String>,
+    pub requeued_workloads: Vec<String>,
+    pub recovery_required_workloads: Vec<String>,
+    pub unresolved_workloads: Vec<String>,
+    pub active_unresolved_workloads: Vec<String>,
+    pub queued_workloads: Vec<String>,
+    pub pending_recovery: Vec<String>,
+    pub ledger_active_bytes: u64,
+    pub sequences_remaining: u64,
+    pub resource_observation_complete: bool,
+    pub resource_cleanup_ok: bool,
+    pub child_processes: ChildProcessSummary,
+    pub clean_shutdown: bool,
+    pub already_stopped: bool,
+    pub reasons: Vec<String>,
+}
+
 pub trait WorkloadExecutor {
     fn execute(
         &mut self,
         workload: &SupervisedWorkload,
     ) -> Result<WorkloadExecutionResult, String>;
+
+    /// Execute one workload for a drain with an optional absolute deadline.
+    /// Executors that own child processes should override this to enforce the
+    /// deadline, terminate and reap the child, and return DeadlineExceeded.
+    fn execute_for_shutdown(
+        &mut self,
+        workload: &SupervisedWorkload,
+        deadline: Option<Instant>,
+    ) -> Result<WorkloadExecutionResult, WorkloadExecutorError> {
+        if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+            return Err(WorkloadExecutorError::DeadlineExceeded(
+                "shutdown drain deadline expired before workload execution".to_string(),
+            ));
+        }
+        self.execute(workload)
+            .map_err(WorkloadExecutorError::Failed)
+    }
+
+    fn child_process_cleanup(&mut self) -> Result<ChildProcessCleanup, String> {
+        Ok(ChildProcessCleanup::none())
+    }
 }
 
 impl RuntimeSupervisor {
     pub fn start(
         snapshot_path: &Path,
         journal_path: &Path,
+        policy: SupervisorPolicy,
+        journal_capacity: usize,
+    ) -> Result<Self, String> {
+        Self::start_with_config(
+            snapshot_path,
+            journal_path,
+            None,
+            policy,
+            journal_capacity,
+        )
+    }
+
+    pub fn start_with_config(
+        snapshot_path: &Path,
+        journal_path: &Path,
+        config_path: Option<&Path>,
         policy: SupervisorPolicy,
         journal_capacity: usize,
     ) -> Result<Self, String> {
@@ -1279,17 +1521,7 @@ impl RuntimeSupervisor {
                 if interrupted {
                     snapshot.state = SupervisorState::Recovering;
                     reconcile_snapshot(&mut snapshot, &journal);
-                    snapshot.state = if journal.health().degraded() {
-                        SupervisorState::Degraded
-                    } else if snapshot.pending_recovery.is_empty() {
-                        SupervisorState::Active
-                    } else {
-                        SupervisorState::RecoveryRequired
-                    };
-                } else {
-                    snapshot.state = SupervisorState::Active;
                 }
-                snapshot.clean_shutdown = false;
                 snapshot
             }
             None => SupervisorSnapshot {
@@ -1311,12 +1543,61 @@ impl RuntimeSupervisor {
                 session_generation: 0,
                 configuration_version: 0,
                 transition_phase: "idle".to_string(),
+                config_path: None,
+                last_startup_reconciliation: None,
+                last_shutdown: None,
                 limitations: vec![
                     "foreground supervisor only; no system service installation".to_string(),
                     "committed native operations are never replayed after interruption".to_string(),
                 ],
             },
         };
+        if let Some(path) = config_path {
+            snapshot.config_path = Some(path.to_string_lossy().to_string());
+        }
+        let effective_config_path = snapshot
+            .config_path
+            .as_ref()
+            .map(PathBuf::from);
+        let supervisor_configuration_version = (snapshot.configuration_version != 0)
+            .then_some(snapshot.configuration_version);
+        let reconciliation = match super::reconciliation::reconcile_runtime_state_locked(
+            effective_config_path.as_deref(),
+            &mut journal,
+            &snapshot.supervisor_id,
+            supervisor_configuration_version,
+            true,
+            STARTUP_RECONCILIATION_AUTHORIZATION,
+            &mut |_| {},
+        ) {
+            Ok(report) => report,
+            Err(error) => super::reconciliation::failed_reconciliation_report(
+                snapshot.config_path.as_deref(),
+                supervisor_configuration_version,
+                journal.health().degraded(),
+                format!("automatic startup reconciliation failed: {error}"),
+            ),
+        };
+        let journal_health = journal.health();
+        let has_recovery = !snapshot.pending_recovery.is_empty()
+            || snapshot
+                .workloads
+                .iter()
+                .any(|workload| workload.state == WorkloadState::RecoveryRequired);
+        let final_state = if !reconciliation.consistent || journal_health.degraded() {
+            if reconciliation.journal_degraded || journal_health.degraded() {
+                SupervisorState::Degraded
+            } else {
+                SupervisorState::RecoveryRequired
+            }
+        } else if has_recovery {
+            SupervisorState::RecoveryRequired
+        } else {
+            SupervisorState::Active
+        };
+        snapshot.state = final_state;
+        snapshot.last_startup_reconciliation = Some(reconciliation.clone());
+        snapshot.clean_shutdown = false;
         let record = journal.append(
             &snapshot.supervisor_id,
             if interrupted {
@@ -1328,10 +1609,15 @@ impl RuntimeSupervisor {
             None,
             None,
             Some(snapshot.state.label().to_string()),
-            if interrupted {
-                Some("interrupted previous supervisor state recovered".to_string())
+            if reconciliation.consistent {
+                interrupted.then(|| {
+                    "interrupted previous supervisor state recovered".to_string()
+                })
             } else {
-                None
+                Some(format!(
+                    "startup reconciliation failed closed: {}",
+                    reconciliation.failure_reasons.join("; ")
+                ))
             },
         )?;
         snapshot.sequence = record.sequence;
@@ -1342,6 +1628,15 @@ impl RuntimeSupervisor {
             snapshot,
             _lock: Some(lock),
         })
+    }
+
+    pub fn startup_reconciliation(&self) -> Option<&ReconciliationReport> {
+        self.snapshot.last_startup_reconciliation.as_ref()
+    }
+
+    pub fn set_config_path(&mut self, path: Option<&Path>) -> Result<(), String> {
+        self.snapshot.config_path = path.map(|value| value.to_string_lossy().to_string());
+        self.persist()
     }
 
     pub fn load(
@@ -1429,7 +1724,7 @@ impl RuntimeSupervisor {
     ) -> Result<SupervisorTick, String> {
         if !matches!(
             self.snapshot.state,
-            SupervisorState::Active | SupervisorState::Idle | SupervisorState::Degraded
+            SupervisorState::Active | SupervisorState::Idle
         ) {
             return Err(format!(
                 "supervisor cannot tick in state {}",
@@ -1609,327 +1904,20 @@ impl RuntimeSupervisor {
         // crash after admission is visible to restart recovery.
         self.persist()?;
         hook("after-admission");
-        let admitted_ids = self
-            .snapshot
-            .workloads
-            .iter()
-            .filter(|workload| workload.state == WorkloadState::Admitted)
-            .map(|workload| workload.workload_id.clone())
-            .collect::<Vec<_>>();
         let mut completed = Vec::new();
         let mut failed = Vec::new();
         if let Some(executor) = executor {
-            for workload_id in admitted_ids {
-                let snapshot = self
-                    .snapshot
-                    .workloads
-                    .iter()
-                    .find(|workload| workload.workload_id == workload_id)
-                    .cloned()
-                    .ok_or_else(|| "admitted workload disappeared".to_string())?;
-                let mut streaming_operation: Option<super::operations::GlobalOperationRecord> = None;
-                if snapshot
-                    .execution
-                    .as_ref()
-                    .map(|execution| execution.execution_kind == "streaming-overlap")
-                    .unwrap_or(false)
-                {
-                    let operation_id = format!(
-                        "{workload_id}:streaming:attempt-{}",
-                        snapshot.attempts.saturating_add(1)
-                    );
-                    let mut operation = super::operations::GlobalOperationRecord::proposal(
-                        operation_id.clone(),
-                        format!("{workload_id}:streaming-proposal"),
-                        workload_id.clone(),
-                        super::unified::GlobalOperationKind::StreamingAdmit,
-                        "supervisor.streaming",
-                        self.journal.last_sequence().saturating_add(1),
-                        None,
-                    );
-                    operation.authorization = Some("supervisor.streaming".to_string());
-                    let record = self.journal.append(
-                        &self.snapshot.supervisor_id,
-                        JournalKind::OperationProposed,
-                        Some(workload_id.clone()),
-                        None,
-                        Some(operation_id.clone()),
-                        Some("proposed".to_string()),
-                        Some(serde_json::to_string(&operation).map_err(|error| error.to_string())?),
-                    )?;
-                    self.snapshot.sequence = record.sequence;
-                    let proposal = super::unified::GlobalOperationProposal {
-                        operation_id: operation_id.clone(),
-                        workload_id: workload_id.clone(),
-                        kind: super::unified::GlobalOperationKind::StreamingAdmit,
-                        authorized: true,
-                        reversible: true,
-                        estimated_host_bytes: snapshot.estimated_host_bytes,
-                        estimated_vram_bytes: snapshot.estimated_vram_bytes,
-                    };
-                    let gsnap = super::unified::GlobalOperationSnapshot {
-                        safe_boundary: true,
-                        rollback_pending: false,
-                        journal_degraded: self.journal.health().degraded(),
-                        workload_in_recovery: false,
-                        host_budget_bytes: self.snapshot.policy.host_budget_bytes,
-                        host_used_bytes: self
-                            .snapshot
-                            .workloads
-                            .iter()
-                            .filter(|workload| {
-                                matches!(
-                                    workload.state,
-                                    WorkloadState::Admitted | WorkloadState::Running
-                                )
-                            })
-                            .map(|workload| workload.estimated_host_bytes)
-                            .fold(0u64, u64::saturating_add),
-                        vram_budget_bytes: self.snapshot.policy.vram_budget_bytes,
-                        vram_used_bytes: self
-                            .snapshot
-                            .workloads
-                            .iter()
-                            .filter(|workload| {
-                                matches!(
-                                    workload.state,
-                                    WorkloadState::Admitted | WorkloadState::Running
-                                )
-                            })
-                            .map(|workload| workload.estimated_vram_bytes)
-                            .fold(0u64, u64::saturating_add),
-                        decode_active: self
-                            .snapshot
-                            .workloads
-                            .iter()
-                            .filter(|workload| workload.state == WorkloadState::Running)
-                            .count(),
-                        decode_latency_ok: self.snapshot.state != SupervisorState::Degraded,
-                        streaming_active: true,
-                    };
-                    let planner = super::unified::UnifiedPlanner::new(
-                        super::residency::CapabilityMatrix::pinned(),
-                    );
-                    let arbitration = planner.arbitrate_global_operation(&proposal, &gsnap);
-                    operation.transition(
-                        super::operations::verdict_state(arbitration.verdict),
-                        self.journal.last_sequence().saturating_add(1),
-                        Some(arbitration.verdict),
-                        Some("supervisor.streaming".to_string()),
-                        Some(arbitration.reason.clone()),
-                    )?;
-                    let record = self.journal.append(
-                        &self.snapshot.supervisor_id,
-                        JournalKind::OperationArbitrated,
-                        Some(workload_id.clone()),
-                        None,
-                        Some(operation_id.clone()),
-                        Some(arbitration.verdict.label().to_string()),
-                        Some(serde_json::to_string(&operation).map_err(|error| error.to_string())?),
-                    )?;
-                    self.snapshot.sequence = record.sequence;
-                    if arbitration.verdict != super::unified::SupervisionVerdict::Admit {
-                        hook("after-admission");
-                        continue;
-                    }
-                    operation.transition(
-                        super::operations::GlobalOperationState::Authorized,
-                        self.journal.last_sequence().saturating_add(1),
-                        Some(super::unified::SupervisionVerdict::Admit),
-                        Some("supervisor.streaming".to_string()),
-                        Some("streaming admission authorized".to_string()),
-                    )?;
-                    let record = self.journal.append(
-                        &self.snapshot.supervisor_id,
-                        JournalKind::OperationAuthorized,
-                        Some(workload_id.clone()),
-                        None,
-                        Some(operation_id.clone()),
-                        Some("authorized".to_string()),
-                        Some(serde_json::to_string(&operation).map_err(|error| error.to_string())?),
-                    )?;
-                    self.snapshot.sequence = record.sequence;
-                    streaming_operation = Some(operation);
-                }
-                hook("before-intent");
-                let intent = self.journal.append(
-                    &self.snapshot.supervisor_id,
-                    JournalKind::WorkloadIntent,
-                    Some(workload_id.clone()),
-                    None,
-                    None,
-                    Some("started".to_string()),
-                    Some(format!(
-                        "durable intent before execution; operation_id={:?} attempt={}",
-                        snapshot.operation_id, snapshot.attempts
-                    )),
-                )?;
-                self.snapshot.sequence = intent.sequence;
-                hook("after-intent");
-                if let Some(workload) = self
-                    .snapshot
-                    .workloads
-                    .iter_mut()
-                    .find(|workload| workload.workload_id == workload_id)
-                {
-                    workload.state = WorkloadState::Running;
-                }
-                // Persist Running + intent before native execution. A crash
-                // after this point is recoverable as unknown-outcome.
-                self.persist()?;
-                let result = executor.execute(&snapshot);
-                hook("after-execution");
-                match result {
-                    Ok(result) => {
-                        let leak = result.ledger_active_bytes > 0 || result.sequences_remaining > 0;
-                        let state = if leak {
-                            WorkloadState::RecoveryRequired
-                        } else {
-                            result.state
-                        };
-                        if let Some(workload) = self
-                            .snapshot
-                            .workloads
-                            .iter_mut()
-                            .find(|workload| workload.workload_id == workload_id)
-                        {
-                            workload.state = state;
-                            workload.completed_at_unix_ms = crate::profiling::now_unix_ms();
-                            workload.last_reconciled_unix_ms = crate::profiling::now_unix_ms();
-                            workload.served_tokens = workload
-                                .served_tokens
-                                .saturating_add(result.generated_tokens);
-                            workload.outcome = Some(WorkloadOutcome {
-                                session_id: result.session_id.clone(),
-                                state,
-                                generated_tokens: result.generated_tokens,
-                                completed: result.completed,
-                                failed: result.failed,
-                                ledger_active_bytes: result.ledger_active_bytes,
-                                sequences_remaining: result.sequences_remaining,
-                                detail: result.detail.clone(),
-                            });
-                            let attempt = workload.attempts.saturating_add(1);
-                            let result_id = format!("{workload_id}:result:attempt-{attempt}");
-                            workload.provenance = Some(OutputProvenance {
-                                result_id,
-                                attempt,
-                                generated_tokens: result.generated_tokens,
-                                committed_tokens: result.generated_tokens,
-                                persisted_tokens: result.generated_tokens,
-                                exposed_tokens: 0,
-                                acknowledged_tokens: 0,
-                                output_state: OutputState::Persisted,
-                                text_persisted: false,
-                                parent_result_id: workload.parent_result_id.clone(),
-                            });
-                            workload.recovery_required = leak;
-                            if leak {
-                                self.snapshot
-                                    .pending_recovery
-                                    .push(workload_id.clone());
-                            }
-                        }
-                        let kind = if state == WorkloadState::Completed {
-                            JournalKind::WorkloadCompleted
-                        } else if state == WorkloadState::RecoveryRequired {
-                            JournalKind::WorkloadRecoveryRequired
-                        } else {
-                            JournalKind::WorkloadFailed
-                        };
-                        let record = self.journal.append(
-                            &self.snapshot.supervisor_id,
-                            kind,
-                            Some(workload_id.clone()),
-                            result.session_id.clone(),
-                            None,
-                            Some(state.label().to_string()),
-                            Some(result.detail.clone()),
-                        )?;
-                        self.snapshot.sequence = record.sequence;
-                        hook("after-completion");
-                        if let Some(mut operation) = streaming_operation.take() {
-                            let terminal = if state == WorkloadState::Completed {
-                                super::operations::GlobalOperationState::Completed
-                            } else {
-                                super::operations::GlobalOperationState::Failed
-                            };
-                            operation.transition(
-                                terminal,
-                                self.journal.last_sequence().saturating_add(1),
-                                Some(super::unified::SupervisionVerdict::Admit),
-                                Some("supervisor.streaming".to_string()),
-                                Some(result.detail.clone()),
-                            )?;
-                            let kind = if terminal
-                                == super::operations::GlobalOperationState::Completed
-                            {
-                                JournalKind::OperationCompleted
-                            } else {
-                                JournalKind::OperationFailed
-                            };
-                            let record = self.journal.append(
-                                &self.snapshot.supervisor_id,
-                                kind,
-                                Some(workload_id.clone()),
-                                None,
-                                Some(operation.operation_id.clone()),
-                                Some(terminal.label().to_string()),
-                                Some(serde_json::to_string(&operation).map_err(|error| error.to_string())?),
-                            )?;
-                            self.snapshot.sequence = record.sequence;
-                        }
-                        if state == WorkloadState::Completed {
-                            completed.push(workload_id);
-                        } else {
-                            failed.push(workload_id);
-                        }
-                    }
-                    Err(error) => {
-                        if let Some(workload) = self
-                            .snapshot
-                            .workloads
-                            .iter_mut()
-                            .find(|workload| workload.workload_id == workload_id)
-                        {
-                            workload.state = WorkloadState::Failed;
-                            workload.error = Some(error.clone());
-                            workload.completed_at_unix_ms = crate::profiling::now_unix_ms();
-                        }
-                        let record = self.journal.append(
-                            &self.snapshot.supervisor_id,
-                            JournalKind::WorkloadFailed,
-                            Some(workload_id.clone()),
-                            None,
-                            None,
-                            Some("failed".to_string()),
-                            Some(error.clone()),
-                        )?;
-                        self.snapshot.sequence = record.sequence;
-                        hook("after-completion");
-                        if let Some(mut operation) = streaming_operation.take() {
-                            operation.transition(
-                                super::operations::GlobalOperationState::Failed,
-                                self.journal.last_sequence().saturating_add(1),
-                                Some(super::unified::SupervisionVerdict::Admit),
-                                Some("supervisor.streaming".to_string()),
-                                Some(error.clone()),
-                            )?;
-                            let record = self.journal.append(
-                                &self.snapshot.supervisor_id,
-                                JournalKind::OperationFailed,
-                                Some(workload_id.clone()),
-                                None,
-                                Some(operation.operation_id.clone()),
-                                Some("failed".to_string()),
-                                Some(serde_json::to_string(&operation).map_err(|error| error.to_string())?),
-                            )?;
-                            self.snapshot.sequence = record.sequence;
-                        }
-                        failed.push(workload_id);
-                    }
-                }
-            }
+            let admitted_ids = self
+                .snapshot
+                .workloads
+                .iter()
+                .filter(|workload| workload.state == WorkloadState::Admitted)
+                .map(|workload| workload.workload_id.clone())
+                .collect::<Vec<_>>();
+            let outcome =
+                self.execute_admitted_workloads(admitted_ids, executor, None, hook)?;
+            completed = outcome.completed;
+            failed = outcome.failed;
         }
         let remaining = self
             .snapshot
@@ -1955,6 +1943,409 @@ impl RuntimeSupervisor {
             gep_selected: gep.selected.clone(),
             gep_planning_ns: gep.planning_ns,
             gep_explanation: gep.explanation.clone(),
+        })
+    }
+
+    fn execute_admitted_workloads(
+        &mut self,
+        admitted_ids: Vec<String>,
+        executor: &mut dyn WorkloadExecutor,
+        deadline: Option<Instant>,
+        hook: &mut dyn FnMut(&str),
+    ) -> Result<AdmittedExecutionOutcome, String> {
+        let mut completed = Vec::new();
+        let mut failed = Vec::new();
+        let mut deadline_exceeded = false;
+        for workload_id in admitted_ids {
+            let snapshot = self
+                .snapshot
+                .workloads
+                .iter()
+                .find(|workload| workload.workload_id == workload_id)
+                .cloned()
+                .ok_or_else(|| "admitted workload disappeared".to_string())?;
+            if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+                let reason =
+                    "shutdown drain deadline exceeded before workload execution started".to_string();
+                if let Some(workload) = self
+                    .snapshot
+                    .workloads
+                    .iter_mut()
+                    .find(|workload| workload.workload_id == workload_id)
+                {
+                    workload.state = WorkloadState::RecoveryRequired;
+                    workload.recovery_required = true;
+                    workload.error = Some(reason.clone());
+                    workload.completed_at_unix_ms = crate::profiling::now_unix_ms();
+                    workload.last_reconciled_unix_ms = crate::profiling::now_unix_ms();
+                    if !self
+                        .snapshot
+                        .pending_recovery
+                        .iter()
+                        .any(|id| id == &workload.workload_id)
+                    {
+                        self.snapshot.pending_recovery.push(workload.workload_id.clone());
+                    }
+                }
+                let record = self.journal.append(
+                    &self.snapshot.supervisor_id,
+                    JournalKind::WorkloadRecoveryRequired,
+                    Some(workload_id.clone()),
+                    None,
+                    None,
+                    Some("recovery-required".to_string()),
+                    Some(reason),
+                )?;
+                self.snapshot.sequence = record.sequence;
+                hook("after-completion");
+                deadline_exceeded = true;
+                continue;
+            }
+            let mut streaming_operation: Option<super::operations::GlobalOperationRecord> = None;
+            if snapshot
+                .execution
+                .as_ref()
+                .map(|execution| execution.execution_kind == "streaming-overlap")
+                .unwrap_or(false)
+            {
+                let operation_id = format!(
+                    "{workload_id}:streaming:attempt-{}",
+                    snapshot.attempts.saturating_add(1)
+                );
+                let mut operation = super::operations::GlobalOperationRecord::proposal(
+                    operation_id.clone(),
+                    format!("{workload_id}:streaming-proposal"),
+                    workload_id.clone(),
+                    super::unified::GlobalOperationKind::StreamingAdmit,
+                    "supervisor.streaming",
+                    self.journal.last_sequence().saturating_add(1),
+                    None,
+                );
+                operation.authorization = Some("supervisor.streaming".to_string());
+                let record = self.journal.append(
+                    &self.snapshot.supervisor_id,
+                    JournalKind::OperationProposed,
+                    Some(workload_id.clone()),
+                    None,
+                    Some(operation_id.clone()),
+                    Some("proposed".to_string()),
+                    Some(serde_json::to_string(&operation).map_err(|error| error.to_string())?),
+                )?;
+                self.snapshot.sequence = record.sequence;
+                let proposal = super::unified::GlobalOperationProposal {
+                    operation_id: operation_id.clone(),
+                    workload_id: workload_id.clone(),
+                    kind: super::unified::GlobalOperationKind::StreamingAdmit,
+                    authorized: true,
+                    reversible: true,
+                    estimated_host_bytes: snapshot.estimated_host_bytes,
+                    estimated_vram_bytes: snapshot.estimated_vram_bytes,
+                };
+                let gsnap = super::unified::GlobalOperationSnapshot {
+                    safe_boundary: true,
+                    rollback_pending: false,
+                    journal_degraded: self.journal.health().degraded(),
+                    workload_in_recovery: false,
+                    host_budget_bytes: self.snapshot.policy.host_budget_bytes,
+                    host_used_bytes: self
+                        .snapshot
+                        .workloads
+                        .iter()
+                        .filter(|workload| {
+                            matches!(
+                                workload.state,
+                                WorkloadState::Admitted | WorkloadState::Running
+                            )
+                        })
+                        .map(|workload| workload.estimated_host_bytes)
+                        .fold(0u64, u64::saturating_add),
+                    vram_budget_bytes: self.snapshot.policy.vram_budget_bytes,
+                    vram_used_bytes: self
+                        .snapshot
+                        .workloads
+                        .iter()
+                        .filter(|workload| {
+                            matches!(
+                                workload.state,
+                                WorkloadState::Admitted | WorkloadState::Running
+                            )
+                        })
+                        .map(|workload| workload.estimated_vram_bytes)
+                        .fold(0u64, u64::saturating_add),
+                    decode_active: self
+                        .snapshot
+                        .workloads
+                        .iter()
+                        .filter(|workload| workload.state == WorkloadState::Running)
+                        .count(),
+                    decode_latency_ok: self.snapshot.state != SupervisorState::Degraded,
+                    streaming_active: true,
+                };
+                let planner = super::unified::UnifiedPlanner::new(
+                    super::residency::CapabilityMatrix::pinned(),
+                );
+                let arbitration = planner.arbitrate_global_operation(&proposal, &gsnap);
+                operation.transition(
+                    super::operations::verdict_state(arbitration.verdict),
+                    self.journal.last_sequence().saturating_add(1),
+                    Some(arbitration.verdict),
+                    Some("supervisor.streaming".to_string()),
+                    Some(arbitration.reason.clone()),
+                )?;
+                let record = self.journal.append(
+                    &self.snapshot.supervisor_id,
+                    JournalKind::OperationArbitrated,
+                    Some(workload_id.clone()),
+                    None,
+                    Some(operation_id.clone()),
+                    Some(arbitration.verdict.label().to_string()),
+                    Some(serde_json::to_string(&operation).map_err(|error| error.to_string())?),
+                )?;
+                self.snapshot.sequence = record.sequence;
+                if arbitration.verdict != super::unified::SupervisionVerdict::Admit {
+                    hook("after-admission");
+                    continue;
+                }
+                operation.transition(
+                    super::operations::GlobalOperationState::Authorized,
+                    self.journal.last_sequence().saturating_add(1),
+                    Some(super::unified::SupervisionVerdict::Admit),
+                    Some("supervisor.streaming".to_string()),
+                    Some("streaming admission authorized".to_string()),
+                )?;
+                let record = self.journal.append(
+                    &self.snapshot.supervisor_id,
+                    JournalKind::OperationAuthorized,
+                    Some(workload_id.clone()),
+                    None,
+                    Some(operation_id.clone()),
+                    Some("authorized".to_string()),
+                    Some(serde_json::to_string(&operation).map_err(|error| error.to_string())?),
+                )?;
+                self.snapshot.sequence = record.sequence;
+                streaming_operation = Some(operation);
+            }
+            hook("before-intent");
+            let intent = self.journal.append(
+                &self.snapshot.supervisor_id,
+                JournalKind::WorkloadIntent,
+                Some(workload_id.clone()),
+                None,
+                None,
+                Some("started".to_string()),
+                Some(format!(
+                    "durable intent before execution; operation_id={:?} attempt={}",
+                    snapshot.operation_id, snapshot.attempts
+                )),
+            )?;
+            self.snapshot.sequence = intent.sequence;
+            hook("after-intent");
+            if let Some(workload) = self
+                .snapshot
+                .workloads
+                .iter_mut()
+                .find(|workload| workload.workload_id == workload_id)
+            {
+                workload.state = WorkloadState::Running;
+            }
+            // Persist Running + intent before native execution. A crash
+            // after this point is recoverable as unknown-outcome.
+            self.persist()?;
+            let result = if deadline.is_some() {
+                executor.execute_for_shutdown(&snapshot, deadline).map_err(|error| match error {
+                    WorkloadExecutorError::DeadlineExceeded(message) => (message, true),
+                    WorkloadExecutorError::Failed(message) => (message, false),
+                })
+            } else {
+                executor.execute(&snapshot).map_err(|error| (error, false))
+            };
+            hook("after-execution");
+            match result {
+                Ok(result) => {
+                    let leak = result.ledger_active_bytes > 0 || result.sequences_remaining > 0;
+                    let state = if leak {
+                        WorkloadState::RecoveryRequired
+                    } else {
+                        result.state
+                    };
+                    if let Some(workload) = self
+                        .snapshot
+                        .workloads
+                        .iter_mut()
+                        .find(|workload| workload.workload_id == workload_id)
+                    {
+                        workload.state = state;
+                        workload.completed_at_unix_ms = crate::profiling::now_unix_ms();
+                        workload.last_reconciled_unix_ms = crate::profiling::now_unix_ms();
+                        workload.served_tokens = workload
+                            .served_tokens
+                            .saturating_add(result.generated_tokens);
+                        workload.outcome = Some(WorkloadOutcome {
+                            session_id: result.session_id.clone(),
+                            state,
+                            generated_tokens: result.generated_tokens,
+                            completed: result.completed,
+                            failed: result.failed,
+                            ledger_active_bytes: result.ledger_active_bytes,
+                            sequences_remaining: result.sequences_remaining,
+                            detail: result.detail.clone(),
+                        });
+                        let attempt = workload.attempts.saturating_add(1);
+                        let result_id = format!("{workload_id}:result:attempt-{attempt}");
+                        workload.provenance = Some(OutputProvenance {
+                            result_id,
+                            attempt,
+                            generated_tokens: result.generated_tokens,
+                            committed_tokens: result.generated_tokens,
+                            persisted_tokens: result.generated_tokens,
+                            exposed_tokens: 0,
+                            acknowledged_tokens: 0,
+                            output_state: OutputState::Persisted,
+                            text_persisted: false,
+                            parent_result_id: workload.parent_result_id.clone(),
+                        });
+                        workload.recovery_required = leak;
+                        if leak {
+                            self.snapshot
+                                .pending_recovery
+                                .push(workload_id.clone());
+                        }
+                    }
+                    let kind = if state == WorkloadState::Completed {
+                        JournalKind::WorkloadCompleted
+                    } else if state == WorkloadState::RecoveryRequired {
+                        JournalKind::WorkloadRecoveryRequired
+                    } else {
+                        JournalKind::WorkloadFailed
+                    };
+                    let record = self.journal.append(
+                        &self.snapshot.supervisor_id,
+                        kind,
+                        Some(workload_id.clone()),
+                        result.session_id.clone(),
+                        None,
+                        Some(state.label().to_string()),
+                        Some(result.detail.clone()),
+                    )?;
+                    self.snapshot.sequence = record.sequence;
+                    hook("after-completion");
+                    if let Some(mut operation) = streaming_operation.take() {
+                        let terminal = if state == WorkloadState::Completed {
+                            super::operations::GlobalOperationState::Completed
+                        } else {
+                            super::operations::GlobalOperationState::Failed
+                        };
+                        operation.transition(
+                            terminal,
+                            self.journal.last_sequence().saturating_add(1),
+                            Some(super::unified::SupervisionVerdict::Admit),
+                            Some("supervisor.streaming".to_string()),
+                            Some(result.detail.clone()),
+                        )?;
+                        let kind = if terminal
+                            == super::operations::GlobalOperationState::Completed
+                        {
+                            JournalKind::OperationCompleted
+                        } else {
+                            JournalKind::OperationFailed
+                        };
+                        let record = self.journal.append(
+                            &self.snapshot.supervisor_id,
+                            kind,
+                            Some(workload_id.clone()),
+                            None,
+                            Some(operation.operation_id.clone()),
+                            Some(terminal.label().to_string()),
+                            Some(serde_json::to_string(&operation).map_err(|error| error.to_string())?),
+                        )?;
+                        self.snapshot.sequence = record.sequence;
+                    }
+                    if state == WorkloadState::Completed {
+                        completed.push(workload_id);
+                    } else {
+                        failed.push(workload_id);
+                    }
+                }
+                Err((error, timed_out)) => {
+                    if let Some(workload) = self
+                        .snapshot
+                        .workloads
+                        .iter_mut()
+                        .find(|workload| workload.workload_id == workload_id)
+                    {
+                        if timed_out {
+                            workload.state = WorkloadState::RecoveryRequired;
+                            workload.recovery_required = true;
+                            if !self
+                                .snapshot
+                                .pending_recovery
+                                .iter()
+                                .any(|id| id == &workload.workload_id)
+                            {
+                                self.snapshot.pending_recovery.push(workload.workload_id.clone());
+                            }
+                        } else {
+                            workload.state = WorkloadState::Failed;
+                        }
+                        workload.error = Some(error.clone());
+                        workload.completed_at_unix_ms = crate::profiling::now_unix_ms();
+                        workload.last_reconciled_unix_ms = crate::profiling::now_unix_ms();
+                    }
+                    let (kind, outcome, detail) = if timed_out {
+                        (
+                            JournalKind::WorkloadRecoveryRequired,
+                            "recovery-required".to_string(),
+                            error.clone(),
+                        )
+                    } else {
+                        (
+                            JournalKind::WorkloadFailed,
+                            "failed".to_string(),
+                            error.clone(),
+                        )
+                    };
+                    let record = self.journal.append(
+                        &self.snapshot.supervisor_id,
+                        kind,
+                        Some(workload_id.clone()),
+                        None,
+                        None,
+                        Some(outcome),
+                        Some(detail),
+                    )?;
+                    self.snapshot.sequence = record.sequence;
+                    hook("after-completion");
+                    if let Some(mut operation) = streaming_operation.take() {
+                        operation.transition(
+                            super::operations::GlobalOperationState::Failed,
+                            self.journal.last_sequence().saturating_add(1),
+                            Some(super::unified::SupervisionVerdict::Admit),
+                            Some("supervisor.streaming".to_string()),
+                            Some(error.clone()),
+                        )?;
+                        let record = self.journal.append(
+                            &self.snapshot.supervisor_id,
+                            JournalKind::OperationFailed,
+                            Some(workload_id.clone()),
+                            None,
+                            Some(operation.operation_id.clone()),
+                            Some("failed".to_string()),
+                            Some(serde_json::to_string(&operation).map_err(|error| error.to_string())?),
+                        )?;
+                        self.snapshot.sequence = record.sequence;
+                    }
+                    if timed_out {
+                        deadline_exceeded = true;
+                    } else {
+                        failed.push(workload_id);
+                    }
+                }
+            }
+        }
+        Ok(AdmittedExecutionOutcome {
+            completed,
+            failed,
+            deadline_exceeded,
         })
     }
 
@@ -2633,53 +3024,613 @@ impl RuntimeSupervisor {
         self.persist()
     }
 
-    pub fn shutdown(&mut self, graceful: bool) -> Result<(), String> {
-        if !self
-            .snapshot
-            .state
-            .can_transition_to(SupervisorState::ShuttingDown)
+    pub fn shutdown(&mut self, graceful: bool) -> Result<ShutdownReport, String> {
+        let options = ShutdownOptions {
+            graceful,
+            ..ShutdownOptions::default()
+        };
+        self.shutdown_with_options(options, None)
+    }
+
+    pub fn shutdown_with_options(
+        &mut self,
+        options: ShutdownOptions,
+        executor: Option<&mut dyn WorkloadExecutor>,
+    ) -> Result<ShutdownReport, String> {
+        self.shutdown_with_options_and_hook(options, executor, &mut |_| {})
+    }
+
+    pub fn shutdown_with_options_and_hook(
+        &mut self,
+        options: ShutdownOptions,
+        mut executor: Option<&mut dyn WorkloadExecutor>,
+        hook: &mut dyn FnMut(&str),
+    ) -> Result<ShutdownReport, String> {
+        options.validate()?;
+        let requested_at_unix_ms = crate::profiling::now_unix_ms().unwrap_or(0);
+        if options.graceful && options.drain_admitted && executor.is_none() {
+            return Err("graceful shutdown drain requires a workload executor".to_string());
+        }
+        if self.snapshot.state == SupervisorState::Stopped {
+            if self.snapshot.clean_shutdown
+                && (!self.snapshot.pending_recovery.is_empty()
+                    || self.snapshot.workloads.iter().any(|workload| {
+                        matches!(
+                            workload.state,
+                            WorkloadState::Admitted
+                                | WorkloadState::Running
+                                | WorkloadState::RecoveryRequired
+                        )
+                    }))
+            {
+                return Err(
+                    "persisted stopped snapshot violates clean-shutdown invariants".to_string(),
+                );
+            }
+            if let Some(mut report) = self.snapshot.last_shutdown.clone() {
+                report.already_stopped = true;
+                return Ok(report);
+            }
+            return Ok(self.synthesize_shutdown_report(options, requested_at_unix_ms));
+        }
+        let entered_state = self.snapshot.state;
+        let entered_unhealthy = !matches!(
+            entered_state,
+            SupervisorState::Active | SupervisorState::Idle | SupervisorState::ShuttingDown
+        );
+        if entered_state != SupervisorState::ShuttingDown
+            && !entered_state.can_transition_to(SupervisorState::ShuttingDown)
         {
             return Err(format!(
                 "supervisor cannot shut down from {}",
-                self.snapshot.state.label()
+                entered_state.label()
             ));
         }
+
+        let active_at_entry: Vec<String> = self
+            .snapshot
+            .workloads
+            .iter()
+            .filter(|workload| {
+                matches!(
+                    workload.state,
+                    WorkloadState::Admitted | WorkloadState::Running
+                )
+            })
+            .map(|workload| workload.workload_id.clone())
+            .collect();
         self.snapshot.state = SupervisorState::ShuttingDown;
-        for workload in &mut self.snapshot.workloads {
-            match workload.state {
-                WorkloadState::Admitted => {
-                    workload.state = WorkloadState::Registered;
+        self.snapshot.clean_shutdown = false;
+        self.persist()?;
+        hook("shutdown-before-drain");
+
+        let mut reasons: Vec<String> = Vec::new();
+        let push_reason = |reasons: &mut Vec<String>, reason: String| {
+            if !reasons.contains(&reason) {
+                reasons.push(reason);
+            }
+        };
+
+        // Drain active work from durable terminal records before deciding a
+        // workload needs recovery. This covers the crash window between a
+        // durable completion record and the next snapshot write.
+        let workload_ids: Vec<String> = self
+            .snapshot
+            .workloads
+            .iter()
+            .filter(|workload| {
+                matches!(
+                    workload.state,
+                    WorkloadState::Running | WorkloadState::Admitted
+                )
+            })
+            .map(|workload| workload.workload_id.clone())
+            .collect();
+        for workload_id in workload_ids {
+            if let Some((state, outcome, sequence)) = terminal_from_journal(
+                self.journal.records(),
+                &workload_id,
+                self.snapshot.sequence,
+            ) {
+                if let Some(workload) = self
+                    .snapshot
+                    .workloads
+                    .iter_mut()
+                    .find(|workload| workload.workload_id == workload_id)
+                {
+                    workload.state = state;
+                    workload.recovery_required = false;
+                    workload.completed_at_unix_ms = crate::profiling::now_unix_ms();
+                    workload.last_reconciled_unix_ms = crate::profiling::now_unix_ms();
+                    if let Some(outcome) = outcome {
+                        workload.error = None;
+                        workload.outcome = Some(WorkloadOutcome {
+                            session_id: None,
+                            state,
+                            generated_tokens: 0,
+                            completed: 0,
+                            failed: 0,
+                            ledger_active_bytes: 0,
+                            sequences_remaining: 0,
+                            detail: outcome,
+                        });
+                    }
                 }
-                WorkloadState::Running => {
-                    workload.state = WorkloadState::RecoveryRequired;
-                    workload.recovery_required = true;
-                    self.snapshot.pending_recovery.push(workload.workload_id.clone());
-                    let _ = self.journal.append(
-                        &self.snapshot.supervisor_id,
-                        JournalKind::WorkloadRecoveryRequired,
-                        Some(workload.workload_id.clone()),
-                        None,
-                        None,
-                        Some("recovery-required".to_string()),
-                        Some("graceful shutdown observed a running workload".to_string()),
+                self.snapshot.sequence = self.snapshot.sequence.max(sequence);
+            }
+        }
+
+        let unresolved_running_ids: Vec<String> = self
+            .snapshot
+            .workloads
+            .iter()
+            .filter(|workload| workload.state == WorkloadState::Running)
+            .map(|workload| workload.workload_id.clone())
+            .collect();
+        let had_unresolved_running = !unresolved_running_ids.is_empty();
+        for workload_id in unresolved_running_ids {
+            self.mark_workload_recovery_required(
+                &workload_id,
+                "shutdown observed an in-flight running workload with no terminal record; unknown outcome is not replayed",
+                hook,
+            )?;
+        }
+
+        let mut requeued_ids: Vec<String> = Vec::new();
+        let admitted_ids: Vec<String> = self
+            .snapshot
+            .workloads
+            .iter()
+            .filter(|workload| workload.state == WorkloadState::Admitted)
+            .map(|workload| workload.workload_id.clone())
+            .collect();
+        let mut deadline_exceeded = false;
+        let mut drain_admitted_attempted = false;
+        if !admitted_ids.is_empty() {
+            if options.graceful && options.drain_admitted {
+                let Some(executor_ref) = executor.as_deref_mut() else {
+                    return Err("graceful shutdown drain requires a workload executor".to_string());
+                };
+                drain_admitted_attempted = true;
+                let deadline = Instant::now()
+                    .checked_add(Duration::from_millis(options.drain_timeout_ms))
+                    .ok_or_else(|| "shutdown drain deadline overflow".to_string())?;
+                let outcome = self.execute_admitted_workloads(
+                    admitted_ids.clone(),
+                    executor_ref,
+                    Some(deadline),
+                    hook,
+                )?;
+                deadline_exceeded = outcome.deadline_exceeded;
+            } else {
+                // Admitted work has no durable execution intent/native start.
+                // Safe shutdown returns it to the registered queue rather than
+                // claiming it ran or manufacturing recovery-required work.
+                for workload_id in admitted_ids {
+                    if let Some(workload) = self
+                        .snapshot
+                        .workloads
+                        .iter_mut()
+                        .find(|workload| workload.workload_id == workload_id)
+                    {
+                        workload.state = WorkloadState::Registered;
+                    }
+                    requeued_ids.push(workload_id);
+                }
+            }
+        }
+        hook("shutdown-after-drain");
+
+        let child_processes = if had_unresolved_running && executor.is_none() {
+            ChildProcessSummary::unavailable(
+                "no executor attached; ownership/reaping of previously in-flight child processes cannot be verified",
+            )
+        } else if let Some(executor_ref) = executor.as_deref_mut() {
+            match executor_ref.child_process_cleanup() {
+                Ok(cleanup) => {
+                    let summary = ChildProcessSummary::from_cleanup(&cleanup);
+                    if had_unresolved_running {
+                        ChildProcessSummary::unavailable(format!(
+                            "pre-existing running workload had no tracked child handle; executor reported {} owned/{} reaped/{} outstanding ({})",
+                            cleanup.owned, cleanup.reaped, cleanup.outstanding, cleanup.detail
+                        ))
+                    } else {
+                        summary
+                    }
+                }
+                Err(error) => {
+                    push_reason(
+                        &mut reasons,
+                        format!("child process cleanup failed: {error}"),
                     );
+                    ChildProcessSummary::unavailable(format!(
+                        "child process cleanup failed: {error}"
+                    ))
+                }
+            }
+        } else if had_unresolved_running {
+            ChildProcessSummary::unavailable(
+                "no executor attached; previously in-flight child process state is unknown",
+            )
+        } else {
+            ChildProcessSummary::none_owned_persisted(
+                "persisted supervisor state owns no child processes",
+            )
+        };
+        if !child_processes.all_reaped() {
+            push_reason(
+                &mut reasons,
+                format!(
+                    "child process state is not cleanly reaped: {} ({})",
+                    child_processes.state, child_processes.detail
+                ),
+            );
+        }
+        if had_unresolved_running {
+            push_reason(
+                &mut reasons,
+                "in-flight running workloads were classified recovery-required without replay".to_string(),
+            );
+        }
+        if deadline_exceeded {
+            push_reason(
+                &mut reasons,
+                format!(
+                    "shutdown drain deadline of {} ms expired; remaining work is recovery-required",
+                    options.drain_timeout_ms
+                ),
+            );
+        }
+        if !options.graceful {
+            push_reason(
+                &mut reasons,
+                "non-graceful shutdown requested; active work is not drained".to_string(),
+            );
+        }
+        if entered_unhealthy {
+            push_reason(
+                &mut reasons,
+                format!(
+                    "supervisor entered shutdown from unhealthy state {}",
+                    entered_state.label()
+                ),
+            );
+        }
+        let final_journal_health = self.journal.health();
+        if final_journal_health.degraded() {
+            push_reason(
+                &mut reasons,
+                format!(
+                    "journal is degraded: corrupt={} trailing_incomplete={} duplicate={} out_of_order={}",
+                    final_journal_health.corrupt_records,
+                    final_journal_health.trailing_incomplete,
+                    final_journal_health.duplicate_records,
+                    final_journal_health.out_of_order_records
+                ),
+            );
+        }
+
+        let pending_recovery = self.snapshot.pending_recovery.clone();
+        if !pending_recovery.is_empty() {
+            push_reason(
+                &mut reasons,
+                format!("pending recovery remains: {pending_recovery:?}"),
+            );
+        }
+
+        let mut drained_workloads = Vec::new();
+        let mut recovery_required_workloads = Vec::new();
+        let mut requeued_workloads = Vec::new();
+        let mut unresolved_workloads = Vec::new();
+        let mut active_unresolved_workloads = Vec::new();
+        let mut queued_workloads = Vec::new();
+        for workload in &self.snapshot.workloads {
+            if !workload.state.terminal() {
+                unresolved_workloads.push(workload.workload_id.clone());
+            }
+            match workload.state {
+                WorkloadState::Admitted
+                | WorkloadState::Running
+                | WorkloadState::RecoveryRequired => {
+                    active_unresolved_workloads.push(workload.workload_id.clone());
+                    if workload.state == WorkloadState::RecoveryRequired {
+                        recovery_required_workloads.push(workload.workload_id.clone());
+                    }
+                }
+                WorkloadState::Registered | WorkloadState::Deferred => {
+                    queued_workloads.push(workload.workload_id.clone());
                 }
                 _ => {}
             }
+            if active_at_entry.contains(&workload.workload_id) {
+                if requeued_ids.contains(&workload.workload_id) {
+                    requeued_workloads.push(workload.workload_id.clone());
+                } else if workload.state == WorkloadState::RecoveryRequired {
+                    // already reported above
+                } else if workload.state.terminal() {
+                    drained_workloads.push(workload.workload_id.clone());
+                }
+            }
         }
+        for workload_id in requeued_ids {
+            if !requeued_workloads.contains(&workload_id) {
+                requeued_workloads.push(workload_id);
+            }
+        }
+
+        let mut ledger_active_bytes = 0u64;
+        let mut sequences_remaining = 0u64;
+        let mut observation_complete = true;
+        let mut residue_detected = false;
+        for workload in &self.snapshot.workloads {
+            let active = matches!(
+                workload.state,
+                WorkloadState::Admitted | WorkloadState::Running | WorkloadState::RecoveryRequired
+            );
+            let terminal_requires_outcome = matches!(
+                workload.state,
+                WorkloadState::Completed
+                    | WorkloadState::Failed
+                    | WorkloadState::Cancelled
+                    | WorkloadState::Rejected
+            );
+            if let Some(outcome) = workload.outcome.as_ref() {
+                ledger_active_bytes =
+                    ledger_active_bytes.saturating_add(outcome.ledger_active_bytes);
+                sequences_remaining =
+                    sequences_remaining.saturating_add(outcome.sequences_remaining);
+                if outcome.ledger_active_bytes != 0 || outcome.sequences_remaining != 0 {
+                    residue_detected = true;
+                }
+            } else if active || terminal_requires_outcome {
+                observation_complete = false;
+            }
+        }
+        if !observation_complete {
+            push_reason(
+                &mut reasons,
+                "ledger/sequence cleanup observation is incomplete for unresolved or unreported workloads"
+                    .to_string(),
+            );
+        }
+        if residue_detected || ledger_active_bytes != 0 || sequences_remaining != 0 {
+            push_reason(
+                &mut reasons,
+                format!(
+                    "resource cleanup residue remains: ledger_active_bytes={ledger_active_bytes} sequences_remaining={sequences_remaining}"
+                ),
+            );
+        }
+        let resource_cleanup_ok =
+            observation_complete && ledger_active_bytes == 0 && sequences_remaining == 0;
+        if !resource_cleanup_ok && !reasons.iter().any(|reason| reason.starts_with("resource cleanup")) && !reasons.iter().any(|reason| reason.starts_with("ledger/sequence")) {
+            push_reason(
+                &mut reasons,
+                "resource cleanup is not verified".to_string(),
+            );
+        }
+
+        let drain_state = if !options.graceful {
+            "not_requested".to_string()
+        } else if deadline_exceeded {
+            "deadline_exceeded".to_string()
+        } else if drain_admitted_attempted {
+            if recovery_required_workloads.is_empty() && active_unresolved_workloads.is_empty() {
+                "drained".to_string()
+            } else {
+                "incomplete".to_string()
+            }
+        } else if !requeued_workloads.is_empty() {
+            "requeued_admitted".to_string()
+        } else {
+            "no_active_workloads".to_string()
+        };
+
+        let clean_shutdown = options.graceful
+            && !deadline_exceeded
+            && active_unresolved_workloads.is_empty()
+            && pending_recovery.is_empty()
+            && resource_cleanup_ok
+            && child_processes.all_reaped()
+            && reasons.is_empty()
+            && !final_journal_health.degraded();
+
         self.snapshot.state = SupervisorState::Stopped;
-        self.snapshot.clean_shutdown = graceful;
+        self.snapshot.clean_shutdown = clean_shutdown;
+        let completed_at_unix_ms = crate::profiling::now_unix_ms().unwrap_or(requested_at_unix_ms);
+        let report = ShutdownReport {
+            schema_version: SHUTDOWN_SCHEMA_VERSION,
+            graceful: options.graceful,
+            requested_at_unix_ms,
+            completed_at_unix_ms,
+            drain_timeout_ms: options.drain_timeout_ms,
+            drain_requested: options.graceful && options.drain_admitted,
+            drain_state,
+            deadline_exceeded,
+            drained_workloads,
+            requeued_workloads,
+            recovery_required_workloads,
+            unresolved_workloads,
+            active_unresolved_workloads,
+            queued_workloads,
+            pending_recovery,
+            ledger_active_bytes,
+            sequences_remaining,
+            resource_observation_complete: observation_complete,
+            resource_cleanup_ok,
+            child_processes,
+            clean_shutdown,
+            already_stopped: false,
+            reasons,
+        };
+        self.snapshot.last_shutdown = Some(report.clone());
+        let shutdown_outcome = if clean_shutdown {
+            "graceful".to_string()
+        } else if options.graceful {
+            "recovery-required".to_string()
+        } else {
+            "interrupted".to_string()
+        };
+        let shutdown_detail = if clean_shutdown {
+            None
+        } else {
+            Some(format!(
+                "clean_shutdown=false reasons={}",
+                report.reasons.join("; ")
+            ))
+        };
+        hook("shutdown-before-terminal-record");
         let record = self.journal.append(
             &self.snapshot.supervisor_id,
             JournalKind::SupervisorShutdown,
             None,
             None,
             None,
-            Some(if graceful { "graceful" } else { "interrupted" }.to_string()),
-            None,
+            Some(shutdown_outcome),
+            shutdown_detail,
         )?;
         self.snapshot.sequence = record.sequence;
-        self.persist()
+        self.persist()?;
+        hook("shutdown-after-terminal-record");
+        Ok(report)
+    }
+
+    fn mark_workload_recovery_required(
+        &mut self,
+        workload_id: &str,
+        reason: &str,
+        hook: &mut dyn FnMut(&str),
+    ) -> Result<(), String> {
+        let newly_marked = if let Some(workload) = self
+            .snapshot
+            .workloads
+            .iter_mut()
+            .find(|workload| workload.workload_id == workload_id)
+        {
+            let newly = !(workload.state == WorkloadState::RecoveryRequired
+                && workload.recovery_required);
+            workload.state = WorkloadState::RecoveryRequired;
+            workload.recovery_required = true;
+            workload.error = Some(reason.to_string());
+            workload.completed_at_unix_ms = crate::profiling::now_unix_ms();
+            workload.last_reconciled_unix_ms = crate::profiling::now_unix_ms();
+            newly
+        } else {
+            return Err(format!("workload {workload_id} not found during shutdown"));
+        };
+        if !self
+            .snapshot
+            .pending_recovery
+            .iter()
+            .any(|id| id == workload_id)
+        {
+            self.snapshot.pending_recovery.push(workload_id.to_string());
+        }
+        if newly_marked {
+            let record = self.journal.append(
+                &self.snapshot.supervisor_id,
+                JournalKind::WorkloadRecoveryRequired,
+                Some(workload_id.to_string()),
+                None,
+                None,
+                Some("recovery-required".to_string()),
+                Some(reason.to_string()),
+            )?;
+            self.snapshot.sequence = record.sequence;
+            hook("after-completion");
+        }
+        Ok(())
+    }
+
+    fn synthesize_shutdown_report(
+        &self,
+        options: ShutdownOptions,
+        requested_at_unix_ms: u64,
+    ) -> ShutdownReport {
+        let unresolved_workloads = self
+            .snapshot
+            .workloads
+            .iter()
+            .filter(|workload| !workload.state.terminal())
+            .map(|workload| workload.workload_id.clone())
+            .collect::<Vec<_>>();
+        let active_unresolved_workloads = self
+            .snapshot
+            .workloads
+            .iter()
+            .filter(|workload| {
+                matches!(
+                    workload.state,
+                    WorkloadState::Admitted
+                        | WorkloadState::Running
+                        | WorkloadState::RecoveryRequired
+                )
+            })
+            .map(|workload| workload.workload_id.clone())
+            .collect::<Vec<_>>();
+        let queued_workloads = self
+            .snapshot
+            .workloads
+            .iter()
+            .filter(|workload| {
+                matches!(
+                    workload.state,
+                    WorkloadState::Registered | WorkloadState::Deferred
+                )
+            })
+            .map(|workload| workload.workload_id.clone())
+            .collect::<Vec<_>>();
+        let recovery_required_workloads = self
+            .snapshot
+            .workloads
+            .iter()
+            .filter(|workload| workload.state == WorkloadState::RecoveryRequired)
+            .map(|workload| workload.workload_id.clone())
+            .collect::<Vec<_>>();
+        let mut ledger_active_bytes = 0u64;
+        let mut sequences_remaining = 0u64;
+        for workload in &self.snapshot.workloads {
+            if let Some(outcome) = workload.outcome.as_ref() {
+                ledger_active_bytes =
+                    ledger_active_bytes.saturating_add(outcome.ledger_active_bytes);
+                sequences_remaining =
+                    sequences_remaining.saturating_add(outcome.sequences_remaining);
+            }
+        }
+        ShutdownReport {
+            schema_version: SHUTDOWN_SCHEMA_VERSION,
+            graceful: options.graceful,
+            requested_at_unix_ms,
+            completed_at_unix_ms: crate::profiling::now_unix_ms()
+                .unwrap_or(requested_at_unix_ms),
+            drain_timeout_ms: options.drain_timeout_ms,
+            drain_requested: options.graceful && options.drain_admitted,
+            drain_state: "already_stopped".to_string(),
+            deadline_exceeded: false,
+            drained_workloads: Vec::new(),
+            requeued_workloads: Vec::new(),
+            recovery_required_workloads,
+            unresolved_workloads,
+            active_unresolved_workloads,
+            queued_workloads,
+            pending_recovery: self.snapshot.pending_recovery.clone(),
+            ledger_active_bytes,
+            sequences_remaining,
+            resource_observation_complete: true,
+            resource_cleanup_ok: ledger_active_bytes == 0
+                && sequences_remaining == 0
+                && self.snapshot.pending_recovery.is_empty(),
+            child_processes: ChildProcessSummary::none_owned_persisted(
+                "already stopped; no owned child processes",
+            ),
+            clean_shutdown: self.snapshot.clean_shutdown,
+            already_stopped: true,
+            reasons: if self.snapshot.clean_shutdown {
+                Vec::new()
+            } else {
+                vec!["supervisor was already stopped with clean_shutdown=false".to_string()]
+            },
+        }
     }
 
     pub fn recover(
@@ -2709,6 +3660,11 @@ impl RuntimeSupervisor {
         let mut classifications = Vec::new();
         snapshot.pending_recovery.clear();
         for workload in &mut snapshot.workloads {
+            if workload.state == WorkloadState::RecoveryRequired {
+                workload.recovery_required = true;
+                snapshot.pending_recovery.push(workload.workload_id.clone());
+                continue;
+            }
             if !matches!(
                 workload.state,
                 WorkloadState::Running | WorkloadState::Admitted
@@ -2720,6 +3676,7 @@ impl RuntimeSupervisor {
                 terminal_from_journal(journal.records(), &workload.workload_id, snapshot.sequence)
             {
                 workload.state = state;
+                workload.recovery_required = false;
                 workload.completed_at_unix_ms = crate::profiling::now_unix_ms();
                 workload.last_reconciled_unix_ms = crate::profiling::now_unix_ms();
                 if let Some(outcome) = outcome {
@@ -2806,6 +3763,17 @@ impl RuntimeSupervisor {
 fn reconcile_snapshot(snapshot: &mut SupervisorSnapshot, journal: &DurableJournal) {
     snapshot.pending_recovery.clear();
     for workload in &mut snapshot.workloads {
+        if workload.state == WorkloadState::RecoveryRequired {
+            workload.recovery_required = true;
+            if !snapshot
+                .pending_recovery
+                .iter()
+                .any(|id| id == &workload.workload_id)
+            {
+                snapshot.pending_recovery.push(workload.workload_id.clone());
+            }
+            continue;
+        }
         if !matches!(
             workload.state,
             WorkloadState::Running | WorkloadState::Admitted
@@ -2816,11 +3784,20 @@ fn reconcile_snapshot(snapshot: &mut SupervisorSnapshot, journal: &DurableJourna
             terminal_from_journal(journal.records(), &workload.workload_id, snapshot.sequence)
         {
             workload.state = state;
+            workload.recovery_required = false;
+            workload.completed_at_unix_ms = crate::profiling::now_unix_ms();
+            workload.last_reconciled_unix_ms = crate::profiling::now_unix_ms();
             snapshot.sequence = snapshot.sequence.max(sequence);
         } else {
             workload.state = WorkloadState::RecoveryRequired;
             workload.recovery_required = true;
-            snapshot.pending_recovery.push(workload.workload_id.clone());
+            if !snapshot
+                .pending_recovery
+                .iter()
+                .any(|id| id == &workload.workload_id)
+            {
+                snapshot.pending_recovery.push(workload.workload_id.clone());
+            }
         }
     }
 }
@@ -3215,6 +4192,9 @@ mod tests {
             session_generation: 0,
             configuration_version: 0,
             transition_phase: "idle".to_string(),
+            config_path: None,
+            last_startup_reconciliation: None,
+            last_shutdown: None,
             limitations: Vec::new(),
         };
         save_snapshot(&state, &snapshot).unwrap();
@@ -3256,6 +4236,9 @@ mod tests {
             session_generation: 0,
             configuration_version: 0,
             transition_phase: "idle".to_string(),
+            config_path: None,
+            last_startup_reconciliation: None,
+            last_shutdown: None,
             limitations: Vec::new(),
         };
         for index in 0..8u64 {
@@ -3291,6 +4274,9 @@ mod tests {
             session_generation: 0,
             configuration_version: 0,
             transition_phase: "idle".to_string(),
+            config_path: None,
+            last_startup_reconciliation: None,
+            last_shutdown: None,
             limitations: Vec::new(),
         };
         save_snapshot(&state, &snapshot).unwrap();
@@ -3417,4 +4403,1198 @@ mod tests {
             let _ = std::fs::remove_file(generation_path(&state, generation));
         }
     }
+    struct TimeoutExecutor {
+        owned: u64,
+        reaped: u64,
+        outstanding: u64,
+    }
+
+    impl WorkloadExecutor for TimeoutExecutor {
+        fn execute(
+            &mut self,
+            _workload: &SupervisedWorkload,
+        ) -> Result<WorkloadExecutionResult, String> {
+            Err("timeout executor must use execute_for_shutdown".to_string())
+        }
+
+        fn execute_for_shutdown(
+            &mut self,
+            _workload: &SupervisedWorkload,
+            _deadline: Option<Instant>,
+        ) -> Result<WorkloadExecutionResult, WorkloadExecutorError> {
+            Err(WorkloadExecutorError::DeadlineExceeded(
+                "shutdown drain deadline expired; child killed and reaped".to_string(),
+            ))
+        }
+
+        fn child_process_cleanup(&mut self) -> Result<ChildProcessCleanup, String> {
+            Ok(ChildProcessCleanup {
+                owned: self.owned,
+                reaped: self.reaped,
+                outstanding: self.outstanding,
+                detail: "test child cleanup".to_string(),
+            })
+        }
+    }
+
+    struct LeakyCleanupExecutor {
+        executed: bool,
+    }
+
+    impl WorkloadExecutor for LeakyCleanupExecutor {
+        fn execute(
+            &mut self,
+            workload: &SupervisedWorkload,
+        ) -> Result<WorkloadExecutionResult, String> {
+            self.executed = true;
+            Ok(WorkloadExecutionResult {
+                session_id: Some("session-leak".to_string()),
+                state: WorkloadState::Completed,
+                generated_tokens: 2,
+                completed: 1,
+                failed: 0,
+                ledger_active_bytes: 0,
+                sequences_remaining: 0,
+                detail: format!("completed {}", workload.workload_id),
+            })
+        }
+
+        fn child_process_cleanup(&mut self) -> Result<ChildProcessCleanup, String> {
+            Ok(ChildProcessCleanup {
+                owned: 1,
+                reaped: 0,
+                outstanding: 1,
+                detail: "one child not reaped".to_string(),
+            })
+        }
+    }
+
+    fn cleanup_paths(state: &Path, journal: &Path) {
+        cleanup_generation_files(state);
+        let _ = std::fs::remove_file(journal);
+        let _ = std::fs::remove_file(journal.with_extension("lock"));
+        let _ = std::fs::remove_file(format!("{}.ops.json", journal.to_string_lossy()));
+        let _ = std::fs::remove_file(format!("{}.ops.manifest", journal.to_string_lossy()));
+        let prefix = format!(
+            "{}.ops.gen.",
+            journal
+                .file_name()
+                .map(|name| name.to_string_lossy().to_string())
+                .unwrap_or_default()
+        );
+        if let Some(parent) = journal.parent() {
+            if let Ok(entries) = std::fs::read_dir(parent) {
+                for entry in entries.flatten() {
+                    if entry
+                        .file_name()
+                        .to_string_lossy()
+                        .starts_with(&prefix)
+                    {
+                        let _ = std::fs::remove_file(entry.path());
+                    }
+                }
+            }
+        }
+    }
+
+    fn startup_reconcile_workload_fixture() -> (PathBuf, PathBuf) {
+        static COUNTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let counter = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let (state, journal) = temp_paths(&format!("startup-reconcile-{counter}"));
+        cleanup_paths(&state, &journal);
+        (state, journal)
+    }
+
+    #[test]
+    fn graceful_shutdown_drains_admitted_workload_with_executor() {
+        let (state, journal) = temp_paths("drain-ok");
+        let mut supervisor =
+            RuntimeSupervisor::start(&state, &journal, policy(1, 10_000), 128).unwrap();
+        supervisor
+            .register_workloads(vec![workload("w1", 1, 1, 1_000)])
+            .unwrap();
+        let tick = supervisor.tick(None).unwrap();
+        assert_eq!(tick.admitted, vec!["w1".to_string()]);
+        let mut executor = FakeExecutor {
+            fail: Vec::new(),
+            tokens: 5,
+        };
+        let options = ShutdownOptions {
+            graceful: true,
+            drain_timeout_ms: 5_000,
+            drain_admitted: true,
+            ..ShutdownOptions::default()
+        };
+        let report = supervisor
+            .shutdown_with_options(options, Some(&mut executor))
+            .unwrap();
+        assert!(report.clean_shutdown, "reasons: {:?}", report.reasons);
+        assert!(!report.already_stopped);
+        assert_eq!(report.drain_state, "drained");
+        assert_eq!(report.drained_workloads, vec!["w1".to_string()]);
+        assert!(report.recovery_required_workloads.is_empty());
+        assert!(report.pending_recovery.is_empty());
+        assert_eq!(report.ledger_active_bytes, 0);
+        assert_eq!(report.sequences_remaining, 0);
+        assert!(report.resource_cleanup_ok);
+        assert_eq!(report.child_processes.state, "all-owned-reaped");
+        assert!(report.child_processes.all_reaped());
+        let snapshot = load_snapshot(&state).unwrap().unwrap();
+        assert_eq!(snapshot.state, SupervisorState::Stopped);
+        assert!(snapshot.clean_shutdown);
+        assert!(snapshot.pending_recovery.is_empty());
+        let workload = snapshot
+            .workloads
+            .iter()
+            .find(|workload| workload.workload_id == "w1")
+            .unwrap();
+        assert_eq!(workload.state, WorkloadState::Completed);
+        assert_eq!(workload.served_tokens, 5);
+        let completed_records = supervisor
+            .journal()
+            .records()
+            .iter()
+            .filter(|record| {
+                record.kind == JournalKind::WorkloadCompleted
+                    && record.workload_id.as_deref() == Some("w1")
+            })
+            .count();
+        assert_eq!(completed_records, 1);
+        cleanup_paths(&state, &journal);
+    }
+
+    #[test]
+    fn shutdown_drain_timeout_marks_recovery_required_and_never_clean() {
+        let (state, journal) = temp_paths("drain-timeout");
+        let mut supervisor =
+            RuntimeSupervisor::start(&state, &journal, policy(1, 10_000), 128).unwrap();
+        supervisor
+            .register_workloads(vec![workload("w1", 1, 1, 1_000)])
+            .unwrap();
+        let tick = supervisor.tick(None).unwrap();
+        assert_eq!(tick.admitted, vec!["w1".to_string()]);
+        let mut executor = TimeoutExecutor {
+            owned: 1,
+            reaped: 1,
+            outstanding: 0,
+        };
+        let options = ShutdownOptions {
+            graceful: true,
+            drain_timeout_ms: 100,
+            drain_admitted: true,
+            ..ShutdownOptions::default()
+        };
+        let report = supervisor
+            .shutdown_with_options(options, Some(&mut executor))
+            .unwrap();
+        assert!(!report.clean_shutdown);
+        assert!(report.deadline_exceeded);
+        assert_eq!(report.drain_state, "deadline_exceeded");
+        assert!(report.drained_workloads.is_empty());
+        assert_eq!(
+            report.recovery_required_workloads,
+            vec!["w1".to_string()]
+        );
+        assert_eq!(report.pending_recovery, vec!["w1".to_string()]);
+        assert!(report
+            .reasons
+            .iter()
+            .any(|reason| reason.contains("deadline")));
+        let snapshot = load_snapshot(&state).unwrap().unwrap();
+        assert_eq!(snapshot.state, SupervisorState::Stopped);
+        assert!(!snapshot.clean_shutdown);
+        assert_eq!(snapshot.workloads[0].state, WorkloadState::RecoveryRequired);
+        assert!(snapshot.workloads[0].recovery_required);
+        assert_eq!(snapshot.pending_recovery, vec!["w1".to_string()]);
+        let sequence = snapshot.sequence;
+        let records = supervisor.journal().records().len();
+        let second = supervisor
+            .shutdown_with_options(
+                ShutdownOptions {
+                    graceful: true,
+                    drain_timeout_ms: 100,
+                    drain_admitted: false,
+                    ..ShutdownOptions::default()
+                },
+                None,
+            )
+            .unwrap();
+        assert!(second.already_stopped);
+        assert!(!second.clean_shutdown);
+        assert_eq!(supervisor.journal().last_sequence(), sequence);
+        assert_eq!(supervisor.journal().records().len(), records);
+        let shutdown_records = supervisor
+            .journal()
+            .records()
+            .iter()
+            .filter(|record| record.kind == JournalKind::SupervisorShutdown)
+            .count();
+        assert_eq!(shutdown_records, 1);
+        let recovery_records = supervisor
+            .journal()
+            .records()
+            .iter()
+            .filter(|record| {
+                record.kind == JournalKind::WorkloadRecoveryRequired
+                    && record.workload_id.as_deref() == Some("w1")
+            })
+            .count();
+        assert_eq!(recovery_records, 1);
+        cleanup_paths(&state, &journal);
+    }
+
+    #[test]
+    fn running_workload_shutdown_is_unclean_and_clean_snapshot_invariant_holds() {
+        let (state, journal) = temp_paths("running-shutdown");
+        let mut supervisor =
+            RuntimeSupervisor::start(&state, &journal, policy(1, 10_000), 128).unwrap();
+        supervisor
+            .register_workloads(vec![workload("w1", 1, 1, 1_000)])
+            .unwrap();
+        let _ = supervisor.tick(None).unwrap();
+        supervisor.snapshot_mut().workloads[0].state = WorkloadState::Running;
+        supervisor.persist().unwrap();
+        let report = supervisor.shutdown(true).unwrap();
+        assert!(!report.clean_shutdown);
+        assert_eq!(
+            report.recovery_required_workloads,
+            vec!["w1".to_string()]
+        );
+        assert!(report
+            .reasons
+            .iter()
+            .any(|reason| reason.contains("in-flight running")));
+        let snapshot = load_snapshot(&state).unwrap().unwrap();
+        assert_eq!(snapshot.state, SupervisorState::Stopped);
+        assert!(!snapshot.clean_shutdown);
+        assert_eq!(snapshot.workloads[0].state, WorkloadState::RecoveryRequired);
+        assert!(!snapshot.clean_shutdown);
+        // A persisted stopped/clean snapshot with pending recovery is rejected.
+        let mut invalid = snapshot.clone();
+        invalid.state = SupervisorState::Stopped;
+        invalid.clean_shutdown = true;
+        invalid.pending_recovery = vec!["w1".to_string()];
+        let error = save_snapshot(&state, &invalid).unwrap_err();
+        assert!(error.contains("pending recovery"), "{error}");
+        // And one with an unresolved active workload is also rejected.
+        let mut invalid_active = snapshot.clone();
+        invalid_active.clean_shutdown = true;
+        invalid_active.pending_recovery.clear();
+        invalid_active.workloads[0].state = WorkloadState::Running;
+        let error = save_snapshot(&state, &invalid_active).unwrap_err();
+        assert!(error.contains("unresolved workload"), "{error}");
+        cleanup_paths(&state, &journal);
+    }
+
+    #[test]
+    fn repeated_graceful_shutdown_is_idempotent_without_duplicate_records() {
+        let (state, journal) = temp_paths("shutdown-idempotent");
+        let mut supervisor =
+            RuntimeSupervisor::start(&state, &journal, policy(1, 10_000), 128).unwrap();
+        let first = supervisor.shutdown(true).unwrap();
+        assert!(first.clean_shutdown);
+        let sequence = supervisor.journal().last_sequence();
+        let records = supervisor.journal().records().len();
+        let second = supervisor
+            .shutdown_with_options(ShutdownOptions::default(), None)
+            .unwrap();
+        assert!(second.already_stopped);
+        assert!(second.clean_shutdown);
+        assert_eq!(supervisor.journal().last_sequence(), sequence);
+        assert_eq!(supervisor.journal().records().len(), records);
+        assert_eq!(
+            supervisor
+                .journal()
+                .records()
+                .iter()
+                .filter(|record| record.kind == JournalKind::SupervisorShutdown)
+                .count(),
+            1
+        );
+        cleanup_paths(&state, &journal);
+    }
+
+    #[test]
+    fn shutdown_reports_unreaped_child_processes_as_unclean() {
+        let (state, journal) = temp_paths("shutdown-child-cleanup");
+        let mut supervisor =
+            RuntimeSupervisor::start(&state, &journal, policy(1, 10_000), 128).unwrap();
+        supervisor
+            .register_workloads(vec![workload("w1", 1, 1, 1_000)])
+            .unwrap();
+        let _ = supervisor.tick(None).unwrap();
+        let mut executor = LeakyCleanupExecutor { executed: false };
+        let options = ShutdownOptions {
+            graceful: true,
+            drain_timeout_ms: 5_000,
+            drain_admitted: true,
+            ..ShutdownOptions::default()
+        };
+        let report = supervisor
+            .shutdown_with_options(options, Some(&mut executor))
+            .unwrap();
+        assert!(executor.executed);
+        assert!(!report.clean_shutdown);
+        assert_eq!(report.child_processes.state, "unreaped-owned");
+        assert_eq!(report.child_processes.outstanding, Some(1));
+        assert!(report
+            .reasons
+            .iter()
+            .any(|reason| reason.contains("child process")));
+        cleanup_paths(&state, &journal);
+    }
+
+    #[test]
+    fn shutdown_drains_terminal_journal_record_without_replaying() {
+        let (state, journal) = temp_paths("shutdown-terminal-record");
+        let mut supervisor =
+            RuntimeSupervisor::start(&state, &journal, policy(1, 10_000), 128).unwrap();
+        supervisor
+            .register_workloads(vec![workload("w1", 1, 1, 1_000)])
+            .unwrap();
+        let _ = supervisor.tick(None).unwrap();
+        supervisor.snapshot_mut().workloads[0].state = WorkloadState::Running;
+        supervisor.persist().unwrap();
+        let snapshot_sequence = supervisor.snapshot().sequence;
+        let supervisor_id = supervisor.snapshot().supervisor_id.clone();
+        let record = supervisor
+            .journal
+            .append(
+                &supervisor_id,
+                JournalKind::WorkloadCompleted,
+                Some("w1".to_string()),
+                None,
+                None,
+                Some("completed".to_string()),
+                Some("completed durably before snapshot".to_string()),
+            )
+            .unwrap();
+        assert!(record.sequence > snapshot_sequence);
+        let report = supervisor.shutdown(true).unwrap();
+        assert!(report.clean_shutdown, "reasons: {:?}", report.reasons);
+        assert_eq!(report.drained_workloads, vec!["w1".to_string()]);
+        let snapshot = load_snapshot(&state).unwrap().unwrap();
+        assert_eq!(snapshot.workloads[0].state, WorkloadState::Completed);
+        assert!(snapshot.clean_shutdown);
+        assert_eq!(
+            supervisor
+                .journal()
+                .records()
+                .iter()
+                .filter(|record| record.kind == JournalKind::WorkloadCompleted)
+                .count(),
+            1
+        );
+        cleanup_paths(&state, &journal);
+    }
+
+    #[test]
+    fn startup_reconciliation_repairs_config_without_operation_idempotently() {
+        let (state, journal) = startup_reconcile_workload_fixture();
+        let config = std::env::temp_dir().join(format!(
+            "ramforge-startup-config-repair-{}.json",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&config);
+        crate::runtime_intel::restore_config_version(
+            &config,
+            1,
+            crate::runtime_intel::AdaptationConfig {
+                max_active: 4,
+                max_batch_tokens: 512,
+                max_prefill_tokens: 128,
+                policy: "balanced".to_string(),
+            },
+        )
+        .unwrap();
+        let first = RuntimeSupervisor::start_with_config(
+            &state,
+            &journal,
+            Some(&config),
+            policy(1, 10_000),
+            128,
+        )
+        .unwrap();
+        let report = first.startup_reconciliation().unwrap().clone();
+        assert!(report.consistent, "reasons: {:?}", report.failure_reasons);
+        assert!(report.repaired);
+        assert_eq!(report.recorded_operation_versions, vec![1]);
+        assert!(report.missing_operation_versions.is_empty());
+        assert!(!report.recovery_actions.is_empty());
+        assert_eq!(report.repair_operation_ids.len(), 1);
+        assert_eq!(first.snapshot().state, SupervisorState::Active);
+        let operation_count = first.journal().records().iter().filter(|record| {
+            super::super::operations::operation_record_kind(record.kind)
+        }).count();
+        drop(first);
+        let second = RuntimeSupervisor::start_with_config(
+            &state,
+            &journal,
+            Some(&config),
+            policy(1, 10_000),
+            128,
+        )
+        .unwrap();
+        let second_report = second.startup_reconciliation().unwrap().clone();
+        assert!(second_report.consistent);
+        assert!(!second_report.repaired);
+        assert!(second_report.recovery_actions.is_empty());
+        assert!(second_report.repair_operation_ids.is_empty());
+        assert_eq!(second_report.recorded_operation_versions, vec![1]);
+        let second_operation_count = second.journal().records().iter().filter(|record| {
+            super::super::operations::operation_record_kind(record.kind)
+        }).count();
+        assert_eq!(second_operation_count, operation_count);
+        let registry = super::super::operations::GlobalOperationRegistry::from_journal(
+            second.journal().records(),
+        );
+        assert!(registry.verify().is_empty());
+        assert_eq!(registry.operations.len(), 1);
+        assert_eq!(
+            registry
+                .operations
+                .values()
+                .next()
+                .unwrap()
+                .state,
+            super::super::operations::GlobalOperationState::Completed
+        );
+        drop(second);
+        cleanup_paths(&state, &journal);
+        let _ = std::fs::remove_file(&config);
+    }
+
+    #[test]
+    fn startup_reconciliation_rolls_back_pending_adaptation_transaction() {
+        let (state, journal) = startup_reconcile_workload_fixture();
+        let config = std::env::temp_dir().join(format!(
+            "ramforge-startup-config-adapt-{}.json",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&config);
+        let baseline_config = crate::runtime_intel::AdaptationConfig {
+            max_active: 4,
+            max_batch_tokens: 512,
+            max_prefill_tokens: 256,
+            policy: "balanced".to_string(),
+        };
+        crate::runtime_intel::restore_config_version(&config, 0, baseline_config.clone()).unwrap();
+        let store = crate::runtime_intel::ConfigStore::new(&config);
+        let bundle = crate::runtime_intel::AdaptationBundle {
+            schema_version: crate::runtime_intel::ADAPTATION_SCHEMA_VERSION,
+            proposal_id: "p1".to_string(),
+            operation_id: "op-startup".to_string(),
+            base_version: 0,
+            workload_scope: "smollm2".to_string(),
+            authorization: "test".to_string(),
+            reversible: true,
+            expiry_unix_ms: None,
+            changes: vec![crate::runtime_intel::AdaptationChange {
+                parameter: super::super::unified::AdaptationParameter::PrefillBudgetTokens,
+                from: 256,
+                to: 128,
+                min_value: 1,
+                max_value: 4096,
+                confidence_bps: 9_000,
+                evidence_count: 6,
+                stale: false,
+                resource_delta_host_bytes: 0,
+                resource_delta_vram_bytes: 0,
+            }],
+        };
+        let baseline = store.load().unwrap();
+        crate::runtime_intel::begin_adaptation_operation(&journal, &bundle, &baseline).unwrap();
+        let outcome = crate::runtime_intel::execute_adaptation(
+            &bundle,
+            &store,
+            &crate::runtime_intel::AdaptationSnapshot {
+                host_budget_bytes: 10_000,
+                host_used_bytes: 0,
+                vram_budget_bytes: 0,
+                vram_used_bytes: 0,
+                decode_latency_ok: true,
+                recovery_pending: false,
+                min_confidence_bps: 6_000,
+                min_evidence_count: 3,
+            },
+            false,
+        )
+        .unwrap();
+        assert_eq!(outcome.state, crate::runtime_intel::AdaptationOutcomeState::Applied);
+        assert_eq!(store.load().unwrap().version, 1);
+        // Crash before finish_adaptation_operation: startup must roll back to
+        // the durable baseline and close the original operation.
+        let first = RuntimeSupervisor::start_with_config(
+            &state,
+            &journal,
+            Some(&config),
+            policy(1, 10_000),
+            128,
+        )
+        .unwrap();
+        let report = first.startup_reconciliation().unwrap().clone();
+        assert!(report.consistent, "reasons: {:?}", report.failure_reasons);
+        assert!(report.repaired);
+        assert!(report.pending_adaptations.is_empty());
+        assert!(report.missing_operation_versions.is_empty());
+        assert!(!report.recovery_actions.is_empty());
+        let effective = store.load().unwrap();
+        assert_eq!(effective.config, baseline_config);
+        assert!(effective.version >= 1);
+        let registry = super::super::operations::GlobalOperationRegistry::from_journal(
+            first.journal().records(),
+        );
+        assert!(registry.verify().is_empty());
+        assert_eq!(
+            registry.get("op-startup").unwrap().state,
+            super::super::operations::GlobalOperationState::Failed
+        );
+        assert!(registry
+            .operations
+            .values()
+            .any(|operation| operation.source == "reconcile"
+                && operation.state == super::super::operations::GlobalOperationState::Completed));
+        drop(first);
+        let repair_ops_before = 1usize;
+        let second = RuntimeSupervisor::start_with_config(
+            &state,
+            &journal,
+            Some(&config),
+            policy(1, 10_000),
+            128,
+        )
+        .unwrap();
+        let second_report = second.startup_reconciliation().unwrap().clone();
+        assert!(second_report.consistent, "reasons: {:?}", second_report.failure_reasons);
+        assert!(!second_report.repaired);
+        assert!(second_report.recovery_actions.is_empty());
+        let registry2 = super::super::operations::GlobalOperationRegistry::from_journal(
+            second.journal().records(),
+        );
+        assert_eq!(
+            registry2
+                .operations
+                .values()
+                .filter(|operation| operation.source == "reconcile")
+                .count(),
+            repair_ops_before
+        );
+        assert_eq!(store.load().unwrap().config, baseline_config);
+        drop(second);
+        cleanup_paths(&state, &journal);
+        let _ = std::fs::remove_file(&config);
+    }
+
+    #[test]
+    fn startup_reconciliation_fails_closed_on_incomplete_operation_and_degraded_journal() {
+        let (state, journal) = startup_reconcile_workload_fixture();
+        let mut writable = DurableJournal::open(&journal, 128).unwrap();
+        let mut operation = super::super::operations::GlobalOperationRecord::proposal(
+            "pending-custom",
+            "pending-custom:proposal",
+            "w-custom",
+            super::super::unified::GlobalOperationKind::RecoveryRestart,
+            "test",
+            writable.last_sequence().saturating_add(1),
+            None,
+        );
+        operation.authorization = Some("test".to_string());
+        writable
+            .append(
+                "test",
+                JournalKind::OperationProposed,
+                Some("w-custom".to_string()),
+                None,
+                Some("pending-custom".to_string()),
+                Some("proposed".to_string()),
+                Some(serde_json::to_string(&operation).unwrap()),
+            )
+            .unwrap();
+        drop(writable);
+        let first = RuntimeSupervisor::start(&state, &journal, policy(1, 10_000), 128).unwrap();
+        let report = first.startup_reconciliation().unwrap().clone();
+        assert!(!report.consistent);
+        assert_eq!(first.snapshot().state, SupervisorState::RecoveryRequired);
+        assert!(report
+            .failure_reasons
+            .iter()
+            .any(|reason| reason.contains("incomplete")));
+        assert!(report.repair_operation_ids.is_empty());
+        let op_records_before = first
+            .journal()
+            .records()
+            .iter()
+            .filter(|record| super::super::operations::operation_record_kind(record.kind))
+            .count();
+        drop(first);
+        let second = RuntimeSupervisor::start(&state, &journal, policy(1, 10_000), 128).unwrap();
+        assert!(!second.startup_reconciliation().unwrap().consistent);
+        assert_eq!(second.snapshot().state, SupervisorState::RecoveryRequired);
+        let op_records_after = second
+            .journal()
+            .records()
+            .iter()
+            .filter(|record| super::super::operations::operation_record_kind(record.kind))
+            .count();
+        assert_eq!(op_records_before, op_records_after);
+        drop(second);
+        cleanup_paths(&state, &journal);
+
+        let (state_corrupt, journal_corrupt) =
+            startup_reconcile_workload_fixture();
+        std::fs::write(&journal_corrupt, "not-json\n").unwrap();
+        let degraded = RuntimeSupervisor::start(
+            &state_corrupt,
+            &journal_corrupt,
+            policy(1, 10_000),
+            128,
+        )
+        .unwrap();
+        let degraded_report = degraded.startup_reconciliation().unwrap().clone();
+        assert!(!degraded_report.consistent);
+        assert!(degraded_report.journal_degraded);
+        assert_eq!(degraded.snapshot().state, SupervisorState::Degraded);
+        assert!(!degraded_report
+            .failure_reasons
+            .is_empty());
+        drop(degraded);
+        let degraded2 = RuntimeSupervisor::start(
+            &state_corrupt,
+            &journal_corrupt,
+            policy(1, 10_000),
+            128,
+        )
+        .unwrap();
+        assert!(!degraded2.startup_reconciliation().unwrap().consistent);
+        assert_eq!(degraded2.snapshot().state, SupervisorState::Degraded);
+        drop(degraded2);
+        cleanup_paths(&state_corrupt, &journal_corrupt);
+    }
+
+    #[test]
+    fn startup_reconciliation_fails_closed_on_bad_baseline_and_preserves_pending_recovery() {
+        let (state, journal) = startup_reconcile_workload_fixture();
+        let config = std::env::temp_dir().join(format!(
+            "ramforge-startup-config-bad-{}.json",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&config);
+        crate::runtime_intel::restore_config_version(
+            &config,
+            1,
+            crate::runtime_intel::AdaptationConfig::default(),
+        )
+        .unwrap();
+        let mut writable = DurableJournal::open(&journal, 128).unwrap();
+        let mut operation = super::super::operations::GlobalOperationRecord::proposal(
+            "bad-pending",
+            "bad-pending:proposal",
+            "smollm2",
+            super::super::unified::GlobalOperationKind::RecoveryIntervene,
+            "adaptation.controller",
+            writable.last_sequence().saturating_add(1),
+            None,
+        );
+        operation.authorization = Some("test".to_string());
+        operation.context = Some("not-a-config".to_string());
+        writable
+            .append(
+                "adaptation-controller",
+                JournalKind::OperationProposed,
+                Some("smollm2".to_string()),
+                None,
+                Some("bad-pending".to_string()),
+                Some("proposed".to_string()),
+                Some(serde_json::to_string(&operation).unwrap()),
+            )
+            .unwrap();
+        drop(writable);
+        // Create an interrupted supervisor snapshot carrying a completed
+        // workload plus a RecoveryRequired workload and pending recovery.
+        let mut supervisor =
+            RuntimeSupervisor::start_with_config(&state, &journal, Some(&config), policy(1, 10_000), 128)
+                .unwrap();
+        // Startup must already fail closed because of the undecodable baseline.
+        assert!(!supervisor.startup_reconciliation().unwrap().consistent);
+        assert_eq!(supervisor.snapshot().state, SupervisorState::RecoveryRequired);
+        assert!(supervisor
+            .startup_reconciliation()
+            .unwrap()
+            .failure_reasons
+            .iter()
+            .any(|reason| reason.contains("undecodable")));
+        // No configuration mutation occurred.
+        assert_eq!(
+            crate::runtime_intel::ConfigStore::new(&config)
+                .load()
+                .unwrap()
+                .version,
+            1
+        );
+        // Add and persist recovery-preservation state after startup.
+        {
+            let snapshot = supervisor.snapshot_mut();
+            snapshot.workloads.push(workload("recovered", 1, 1, 1_000));
+            snapshot.workloads[0].state = WorkloadState::RecoveryRequired;
+            snapshot.workloads[0].recovery_required = true;
+            snapshot.pending_recovery.push("recovered".to_string());
+        }
+        supervisor.persist().unwrap();
+        drop(supervisor);
+        let mut restarted = RuntimeSupervisor::start_with_config(
+            &state,
+            &journal,
+            Some(&config),
+            policy(1, 10_000),
+            128,
+        )
+        .unwrap();
+        assert_eq!(restarted.snapshot().state, SupervisorState::RecoveryRequired);
+        assert!(restarted
+            .snapshot()
+            .pending_recovery
+            .contains(&"recovered".to_string()));
+        assert_eq!(
+            restarted
+                .snapshot()
+                .workloads
+                .iter()
+                .find(|workload| workload.workload_id == "recovered")
+                .unwrap()
+                .state,
+            WorkloadState::RecoveryRequired
+        );
+        let authorization_error = restarted
+            .authorize_recovery("recovered", RecoveryMode::RestartFromBeginning, "   ")
+            .unwrap_err();
+        assert!(
+            authorization_error.contains("explicit authorization"),
+            "{authorization_error}"
+        );
+        assert_eq!(
+            restarted
+                .snapshot()
+                .workloads
+                .iter()
+                .find(|workload| workload.workload_id == "recovered")
+                .unwrap()
+                .state,
+            WorkloadState::RecoveryRequired
+        );
+        assert_eq!(
+            restarted
+                .journal()
+                .records()
+                .iter()
+                .filter(|record| record.kind == JournalKind::WorkloadRecoveryAuthorized)
+                .count(),
+            0
+        );
+        drop(restarted);
+        cleanup_paths(&state, &journal);
+        let _ = std::fs::remove_file(&config);
+    }
+
+    #[test]
+    fn startup_reconciliation_resumes_interrupted_repair_authorization() {
+        let (state, journal) = startup_reconcile_workload_fixture();
+        let config = std::env::temp_dir().join(format!(
+            "ramforge-startup-config-resume-{}.json",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&config);
+        crate::runtime_intel::restore_config_version(
+            &config,
+            1,
+            crate::runtime_intel::AdaptationConfig::default(),
+        )
+        .unwrap();
+        // Crash after the durable repair authorization record is appended but
+        // before the repair completion record.
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut journal = DurableJournal::open(&journal, 128).unwrap();
+            crate::runtime_intel::reconcile_runtime_state_locked(
+                Some(&config),
+                &mut journal,
+                "test-supervisor",
+                None,
+                true,
+                "test-reconcile",
+                &mut |phase| {
+                    if phase == "reconcile-after-repair-authorized" {
+                        panic!("simulated child exit after repair authorization");
+                    }
+                },
+            )
+        }));
+        assert!(result.is_err());
+        let journal_after_crash = DurableJournal::open(&journal, 128).unwrap();
+        let registry = super::super::operations::GlobalOperationRegistry::from_journal(
+            journal_after_crash.records(),
+        );
+        assert!(registry.verify().is_empty());
+        assert!(registry.active().iter().any(|operation| {
+            operation.source == "reconcile"
+                && operation.state == super::super::operations::GlobalOperationState::Authorized
+        }));
+        let state_after_crash = crate::runtime_intel::ConfigStore::new(&config)
+            .load()
+            .unwrap();
+        assert_eq!(state_after_crash.version, 1);
+        let resumed = RuntimeSupervisor::start_with_config(
+            &state,
+            &journal,
+            Some(&config),
+            policy(1, 10_000),
+            128,
+        )
+        .unwrap();
+        let report = resumed.startup_reconciliation().unwrap().clone();
+        assert!(report.consistent, "reasons: {:?}", report.failure_reasons);
+        assert!(report.repaired);
+        assert!(report.missing_operation_versions.is_empty());
+        assert!(report.pending_adaptations.is_empty());
+        let registry2 = super::super::operations::GlobalOperationRegistry::from_journal(
+            resumed.journal().records(),
+        );
+        assert!(registry2.verify().is_empty());
+        assert!(registry2.active().is_empty());
+        assert_eq!(
+            registry2
+                .operations
+                .values()
+                .filter(|operation| {
+                    operation.source == "reconcile"
+                        && operation.state
+                            == super::super::operations::GlobalOperationState::Completed
+                })
+                .count(),
+            1
+        );
+        assert_eq!(
+            registry2
+                .operations
+                .values()
+                .filter(|operation| operation.source == "reconcile")
+                .count(),
+            1
+        );
+        let operation_record_count = resumed
+            .journal()
+            .records()
+            .iter()
+            .filter(|record| super::super::operations::operation_record_kind(record.kind))
+            .count();
+        drop(resumed);
+        let second = RuntimeSupervisor::start_with_config(
+            &state,
+            &journal,
+            Some(&config),
+            policy(1, 10_000),
+            128,
+        )
+        .unwrap();
+        assert!(second.startup_reconciliation().unwrap().consistent);
+        assert!(!second.startup_reconciliation().unwrap().repaired);
+        assert_eq!(
+            second
+                .journal()
+                .records()
+                .iter()
+                .filter(|record| {
+                    super::super::operations::operation_record_kind(record.kind)
+                })
+                .count(),
+            operation_record_count
+        );
+        drop(second);
+        cleanup_paths(&state, &journal);
+        let _ = std::fs::remove_file(&config);
+    }
+
+    #[test]
+    fn startup_reconciliation_fails_closed_on_inconsistent_operation_record_and_unreadable_config() {
+        let (state, journal) = startup_reconcile_workload_fixture();
+        let config = std::env::temp_dir().join(format!(
+            "ramforge-startup-config-inconsistent-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&config);
+        crate::runtime_intel::restore_config_version(&config, 1, crate::runtime_intel::AdaptationConfig::default())
+            .unwrap();
+        // Give the config a matching completed operation only in a separate
+        // clean journal path: here use a fresh state/journal for the bad
+        // operation record case.
+        let (state_bad, journal_bad) = startup_reconcile_workload_fixture();
+        let config_bad = std::env::temp_dir().join(format!(
+            "ramforge-startup-config-bad-record-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&config_bad);
+        crate::runtime_intel::restore_config_version(&config_bad, 0, crate::runtime_intel::AdaptationConfig::default())
+            .unwrap();
+        let mut writable = DurableJournal::open(&journal_bad, 128).unwrap();
+        writable
+            .append(
+                "test",
+                JournalKind::OperationProposed,
+                Some("runtime-config".to_string()),
+                None,
+                Some("broken-op".to_string()),
+                Some("proposed".to_string()),
+                Some("{not-valid-operation-json".to_string()),
+            )
+            .unwrap();
+        drop(writable);
+        let supervisor = RuntimeSupervisor::start_with_config(
+            &state_bad,
+            &journal_bad,
+            Some(&config_bad),
+            policy(1, 10_000),
+            128,
+        )
+        .unwrap();
+        let report = supervisor.startup_reconciliation().unwrap().clone();
+        assert!(!report.consistent);
+        assert_eq!(supervisor.snapshot().state, SupervisorState::RecoveryRequired);
+        assert!(!report.registry_problems.is_empty());
+        assert!(report
+            .failure_reasons
+            .iter()
+            .any(|reason| reason.contains("operation registry")));
+        assert!(report.repair_operation_ids.is_empty());
+        assert_eq!(
+            crate::runtime_intel::ConfigStore::new(&config_bad)
+                .load()
+                .unwrap()
+                .version,
+            0
+        );
+        drop(supervisor);
+        cleanup_paths(&state_bad, &journal_bad);
+        let _ = std::fs::remove_file(&config_bad);
+
+        // Unreadable configuration path (a directory) fails closed explicitly.
+        let (state_dir, journal_dir) = startup_reconcile_workload_fixture();
+        let config_dir = std::env::temp_dir().join(format!(
+            "ramforge-startup-config-dir-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&config_dir);
+        std::fs::create_dir_all(&config_dir).unwrap();
+        let supervisor = RuntimeSupervisor::start_with_config(
+            &state_dir,
+            &journal_dir,
+            Some(&config_dir),
+            policy(1, 10_000),
+            128,
+        )
+        .unwrap();
+        let report = supervisor.startup_reconciliation().unwrap().clone();
+        assert!(!report.consistent);
+        assert_eq!(supervisor.snapshot().state, SupervisorState::RecoveryRequired);
+        assert!(!report.config_checked);
+        assert!(report
+            .failure_reasons
+            .iter()
+            .any(|reason| reason.contains("configuration store load failed")));
+        assert!(report.repair_operation_ids.is_empty());
+        drop(supervisor);
+        cleanup_paths(&state_dir, &journal_dir);
+        let _ = std::fs::remove_dir_all(&config_dir);
+        cleanup_paths(&state, &journal);
+        let _ = std::fs::remove_file(&config);
+    }
+
+    #[test]
+    fn startup_reconciliation_preserves_completed_work_without_replay() {
+        let (state, journal) = startup_reconcile_workload_fixture();
+        let mut supervisor =
+            RuntimeSupervisor::start(&state, &journal, policy(1, 10_000), 128).unwrap();
+        supervisor
+            .register_workloads(vec![workload("w1", 1, 1, 1_000)])
+            .unwrap();
+        let mut executor = FakeExecutor {
+            fail: Vec::new(),
+            tokens: 4,
+        };
+        let tick = supervisor.tick(Some(&mut executor)).unwrap();
+        assert_eq!(tick.completed, vec!["w1".to_string()]);
+        let shutdown = supervisor.shutdown(true).unwrap();
+        assert!(shutdown.clean_shutdown);
+        let completed_records = supervisor
+            .journal()
+            .records()
+            .iter()
+            .filter(|record| {
+                record.kind == JournalKind::WorkloadCompleted
+                    && record.workload_id.as_deref() == Some("w1")
+            })
+            .count();
+        let intent_records = supervisor
+            .journal()
+            .records()
+            .iter()
+            .filter(|record| {
+                record.kind == JournalKind::WorkloadIntent
+                    && record.workload_id.as_deref() == Some("w1")
+            })
+            .count();
+        assert_eq!(completed_records, 1);
+        assert_eq!(intent_records, 1);
+        drop(supervisor);
+        let restarted = RuntimeSupervisor::start_with_config(
+            &state,
+            &journal,
+            None,
+            policy(1, 10_000),
+            128,
+        )
+        .unwrap();
+        let workload = restarted
+            .snapshot()
+            .workloads
+            .iter()
+            .find(|workload| workload.workload_id == "w1")
+            .unwrap();
+        assert_eq!(workload.state, WorkloadState::Completed);
+        assert_eq!(workload.served_tokens, 4);
+        assert_eq!(
+            restarted
+                .journal()
+                .records()
+                .iter()
+                .filter(|record| {
+                    record.kind == JournalKind::WorkloadCompleted
+                        && record.workload_id.as_deref() == Some("w1")
+                })
+                .count(),
+            1
+        );
+        assert_eq!(
+            restarted
+                .journal()
+                .records()
+                .iter()
+                .filter(|record| {
+                    record.kind == JournalKind::WorkloadIntent
+                        && record.workload_id.as_deref() == Some("w1")
+                })
+                .count(),
+            1
+        );
+        assert_eq!(restarted.snapshot().state, SupervisorState::Active);
+        drop(restarted);
+        cleanup_paths(&state, &journal);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn startup_reconciliation_repair_failure_fails_closed_without_claiming_consistency() {
+        use std::os::unix::fs::PermissionsExt;
+        let (state, journal) = startup_reconcile_workload_fixture();
+        let dir = std::env::temp_dir().join(format!(
+            "ramforge-startup-repair-fail-dir-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let config = dir.join("config.json");
+        let baseline_config = crate::runtime_intel::AdaptationConfig {
+            max_active: 4,
+            max_batch_tokens: 512,
+            max_prefill_tokens: 256,
+            policy: "balanced".to_string(),
+        };
+        crate::runtime_intel::restore_config_version(&config, 0, baseline_config).unwrap();
+        let store = crate::runtime_intel::ConfigStore::new(&config);
+        let baseline = store.load().unwrap();
+        let bundle = crate::runtime_intel::AdaptationBundle {
+            schema_version: crate::runtime_intel::ADAPTATION_SCHEMA_VERSION,
+            proposal_id: "p-fail".to_string(),
+            operation_id: "op-fail".to_string(),
+            base_version: 0,
+            workload_scope: "smollm2".to_string(),
+            authorization: "test".to_string(),
+            reversible: true,
+            expiry_unix_ms: None,
+            changes: vec![crate::runtime_intel::AdaptationChange {
+                parameter: super::super::unified::AdaptationParameter::PrefillBudgetTokens,
+                from: 256,
+                to: 128,
+                min_value: 1,
+                max_value: 4096,
+                confidence_bps: 9_000,
+                evidence_count: 6,
+                stale: false,
+                resource_delta_host_bytes: 0,
+                resource_delta_vram_bytes: 0,
+            }],
+        };
+        crate::runtime_intel::begin_adaptation_operation(&journal, &bundle, &baseline).unwrap();
+        let outcome = crate::runtime_intel::execute_adaptation(
+            &bundle,
+            &store,
+            &crate::runtime_intel::AdaptationSnapshot {
+                host_budget_bytes: 10_000,
+                host_used_bytes: 0,
+                vram_budget_bytes: 0,
+                vram_used_bytes: 0,
+                decode_latency_ok: true,
+                recovery_pending: false,
+                min_confidence_bps: 6_000,
+                min_evidence_count: 3,
+            },
+            false,
+        )
+        .unwrap();
+        assert_eq!(outcome.state, crate::runtime_intel::AdaptationOutcomeState::Applied);
+        assert_eq!(store.load().unwrap().version, 1);
+        let mut perms = std::fs::metadata(&dir).unwrap().permissions();
+        perms.set_mode(0o555);
+        std::fs::set_permissions(&dir, perms).unwrap();
+        let supervisor = RuntimeSupervisor::start_with_config(
+            &state,
+            &journal,
+            Some(&config),
+            policy(1, 10_000),
+            128,
+        )
+        .unwrap();
+        let report = supervisor.startup_reconciliation().unwrap().clone();
+        // Restore directory permissions before assertions/cleanup.
+        let mut perms = std::fs::metadata(&dir).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&dir, perms).unwrap();
+        assert!(!report.consistent);
+        assert_eq!(supervisor.snapshot().state, SupervisorState::RecoveryRequired);
+        assert!(report.pending_adaptations.contains(&"op-fail".to_string()));
+        assert!(report.repair_operation_ids.is_empty());
+        assert!(report
+            .failure_reasons
+            .iter()
+            .any(|reason| reason.contains("repair failed") || reason.contains("rollback repair failed")));
+        let registry = super::super::operations::GlobalOperationRegistry::from_journal(
+            supervisor.journal().records(),
+        );
+        assert!(registry.verify().is_empty());
+        assert_eq!(
+            registry.get("op-fail").unwrap().state,
+            super::super::operations::GlobalOperationState::Authorized
+        );
+        assert!(registry
+            .operations
+            .values()
+            .any(|operation| operation.source == "reconcile"
+                && operation.state == super::super::operations::GlobalOperationState::Failed));
+        // Configuration remains at the candidate version because the repair
+        // failed before mutation; no false consistency is claimed.
+        let after = store.load().unwrap();
+        assert_eq!(after.version, 1);
+        assert_eq!(after.config.max_prefill_tokens, 128);
+        drop(supervisor);
+        cleanup_paths(&state, &journal);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
 }

@@ -1052,6 +1052,9 @@ enum SupervisorCommands {
         host_budget: String,
         #[arg(long, default_value = "0")]
         vram_budget: String,
+        /// Versioned runtime configuration used for startup reconciliation
+        #[arg(long, value_name = "PATH")]
+        config: Option<PathBuf>,
         /// Versioned live runtime configuration passed to executed workloads
         #[arg(long, value_name = "PATH")]
         runtime_config: Option<PathBuf>,
@@ -1069,12 +1072,27 @@ enum SupervisorCommands {
         #[arg(long)]
         json: bool,
     },
-    /// Gracefully stop the supervisor and persist the clean-shutdown marker
+    /// Gracefully drain and stop the supervisor, persisting truthful shutdown state
     Shutdown {
         #[arg(long, value_name = "PATH")]
         state: PathBuf,
         #[arg(long, value_name = "PATH")]
         journal: PathBuf,
+        /// Drain timeout in seconds (default: 30)
+        #[arg(long, value_name = "SECONDS")]
+        drain_timeout_seconds: Option<u64>,
+        /// Drain timeout in milliseconds (overrides seconds; must be positive)
+        #[arg(long, value_name = "MILLISECONDS")]
+        drain_timeout_ms: Option<u64>,
+        /// Requeue admitted workloads instead of draining them with the executor
+        #[arg(long)]
+        no_drain_workloads: bool,
+        /// Versioned runtime configuration passed to drained workloads
+        #[arg(long, value_name = "PATH")]
+        runtime_config: Option<PathBuf>,
+        /// Inject a child-process exit at a durable shutdown phase (diagnostics/tests)
+        #[arg(long)]
+        fault_at: Option<String>,
         #[arg(long)]
         confirm: bool,
         #[arg(long)]
@@ -1141,6 +1159,9 @@ enum SupervisorCommands {
         /// Append durable reconciliation records for config versions without operations
         #[arg(long)]
         repair: bool,
+        /// Inject a child-process exit at a durable repair phase (diagnostics/tests)
+        #[arg(long)]
+        fault_at: Option<String>,
         #[arg(long)]
         confirm: bool,
         #[arg(long)]
@@ -1486,136 +1507,6 @@ struct SoakManifest {
 
 fn soak_manifest_path(experiment: &std::path::Path) -> PathBuf { experiment.join("manifest.json") }
 fn soak_now_ms() -> u64 { ramforge_runtime::profiling::now_unix_ms().unwrap_or(0) }
-fn reconcile_recorded_versions(
-    registry: &ramforge_runtime::runtime_intel::operations::GlobalOperationRegistry,
-) -> Vec<u64> {
-    let mut versions = Vec::new();
-    for operation in registry.operations.values() {
-        if let Some(detail) = operation.detail.as_deref() {
-            if let Some(value) = detail.split("applied_version=").nth(1) {
-                if let Some(token) = value.split_whitespace().next() {
-                    if let Ok(version) = token.parse::<u64>() {
-                        versions.push(version);
-                    }
-                }
-            }
-        }
-    }
-    versions.sort_unstable();
-    versions.dedup();
-    versions
-}
-
-fn append_reconcile_completed_operation(
-    journal: &mut ramforge_runtime::runtime_intel::DurableJournal,
-    detail: String,
-    applied_version: u64,
-) -> Result<String, String> {
-    let sequence = journal.last_sequence().saturating_add(1);
-    let operation_id = format!("reconcile-op-v{applied_version}:{sequence}");
-    let mut operation = ramforge_runtime::runtime_intel::operations::GlobalOperationRecord::proposal(
-        operation_id.clone(),
-        format!("{operation_id}:proposal"),
-        "runtime-config",
-        ramforge_runtime::runtime_intel::unified::GlobalOperationKind::RecoveryIntervene,
-        "reconcile",
-        sequence,
-        None,
-    );
-    operation.authorization = Some("reconcile".to_string());
-    journal
-        .append(
-            "reconcile",
-            ramforge_runtime::runtime_intel::supervisor::JournalKind::OperationProposed,
-            Some("runtime-config".to_string()),
-            None,
-            Some(operation_id.clone()),
-            Some("proposed".to_string()),
-            Some(serde_json::to_string(&operation).map_err(|error| error.to_string())?),
-        )
-        .map_err(|error| error.to_string())?;
-    for (kind, state, verdict) in [
-        (
-            ramforge_runtime::runtime_intel::supervisor::JournalKind::OperationArbitrated,
-            ramforge_runtime::runtime_intel::operations::GlobalOperationState::Selected,
-            ramforge_runtime::runtime_intel::unified::SupervisionVerdict::Admit,
-        ),
-        (
-            ramforge_runtime::runtime_intel::supervisor::JournalKind::OperationAuthorized,
-            ramforge_runtime::runtime_intel::operations::GlobalOperationState::Authorized,
-            ramforge_runtime::runtime_intel::unified::SupervisionVerdict::Admit,
-        ),
-        (
-            ramforge_runtime::runtime_intel::supervisor::JournalKind::OperationCompleted,
-            ramforge_runtime::runtime_intel::operations::GlobalOperationState::Completed,
-            ramforge_runtime::runtime_intel::unified::SupervisionVerdict::Admit,
-        ),
-    ] {
-        operation
-            .transition(
-                state,
-                journal.last_sequence().saturating_add(1),
-                Some(verdict),
-                Some("reconcile".to_string()),
-                Some(format!("{detail} applied_version={applied_version}")),
-            )
-            .map_err(|error| error.to_string())?;
-        journal
-            .append(
-                "reconcile",
-                kind,
-                Some("runtime-config".to_string()),
-                None,
-                Some(operation_id.clone()),
-                Some(operation.state.label().to_string()),
-                Some(serde_json::to_string(&operation).map_err(|error| error.to_string())?),
-            )
-            .map_err(|error| error.to_string())?;
-    }
-    Ok(operation_id)
-}
-
-fn append_reconcile_failed_operation(
-    journal: &mut ramforge_runtime::runtime_intel::DurableJournal,
-    operation: &mut ramforge_runtime::runtime_intel::operations::GlobalOperationRecord,
-    detail: String,
-) -> Result<(), String> {
-    let next = if operation.state
-        == ramforge_runtime::runtime_intel::operations::GlobalOperationState::Authorized
-    {
-        ramforge_runtime::runtime_intel::operations::GlobalOperationState::Failed
-    } else {
-        ramforge_runtime::runtime_intel::operations::GlobalOperationState::Cancelled
-    };
-    operation
-        .transition(
-            next,
-            journal.last_sequence().saturating_add(1),
-            Some(ramforge_runtime::runtime_intel::unified::SupervisionVerdict::Reject),
-            Some("reconcile".to_string()),
-            Some(detail),
-        )
-        .map_err(|error| error.to_string())?;
-    let kind = if next
-        == ramforge_runtime::runtime_intel::operations::GlobalOperationState::Failed
-    {
-        ramforge_runtime::runtime_intel::supervisor::JournalKind::OperationFailed
-    } else {
-        ramforge_runtime::runtime_intel::supervisor::JournalKind::OperationCancelled
-    };
-    journal
-        .append(
-            "reconcile",
-            kind,
-            Some(operation.workload_id.clone()),
-            None,
-            Some(operation.operation_id.clone()),
-            Some(next.label().to_string()),
-            Some(serde_json::to_string(operation).map_err(|error| error.to_string())?),
-        )
-        .map_err(|error| error.to_string())?;
-    Ok(())
-}
 fn soak_process_alive(pid: u32) -> bool {
     std::path::Path::new(&format!("/proc/{pid}")).exists()
 }
@@ -19759,48 +19650,203 @@ fn load_supervisor_workloads(
     Ok(workloads)
 }
 
+struct CapturedCommandOutput {
+    status: std::process::ExitStatus,
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+    timed_out: bool,
+    spawned: bool,
+    reaped: bool,
+}
+
+struct CapturedCommandError {
+    message: String,
+    spawned: bool,
+    reaped: bool,
+}
+
+/// Run a child command with captured output and an optional absolute deadline.
+/// On timeout the child is killed and waited on (reaped) before returning.
+fn run_command_captured(
+    mut command: std::process::Command,
+    deadline: Option<Instant>,
+) -> Result<CapturedCommandOutput, CapturedCommandError> {
+    use std::process::Stdio;
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(error) => {
+            return Err(CapturedCommandError {
+                message: format!("spawn child: {error}"),
+                spawned: false,
+                reaped: false,
+            });
+        }
+    };
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+    let stdout_handle = std::thread::spawn(move || {
+        let mut buffer = Vec::new();
+        if let Some(mut pipe) = stdout_pipe {
+            let _ = std::io::Read::read_to_end(&mut pipe, &mut buffer);
+        }
+        buffer
+    });
+    let stderr_handle = std::thread::spawn(move || {
+        let mut buffer = Vec::new();
+        if let Some(mut pipe) = stderr_pipe {
+            let _ = std::io::Read::read_to_end(&mut pipe, &mut buffer);
+        }
+        buffer
+    });
+    let mut timed_out = false;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+                    timed_out = true;
+                    let _ = child.kill();
+                    match child.wait() {
+                        Ok(status) => break status,
+                        Err(error) => {
+                            return Err(CapturedCommandError {
+                                message: format!("wait child after kill: {error}"),
+                                spawned: true,
+                                reaped: false,
+                            });
+                        }
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err(error) => {
+                return Err(CapturedCommandError {
+                    message: format!("wait child: {error}"),
+                    spawned: true,
+                    reaped: false,
+                });
+            }
+        }
+    };
+    let stdout = stdout_handle.join().unwrap_or_default();
+    let stderr = stderr_handle.join().unwrap_or_default();
+    Ok(CapturedCommandOutput {
+        status,
+        stdout,
+        stderr,
+        timed_out,
+        spawned: true,
+        reaped: true,
+    })
+}
+
 struct SupervisorCliExecutor {
     host_budget: String,
     vram_budget: Option<String>,
     runtime_config: Option<String>,
+    children_spawned: u64,
+    children_reaped: u64,
 }
 
-impl ramforge_runtime::runtime_intel::WorkloadExecutor for SupervisorCliExecutor {
-    fn execute(
+impl SupervisorCliExecutor {
+    fn new(
+        host_budget: String,
+        vram_budget: Option<String>,
+        runtime_config: Option<String>,
+    ) -> Self {
+        Self {
+            host_budget,
+            vram_budget,
+            runtime_config,
+            children_spawned: 0,
+            children_reaped: 0,
+        }
+    }
+
+    fn record_command_output(&mut self, output: &CapturedCommandOutput) {
+        if output.spawned {
+            self.children_spawned = self.children_spawned.saturating_add(1);
+        }
+        if output.reaped {
+            self.children_reaped = self.children_reaped.saturating_add(1);
+        }
+    }
+
+    fn record_command_error(&mut self, error: &CapturedCommandError) {
+        if error.spawned {
+            self.children_spawned = self.children_spawned.saturating_add(1);
+        }
+        if error.reaped {
+            self.children_reaped = self.children_reaped.saturating_add(1);
+        }
+    }
+
+    fn execute_internal(
         &mut self,
         workload: &ramforge_runtime::runtime_intel::SupervisedWorkload,
-    ) -> Result<ramforge_runtime::runtime_intel::WorkloadExecutionResult, String> {
+        deadline: Option<Instant>,
+    ) -> Result<
+        ramforge_runtime::runtime_intel::WorkloadExecutionResult,
+        ramforge_runtime::runtime_intel::WorkloadExecutorError,
+    > {
+        use ramforge_runtime::runtime_intel::WorkloadExecutorError;
         let execution = workload
             .execution
             .as_ref()
-            .ok_or_else(|| "supervised workload has no execution descriptor".to_string())?;
-        let exe = std::env::current_exe().map_err(|error| error.to_string())?;
+            .ok_or_else(|| {
+                WorkloadExecutorError::Failed(
+                    "supervised workload has no execution descriptor".to_string(),
+                )
+            })?;
+        let exe = std::env::current_exe()
+            .map_err(|error| WorkloadExecutorError::Failed(error.to_string()))?;
         if execution.execution_kind == "streaming-overlap" {
             let prompt = execution
                 .prompt
                 .clone()
                 .unwrap_or_else(|| "Hello".to_string());
-            let output = std::process::Command::new(&exe)
-                .args([
-                    "io",
-                    "overlap-model",
-                    &execution.model_path,
-                    "--ram",
-                    &self.host_budget,
-                    "--prompt",
-                    &prompt,
-                    "--json",
-                ])
-                .output()
-                .map_err(|error| format!("run supervised streaming workload: {error}"))?;
+            let mut command = std::process::Command::new(&exe);
+            command.args([
+                "io",
+                "overlap-model",
+                &execution.model_path,
+                "--ram",
+                &self.host_budget,
+                "--prompt",
+                &prompt,
+                "--json",
+            ]);
+            let output = match run_command_captured(command, deadline) {
+                Ok(output) => {
+                    self.record_command_output(&output);
+                    if output.timed_out {
+                        return Err(WorkloadExecutorError::DeadlineExceeded(format!(
+                            "streaming workload child exceeded shutdown drain deadline and was killed/reaped (exit {:?})",
+                            output.status.code()
+                        )));
+                    }
+                    output
+                }
+                Err(error) => {
+                    self.record_command_error(&error);
+                    return Err(WorkloadExecutorError::Failed(format!(
+                        "run supervised streaming workload: {}",
+                        error.message
+                    )));
+                }
+            };
             if !output.status.success() {
-                return Err(format!(
+                return Err(WorkloadExecutorError::Failed(format!(
                     "supervised streaming workload failed: {}",
                     String::from_utf8_lossy(&output.stderr)
-                ));
+                )));
             }
             let report: serde_json::Value = serde_json::from_slice(&output.stdout)
-                .map_err(|error| format!("parse streaming report: {error}"))?;
+                .map_err(|error| WorkloadExecutorError::Failed(format!("parse streaming report: {error}")))?;
             let matched = report
                 .get("outputs_match")
                 .and_then(|value| value.as_bool())
@@ -19810,9 +19856,9 @@ impl ramforge_runtime::runtime_intel::WorkloadExecutor for SupervisorCliExecutor
                 .and_then(|value| value.as_bool())
                 .unwrap_or(false);
             if !matched || !overlapped {
-                return Err(
-                    "streaming workload did not prove overlap with equal output".to_string()
-                );
+                return Err(WorkloadExecutorError::Failed(
+                    "streaming workload did not prove overlap with equal output".to_string(),
+                ));
             }
             let serial_ns = report
                 .get("serial_wall_ns")
@@ -19876,18 +19922,34 @@ impl ramforge_runtime::runtime_intel::WorkloadExecutor for SupervisorCliExecutor
         if let Some(config) = self.runtime_config.as_deref() {
             command.args(["--runtime-config", config]);
         }
-        let output = command
-            .output()
-            .map_err(|error| format!("run supervised workload: {error}"))?;
+        let output = match run_command_captured(command, deadline) {
+            Ok(output) => {
+                self.record_command_output(&output);
+                if output.timed_out {
+                    return Err(WorkloadExecutorError::DeadlineExceeded(format!(
+                        "supervised workload child exceeded shutdown drain deadline and was killed/reaped (exit {:?})",
+                        output.status.code()
+                    )));
+                }
+                output
+            }
+            Err(error) => {
+                self.record_command_error(&error);
+                return Err(WorkloadExecutorError::Failed(format!(
+                    "run supervised workload: {}",
+                    error.message
+                )));
+            }
+        };
         if !output.status.success() {
-            return Err(format!(
+            return Err(WorkloadExecutorError::Failed(format!(
                 "supervised workload failed: {}",
                 String::from_utf8_lossy(&output.stderr)
-            ));
+            )));
         }
         let report: ramforge_runtime::runtime_intel::ContinuousSessionReport =
             serde_json::from_slice(&output.stdout)
-                .map_err(|error| format!("parse supervised report: {error}"))?;
+                .map_err(|error| WorkloadExecutorError::Failed(format!("parse supervised report: {error}")))?;
         let state = match report.state {
             ramforge_runtime::runtime_intel::ControllerState::Completed => {
                 ramforge_runtime::runtime_intel::WorkloadState::Completed
@@ -19910,6 +19972,43 @@ impl ramforge_runtime::runtime_intel::WorkloadExecutor for SupervisorCliExecutor
             ledger_active_bytes: report.reconciliation.ledger_active_bytes,
             sequences_remaining: report.reconciliation.sequences_remaining as u64,
             detail: report.reconciliation.status,
+        })
+    }
+}
+
+impl ramforge_runtime::runtime_intel::WorkloadExecutor for SupervisorCliExecutor {
+    fn execute(
+        &mut self,
+        workload: &ramforge_runtime::runtime_intel::SupervisedWorkload,
+    ) -> Result<ramforge_runtime::runtime_intel::WorkloadExecutionResult, String> {
+        self.execute_internal(workload, None)
+            .map_err(|error| error.to_string())
+    }
+
+    fn execute_for_shutdown(
+        &mut self,
+        workload: &ramforge_runtime::runtime_intel::SupervisedWorkload,
+        deadline: Option<Instant>,
+    ) -> Result<
+        ramforge_runtime::runtime_intel::WorkloadExecutionResult,
+        ramforge_runtime::runtime_intel::WorkloadExecutorError,
+    > {
+        self.execute_internal(workload, deadline)
+    }
+
+    fn child_process_cleanup(
+        &mut self,
+    ) -> Result<ramforge_runtime::runtime_intel::ChildProcessCleanup, String> {
+        let outstanding = self.children_spawned.saturating_sub(self.children_reaped);
+        Ok(ramforge_runtime::runtime_intel::ChildProcessCleanup {
+            owned: self.children_spawned,
+            reaped: self.children_reaped,
+            outstanding,
+            detail: if outstanding == 0 {
+                "all spawned children reaped".to_string()
+            } else {
+                format!("{outstanding} spawned child process(es) not reaped")
+            },
         })
     }
 }
@@ -19997,6 +20096,34 @@ fn run_supervisor(command: SupervisorCommands) -> anyhow::Result<()> {
                         workload.weight,
                         workload.served_tokens,
                         workload.error
+                    );
+                }
+                if let Some(report) = snapshot.last_startup_reconciliation.as_ref() {
+                    println!(
+                        "  startup reconciliation: consistent={} repaired={} actions={} reasons={:?}",
+                        report.consistent,
+                        report.repaired,
+                        report.recovery_actions.len(),
+                        report.failure_reasons
+                    );
+                }
+                if let Some(report) = snapshot.last_shutdown.as_ref() {
+                    println!(
+                        "  last shutdown: clean={} drain_state={} deadline_exceeded={} unresolved={:?} pending_recovery={:?} ledger_active_bytes={} sequences_remaining={} child_processes={} reasons={:?}",
+                        report.clean_shutdown,
+                        report.drain_state,
+                        report.deadline_exceeded,
+                        report.unresolved_workloads,
+                        report.pending_recovery,
+                        report.ledger_active_bytes,
+                        report.sequences_remaining,
+                        report.child_processes.state,
+                        report.reasons
+                    );
+                } else if !snapshot.pending_recovery.is_empty() {
+                    println!(
+                        "  recovery: pending_recovery={:?}",
+                        snapshot.pending_recovery
                     );
                 }
                 for record in journal.records().iter().rev().take(limit) {
@@ -20118,13 +20245,9 @@ fn run_supervisor(command: SupervisorCommands) -> anyhow::Result<()> {
             }
             let mut drain_reports = Vec::new();
             if !supervisor.unresolved_workloads().is_empty() {
-                let mut executor = SupervisorCliExecutor {
-                    host_budget: format!("{host}"),
-                    vram_budget: if vram > 0 { Some(format!("{vram}")) } else { None },
-                    runtime_config: old_config
+                let mut executor = SupervisorCliExecutor::new(format!("{host}"), if vram > 0 { Some(format!("{vram}")) } else { None }, old_config
                         .as_ref()
-                        .map(|path| path.to_string_lossy().to_string()),
-                };
+                        .map(|path| path.to_string_lossy().to_string()));
                 for _ in 0..drain_ticks {
                     if supervisor.unresolved_workloads().is_empty() {
                         break;
@@ -20189,11 +20312,7 @@ fn run_supervisor(command: SupervisorCommands) -> anyhow::Result<()> {
             if fault_at.as_deref() == Some("after-resume") {
                 std::process::exit(137);
             }
-            let mut new_executor = SupervisorCliExecutor {
-                host_budget: format!("{host}"),
-                vram_budget: if vram > 0 { Some(format!("{vram}")) } else { None },
-                runtime_config: Some(new_config.to_string_lossy().to_string()),
-            };
+            let mut new_executor = SupervisorCliExecutor::new(format!("{host}"), if vram > 0 { Some(format!("{vram}")) } else { None }, Some(new_config.to_string_lossy().to_string()));
             let mut new_reports = Vec::new();
             for _ in 0..new_ticks {
                 new_reports.push(
@@ -20233,6 +20352,7 @@ fn run_supervisor(command: SupervisorCommands) -> anyhow::Result<()> {
             workloads,
             host_budget,
             vram_budget,
+            config,
             runtime_config,
             max_active,
             ticks,
@@ -20255,26 +20375,34 @@ fn run_supervisor(command: SupervisorCommands) -> anyhow::Result<()> {
                     .map_err(|error| anyhow::anyhow!("invalid --vram-budget: {error}"))?
             };
             let policy = supervisor_policy(host, vram, max_active);
-            let mut supervisor = ramforge_runtime::runtime_intel::RuntimeSupervisor::start(
-                &state,
-                &journal,
-                policy,
-                ramforge_runtime::runtime_intel::DEFAULT_JOURNAL_CAPACITY,
-            )
-            .map_err(|error| anyhow::anyhow!(error))?;
+            let startup_config = config.as_deref().or(runtime_config.as_deref());
+            let mut supervisor =
+                ramforge_runtime::runtime_intel::RuntimeSupervisor::start_with_config(
+                    &state,
+                    &journal,
+                    startup_config,
+                    policy,
+                    ramforge_runtime::runtime_intel::DEFAULT_JOURNAL_CAPACITY,
+                )
+                .map_err(|error| anyhow::anyhow!(error))?;
+            if let Some(report) = supervisor.startup_reconciliation() {
+                if !report.consistent {
+                    return Err(anyhow::anyhow!(
+                        "startup reconciliation failed closed in state {}: {}",
+                        supervisor.snapshot().state.label(),
+                        report.failure_reasons.join("; ")
+                    ));
+                }
+            }
             if !skip_register {
             let workloads = load_supervisor_workloads(&workloads)?;
             supervisor
                 .register_workloads(workloads)
                 .map_err(|error| anyhow::anyhow!(error))?;
             }
-            let mut executor = SupervisorCliExecutor {
-                host_budget: format!("{host}"),
-                vram_budget: if vram > 0 { Some(format!("{vram}")) } else { None },
-                runtime_config: runtime_config
+            let mut executor = SupervisorCliExecutor::new(format!("{host}"), if vram > 0 { Some(format!("{vram}")) } else { None }, runtime_config
                     .as_ref()
-                    .map(|path| path.to_string_lossy().to_string()),
-            };
+                    .map(|path| path.to_string_lossy().to_string()));
             let mut tick_reports = Vec::new();
             for _ in 0..ticks {
                 let tick = supervisor
@@ -20297,6 +20425,15 @@ fn run_supervisor(command: SupervisorCommands) -> anyhow::Result<()> {
                     supervisor.snapshot().state.label(),
                     supervisor.snapshot().workloads.len()
                 );
+                if let Some(report) = supervisor.startup_reconciliation() {
+                    println!(
+                        "  startup reconciliation: consistent={} repaired={} actions={} reasons={:?}",
+                        report.consistent,
+                        report.repaired,
+                        report.recovery_actions.len(),
+                        report.failure_reasons
+                    );
+                }
                 for tick in &tick_reports {
                     println!(
                         "  tick: gep_selected={:?} gep_planning_ns={} admitted={:?} deferred={:?} completed={:?} failed={:?} remaining={} seq={}",
@@ -20316,30 +20453,128 @@ fn run_supervisor(command: SupervisorCommands) -> anyhow::Result<()> {
         SupervisorCommands::Shutdown {
             state,
             journal,
+            drain_timeout_seconds,
+            drain_timeout_ms,
+            no_drain_workloads,
+            runtime_config,
+            fault_at,
             confirm,
             json,
         } => {
             if !confirm {
                 return Err(anyhow::anyhow!("supervisor shutdown requires --confirm"));
             }
+            let drain_timeout_millis = match (drain_timeout_seconds, drain_timeout_ms) {
+                (Some(_), Some(_)) => {
+                    return Err(anyhow::anyhow!(
+                        "--drain-timeout-seconds and --drain-timeout-ms are mutually exclusive"
+                    ));
+                }
+                (Some(seconds), None) => {
+                    if seconds == 0 {
+                        return Err(anyhow::anyhow!(
+                            "--drain-timeout-seconds must be positive"
+                        ));
+                    }
+                    seconds
+                        .checked_mul(1_000)
+                        .ok_or_else(|| anyhow::anyhow!("--drain-timeout-seconds overflow"))?
+                }
+                (None, Some(millis)) => {
+                    if millis == 0 {
+                        return Err(anyhow::anyhow!("--drain-timeout-ms must be positive"));
+                    }
+                    millis
+                }
+                (None, None) => {
+                    ramforge_runtime::runtime_intel::DEFAULT_SHUTDOWN_DRAIN_TIMEOUT_MS
+                }
+            };
             let mut supervisor = ramforge_runtime::runtime_intel::RuntimeSupervisor::load(
                 &state,
                 &journal,
                 ramforge_runtime::runtime_intel::DEFAULT_JOURNAL_CAPACITY,
             )
             .map_err(|error| anyhow::anyhow!(error))?;
-            supervisor
-                .shutdown(true)
-                .map_err(|error| anyhow::anyhow!(error))?;
+            let snapshot = supervisor.snapshot().clone();
+            let host_budget = format!("{}b", snapshot.policy.host_budget_bytes);
+            let vram_budget = (snapshot.policy.vram_budget_bytes > 0)
+                .then(|| format!("{}b", snapshot.policy.vram_budget_bytes));
+            let runtime_config_path = runtime_config
+                .clone()
+                .or_else(|| snapshot.config_path.as_ref().map(PathBuf::from));
+            let mut drain_executor = if no_drain_workloads {
+                None
+            } else {
+                Some(SupervisorCliExecutor::new(
+                    host_budget,
+                    vram_budget,
+                    runtime_config_path.map(|path| path.to_string_lossy().to_string()),
+                ))
+            };
+            let options = ramforge_runtime::runtime_intel::ShutdownOptions {
+                schema_version: ramforge_runtime::runtime_intel::SHUTDOWN_SCHEMA_VERSION,
+                graceful: true,
+                drain_timeout_ms: drain_timeout_millis,
+                drain_admitted: !no_drain_workloads,
+            };
+            let fault_target = fault_at.clone();
+            let mut hook = |phase: &str| {
+                if fault_target.as_deref() == Some(phase) {
+                    std::process::exit(137);
+                }
+            };
+            let report = if let Some(executor) = drain_executor.as_mut() {
+                supervisor
+                    .shutdown_with_options_and_hook(
+                        options,
+                        Some(executor),
+                        &mut hook,
+                    )
+                    .map_err(|error| anyhow::anyhow!(error))?
+            } else {
+                supervisor
+                    .shutdown_with_options_and_hook(options, None, &mut hook)
+                    .map_err(|error| anyhow::anyhow!(error))?
+            };
             if json {
-                println!("{}", serde_json::to_string_pretty(supervisor.snapshot())?);
+                let mut value = serde_json::to_value(supervisor.snapshot())?;
+                value["shutdown_report"] = serde_json::to_value(&report)?;
+                value["unresolved_workloads"] = serde_json::to_value(&report.unresolved_workloads)?;
+                value["pending_recovery"] = serde_json::to_value(&report.pending_recovery)?;
+                value["ledger_active_bytes"] = serde_json::to_value(report.ledger_active_bytes)?;
+                value["sequences_remaining"] =
+                    serde_json::to_value(report.sequences_remaining)?;
+                value["child_processes"] = serde_json::to_value(&report.child_processes)?;
+                println!("{}", serde_json::to_string_pretty(&value)?);
             } else {
                 println!(
-                    "Supervisor shutdown: id={} state={} clean_shutdown={}",
+                    "Supervisor shutdown: id={} state={} clean_shutdown={} drain_state={} deadline_exceeded={}",
                     supervisor.snapshot().supervisor_id,
                     supervisor.snapshot().state.label(),
-                    supervisor.snapshot().clean_shutdown
+                    report.clean_shutdown,
+                    report.drain_state,
+                    report.deadline_exceeded
                 );
+                println!(
+                    "  unresolved_workloads={:?} pending_recovery={:?} ledger_active_bytes={} sequences_remaining={} resource_cleanup_ok={}",
+                    report.unresolved_workloads,
+                    report.pending_recovery,
+                    report.ledger_active_bytes,
+                    report.sequences_remaining,
+                    report.resource_cleanup_ok
+                );
+                println!(
+                    "  child_processes: state={} owned={:?} reaped={:?} outstanding={:?} detail={}",
+                    report.child_processes.state,
+                    report.child_processes.owned,
+                    report.child_processes.reaped,
+                    report.child_processes.outstanding,
+                    report.child_processes.detail
+                );
+                if !report.reasons.is_empty() {
+                    println!("  reasons={:?}", report.reasons);
+                }
             }
             Ok(())
         }
@@ -20640,11 +20875,7 @@ fn run_supervisor(command: SupervisorCommands) -> anyhow::Result<()> {
                 }
                 return Ok(());
             }
-            let mut executor = SupervisorCliExecutor {
-                host_budget: format!("{host}"),
-                vram_budget: None,
-                runtime_config: None,
-            };
+            let mut executor = SupervisorCliExecutor::new(format!("{host}"), None, None);
             let mut hit = false;
             let mut hook = |phase: &str| {
                 if phase == target {
@@ -20861,6 +21092,66 @@ fn run_supervisor(command: SupervisorCommands) -> anyhow::Result<()> {
                 "workload_resources": {"source": "supervisor-snapshot", "scope": "workload", "units": "bytes", "semantics": "logical_estimate", "note": "estimated_host_bytes/estimated_vram_bytes are logical reservations, not observed physical allocations"},
                 "live_session_metrics": {"source": null, "scope": "live-session", "units": "mixed", "semantics": "unsupported"},
             });
+            let unresolved_workloads = snapshot
+                .as_ref()
+                .map(|snapshot| {
+                    snapshot
+                        .workloads
+                        .iter()
+                        .filter(|workload| !workload.state.terminal())
+                        .map(|workload| workload.workload_id.clone())
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            let mut observed_ledger_active_bytes = 0u64;
+            let mut observed_sequences_remaining = 0u64;
+            let mut resource_observation_complete = snapshot.is_some();
+            if let Some(snapshot) = snapshot.as_ref() {
+                for workload in &snapshot.workloads {
+                    let active = matches!(
+                        workload.state,
+                        ramforge_runtime::runtime_intel::WorkloadState::Admitted
+                            | ramforge_runtime::runtime_intel::WorkloadState::Running
+                            | ramforge_runtime::runtime_intel::WorkloadState::RecoveryRequired
+                    );
+                    if let Some(outcome) = workload.outcome.as_ref() {
+                        observed_ledger_active_bytes = observed_ledger_active_bytes
+                            .saturating_add(outcome.ledger_active_bytes);
+                        observed_sequences_remaining = observed_sequences_remaining
+                            .saturating_add(outcome.sequences_remaining);
+                    } else if active {
+                        resource_observation_complete = false;
+                    }
+                }
+            }
+            let shutdown_summary = snapshot.as_ref().map(|snapshot| {
+                let last = snapshot.last_shutdown.as_ref();
+                serde_json::json!({
+                    "clean_shutdown": snapshot.clean_shutdown,
+                    "state": snapshot.state.label(),
+                    "unresolved_workloads": unresolved_workloads,
+                    "pending_recovery": snapshot.pending_recovery,
+                    "ledger_active_bytes": last.map(|report| report.ledger_active_bytes).unwrap_or(observed_ledger_active_bytes),
+                    "sequences_remaining": last.map(|report| report.sequences_remaining).unwrap_or(observed_sequences_remaining),
+                    "resource_observation_complete": last.map(|report| report.resource_observation_complete).unwrap_or(resource_observation_complete),
+                    "resource_cleanup_ok": last.map(|report| report.resource_cleanup_ok).unwrap_or(observed_ledger_active_bytes == 0 && observed_sequences_remaining == 0),
+                    "drain": last.map(|report| serde_json::json!({
+                        "drain_state": report.drain_state,
+                        "drain_requested": report.drain_requested,
+                        "drain_timeout_ms": report.drain_timeout_ms,
+                        "deadline_exceeded": report.deadline_exceeded,
+                        "drained_workloads": report.drained_workloads,
+                        "requeued_workloads": report.requeued_workloads,
+                        "recovery_required_workloads": report.recovery_required_workloads,
+                        "child_processes": report.child_processes,
+                        "reasons": report.reasons,
+                    })),
+                    "last_shutdown": last,
+                })
+            });
+            let startup_reconciliation = snapshot
+                .as_ref()
+                .and_then(|snapshot| snapshot.last_startup_reconciliation.as_ref());
             if json {
                 println!(
                     "{}",
@@ -20881,6 +21172,8 @@ fn run_supervisor(command: SupervisorCommands) -> anyhow::Result<()> {
                         "logical_reservations": logical_reservations,
                         "unsupported_metrics": unsupported_metrics,
                         "metric_provenance": metric_provenance,
+                        "startup_reconciliation": startup_reconciliation,
+                        "shutdown": shutdown_summary,
                         "journal_health": journal_handle.health(),
                         "active_configuration": active,
                         "operation_registry": {
@@ -20971,6 +21264,48 @@ fn run_supervisor(command: SupervisorCommands) -> anyhow::Result<()> {
                 println!(
                     "live metrics: unsupported for requests/queue/KV/sequences/GPU/residency/estimator/prediction; see JSON unsupported_metrics for reasons"
                 );
+                if let Some(snapshot) = &snapshot {
+                    println!(
+                        "shutdown: state={} clean_shutdown={} unresolved={:?} pending_recovery={:?} ledger_active_bytes={} sequences_remaining={} resource_cleanup_ok={}",
+                        snapshot.state.label(),
+                        snapshot.clean_shutdown,
+                        unresolved_workloads,
+                        snapshot.pending_recovery,
+                        shutdown_summary
+                            .as_ref()
+                            .and_then(|value| value["ledger_active_bytes"].as_u64())
+                            .unwrap_or(0),
+                        shutdown_summary
+                            .as_ref()
+                            .and_then(|value| value["sequences_remaining"].as_u64())
+                            .unwrap_or(0),
+                        shutdown_summary
+                            .as_ref()
+                            .and_then(|value| value["resource_cleanup_ok"].as_bool())
+                            .unwrap_or(false)
+                    );
+                    if let Some(report) = snapshot.last_shutdown.as_ref() {
+                        println!(
+                            "drain: state={} requested={} timeout_ms={} deadline_exceeded={} child_processes={}",
+                            report.drain_state,
+                            report.drain_requested,
+                            report.drain_timeout_ms,
+                            report.deadline_exceeded,
+                            report.child_processes.state
+                        );
+                    }
+                    if let Some(report) = snapshot.last_startup_reconciliation.as_ref() {
+                        println!(
+                            "startup reconciliation: consistent={} repaired={} actions={} reasons={:?}",
+                            report.consistent,
+                            report.repaired,
+                            report.recovery_actions.len(),
+                            report.failure_reasons
+                        );
+                    } else {
+                        println!("startup reconciliation: unsupported (no startup reconciliation report persisted)");
+                    }
+                }
             }
             Ok(())
         }
@@ -20978,219 +21313,41 @@ fn run_supervisor(command: SupervisorCommands) -> anyhow::Result<()> {
             config,
             journal,
             repair,
+            fault_at,
             confirm,
             json,
         } => {
             if repair && !confirm {
                 return Err(anyhow::anyhow!("reconcile --repair requires --confirm"));
             }
-            let store = ramforge_runtime::runtime_intel::ConfigStore::new(config.clone());
-            let mut active = store.load().map_err(|error| anyhow::anyhow!(error))?;
-            let journal_path = journal.clone();
-            let journal_handle = ramforge_runtime::runtime_intel::DurableJournal::open(
-                &journal_path,
-                ramforge_runtime::runtime_intel::DEFAULT_JOURNAL_CAPACITY,
-            )
-            .map_err(|error| anyhow::anyhow!(error))?;
-            let snapshot = ramforge_runtime::runtime_intel::load_registry_snapshot(&journal_path)
-                .ok()
-                .flatten();
-            let registry =
-                ramforge_runtime::runtime_intel::GlobalOperationRegistry::from_snapshot_and_journal(
-                    snapshot.as_ref(),
-                    journal_handle.records(),
-                );
-            let mut recorded_versions = reconcile_recorded_versions(&registry);
-            let mut recovery_actions: Vec<serde_json::Value> = Vec::new();
-            let pending_adaptations = |registry: &ramforge_runtime::runtime_intel::operations::GlobalOperationRegistry| {
-                registry
-                    .operations
-                    .values()
-                    .filter(|operation| {
-                        operation.kind
-                            == ramforge_runtime::runtime_intel::unified::GlobalOperationKind::RecoveryIntervene
-                            && !operation.state.terminal()
-                            && operation.source == "adaptation.controller"
-                            && operation.context.is_some()
-                    })
-                    .map(|operation| operation.operation_id.clone())
-                    .collect::<Vec<_>>()
-            };
-            let mut pending = pending_adaptations(&registry);
-            let mut problems = registry.verify();
-            if repair && !pending.is_empty() {
-                let _lock = ramforge_runtime::runtime_intel::supervisor::JournalLock::acquire(
-                    &journal_path,
-                    2_000,
-                    600_000,
-                )
-                .map_err(|error| anyhow::anyhow!(error))?;
-                let mut writable = ramforge_runtime::runtime_intel::DurableJournal::open(
-                    &journal_path,
-                    ramforge_runtime::runtime_intel::DEFAULT_JOURNAL_CAPACITY,
-                )
-                .map_err(|error| anyhow::anyhow!(error))?;
-                let mut operations: Vec<_> = registry
-                    .operations
-                    .values()
-                    .filter(|operation| pending.contains(&operation.operation_id))
-                    .cloned()
-                    .collect();
-                operations.sort_by_key(|operation| operation.created_sequence);
-                for mut operation in operations {
-                    let Some(baseline) =
-                        ramforge_runtime::runtime_intel::adaptation_operation_baseline(&operation)
-                    else {
-                        problems.push(format!(
-                            "pending adaptation {} has an undecodable baseline context",
-                            operation.operation_id
-                        ));
-                        continue;
-                    };
-                    let mut restored_version = None;
-                    if active.config != baseline.config {
-                        let version = active
-                            .version
-                            .saturating_add(1)
-                            .max(baseline.version.saturating_add(1));
-                        active = ramforge_runtime::runtime_intel::restore_config_version(
-                            &config,
-                            version,
-                            baseline.config.clone(),
-                        )
-                        .map_err(|error| anyhow::anyhow!(error))?;
-                        restored_version = Some(version);
-                    }
-                    let detail = match restored_version {
-                        Some(version) => format!(
-                            "interrupted adaptation transaction rolled back; baseline_version={} restored_version={version}",
-                            baseline.version
-                        ),
-                        None => format!(
-                            "interrupted adaptation transaction abandoned; baseline_version={} remains effective at version {}",
-                            baseline.version, active.version
-                        ),
-                    };
-                    append_reconcile_failed_operation(&mut writable, &mut operation, detail.clone())
-                        .map_err(|error| anyhow::anyhow!(error))?;
-                    let recorded_applied = restored_version.or_else(|| {
-                        (active.version > baseline.version).then_some(active.version)
-                    });
-                    let recovery_operation = if let Some(version) = recorded_applied {
-                        Some(
-                            append_reconcile_completed_operation(
-                                &mut writable,
-                                format!(
-                                    "recovered interrupted adaptation baseline_version={} restored_from_version={}",
-                                    baseline.version, active.version
-                                ),
-                                version,
-                            )
-                            .map_err(|error| anyhow::anyhow!(error))?,
-                        )
-                    } else {
-                        None
-                    };
-                    recovery_actions.push(serde_json::json!({
-                        "operation_id": operation.operation_id,
-                        "baseline_version": baseline.version,
-                        "effective_version": active.version,
-                        "restored": restored_version.is_some(),
-                        "recovery_operation": recovery_operation,
-                        "action": detail,
-                    }));
+            let fault_target = fault_at.clone();
+            let mut hook = |phase: &str| {
+                if fault_target.as_deref() == Some(phase) {
+                    std::process::exit(137);
                 }
-                let refreshed = ramforge_runtime::runtime_intel::DurableJournal::open(
-                    &journal_path,
-                    ramforge_runtime::runtime_intel::DEFAULT_JOURNAL_CAPACITY,
-                )
-                .map_err(|error| anyhow::anyhow!(error))?;
-                let refreshed_registry =
-                    ramforge_runtime::runtime_intel::GlobalOperationRegistry::from_journal(
-                        refreshed.records(),
-                    );
-                recorded_versions = reconcile_recorded_versions(&refreshed_registry);
-                problems = refreshed_registry.verify();
-                pending = pending_adaptations(&refreshed_registry);
-            }
-            let mut missing = if active.version == 0 {
-                Vec::new()
-            } else if recorded_versions.is_empty() {
-                vec![active.version]
-            } else {
-                let first = recorded_versions
-                    .iter()
-                    .copied()
-                    .min()
-                    .unwrap_or(active.version);
-                (first..=active.version)
-                    .filter(|version| !recorded_versions.contains(version))
-                    .collect::<Vec<_>>()
             };
-            if repair && !missing.is_empty() {
-                let _lock = ramforge_runtime::runtime_intel::supervisor::JournalLock::acquire(
-                    &journal_path,
-                    2_000,
-                    600_000,
+            let report =
+                ramforge_runtime::runtime_intel::reconcile_runtime_state_with_hook(
+                    &config,
+                    &journal,
+                    repair,
+                    ramforge_runtime::runtime_intel::RECONCILIATION_AUTHORIZATION,
+                    &mut hook,
                 )
                 .map_err(|error| anyhow::anyhow!(error))?;
-                let mut writable = ramforge_runtime::runtime_intel::DurableJournal::open(
-                    &journal_path,
-                    ramforge_runtime::runtime_intel::DEFAULT_JOURNAL_CAPACITY,
-                )
-                .map_err(|error| anyhow::anyhow!(error))?;
-                for version in &missing {
-                    append_reconcile_completed_operation(
-                        &mut writable,
-                        format!("reconciled configuration version {version}"),
-                        *version,
-                    )
-                    .map_err(|error| anyhow::anyhow!(error))?;
-                    recovery_actions.push(serde_json::json!({
-                        "operation_id": format!("reconciled-version-{version}"),
-                        "effective_version": version,
-                        "restored": false,
-                        "action": format!("reconciled configuration version {version}"),
-                    }));
-                }
-                let refreshed = ramforge_runtime::runtime_intel::DurableJournal::open(
-                    &journal_path,
-                    ramforge_runtime::runtime_intel::DEFAULT_JOURNAL_CAPACITY,
-                )
-                .map_err(|error| anyhow::anyhow!(error))?;
-                let refreshed_registry =
-                    ramforge_runtime::runtime_intel::GlobalOperationRegistry::from_journal(
-                        refreshed.records(),
-                    );
-                recorded_versions = reconcile_recorded_versions(&refreshed_registry);
-                problems = refreshed_registry.verify();
-                pending = pending_adaptations(&refreshed_registry);
-                missing.clear();
-            }
-            let consistent = missing.is_empty() && problems.is_empty() && pending.is_empty();
             if json {
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&serde_json::json!({
-                        "active_configuration_version": active.version,
-                        "effective_configuration": active,
-                        "recorded_operation_versions": recorded_versions,
-                        "missing_operation_versions": missing,
-                        "pending_adaptations": pending,
-                        "registry_problems": problems,
-                        "recovery_actions": recovery_actions,
-                        "consistent": consistent,
-                    }))?
-                );
+                println!("{}", serde_json::to_string_pretty(&report)?);
             } else {
                 println!(
-                    "reconcile: active_configuration_version={} recorded={:?} missing={:?} pending={:?} problems={:?} consistent={}",
-                    active.version,
-                    recorded_versions,
-                    missing,
-                    pending,
-                    problems,
-                    consistent
+                    "reconcile: active_configuration_version={} recorded={:?} missing={:?} pending={:?} problems={:?} consistent={} repaired={} reasons={:?}",
+                    report.active_configuration_version,
+                    report.recorded_operation_versions,
+                    report.missing_operation_versions,
+                    report.pending_adaptations,
+                    report.registry_problems,
+                    report.consistent,
+                    report.repaired,
+                    report.failure_reasons
                 );
             }
             Ok(())

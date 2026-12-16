@@ -90,6 +90,9 @@ fn snapshot(
         session_generation: 2,
         configuration_version: 3,
         transition_phase: transition_phase.to_string(),
+        config_path: None,
+        last_startup_reconciliation: None,
+        last_shutdown: None,
         limitations: vec![],
     }
 }

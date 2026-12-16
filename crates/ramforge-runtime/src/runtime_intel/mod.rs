@@ -11,6 +11,7 @@ pub mod io;
 pub mod operations;
 pub mod optimization;
 pub mod proposal;
+pub mod reconciliation;
 pub mod registry;
 pub mod residency;
 pub mod resource_model;
@@ -143,14 +144,21 @@ pub use session_transition::{
 };
 pub use supervisor::{
     load_snapshot, load_snapshot_manifest, save_snapshot, save_snapshot_with_hook,
-    snapshot_generations, DurableJournal, JournalHealth, JournalKind, JournalLock,
-    JournalLockStatus, JournalRecord, OutputProvenance, OutputState, RecoveryAuthorization,
-    RecoveryClassification, RecoveryMode, SnapshotManifest, SupervisorHealthReport,
-    supervisor_health, SNAPSHOT_GENERATIONS_RETAINED,
+    snapshot_generations, ChildProcessCleanup, ChildProcessSummary, DurableJournal, JournalHealth,
+    JournalKind, JournalLock, JournalLockStatus, JournalRecord, OutputProvenance, OutputState,
+    RecoveryAuthorization, RecoveryClassification, RecoveryMode, ShutdownOptions, ShutdownReport,
+    SnapshotManifest, SupervisorHealthReport, supervisor_health, SNAPSHOT_GENERATIONS_RETAINED,
     RuntimeSupervisor, SupervisedWorkload, SupervisorPolicy,
     SupervisorRecoveryReport, SupervisorSnapshot, SupervisorState, SupervisorTick,
-    WorkloadExecution, WorkloadExecutionResult, WorkloadExecutor, WorkloadOutcome, WorkloadState,
-    DEFAULT_JOURNAL_CAPACITY, JOURNAL_SCHEMA_VERSION, MAX_WORKLOADS, SUPERVISOR_SCHEMA_VERSION,
+    WorkloadExecution, WorkloadExecutionResult, WorkloadExecutor, WorkloadExecutorError,
+    WorkloadOutcome, WorkloadState, DEFAULT_JOURNAL_CAPACITY, DEFAULT_SHUTDOWN_DRAIN_TIMEOUT_MS,
+    JOURNAL_SCHEMA_VERSION, MAX_WORKLOADS, SHUTDOWN_SCHEMA_VERSION, SUPERVISOR_SCHEMA_VERSION,
+};
+pub use reconciliation::{
+    failed_reconciliation_report, reconcile_runtime_state, reconcile_runtime_state_locked,
+    reconcile_runtime_state_with_hook, ReconciliationAction, ReconciliationReport,
+    RECONCILIATION_AUTHORIZATION, RECONCILIATION_SCHEMA_VERSION,
+    STARTUP_RECONCILIATION_AUTHORIZATION,
 };
 pub use transition::{
     RecoveryRecord, ResidencyTransition, ResidencyTransitionCoordinator, TransitionEvent,

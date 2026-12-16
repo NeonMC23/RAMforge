@@ -3738,3 +3738,376 @@ fn endurance_scenario_smoke_replenishes_adapts_recovers_and_verifies() {
     assert!(verify["replenished_requests"].as_u64().unwrap() > 0);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+#[ignore = "requires FORGE_TEST_MODEL and native llama.cpp libraries"]
+fn supervisor_shutdown_drains_real_qwen_workload_with_bounded_latency() {
+    let base = std::env::temp_dir().join(format!(
+        "ramforge-m1-real-drain-{}",
+        std::process::id()
+    ));
+    let requests = base.with_extension("requests.json");
+    let workloads = base.with_extension("workloads.json");
+    let state = base.with_extension("state.json");
+    let journal = base.with_extension("journal.jsonl");
+    let config = base.with_extension("config.json");
+    for path in [&requests, &workloads, &state, &journal, &config] {
+        let _ = std::fs::remove_file(path);
+    }
+    let _ = std::fs::remove_file(format!("{}.ops.json", journal.to_string_lossy()));
+    let _ = std::fs::remove_file(format!("{}.ops.manifest", journal.to_string_lossy()));
+    std::fs::write(
+        &requests,
+        r#"[{"prompt":"Name three primary colors:","max_tokens":2,"arrival_iteration":0,"seed":1}]"#,
+    )
+    .unwrap();
+    let workload = serde_json::json!([
+        {
+            "workload_id": "w1",
+            "model_path": model(),
+            "requests_json": requests.to_str().unwrap(),
+            "priority": 1,
+            "weight": 4,
+            "estimated_host_bytes": 8388608,
+            "headroom_bytes": 33554432
+        }
+    ]);
+    std::fs::write(&workloads, serde_json::to_vec(&workload).unwrap()).unwrap();
+    std::fs::write(
+        &config,
+        r#"{"schema_version":1,"version":1,"config":{"max_active":4,"max_batch_tokens":512,"max_prefill_tokens":128,"policy":"balanced"},"updated_at_unix_ms":0}"#,
+    )
+    .unwrap();
+    let admit = Command::new(env!("CARGO_BIN_EXE_ramforge"))
+        .args([
+            "supervisor",
+            "run",
+            "--state",
+            state.to_str().unwrap(),
+            "--journal",
+            journal.to_str().unwrap(),
+            "--workloads",
+            workloads.to_str().unwrap(),
+            "--runtime-config",
+            config.to_str().unwrap(),
+            "--host-budget",
+            "512MiB",
+            "--max-active",
+            "1",
+            "--ticks",
+            "1",
+            "--json",
+        ])
+        .output()
+        .expect("admit workload");
+    assert!(
+        admit.status.success(),
+        "admit failed: {}",
+        String::from_utf8_lossy(&admit.stderr)
+    );
+    let admit_report: serde_json::Value = serde_json::from_slice(&admit.stdout).unwrap();
+    assert_eq!(admit_report["snapshot"]["workloads"][0]["state"], "admitted");
+    assert_eq!(
+        admit_report["snapshot"]["last_startup_reconciliation"]["consistent"],
+        true
+    );
+
+    let started = std::time::Instant::now();
+    let shutdown = Command::new(env!("CARGO_BIN_EXE_ramforge"))
+        .args([
+            "supervisor",
+            "shutdown",
+            "--state",
+            state.to_str().unwrap(),
+            "--journal",
+            journal.to_str().unwrap(),
+            "--drain-timeout-seconds",
+            "30",
+            "--runtime-config",
+            config.to_str().unwrap(),
+            "--confirm",
+            "--json",
+        ])
+        .output()
+        .expect("graceful shutdown");
+    let elapsed_ms = started.elapsed().as_millis() as u64;
+    assert!(
+        shutdown.status.success(),
+        "shutdown failed: {}",
+        String::from_utf8_lossy(&shutdown.stderr)
+    );
+    let value: serde_json::Value = serde_json::from_slice(&shutdown.stdout).unwrap();
+    println!(
+        "M1_REAL_DRAIN_SHUTDOWN_LATENCY_MS={elapsed_ms} CHILD_CLEANUP={}",
+        value["shutdown_report"]["child_processes"]
+    );
+    assert_eq!(value["state"], "stopped", "{value}");
+    assert_eq!(value["clean_shutdown"], true, "{value}");
+    assert_eq!(value["shutdown_report"]["clean_shutdown"], true, "{value}");
+    assert_eq!(value["shutdown_report"]["drain_state"], "drained");
+    assert_eq!(value["shutdown_report"]["deadline_exceeded"], false);
+    assert_eq!(
+        value["shutdown_report"]["drained_workloads"][0],
+        "w1"
+    );
+    assert_eq!(value["workloads"][0]["state"], "completed", "{value}");
+    assert!(value["workloads"][0]["served_tokens"].as_u64().unwrap_or(0) > 0);
+    assert_eq!(value["shutdown_report"]["ledger_active_bytes"], 0);
+    assert_eq!(value["shutdown_report"]["sequences_remaining"], 0);
+    assert_eq!(value["shutdown_report"]["resource_cleanup_ok"], true);
+    assert_eq!(
+        value["shutdown_report"]["child_processes"]["state"],
+        "all-owned-reaped",
+        "{value}"
+    );
+    let owned = value["shutdown_report"]["child_processes"]["owned"]
+        .as_u64()
+        .unwrap_or(0);
+    let reaped = value["shutdown_report"]["child_processes"]["reaped"]
+        .as_u64()
+        .unwrap_or(0);
+    assert!(owned >= 1, "{value}");
+    assert_eq!(owned, reaped, "{value}");
+    assert_eq!(
+        value["shutdown_report"]["child_processes"]["outstanding"],
+        0
+    );
+    let journal_text = std::fs::read_to_string(&journal).unwrap();
+    assert_eq!(
+        journal_text
+            .lines()
+            .filter(|line| line.contains("\"kind\":\"workload_completed\""))
+            .count(),
+        1
+    );
+    assert_eq!(
+        journal_text
+            .lines()
+            .filter(|line| line.contains("\"kind\":\"supervisor_shutdown\""))
+            .count(),
+        1
+    );
+    let records_before_repeat = journal_text.lines().count();
+    let repeat = Command::new(env!("CARGO_BIN_EXE_ramforge"))
+        .args([
+            "supervisor",
+            "shutdown",
+            "--state",
+            state.to_str().unwrap(),
+            "--journal",
+            journal.to_str().unwrap(),
+            "--confirm",
+            "--json",
+        ])
+        .output()
+        .expect("repeat shutdown");
+    assert!(
+        repeat.status.success(),
+        "{}",
+        String::from_utf8_lossy(&repeat.stderr)
+    );
+    let repeat: serde_json::Value = serde_json::from_slice(&repeat.stdout).unwrap();
+    assert_eq!(repeat["clean_shutdown"], true);
+    assert_eq!(repeat["shutdown_report"]["already_stopped"], true);
+    assert_eq!(
+        std::fs::read_to_string(&journal).unwrap().lines().count(),
+        records_before_repeat
+    );
+    // No owned child process remains referencing this workload's requests file.
+    let needle = requests.to_string_lossy().to_string();
+    let mut lingering = Vec::new();
+    if let Ok(entries) = std::fs::read_dir("/proc") {
+        for entry in entries.flatten() {
+            let Ok(pid) = entry.file_name().to_string_lossy().parse::<u32>() else {
+                continue;
+            };
+            let Ok(cmdline) = std::fs::read(format!("/proc/{pid}/cmdline")) else {
+                continue;
+            };
+            let cmdline = String::from_utf8_lossy(&cmdline).replace('\0', " ");
+            if cmdline.contains(&needle) {
+                lingering.push(pid);
+            }
+        }
+    }
+    assert!(lingering.is_empty(), "lingering children: {lingering:?}");
+    for path in [&requests, &workloads, &config] {
+        let _ = std::fs::remove_file(path);
+    }
+    let _ = std::fs::remove_file(&journal);
+    let _ = std::fs::remove_file(journal.with_extension("lock"));
+    let _ = std::fs::remove_file(format!("{}.ops.json", journal.to_string_lossy()));
+    let _ = std::fs::remove_file(format!("{}.ops.manifest", journal.to_string_lossy()));
+    let _ = std::fs::remove_file(&state);
+    let _ = std::fs::remove_file(format!("{}.manifest", state.to_string_lossy()));
+    for generation in
+        ramforge_runtime::runtime_intel::snapshot_generations(&state).unwrap_or_default()
+    {
+        let _ = std::fs::remove_file(format!("{}.gen.{generation}", state.to_string_lossy()));
+    }
+}
+
+#[test]
+#[ignore = "requires FORGE_TEST_MODEL and native llama.cpp libraries"]
+fn supervisor_shutdown_timeout_kills_reaps_real_child_and_reports_recovery_required() {
+    let base = std::env::temp_dir().join(format!(
+        "ramforge-m1-real-timeout-{}",
+        std::process::id()
+    ));
+    let requests = base.with_extension("requests.json");
+    let workloads = base.with_extension("workloads.json");
+    let state = base.with_extension("state.json");
+    let journal = base.with_extension("journal.jsonl");
+    let config = base.with_extension("config.json");
+    for path in [&requests, &workloads, &state, &journal, &config] {
+        let _ = std::fs::remove_file(path);
+    }
+    std::fs::write(
+        &requests,
+        r#"[{"prompt":"The capital of France is","max_tokens":2,"arrival_iteration":0,"seed":1}]"#,
+    )
+    .unwrap();
+    let workload = serde_json::json!([
+        {
+            "workload_id": "w-timeout",
+            "model_path": model(),
+            "requests_json": requests.to_str().unwrap(),
+            "priority": 1,
+            "weight": 1,
+            "estimated_host_bytes": 8388608,
+            "headroom_bytes": 33554432
+        }
+    ]);
+    std::fs::write(&workloads, serde_json::to_vec(&workload).unwrap()).unwrap();
+    std::fs::write(
+        &config,
+        r#"{"schema_version":1,"version":1,"config":{"max_active":4,"max_batch_tokens":512,"max_prefill_tokens":128,"policy":"balanced"},"updated_at_unix_ms":0}"#,
+    )
+    .unwrap();
+    let admit = Command::new(env!("CARGO_BIN_EXE_ramforge"))
+        .args([
+            "supervisor",
+            "run",
+            "--state",
+            state.to_str().unwrap(),
+            "--journal",
+            journal.to_str().unwrap(),
+            "--workloads",
+            workloads.to_str().unwrap(),
+            "--runtime-config",
+            config.to_str().unwrap(),
+            "--host-budget",
+            "512MiB",
+            "--max-active",
+            "1",
+            "--ticks",
+            "1",
+            "--json",
+        ])
+        .output()
+        .expect("admit timeout workload");
+    assert!(
+        admit.status.success(),
+        "admit failed: {}",
+        String::from_utf8_lossy(&admit.stderr)
+    );
+    let started = std::time::Instant::now();
+    let shutdown = Command::new(env!("CARGO_BIN_EXE_ramforge"))
+        .args([
+            "supervisor",
+            "shutdown",
+            "--state",
+            state.to_str().unwrap(),
+            "--journal",
+            journal.to_str().unwrap(),
+            "--drain-timeout-ms",
+            "50",
+            "--runtime-config",
+            config.to_str().unwrap(),
+            "--confirm",
+            "--json",
+        ])
+        .output()
+        .expect("timeout shutdown");
+    let elapsed_ms = started.elapsed().as_millis() as u64;
+    assert!(
+        shutdown.status.success(),
+        "shutdown failed: {}",
+        String::from_utf8_lossy(&shutdown.stderr)
+    );
+    let value: serde_json::Value = serde_json::from_slice(&shutdown.stdout).unwrap();
+    println!(
+        "M1_REAL_TIMEOUT_SHUTDOWN_LATENCY_MS={elapsed_ms} CHILD_CLEANUP={}",
+        value["shutdown_report"]["child_processes"]
+    );
+    assert_eq!(value["state"], "stopped", "{value}");
+    assert_eq!(value["clean_shutdown"], false, "{value}");
+    assert_eq!(value["shutdown_report"]["deadline_exceeded"], true, "{value}");
+    assert_eq!(
+        value["shutdown_report"]["drain_state"],
+        "deadline_exceeded"
+    );
+    assert_eq!(
+        value["shutdown_report"]["recovery_required_workloads"][0],
+        "w-timeout"
+    );
+    assert_eq!(
+        value["shutdown_report"]["pending_recovery"][0],
+        "w-timeout"
+    );
+    assert_eq!(value["workloads"][0]["state"], "recovery_required");
+    assert!(value["shutdown_report"]["reasons"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|reason| reason.as_str().unwrap_or("").contains("deadline")));
+    let child_state = value["shutdown_report"]["child_processes"]["state"]
+        .as_str()
+        .unwrap();
+    assert!(
+        child_state == "all-owned-reaped" || child_state == "none-owned",
+        "{value}"
+    );
+    if child_state == "all-owned-reaped" {
+        let owned = value["shutdown_report"]["child_processes"]["owned"]
+            .as_u64()
+            .unwrap();
+        let reaped = value["shutdown_report"]["child_processes"]["reaped"]
+            .as_u64()
+            .unwrap();
+        assert!(owned >= 1, "{value}");
+        assert_eq!(owned, reaped, "{value}");
+    }
+    assert_eq!(value["shutdown_report"]["child_processes"]["outstanding"], 0);
+    let needle = requests.to_string_lossy().to_string();
+    let mut lingering = Vec::new();
+    if let Ok(entries) = std::fs::read_dir("/proc") {
+        for entry in entries.flatten() {
+            let Ok(pid) = entry.file_name().to_string_lossy().parse::<u32>() else {
+                continue;
+            };
+            let Ok(cmdline) = std::fs::read(format!("/proc/{pid}/cmdline")) else {
+                continue;
+            };
+            let cmdline = String::from_utf8_lossy(&cmdline).replace('\0', " ");
+            if cmdline.contains(&needle) {
+                lingering.push(pid);
+            }
+        }
+    }
+    assert!(lingering.is_empty(), "lingering children: {lingering:?}");
+    for path in [&requests, &workloads, &config] {
+        let _ = std::fs::remove_file(path);
+    }
+    let _ = std::fs::remove_file(&journal);
+    let _ = std::fs::remove_file(journal.with_extension("lock"));
+    let _ = std::fs::remove_file(format!("{}.ops.json", journal.to_string_lossy()));
+    let _ = std::fs::remove_file(format!("{}.ops.manifest", journal.to_string_lossy()));
+    let _ = std::fs::remove_file(&state);
+    let _ = std::fs::remove_file(format!("{}.manifest", state.to_string_lossy()));
+    for generation in
+        ramforge_runtime::runtime_intel::snapshot_generations(&state).unwrap_or_default()
+    {
+        let _ = std::fs::remove_file(format!("{}.gen.{generation}", state.to_string_lossy()));
+    }
+}
