@@ -714,6 +714,7 @@ impl From<MemoryError> for WeightStreamingError {
 struct CachedResidentUnit {
     unit: ResidentWeightUnit,
     charge_names: Vec<String>,
+    pin_count: u32,
 }
 
 struct LoadIoStats {
@@ -797,6 +798,12 @@ impl WeightStreamingManager {
         use_unit: impl FnOnce(&ResidentWeightUnit) -> R,
     ) -> Option<R> {
         self.entries.get(id).map(|entry| use_unit(&entry.unit))
+    }
+
+    /// Current logical pin reference count for a resident unit. Zero means the
+    /// unit is not protected from eviction.
+    pub fn pin_count(&self, id: &WeightUnitId) -> Option<u32> {
+        self.entries.get(id).map(|entry| entry.pin_count)
     }
 
     /// Demand-load a weight unit into managed host RAM. Hits touch the LRU
@@ -983,8 +990,14 @@ impl WeightStreamingManager {
         let resident_entries_after = self.stats.current_entries;
         let resident_bytes_after = self.stats.current_bytes;
         self.lru.push_front(id.clone());
-        self.entries
-            .insert(id.clone(), CachedResidentUnit { unit, charge_names });
+        self.entries.insert(
+            id.clone(),
+            CachedResidentUnit {
+                unit,
+                charge_names,
+                pin_count: 0,
+            },
+        );
         Ok(WeightLoadReport {
             schema_version: WEIGHT_STREAMING_SCHEMA_VERSION,
             unit: id.clone(),
@@ -1061,26 +1074,34 @@ impl WeightStreamingManager {
         self.lru.push_front(id.clone());
     }
 
+    /// Increment the logical protection count. The first pin protects the unit
+    /// from eviction; additional pins accumulate so independent request owners
+    /// can hold the same unit without releasing each other's protection.
     pub fn pin(&mut self, id: &WeightUnitId) -> Result<(), WeightStreamingError> {
         let entry = self
             .entries
             .get_mut(id)
             .ok_or_else(|| WeightStreamingError::UnitNotResident(id.to_string()))?;
-        if !entry.unit.pinned {
+        if entry.pin_count == 0 {
             entry.unit.pinned = true;
             self.stats.pinned_entries = self.stats.pinned_entries.saturating_add(1);
         }
+        entry.pin_count = entry.pin_count.saturating_add(1);
         Ok(())
     }
 
+    /// Decrement the logical protection count. Unpin is idempotent at zero.
     pub fn unpin(&mut self, id: &WeightUnitId) -> Result<(), WeightStreamingError> {
         let entry = self
             .entries
             .get_mut(id)
             .ok_or_else(|| WeightStreamingError::UnitNotResident(id.to_string()))?;
-        if entry.unit.pinned {
-            entry.unit.pinned = false;
-            self.stats.pinned_entries = self.stats.pinned_entries.saturating_sub(1);
+        if entry.pin_count > 0 {
+            entry.pin_count -= 1;
+            if entry.pin_count == 0 {
+                entry.unit.pinned = false;
+                self.stats.pinned_entries = self.stats.pinned_entries.saturating_sub(1);
+            }
         }
         Ok(())
     }
@@ -1187,7 +1208,11 @@ impl WeightStreamingManager {
         }
         self.stats.evictions = self.stats.evictions.saturating_add(1);
         self.stats.evicted_bytes = self.stats.evicted_bytes.saturating_add(bytes);
-        let CachedResidentUnit { unit, charge_names } = entry;
+        let CachedResidentUnit {
+            unit,
+            charge_names,
+            ..
+        } = entry;
         drop(unit);
         for charge_name in &charge_names {
             release_charge_or_panic(budget, charge_name);

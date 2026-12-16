@@ -29,6 +29,7 @@ pub mod calibration;
 pub mod calibration_compatibility;
 pub(crate) mod compute_dispatch;
 pub mod discovery;
+pub mod expert_cache;
 pub mod execution;
 pub mod execution_candidate;
 pub mod execution_intel;
@@ -116,6 +117,7 @@ pub mod speculative;
 pub mod staging_plan;
 pub mod streaming_model;
 pub mod streaming_overlap;
+pub mod shared_budget;
 pub mod weight_streaming;
 pub mod support;
 pub mod telemetry;
@@ -131,6 +133,21 @@ pub use crate::execution::{
 };
 pub use crate::streaming_overlap::{
     run_forward_overlap, OverlapForwardReport, OVERLAP_MODEL_SCHEMA_VERSION,
+};
+pub use crate::expert_cache::{
+    expert_model_id, generate_deterministic_trace, generate_deterministic_trace_for_layers,
+    run_expert_trace, DemandProvenance,
+    ExpertCacheCloseReport, ExpertCacheConfig, ExpertCacheEntry, ExpertCacheError,
+    ExpertCacheManager, ExpertCacheSnapshot, ExpertCacheStats, ExpertCatalog, ExpertDemand,
+    ExpertId, ExpertLayerCatalog, ExpertResidencyState, ExpertTrace, ExpertTraceReport,
+    ExpertTraceRunOptions, ExpertWindowCompletion, ExpertWindowReport, ExpertWindowToken,
+    ExpertWorkloadKind, PrefetchCandidate, PrefetchConfig, PrefetchPolicy, PrefetchRunReport,
+    PrefetchStats, TraceOrigin, TraceStorageIo, EXPERT_CACHE_SCHEMA_VERSION,
+    MAX_PREFETCH_HISTORY_WINDOWS, MAX_TRACE_WINDOWS,
+};
+pub use crate::shared_budget::{
+    BudgetCategory, BudgetCategoryUsage, SharedBudgetError, SharedBudgetSnapshot,
+    SharedMemoryBudget, SHARED_BUDGET_SCHEMA_VERSION,
 };
 pub use crate::weight_streaming::{
     resolve_weight_unit, weight_tier_boundaries, ResidentWeightSegment, ResidentWeightUnit,
