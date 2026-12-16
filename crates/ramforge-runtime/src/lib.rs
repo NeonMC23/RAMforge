@@ -62,6 +62,7 @@ pub mod multi_gpu;
 pub mod model_storage;
 pub mod native_kv_state;
 pub mod native_kv_state_bench;
+pub mod native_execution_bench;
 pub mod observation_contract;
 pub mod onboarding;
 pub mod ops;
@@ -193,6 +194,13 @@ pub use crate::native_kv_state_bench::{
     run_native_kv_state_benchmark, NativeKvStateBenchError, NativeKvStateBenchmarkInput,
     NativeKvStateBenchmarkReport, NativeKvStateComparison,
     NATIVE_KV_STATE_BENCH_SCHEMA_VERSION,
+};
+pub use crate::native_execution_bench::{
+    run_native_execution_benchmark, NativeExecutionBenchError, NativeExecutionBenchmarkInput,
+    NativeExecutionBenchmarkReport, NativeExecutionBindingSummary,
+    NativeExecutionCancellationSummary, NativeExecutionFailureSummary,
+    NativeExecutionGenerationSummary, NativeExecutionLifecycleSummary,
+    NativeExecutionRunSummary, NATIVE_EXECUTION_BENCH_SCHEMA_VERSION,
 };
 pub use crate::shared_budget::{
     BudgetCategory, BudgetCategoryUsage, SharedBudgetError, SharedBudgetSnapshot,
