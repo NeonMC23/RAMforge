@@ -1985,6 +1985,34 @@ enum IoCommands {
         #[arg(long)]
         json: bool,
     },
+    /// Load weight units through the bounded asynchronous storage-to-host engine
+    WeightsAsync {
+        /// Path to the GGUF model file
+        model: PathBuf,
+        /// Total managed RAM budget (resident weights + worker staging buffers)
+        #[arg(long, default_value = "512MiB")]
+        ram: String,
+        /// Maximum resident weight bytes retained by the cache
+        #[arg(long, default_value = "256MiB")]
+        cache: String,
+        /// Per-worker reusable staging buffer capacity
+        #[arg(long, default_value = "64MiB")]
+        staging: String,
+        /// Comma-separated units: layer:N, tensor:NAME, or expert:LAYER:EXPERT
+        #[arg(long, value_delimiter = ',')]
+        requests: Vec<String>,
+        /// Number of async storage workers (1..=64)
+        #[arg(long, default_value_t = 2)]
+        workers: u32,
+        /// Maximum queued async requests
+        #[arg(long, default_value_t = 16)]
+        queue_capacity: u32,
+        /// sequential or concurrent submission
+        #[arg(long, value_enum, default_value_t = AsyncLoadModeArg::Sequential)]
+        mode: AsyncLoadModeArg,
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -2355,6 +2383,52 @@ enum MoePrefetchPolicyArg {
     Lookahead,
 }
 
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum AsyncLoadModeArg {
+    Sequential,
+    Concurrent,
+}
+
+impl From<AsyncLoadModeArg> for ramforge_runtime::AsyncLoadMode {
+    fn from(value: AsyncLoadModeArg) -> Self {
+        match value {
+            AsyncLoadModeArg::Sequential => Self::Sequential,
+            AsyncLoadModeArg::Concurrent => Self::Concurrent,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum MoeAsyncScenarioArg {
+    SequentialDemand,
+    ConcurrentIndependent,
+    DuplicateRequests,
+    HighChurn,
+    RepeatedReuse,
+    DemandDuringPrefetch,
+    QueueSaturation,
+    Cancellation,
+    Failure,
+    ShutdownPending,
+}
+
+impl From<MoeAsyncScenarioArg> for ramforge_runtime::AsyncExpertScenario {
+    fn from(value: MoeAsyncScenarioArg) -> Self {
+        match value {
+            MoeAsyncScenarioArg::SequentialDemand => Self::SequentialDemand,
+            MoeAsyncScenarioArg::ConcurrentIndependent => Self::ConcurrentIndependent,
+            MoeAsyncScenarioArg::DuplicateRequests => Self::DuplicateRequests,
+            MoeAsyncScenarioArg::HighChurn => Self::HighChurn,
+            MoeAsyncScenarioArg::RepeatedReuse => Self::RepeatedReuse,
+            MoeAsyncScenarioArg::DemandDuringPrefetch => Self::DemandDuringPrefetch,
+            MoeAsyncScenarioArg::QueueSaturation => Self::QueueSaturation,
+            MoeAsyncScenarioArg::Cancellation => Self::Cancellation,
+            MoeAsyncScenarioArg::Failure => Self::Failure,
+            MoeAsyncScenarioArg::ShutdownPending => Self::ShutdownPending,
+        }
+    }
+}
+
 impl From<MoePrefetchPolicyArg> for ramforge_runtime::PrefetchPolicy {
     fn from(value: MoePrefetchPolicyArg) -> Self {
         match value {
@@ -2425,6 +2499,61 @@ enum MoeCommands {
         /// Include bounded per-window reports in the structured output
         #[arg(long)]
         include_windows: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Run an asynchronous bounded expert-loading benchmark scenario
+    AsyncBench {
+        model: PathBuf,
+        #[arg(long, value_enum, default_value_t = MoeAsyncScenarioArg::SequentialDemand)]
+        scenario: MoeAsyncScenarioArg,
+        /// Total managed RAM budget (resident cache + worker staging buffers)
+        #[arg(long, default_value = "512MiB")]
+        ram: String,
+        /// Maximum resident cache bytes
+        #[arg(long, default_value = "128MiB")]
+        cache: String,
+        /// Per-worker reusable staging buffer capacity
+        #[arg(long, default_value = "16MiB")]
+        staging: String,
+        /// Number of async storage workers (1..=64)
+        #[arg(long, default_value_t = 2)]
+        workers: u32,
+        /// Maximum queued async requests
+        #[arg(long, default_value_t = 16)]
+        queue_capacity: u32,
+        #[arg(long, value_enum, default_value_t = MoePrefetchPolicyArg::DemandOnly)]
+        policy: MoePrefetchPolicyArg,
+        #[arg(long, default_value_t = 1)]
+        lookahead: u32,
+        #[arg(long, default_value_t = 8)]
+        max_prefetch_units: u32,
+        #[arg(long, default_value = "16MiB")]
+        max_prefetch_bytes: String,
+        #[arg(long, default_value_t = 8000)]
+        max_cache_fraction_bps: u32,
+        #[arg(long, default_value_t = 4)]
+        history_windows: u32,
+        #[arg(long, default_value_t = 2)]
+        min_demand_count: u64,
+        #[arg(long, default_value_t = 8)]
+        tokens: u32,
+        #[arg(long)]
+        experts_per_window: Option<u32>,
+        /// Comma-separated MoE layer numbers; default uses every MoE layer
+        #[arg(long, value_delimiter = ',')]
+        layers: Vec<u32>,
+        /// Optional workload kind for sequential-demand mode
+        #[arg(long, value_enum)]
+        workload: Option<MoeWorkloadArg>,
+        #[arg(long, default_value_t = 1)]
+        seed: u64,
+        #[arg(long, default_value_t = 4)]
+        duplicate_requests: u32,
+        #[arg(long, default_value_t = 16)]
+        burst_requests: u32,
+        #[arg(long)]
+        cancel_after_windows: Option<u64>,
         #[arg(long)]
         json: bool,
     },
@@ -28422,6 +28551,12 @@ fn shadow_prediction(
     })
 }
 
+fn format_latency(value: Option<u64>) -> String {
+    value
+        .map(|ns| format!("{:.3}ms", ns as f64 / 1e6))
+        .unwrap_or_else(|| "n/a".to_string())
+}
+
 fn run_io(command: IoCommands) -> anyhow::Result<()> {
     match command {
         IoCommands::Bench {
@@ -29024,6 +29159,157 @@ fn run_io(command: IoCommands) -> anyhow::Result<()> {
                     "real storage-to-RAM reads; no ForgeCore execution or SSD-to-VRAM streaming is claimed",
                     "logical installed RAM bytes may be served from page cache",
                 ] {
+                    println!("  note: {note}");
+                }
+            }
+            Ok(())
+        }
+        IoCommands::WeightsAsync {
+            model,
+            ram,
+            cache,
+            staging,
+            requests,
+            workers,
+            queue_capacity,
+            mode,
+            json,
+        } => {
+            let ram_budget = parse_memory_size(&ram)
+                .map_err(|error| anyhow::anyhow!("invalid --ram: {error}"))?;
+            let cache_bytes = parse_memory_size(&cache)
+                .map_err(|error| anyhow::anyhow!("invalid --cache: {error}"))?;
+            let staging_bytes = parse_memory_size(&staging)
+                .map_err(|error| anyhow::anyhow!("invalid --staging: {error}"))?;
+            if requests.is_empty() {
+                return Err(anyhow::anyhow!(
+                    "--requests must name at least one weight unit"
+                ));
+            }
+            let units = requests
+                .iter()
+                .map(|raw| {
+                    raw.trim()
+                        .parse::<ramforge_runtime::WeightUnitId>()
+                        .map_err(|error| anyhow::anyhow!(error))
+                })
+                .collect::<anyhow::Result<Vec<_>>>()?;
+            let source = std::sync::Arc::new(
+                ramforge_core::GgufDataSource::open(&model)
+                    .map_err(|error| anyhow::anyhow!("open {}: {error}", model.display()))?,
+            );
+            let weight_config = ramforge_runtime::WeightStreamingConfig {
+                resident_capacity_bytes: cache_bytes,
+                staging_bytes,
+            };
+            let async_config = ramforge_runtime::AsyncStreamingConfig {
+                worker_count: workers,
+                queue_capacity,
+            };
+            let report = ramforge_runtime::run_async_weight_benchmark(
+                source,
+                weight_config,
+                async_config,
+                ram_budget,
+                &units,
+                mode.into(),
+            )
+            .map_err(|error| anyhow::anyhow!(error))?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                println!(
+                    "Async weight streaming (storage-to-host; not inference): model={} mode={:?} workers={} queue={} requests={} wall={:.3}ms",
+                    model.display(),
+                    report.mode,
+                    report.async_config.worker_count,
+                    report.async_config.queue_capacity,
+                    report.requested_units.len(),
+                    report.wall_ns as f64 / 1e6
+                );
+                for (label, latency) in [
+                    ("queue_wait", &report.latency_queue_wait),
+                    ("load", &report.latency_load),
+                    ("total", &report.latency_total),
+                ] {
+                    println!(
+                        "  latency {}: count={} median={} p95={} mean={} max={}",
+                        label,
+                        latency.count,
+                        format_latency(latency.median_ns),
+                        format_latency(latency.p95_ns),
+                        format_latency(latency.mean_ns),
+                        format_latency(latency.max_ns)
+                    );
+                }
+                println!(
+                    "  dedup: submit_calls={} enqueued={} coalesced={} joined_tickets={} immediate_hits={} coalesced_bps={}",
+                    report.dedup.submit_calls,
+                    report.dedup.enqueued,
+                    report.dedup.coalesced,
+                    report.dedup.joined_tickets,
+                    report.dedup.immediate_hits,
+                    report.dedup.coalesced_bps
+                );
+                let async_stats = &report.async_stats;
+                println!(
+                    "  async: started={} completed={} loads={} hits={} failed={} cancelled_queued={} cancelled_running={} queue_rejected={} worker_panics={} bytes_loaded={} bytes_discarded={} peak_queue={} peak_in_flight={} peak_running={} staging_buffers={} peak_staging_buffers={} staging_charge={} peak_staging_charge={} staging_allocations={} staging_reuses={}",
+                    async_stats.started,
+                    async_stats.completed,
+                    async_stats.completed_loads,
+                    async_stats.completed_hits,
+                    async_stats.failed,
+                    async_stats.cancelled_queued,
+                    async_stats.cancelled_running,
+                    async_stats.queue_rejected,
+                    async_stats.worker_panics,
+                    format_bytes(async_stats.bytes_loaded),
+                    format_bytes(async_stats.bytes_discarded),
+                    async_stats.peak_queue_depth,
+                    async_stats.peak_in_flight,
+                    async_stats.peak_running,
+                    async_stats.staging_buffers_allocated,
+                    async_stats.peak_staging_buffers_allocated,
+                    format_bytes(async_stats.staging_bytes_charged),
+                    format_bytes(async_stats.peak_staging_bytes_charged),
+                    async_stats.staging_allocations,
+                    async_stats.staging_buffer_reuses
+                );
+                println!(
+                    "  shutdown: workers_joined={} staging_released={} worker_panics={} repeated={} complete={}",
+                    report.async_shutdown.workers_joined,
+                    format_bytes(report.async_shutdown.staging_released_bytes),
+                    report.async_shutdown.worker_panics,
+                    report.async_shutdown.repeated,
+                    report.async_shutdown.shutdown_complete
+                );
+                println!(
+                    "  storage: interface_bytes={} logical_tensor_reads={} logical_tensor_bytes={} read_operations={} process_storage_read_delta={:?} process_rchar_delta={:?}",
+                    format_bytes(report.storage.storage_interface_bytes_read),
+                    report.storage.logical_tensor_reads,
+                    format_bytes(report.storage.logical_tensor_bytes),
+                    report.storage.read_operations,
+                    report.storage.process_storage_read_bytes,
+                    report.storage.process_rchar_bytes
+                );
+                println!(
+                    "  budget: peak={} / total={} used_before_close={} used_after_close={} pressure={:?}; weights loads={} evictions={} staging_reuses={}",
+                    format_bytes(report.budget_before_close.peak_used_bytes),
+                    format_bytes(report.budget_before_close.total_bytes),
+                    format_bytes(report.budget_before_close.used_bytes),
+                    format_bytes(report.budget_after_close.used_bytes),
+                    report.budget_before_close.pressure,
+                    report.weight_stats.loads,
+                    report.weight_stats.evictions,
+                    report.weight_stats.staging_reuses
+                );
+                if report.requests_truncated {
+                    println!(
+                        "  requests truncated to {} in report",
+                        ramforge_runtime::MAX_REPORT_REQUESTS
+                    );
+                }
+                for note in &report.notes {
                     println!("  note: {note}");
                 }
             }
@@ -30725,6 +31011,238 @@ fn run_moe(command: MoeCommands) -> anyhow::Result<()> {
                     println!(
                         "  ... {} more window reports omitted (use --json for the complete bounded report)",
                         report.window_reports.len() - 32
+                    );
+                }
+                for note in &report.notes {
+                    println!("  note: {note}");
+                }
+            }
+            Ok(())
+        }
+        MoeCommands::AsyncBench {
+            model,
+            scenario,
+            ram,
+            cache,
+            staging,
+            workers,
+            queue_capacity,
+            policy,
+            lookahead,
+            max_prefetch_units,
+            max_prefetch_bytes,
+            max_cache_fraction_bps,
+            history_windows,
+            min_demand_count,
+            tokens,
+            experts_per_window,
+            layers,
+            workload,
+            seed,
+            duplicate_requests,
+            burst_requests,
+            cancel_after_windows,
+            json,
+        } => {
+            let ram_budget = parse_memory_size(&ram)
+                .map_err(|error| anyhow::anyhow!("invalid --ram: {error}"))?;
+            let cache_bytes = parse_memory_size(&cache)
+                .map_err(|error| anyhow::anyhow!("invalid --cache: {error}"))?;
+            let staging_bytes = parse_memory_size(&staging)
+                .map_err(|error| anyhow::anyhow!("invalid --staging: {error}"))?;
+            let max_prefetch_bytes = parse_memory_size(&max_prefetch_bytes)
+                .map_err(|error| anyhow::anyhow!("invalid --max-prefetch-bytes: {error}"))?;
+            let cache_config = ramforge_runtime::ExpertCacheConfig {
+                weight: ramforge_runtime::WeightStreamingConfig {
+                    resident_capacity_bytes: cache_bytes,
+                    staging_bytes,
+                },
+                prefetch: ramforge_runtime::PrefetchConfig {
+                    policy: policy.into(),
+                    lookahead_windows: lookahead,
+                    max_prefetch_units,
+                    max_prefetch_bytes,
+                    max_cache_fraction_bps,
+                    history_windows,
+                    min_demand_count,
+                },
+            };
+            let async_config = ramforge_runtime::AsyncStreamingConfig {
+                worker_count: workers,
+                queue_capacity,
+            };
+            let source = std::sync::Arc::new(
+                ramforge_core::GgufDataSource::open(&model)
+                    .map_err(|error| anyhow::anyhow!("open {}: {error}", model.display()))?,
+            );
+            let input = ramforge_runtime::AsyncExpertBenchmarkInput {
+                scenario: scenario.into(),
+                tokens,
+                experts_per_window,
+                layers: (!layers.is_empty()).then_some(layers),
+                workload_kind: workload.map(Into::into),
+                seed,
+                duplicate_requests,
+                burst_requests,
+                cancel_after_windows,
+            };
+            let report = ramforge_runtime::run_async_expert_benchmark(
+                source,
+                cache_config,
+                async_config,
+                ram_budget,
+                &input,
+            )
+            .map_err(|error| anyhow::anyhow!(error))?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                println!(
+                    "Async expert benchmark (trace-driven/scripted; not inference): scenario={} trace_driven={} model={} windows={}/{} cancelled={} workers={} queue={} wall={:.3}ms",
+                    report.scenario.label(),
+                    report.trace_driven,
+                    model.display(),
+                    report.windows_executed,
+                    report.windows_total,
+                    report.cancelled,
+                    report.async_config.worker_count,
+                    report.async_config.queue_capacity,
+                    report.wall_ns as f64 / 1e6
+                );
+                for (label, latency) in [
+                    ("queue_wait", &report.latency_queue_wait),
+                    ("load", &report.latency_load),
+                    ("total", &report.latency_total),
+                ] {
+                    println!(
+                        "  latency {}: count={} median={} p95={} mean={} max={}",
+                        label,
+                        latency.count,
+                        format_latency(latency.median_ns),
+                        format_latency(latency.p95_ns),
+                        format_latency(latency.mean_ns),
+                        format_latency(latency.max_ns)
+                    );
+                }
+                println!(
+                    "  dedup: submit_calls={} enqueued={} coalesced={} joined_tickets={} immediate_hits={} coalesced_bps={}",
+                    report.dedup.submit_calls,
+                    report.dedup.enqueued,
+                    report.dedup.coalesced,
+                    report.dedup.joined_tickets,
+                    report.dedup.immediate_hits,
+                    report.dedup.coalesced_bps
+                );
+                let stats = &report.expert_stats;
+                let prefetch = &stats.prefetch;
+                println!(
+                    "  demand: requests={} hits={} misses={} hit_rate_bps={:?} bytes_requested={} bytes_loaded={} evictions={} evicted_bytes={} active_windows={}",
+                    stats.demand_requests,
+                    stats.demand_hits,
+                    stats.demand_misses,
+                    stats.demand_hit_rate_bps(),
+                    format_bytes(stats.demand_bytes_requested),
+                    format_bytes(stats.demand_bytes_loaded),
+                    stats.demand_evictions,
+                    format_bytes(stats.demand_evicted_bytes),
+                    stats.active_windows
+                );
+                println!(
+                    "  prefetch: runs={} candidates={} attempted={} loaded_units={} loaded_bytes={} useful_units={} useful_bytes={} useful_bps={:?} wasted_units={} wasted_bytes={} wasted_bps={:?} pending_unused={} cancelled_units={} failed_units={} skipped_capacity={} skipped_budget={} skipped_backpressure={} skipped_units={} skipped_bytes={}",
+                    prefetch.runs,
+                    prefetch.candidates,
+                    prefetch.attempted,
+                    prefetch.loaded_units,
+                    format_bytes(prefetch.loaded_bytes),
+                    prefetch.useful_units,
+                    format_bytes(prefetch.useful_bytes),
+                    prefetch.useful_bytes_bps(),
+                    prefetch.wasted_units,
+                    format_bytes(prefetch.wasted_bytes),
+                    prefetch.wasted_bytes_bps(),
+                    prefetch.pending_unused_units,
+                    prefetch.cancelled_units,
+                    prefetch.failed_units,
+                    prefetch.skipped_capacity,
+                    prefetch.skipped_budget,
+                    prefetch.skipped_backpressure,
+                    prefetch.skipped_unit_limit,
+                    prefetch.skipped_byte_limit
+                );
+                let async_stats = &report.async_stats;
+                println!(
+                    "  async: submitted={} enqueued={} coalesced={} started={} completed={} loads={} hits={} failed={} cancelled_queued={} cancelled_running={} queue_rejected={} priority_upgrades={} prefetch_superseded={} worker_panics={} bytes_loaded={} bytes_discarded={} peak_queue={} peak_in_flight={} peak_running={} staging_buffers={} peak_staging_buffers={} staging_charge={} peak_staging_charge={} staging_allocations={} staging_reuses={} staging_released={}",
+                    async_stats.submit_calls,
+                    async_stats.enqueued,
+                    async_stats.coalesced,
+                    async_stats.started,
+                    async_stats.completed,
+                    async_stats.completed_loads,
+                    async_stats.completed_hits,
+                    async_stats.failed,
+                    async_stats.cancelled_queued,
+                    async_stats.cancelled_running,
+                    async_stats.queue_rejected,
+                    async_stats.priority_upgrades,
+                    async_stats.prefetch_superseded,
+                    async_stats.worker_panics,
+                    format_bytes(async_stats.bytes_loaded),
+                    format_bytes(async_stats.bytes_discarded),
+                    async_stats.peak_queue_depth,
+                    async_stats.peak_in_flight,
+                    async_stats.peak_running,
+                    async_stats.staging_buffers_allocated,
+                    async_stats.peak_staging_buffers_allocated,
+                    format_bytes(async_stats.staging_bytes_charged),
+                    format_bytes(async_stats.peak_staging_bytes_charged),
+                    async_stats.staging_allocations,
+                    async_stats.staging_buffer_reuses,
+                    format_bytes(async_stats.staging_released_bytes)
+                );
+                if let Some(shutdown) = report.close_report.async_shutdown.as_ref() {
+                    println!(
+                        "  shutdown: workers_joined={} queued_cancelled={} running_cancellation_requested={} remaining_in_flight={} staging_released={} worker_panics={} repeated={} complete={}",
+                        shutdown.workers_joined,
+                        shutdown.queued_cancelled,
+                        shutdown.running_cancellation_requested,
+                        shutdown.remaining_in_flight,
+                        format_bytes(shutdown.staging_released_bytes),
+                        shutdown.worker_panics,
+                        shutdown.repeated,
+                        shutdown.shutdown_complete
+                    );
+                } else {
+                    println!("  shutdown: no async runtime attached");
+                }
+                println!(
+                    "  storage: interface_bytes={} logical_tensor_reads={} logical_tensor_bytes={} read_operations={} process_storage_read_delta={:?} process_rchar_delta={:?}",
+                    format_bytes(report.storage.storage_interface_bytes_read),
+                    report.storage.logical_tensor_reads,
+                    format_bytes(report.storage.logical_tensor_bytes),
+                    report.storage.read_operations,
+                    report.storage.process_storage_read_bytes,
+                    report.storage.process_rchar_bytes
+                );
+                println!(
+                    "  budget: peak={} / total={} used_before_close={} used_after_close={} pressure={:?}",
+                    format_bytes(report.budget_before_close.peak_used_bytes),
+                    format_bytes(report.budget_before_close.total_bytes),
+                    format_bytes(report.budget_before_close.used_bytes),
+                    format_bytes(report.budget_after_close.used_bytes),
+                    report.budget_before_close.pressure
+                );
+                println!(
+                    "  cache before close: expert_entries={} weights_peak_bytes={} weights_evictions={} close_active_windows={} close_pending_waste={}",
+                    report.cache_before_close.entries.len(),
+                    format_bytes(report.cache_before_close.weights.stats.peak_bytes),
+                    report.cache_before_close.weights.stats.evictions,
+                    report.close_report.active_windows_cancelled,
+                    format_bytes(report.close_report.pending_prefetch_wasted_bytes)
+                );
+                if report.requests_truncated {
+                    println!(
+                        "  requests truncated to {} in report",
+                        ramforge_runtime::MAX_REPORT_REQUESTS
                     );
                 }
                 for note in &report.notes {

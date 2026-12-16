@@ -1,0 +1,403 @@
+{
+  "schema_version": 1,
+  "model_path": "/mnt/ssd-2tb/models/qwen2.5-1.5b-instruct-q4_0/qwen2.5-1.5b-instruct-q4_0.gguf",
+  "mode": "sequential",
+  "weight_config": {
+    "resident_capacity_bytes": 268435456,
+    "staging_bytes": 67108864
+  },
+  "async_config": {
+    "worker_count": 2,
+    "queue_capacity": 8
+  },
+  "budget_bytes": 536870912,
+  "requested_units": [
+    {
+      "kind": "layer",
+      "layer": 0
+    },
+    {
+      "kind": "layer",
+      "layer": 1
+    },
+    {
+      "kind": "layer",
+      "layer": 2
+    },
+    {
+      "kind": "layer",
+      "layer": 3
+    },
+    {
+      "kind": "layer",
+      "layer": 0
+    }
+  ],
+  "requests": [
+    {
+      "request_id": 1,
+      "model": null,
+      "unit": {
+        "kind": "layer",
+        "layer": 0
+      },
+      "priority": "demand",
+      "state": "resident",
+      "joined_existing": false,
+      "queue_wait_ns": 36544,
+      "load_ns": 92552003,
+      "total_ns": 92588547,
+      "hit": false,
+      "bytes": 26341376,
+      "error": null
+    },
+    {
+      "request_id": 2,
+      "model": null,
+      "unit": {
+        "kind": "layer",
+        "layer": 1
+      },
+      "priority": "demand",
+      "state": "resident",
+      "joined_existing": false,
+      "queue_wait_ns": 31946,
+      "load_ns": 88382258,
+      "total_ns": 88414204,
+      "hit": false,
+      "bytes": 26341376,
+      "error": null
+    },
+    {
+      "request_id": 3,
+      "model": null,
+      "unit": {
+        "kind": "layer",
+        "layer": 2
+      },
+      "priority": "demand",
+      "state": "resident",
+      "joined_existing": false,
+      "queue_wait_ns": 36929,
+      "load_ns": 88342070,
+      "total_ns": 88378999,
+      "hit": false,
+      "bytes": 26341376,
+      "error": null
+    },
+    {
+      "request_id": 4,
+      "model": null,
+      "unit": {
+        "kind": "layer",
+        "layer": 3
+      },
+      "priority": "demand",
+      "state": "resident",
+      "joined_existing": false,
+      "queue_wait_ns": 100416,
+      "load_ns": 91809329,
+      "total_ns": 91909745,
+      "hit": false,
+      "bytes": 26341376,
+      "error": null
+    },
+    {
+      "request_id": 5,
+      "model": null,
+      "unit": {
+        "kind": "layer",
+        "layer": 0
+      },
+      "priority": "demand",
+      "state": "resident",
+      "joined_existing": false,
+      "queue_wait_ns": 0,
+      "load_ns": 0,
+      "total_ns": 0,
+      "hit": true,
+      "bytes": 0,
+      "error": null
+    }
+  ],
+  "requests_truncated": false,
+  "dedup": {
+    "submit_calls": 5,
+    "enqueued": 4,
+    "coalesced": 0,
+    "joined_tickets": 0,
+    "immediate_hits": 1,
+    "coalesced_bps": 0
+  },
+  "latency_queue_wait": {
+    "count": 5,
+    "total_ns": 205835,
+    "min_ns": 0,
+    "median_ns": 36544,
+    "p95_ns": 100416,
+    "max_ns": 100416,
+    "mean_ns": 41167
+  },
+  "latency_load": {
+    "count": 5,
+    "total_ns": 361085660,
+    "min_ns": 0,
+    "median_ns": 88382258,
+    "p95_ns": 92552003,
+    "max_ns": 92552003,
+    "mean_ns": 72217132
+  },
+  "latency_total": {
+    "count": 5,
+    "total_ns": 361291495,
+    "min_ns": 0,
+    "median_ns": 88414204,
+    "p95_ns": 92588547,
+    "max_ns": 92588547,
+    "mean_ns": 72258299
+  },
+  "async_stats": {
+    "worker_count": 2,
+    "queue_capacity": 8,
+    "submit_calls": 5,
+    "enqueued": 4,
+    "coalesced": 0,
+    "immediate_hits": 1,
+    "demand_submitted": 5,
+    "prefetch_submitted": 0,
+    "priority_upgrades": 0,
+    "prefetch_superseded": 0,
+    "started": 4,
+    "completed": 5,
+    "completed_hits": 1,
+    "completed_loads": 4,
+    "failed": 0,
+    "cancelled_queued": 0,
+    "cancelled_running": 0,
+    "queue_rejected": 0,
+    "worker_panics": 0,
+    "bytes_loaded": 105365504,
+    "bytes_discarded": 0,
+    "queue_wait_ns_total": 205835,
+    "queue_wait_ns_max": 100416,
+    "queue_wait_ns_min": 31946,
+    "load_ns_total": 361085660,
+    "load_ns_max": 92552003,
+    "load_ns_min": 88342070,
+    "total_ns_total": 361291495,
+    "total_ns_max": 92588547,
+    "total_ns_min": 88378999,
+    "current_queue_depth": 0,
+    "peak_queue_depth": 1,
+    "in_flight": 0,
+    "peak_in_flight": 1,
+    "running": 0,
+    "peak_running": 1,
+    "staging_buffers_allocated": 0,
+    "peak_staging_buffers_allocated": 2,
+    "staging_allocations": 2,
+    "staging_buffer_reuses": 2,
+    "staging_bytes_charged": 0,
+    "peak_staging_bytes_charged": 134217728,
+    "staging_released_bytes": 134217728,
+    "shutdown_requested": true,
+    "shutdown_complete": true
+  },
+  "async_shutdown": {
+    "schema_version": 1,
+    "worker_count": 2,
+    "workers_joined": 2,
+    "queued_cancelled": 0,
+    "running_cancellation_requested": 0,
+    "remaining_in_flight": 0,
+    "staging_released_bytes": 134217728,
+    "worker_panics": 0,
+    "shutdown_complete": true,
+    "repeated": false
+  },
+  "weight_stats": {
+    "hits": 1,
+    "misses": 4,
+    "loads": 4,
+    "load_failures": 0,
+    "evictions": 0,
+    "evicted_bytes": 0,
+    "bytes_loaded": 105365504,
+    "physical_bytes_read": 105365504,
+    "gap_bytes_read": 0,
+    "read_ranges": 4,
+    "coalesced_ranges": 4,
+    "bytes_copied": 105365504,
+    "read_ns": 26472061,
+    "staging_allocations": 0,
+    "staging_reuses": 2,
+    "staging_charge_bytes": 0,
+    "current_entries": 4,
+    "current_bytes": 105365504,
+    "reserved_bytes": 0,
+    "peak_entries": 4,
+    "peak_bytes": 105365504,
+    "pinned_entries": 0
+  },
+  "weight_snapshot_before_close": {
+    "schema_version": 1,
+    "config": {
+      "resident_capacity_bytes": 268435456,
+      "staging_bytes": 67108864
+    },
+    "stats": {
+      "hits": 1,
+      "misses": 4,
+      "loads": 4,
+      "load_failures": 0,
+      "evictions": 0,
+      "evicted_bytes": 0,
+      "bytes_loaded": 105365504,
+      "physical_bytes_read": 105365504,
+      "gap_bytes_read": 0,
+      "read_ranges": 4,
+      "coalesced_ranges": 4,
+      "bytes_copied": 105365504,
+      "read_ns": 26472061,
+      "staging_allocations": 0,
+      "staging_reuses": 2,
+      "staging_charge_bytes": 0,
+      "current_entries": 4,
+      "current_bytes": 105365504,
+      "reserved_bytes": 0,
+      "peak_entries": 4,
+      "peak_bytes": 105365504,
+      "pinned_entries": 0
+    },
+    "entries": [
+      {
+        "unit": {
+          "kind": "layer",
+          "layer": 0
+        },
+        "state": "host_resident",
+        "bytes": 26341376,
+        "segments": 12,
+        "pinned": false,
+        "access_count": 2
+      },
+      {
+        "unit": {
+          "kind": "layer",
+          "layer": 1
+        },
+        "state": "host_resident",
+        "bytes": 26341376,
+        "segments": 12,
+        "pinned": false,
+        "access_count": 1
+      },
+      {
+        "unit": {
+          "kind": "layer",
+          "layer": 2
+        },
+        "state": "host_resident",
+        "bytes": 26341376,
+        "segments": 12,
+        "pinned": false,
+        "access_count": 1
+      },
+      {
+        "unit": {
+          "kind": "layer",
+          "layer": 3
+        },
+        "state": "host_resident",
+        "bytes": 26341376,
+        "segments": 12,
+        "pinned": false,
+        "access_count": 1
+      }
+    ]
+  },
+  "budget_before_close": {
+    "schema_version": 1,
+    "total_bytes": 536870912,
+    "used_bytes": 239583232,
+    "peak_used_bytes": 239583232,
+    "available_bytes": 297287680,
+    "used_bps": 4462,
+    "pressure": "normal",
+    "allocation_count": 50,
+    "categories": [
+      {
+        "category": "model_weights",
+        "bytes": 105365504
+      },
+      {
+        "category": "experts",
+        "bytes": 0
+      },
+      {
+        "category": "staging",
+        "bytes": 134217728
+      },
+      {
+        "category": "kv_cache",
+        "bytes": 0
+      },
+      {
+        "category": "other",
+        "bytes": 0
+      }
+    ]
+  },
+  "budget_after_close": {
+    "schema_version": 1,
+    "total_bytes": 536870912,
+    "used_bytes": 0,
+    "peak_used_bytes": 239583232,
+    "available_bytes": 536870912,
+    "used_bps": 0,
+    "pressure": "normal",
+    "allocation_count": 0,
+    "categories": [
+      {
+        "category": "model_weights",
+        "bytes": 0
+      },
+      {
+        "category": "experts",
+        "bytes": 0
+      },
+      {
+        "category": "staging",
+        "bytes": 0
+      },
+      {
+        "category": "kv_cache",
+        "bytes": 0
+      },
+      {
+        "category": "other",
+        "bytes": 0
+      }
+    ]
+  },
+  "storage": {
+    "storage_interface_bytes_read": 105365504,
+    "logical_tensor_reads": 48,
+    "logical_tensor_bytes": 105365504,
+    "read_operations": 4,
+    "coalesced_ranges": 4,
+    "coalesced_gap_bytes": 0,
+    "read_buffer_reuses": 4,
+    "read_elapsed_ns": 15746846,
+    "process_rchar_bytes": 105365602,
+    "process_storage_read_bytes": 0,
+    "process_read_syscalls": 8
+  },
+  "wall_ns": 361689244,
+  "notes": [
+    "asynchronous storage-to-host loading benchmark; not inference",
+    "storage_interface_bytes_read counts bytes requested from GgufDataSource; OS page cache may serve them",
+    "process_storage_read_bytes is the optional /proc/self/io read_bytes delta and may be zero for cache-served reads",
+    "no device/VRAM transfer or ForgeCore execution overlap is claimed"
+  ]
+}
