@@ -1,6 +1,16 @@
 # RAMforge
 
-RAMforge is a local inference runtime designed to run AI models that may be significantly larger than the available RAM or VRAM by treating RAM, VRAM, and storage as a hierarchical memory system.
+RAMforge is the main local inference runtime product and central source of truth for the RAMforge ecosystem. It is designed to run AI models that may be significantly larger than the available RAM or VRAM by treating RAM, VRAM, and storage as a hierarchical memory system.
+
+## Ecosystem role
+
+Dependency direction: `RAMforge Studio → RAMforge → forgeCORE → llama.cpp/ggml → hardware`.
+
+- **RAMforge** (this repository) owns inference orchestration and supervision, memory/resource/device management, model execution and lifecycle, the official `ramforge` CLI and `ramforge-tui`, runtime benchmarks/reliability/operational tooling, and stable integration interfaces.
+- **forgeCORE** (<https://github.com/NeonMC23/forgeCORE>) is the independent foundational native abstraction over llama.cpp/ggml. RAMforge consumes `forge-core` through its pinned Cargo dependency and does not call llama.cpp/ggml FFI directly.
+- **RAMforge Studio** (<https://github.com/NeonMC23/RAMforge-Studio>, renamed from `NeonMC23/forge`) is the future model-engineering environment. Studio consumes RAMforge through stable interfaces; RAMforge does not depend on Studio.
+
+Integration surfaces available today are the official CLI (`--json` outputs), the local JSON-lines service (`ramforge serve --stdio`), and the Rust library crates. See the Studio foundation documentation for the ecosystem map and staged integration strategy: <https://github.com/NeonMC23/RAMforge-Studio/blob/main/docs/studio/INTEGRATION_CONTRACT.md>.
 
 > **Night performance research (2026-11-27):** the outstanding 32B hybrid/staged/speculative plan now executes and verifies. Best measured 32B generation throughput is **0.7215 tok/s** (7B draft, K20, no-repack/no-prefetch, three runs) and 0.711 tok/s with a cache-stable 1.5B draft, up from 0.1087 tok/s ordinary under the current machine state. GPT-NeoX and DeepSeek2 inference were validated. The engine now measures whole-machine CPU, speculative position acceptance, target/draft forward time, and estimated-versus-observed memory. The 2 tok/s target is not reached: the measured ceiling is storage/cache bandwidth. See [NIGHT_PERFORMANCE_2026-11-27.md](docs/handoff/NIGHT_PERFORMANCE_2026-11-27.md).
 
