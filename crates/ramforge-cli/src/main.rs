@@ -2328,6 +2328,44 @@ enum MemoryCommands {
     },
 }
 
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum MoeWorkloadArg {
+    RepeatedReuse,
+    HighChurn,
+    CachePressure,
+    Mixed,
+}
+
+impl From<MoeWorkloadArg> for ramforge_runtime::ExpertWorkloadKind {
+    fn from(value: MoeWorkloadArg) -> Self {
+        match value {
+            MoeWorkloadArg::RepeatedReuse => Self::RepeatedReuse,
+            MoeWorkloadArg::HighChurn => Self::HighChurn,
+            MoeWorkloadArg::CachePressure => Self::CachePressure,
+            MoeWorkloadArg::Mixed => Self::Mixed,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum MoePrefetchPolicyArg {
+    DemandOnly,
+    RecentReuse,
+    Frequency,
+    Lookahead,
+}
+
+impl From<MoePrefetchPolicyArg> for ramforge_runtime::PrefetchPolicy {
+    fn from(value: MoePrefetchPolicyArg) -> Self {
+        match value {
+            MoePrefetchPolicyArg::DemandOnly => Self::DemandOnly,
+            MoePrefetchPolicyArg::RecentReuse => Self::RecentReuse,
+            MoePrefetchPolicyArg::Frequency => Self::Frequency,
+            MoePrefetchPolicyArg::Lookahead => Self::Lookahead,
+        }
+    }
+}
+
 #[derive(Subcommand)]
 enum MoeCommands {
     /// Inspect structural MoE expert layout without loading the model
@@ -2335,6 +2373,58 @@ enum MoeCommands {
         model: PathBuf,
         #[arg(long, value_name = "PATH")]
         performance_profile: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Inspect stable expert identities, layers and per-expert byte sizes
+    Catalog {
+        model: PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Run a deterministic trace-driven expert cache/prefetch benchmark
+    Bench {
+        model: PathBuf,
+        #[arg(long, value_enum, default_value_t = MoeWorkloadArg::RepeatedReuse)]
+        workload: MoeWorkloadArg,
+        #[arg(long, default_value_t = 8)]
+        tokens: u32,
+        #[arg(long)]
+        experts_per_window: Option<u32>,
+        /// Comma-separated MoE layer numbers; default uses every MoE layer
+        #[arg(long, value_delimiter = ',')]
+        layers: Vec<u32>,
+        #[arg(long, default_value_t = 1)]
+        seed: u64,
+        /// Total managed RAM budget (resident weights + reusable staging)
+        #[arg(long, default_value = "512MiB")]
+        ram: String,
+        /// Maximum resident cache bytes
+        #[arg(long, default_value = "128MiB")]
+        cache: String,
+        /// Reusable staging buffer bytes; the largest read range must fit
+        #[arg(long, default_value = "16MiB")]
+        staging: String,
+        #[arg(long, value_enum, default_value_t = MoePrefetchPolicyArg::DemandOnly)]
+        policy: MoePrefetchPolicyArg,
+        #[arg(long, default_value_t = 1)]
+        lookahead: u32,
+        #[arg(long, default_value_t = 8)]
+        max_prefetch_units: u32,
+        #[arg(long, default_value = "16MiB")]
+        max_prefetch_bytes: String,
+        #[arg(long, default_value_t = 8000)]
+        max_cache_fraction_bps: u32,
+        #[arg(long, default_value_t = 4)]
+        history_windows: u32,
+        #[arg(long, default_value_t = 2)]
+        min_demand_count: u64,
+        /// Deterministically cancel after this many completed windows
+        #[arg(long)]
+        cancel_after_windows: Option<u64>,
+        /// Include bounded per-window reports in the structured output
+        #[arg(long)]
+        include_windows: bool,
         #[arg(long)]
         json: bool,
     },
@@ -30435,6 +30525,211 @@ fn run_moe(command: MoeCommands) -> anyhow::Result<()> {
                 println!("{}", serde_json::to_string_pretty(&analysis)?);
             } else {
                 print_moe(&analysis);
+            }
+            Ok(())
+        }
+        MoeCommands::Catalog { model, json } => {
+            let model_set =
+                discover_model_set(&model).map_err(|error| anyhow::anyhow!(error))?;
+            let gguf = model_set.merged_model();
+            let catalog = ramforge_runtime::ExpertCatalog::inspect(&gguf)
+                .map_err(|error| anyhow::anyhow!(error))?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&catalog)?);
+            } else {
+                println!(
+                    "Expert catalog: model_id={} path={} architecture={:?} experts={} used={:?} moe_layers={} total_experts={} routed_bytes={}",
+                    catalog.model_id,
+                    catalog.model_path,
+                    catalog.architecture,
+                    catalog.expert_count,
+                    catalog.expert_used_count,
+                    catalog.moe_layer_count,
+                    catalog.total_experts,
+                    format_bytes(catalog.total_routed_bytes)
+                );
+                for layer in &catalog.layers {
+                    println!(
+                        "  layer {}: experts={} expert_bytes={} routed_bytes={} tensors={}",
+                        layer.layer,
+                        layer.expert_count,
+                        format_bytes(layer.expert_bytes),
+                        format_bytes(layer.routed_bytes),
+                        layer.routed_tensor_names.join(",")
+                    );
+                }
+                for note in &catalog.notes {
+                    println!("  note: {note}");
+                }
+            }
+            Ok(())
+        }
+        MoeCommands::Bench {
+            model,
+            workload,
+            tokens,
+            experts_per_window,
+            layers,
+            seed,
+            ram,
+            cache,
+            staging,
+            policy,
+            lookahead,
+            max_prefetch_units,
+            max_prefetch_bytes,
+            max_cache_fraction_bps,
+            history_windows,
+            min_demand_count,
+            cancel_after_windows,
+            include_windows,
+            json,
+        } => {
+            let ram_budget = parse_memory_size(&ram)
+                .map_err(|error| anyhow::anyhow!("invalid --ram: {error}"))?;
+            let cache_bytes = parse_memory_size(&cache)
+                .map_err(|error| anyhow::anyhow!("invalid --cache: {error}"))?;
+            let staging_bytes = parse_memory_size(&staging)
+                .map_err(|error| anyhow::anyhow!("invalid --staging: {error}"))?;
+            let max_prefetch_bytes = parse_memory_size(&max_prefetch_bytes)
+                .map_err(|error| anyhow::anyhow!("invalid --max-prefetch-bytes: {error}"))?;
+            let config = ramforge_runtime::ExpertCacheConfig {
+                weight: ramforge_runtime::WeightStreamingConfig {
+                    resident_capacity_bytes: cache_bytes,
+                    staging_bytes,
+                },
+                prefetch: ramforge_runtime::PrefetchConfig {
+                    policy: policy.into(),
+                    lookahead_windows: lookahead,
+                    max_prefetch_units,
+                    max_prefetch_bytes,
+                    max_cache_fraction_bps,
+                    history_windows,
+                    min_demand_count,
+                },
+            };
+            let data_source = ramforge_core::GgufDataSource::open(&model)
+                .map_err(|error| anyhow::anyhow!("open {}: {error}", model.display()))?;
+            let catalog = ramforge_runtime::ExpertCatalog::inspect(data_source.model())
+                .map_err(|error| anyhow::anyhow!(error))?;
+            let trace = ramforge_runtime::generate_deterministic_trace_for_layers(
+                &catalog,
+                workload.into(),
+                tokens,
+                experts_per_window,
+                seed,
+                (!layers.is_empty()).then_some(layers.as_slice()),
+            )
+            .map_err(|error| anyhow::anyhow!(error))?;
+            let options = ramforge_runtime::ExpertTraceRunOptions {
+                include_window_reports: include_windows,
+                cancel: None,
+                cancel_after_windows,
+            };
+            let report = ramforge_runtime::run_expert_trace(
+                &data_source,
+                config,
+                ram_budget,
+                &trace,
+                &options,
+            )
+            .map_err(|error| anyhow::anyhow!(error))?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                let stats = &report.stats_after_close;
+                let prefetch = &stats.prefetch;
+                println!(
+                    "Expert trace benchmark (trace-driven; not inference): model={} workload={} windows={}/{} cancelled={} policy={}",
+                    model.display(),
+                    report.workload_name,
+                    report.windows_executed,
+                    report.windows_total,
+                    report.cancelled,
+                    report.config.prefetch.policy.label()
+                );
+                println!(
+                    "  demand: requests={} hits={} misses={} hit_rate_bps={:?} bytes_requested={} bytes_loaded={} evictions={} evicted_bytes={} mean_load_ns={:?}",
+                    stats.demand_requests,
+                    stats.demand_hits,
+                    stats.demand_misses,
+                    stats.demand_hit_rate_bps(),
+                    format_bytes(stats.demand_bytes_requested),
+                    format_bytes(stats.demand_bytes_loaded),
+                    stats.demand_evictions,
+                    format_bytes(stats.demand_evicted_bytes),
+                    stats.mean_demand_load_ns()
+                );
+                println!(
+                    "  prefetch: runs={} loaded_units={} loaded_bytes={} useful_units={} useful_bytes={} useful_bps={:?} wasted_units={} wasted_bytes={} wasted_bps={:?} skipped_capacity={} skipped_budget={} skipped_units={} skipped_bytes={} cancelled_runs={}",
+                    prefetch.runs,
+                    prefetch.loaded_units,
+                    format_bytes(prefetch.loaded_bytes),
+                    prefetch.useful_units,
+                    format_bytes(prefetch.useful_bytes),
+                    prefetch.useful_bytes_bps(),
+                    prefetch.wasted_units,
+                    format_bytes(prefetch.wasted_bytes),
+                    prefetch.wasted_bytes_bps(),
+                    prefetch.skipped_capacity,
+                    prefetch.skipped_budget,
+                    prefetch.skipped_unit_limit,
+                    prefetch.skipped_byte_limit,
+                    prefetch.runs_cancelled
+                );
+                println!(
+                    "  storage: interface_bytes={} logical_tensor_reads={} logical_tensor_bytes={} process_storage_read_delta={:?} process_rchar_delta={:?}",
+                    format_bytes(report.storage.storage_interface_bytes_read),
+                    report.storage.logical_tensor_reads,
+                    format_bytes(report.storage.logical_tensor_bytes),
+                    report.storage.process_storage_read_bytes,
+                    report.storage.process_rchar_bytes
+                );
+                println!(
+                    "  budget: peak={} / total={} used_before_close={} used_after_close={} pressure={:?}",
+                    format_bytes(report.budget_before_close.peak_used_bytes),
+                    format_bytes(report.budget_before_close.total_bytes),
+                    format_bytes(report.budget_before_close.used_bytes),
+                    format_bytes(report.budget_after_close.used_bytes),
+                    report.budget_before_close.pressure
+                );
+                println!(
+                    "  cache before close: expert_entries={} expert_bytes={} staging_charge={} weights_peak_bytes={} weights_evictions={}",
+                    report.cache_before_close.entries.len(),
+                    format_bytes(
+                        report
+                            .cache_before_close
+                            .entries
+                            .iter()
+                            .map(|entry| entry.bytes)
+                            .sum()
+                    ),
+                    format_bytes(report.cache_before_close.weights.stats.staging_charge_bytes),
+                    format_bytes(report.cache_before_close.weights.stats.peak_bytes),
+                    report.cache_before_close.weights.stats.evictions
+                );
+                for window in report.window_reports.iter().take(32) {
+                    println!(
+                        "  window {} layer={} experts={} hits={} misses={} bytes_loaded={} prefetch_useful={} evicted={}",
+                        window.window_id,
+                        window.layer,
+                        window.experts.len(),
+                        window.hits,
+                        window.misses,
+                        format_bytes(window.bytes_loaded),
+                        window.prefetch_useful_units,
+                        window.evicted_units.len()
+                    );
+                }
+                if report.window_reports.len() > 32 {
+                    println!(
+                        "  ... {} more window reports omitted (use --json for the complete bounded report)",
+                        report.window_reports.len() - 32
+                    );
+                }
+                for note in &report.notes {
+                    println!("  note: {note}");
+                }
             }
             Ok(())
         }

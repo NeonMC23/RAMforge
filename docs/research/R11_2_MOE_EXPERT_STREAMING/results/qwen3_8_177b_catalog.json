@@ -1,0 +1,546 @@
+{
+  "schema_version": 1,
+  "model_id": "fnv1a64:101ce91c809f2eb5:size=80086292992",
+  "model_path": "/mnt/ssd-2tb/models/Qwen3.8-177B-Flash-Next-Uncensored-IQ2_M/Qwen3.8-Flash-Next-Uncensored-IQ2_M-00001-of-00002.gguf",
+  "architecture": "qwen4exp",
+  "expert_count": 512,
+  "expert_used_count": 10,
+  "moe_layer_count": 48,
+  "total_experts": 24576,
+  "total_routed_bytes": 48444211200,
+  "layers": [
+    {
+      "layer": 0,
+      "expert_count": 512,
+      "expert_bytes": 1971200,
+      "routed_bytes": 1009254400,
+      "routed_tensor_names": [
+        "blk.0.ffn_down_exps.weight",
+        "blk.0.ffn_gate_exps.weight",
+        "blk.0.ffn_up_exps.weight"
+      ]
+    },
+    {
+      "layer": 1,
+      "expert_count": 512,
+      "expert_bytes": 1971200,
+      "routed_bytes": 1009254400,
+      "routed_tensor_names": [
+        "blk.1.ffn_down_exps.weight",
+        "blk.1.ffn_gate_exps.weight",
+        "blk.1.ffn_up_exps.weight"
+      ]
+    },
+    {
+      "layer": 2,
+      "expert_count": 512,
+      "expert_bytes": 1971200,
+      "routed_bytes": 1009254400,
+      "routed_tensor_names": [
+        "blk.2.ffn_down_exps.weight",
+        "blk.2.ffn_gate_exps.weight",
+        "blk.2.ffn_up_exps.weight"
+      ]
+    },
+    {
+      "layer": 3,
+      "expert_count": 512,
+      "expert_bytes": 1971200,
+      "routed_bytes": 1009254400,
+      "routed_tensor_names": [
+        "blk.3.ffn_down_exps.weight",
+        "blk.3.ffn_gate_exps.weight",
+        "blk.3.ffn_up_exps.weight"
+      ]
+    },
+    {
+      "layer": 4,
+      "expert_count": 512,
+      "expert_bytes": 1971200,
+      "routed_bytes": 1009254400,
+      "routed_tensor_names": [
+        "blk.4.ffn_down_exps.weight",
+        "blk.4.ffn_gate_exps.weight",
+        "blk.4.ffn_up_exps.weight"
+      ]
+    },
+    {
+      "layer": 5,
+      "expert_count": 512,
+      "expert_bytes": 1971200,
+      "routed_bytes": 1009254400,
+      "routed_tensor_names": [
+        "blk.5.ffn_down_exps.weight",
+        "blk.5.ffn_gate_exps.weight",
+        "blk.5.ffn_up_exps.weight"
+      ]
+    },
+    {
+      "layer": 6,
+      "expert_count": 512,
+      "expert_bytes": 1971200,
+      "routed_bytes": 1009254400,
+      "routed_tensor_names": [
+        "blk.6.ffn_down_exps.weight",
+        "blk.6.ffn_gate_exps.weight",
+        "blk.6.ffn_up_exps.weight"
+      ]
+    },
+    {
+      "layer": 7,
+      "expert_count": 512,
+      "expert_bytes": 1971200,
+      "routed_bytes": 1009254400,
+      "routed_tensor_names": [
+        "blk.7.ffn_down_exps.weight",
+        "blk.7.ffn_gate_exps.weight",
+        "blk.7.ffn_up_exps.weight"
+      ]
+    },
+    {
+      "layer": 8,
+      "expert_count": 512,
+      "expert_bytes": 1971200,
+      "routed_bytes": 1009254400,
+      "routed_tensor_names": [
+        "blk.8.ffn_down_exps.weight",
+        "blk.8.ffn_gate_exps.weight",
+        "blk.8.ffn_up_exps.weight"
+      ]
+    },
+    {
+      "layer": 9,
+      "expert_count": 512,
+      "expert_bytes": 1971200,
+      "routed_bytes": 1009254400,
+      "routed_tensor_names": [
+        "blk.9.ffn_down_exps.weight",
+        "blk.9.ffn_gate_exps.weight",
+        "blk.9.ffn_up_exps.weight"
+      ]
+    },
+    {
+      "layer": 10,
+      "expert_count": 512,
+      "expert_bytes": 1971200,
+      "routed_bytes": 1009254400,
+      "routed_tensor_names": [
+        "blk.10.ffn_down_exps.weight",
+        "blk.10.ffn_gate_exps.weight",
+        "blk.10.ffn_up_exps.weight"
+      ]
+    },
+    {
+      "layer": 11,
+      "expert_count": 512,
+      "expert_bytes": 1971200,
+      "routed_bytes": 1009254400,
+      "routed_tensor_names": [
+        "blk.11.ffn_down_exps.weight",
+        "blk.11.ffn_gate_exps.weight",
+        "blk.11.ffn_up_exps.weight"
+      ]
+    },
+    {
+      "layer": 12,
+      "expert_count": 512,
+      "expert_bytes": 1971200,
+      "routed_bytes": 1009254400,
+      "routed_tensor_names": [
+        "blk.12.ffn_down_exps.weight",
+        "blk.12.ffn_gate_exps.weight",
+        "blk.12.ffn_up_exps.weight"
+      ]
+    },
+    {
+      "layer": 13,
+      "expert_count": 512,
+      "expert_bytes": 1971200,
+      "routed_bytes": 1009254400,
+      "routed_tensor_names": [
+        "blk.13.ffn_down_exps.weight",
+        "blk.13.ffn_gate_exps.weight",
+        "blk.13.ffn_up_exps.weight"
+      ]
+    },
+    {
+      "layer": 14,
+      "expert_count": 512,
+      "expert_bytes": 1971200,
+      "routed_bytes": 1009254400,
+      "routed_tensor_names": [
+        "blk.14.ffn_down_exps.weight",
+        "blk.14.ffn_gate_exps.weight",
+        "blk.14.ffn_up_exps.weight"
+      ]
+    },
+    {
+      "layer": 15,
+      "expert_count": 512,
+      "expert_bytes": 1971200,
+      "routed_bytes": 1009254400,
+      "routed_tensor_names": [
+        "blk.15.ffn_down_exps.weight",
+        "blk.15.ffn_gate_exps.weight",
+        "blk.15.ffn_up_exps.weight"
+      ]
+    },
+    {
+      "layer": 16,
+      "expert_count": 512,
+      "expert_bytes": 1971200,
+      "routed_bytes": 1009254400,
+      "routed_tensor_names": [
+        "blk.16.ffn_down_exps.weight",
+        "blk.16.ffn_gate_exps.weight",
+        "blk.16.ffn_up_exps.weight"
+      ]
+    },
+    {
+      "layer": 17,
+      "expert_count": 512,
+      "expert_bytes": 1971200,
+      "routed_bytes": 1009254400,
+      "routed_tensor_names": [
+        "blk.17.ffn_down_exps.weight",
+        "blk.17.ffn_gate_exps.weight",
+        "blk.17.ffn_up_exps.weight"
+      ]
+    },
+    {
+      "layer": 18,
+      "expert_count": 512,
+      "expert_bytes": 1971200,
+      "routed_bytes": 1009254400,
+      "routed_tensor_names": [
+        "blk.18.ffn_down_exps.weight",
+        "blk.18.ffn_gate_exps.weight",
+        "blk.18.ffn_up_exps.weight"
+      ]
+    },
+    {
+      "layer": 19,
+      "expert_count": 512,
+      "expert_bytes": 1971200,
+      "routed_bytes": 1009254400,
+      "routed_tensor_names": [
+        "blk.19.ffn_down_exps.weight",
+        "blk.19.ffn_gate_exps.weight",
+        "blk.19.ffn_up_exps.weight"
+      ]
+    },
+    {
+      "layer": 20,
+      "expert_count": 512,
+      "expert_bytes": 1971200,
+      "routed_bytes": 1009254400,
+      "routed_tensor_names": [
+        "blk.20.ffn_down_exps.weight",
+        "blk.20.ffn_gate_exps.weight",
+        "blk.20.ffn_up_exps.weight"
+      ]
+    },
+    {
+      "layer": 21,
+      "expert_count": 512,
+      "expert_bytes": 1971200,
+      "routed_bytes": 1009254400,
+      "routed_tensor_names": [
+        "blk.21.ffn_down_exps.weight",
+        "blk.21.ffn_gate_exps.weight",
+        "blk.21.ffn_up_exps.weight"
+      ]
+    },
+    {
+      "layer": 22,
+      "expert_count": 512,
+      "expert_bytes": 1971200,
+      "routed_bytes": 1009254400,
+      "routed_tensor_names": [
+        "blk.22.ffn_down_exps.weight",
+        "blk.22.ffn_gate_exps.weight",
+        "blk.22.ffn_up_exps.weight"
+      ]
+    },
+    {
+      "layer": 23,
+      "expert_count": 512,
+      "expert_bytes": 1971200,
+      "routed_bytes": 1009254400,
+      "routed_tensor_names": [
+        "blk.23.ffn_down_exps.weight",
+        "blk.23.ffn_gate_exps.weight",
+        "blk.23.ffn_up_exps.weight"
+      ]
+    },
+    {
+      "layer": 24,
+      "expert_count": 512,
+      "expert_bytes": 1971200,
+      "routed_bytes": 1009254400,
+      "routed_tensor_names": [
+        "blk.24.ffn_down_exps.weight",
+        "blk.24.ffn_gate_exps.weight",
+        "blk.24.ffn_up_exps.weight"
+      ]
+    },
+    {
+      "layer": 25,
+      "expert_count": 512,
+      "expert_bytes": 1971200,
+      "routed_bytes": 1009254400,
+      "routed_tensor_names": [
+        "blk.25.ffn_down_exps.weight",
+        "blk.25.ffn_gate_exps.weight",
+        "blk.25.ffn_up_exps.weight"
+      ]
+    },
+    {
+      "layer": 26,
+      "expert_count": 512,
+      "expert_bytes": 1971200,
+      "routed_bytes": 1009254400,
+      "routed_tensor_names": [
+        "blk.26.ffn_down_exps.weight",
+        "blk.26.ffn_gate_exps.weight",
+        "blk.26.ffn_up_exps.weight"
+      ]
+    },
+    {
+      "layer": 27,
+      "expert_count": 512,
+      "expert_bytes": 1971200,
+      "routed_bytes": 1009254400,
+      "routed_tensor_names": [
+        "blk.27.ffn_down_exps.weight",
+        "blk.27.ffn_gate_exps.weight",
+        "blk.27.ffn_up_exps.weight"
+      ]
+    },
+    {
+      "layer": 28,
+      "expert_count": 512,
+      "expert_bytes": 1971200,
+      "routed_bytes": 1009254400,
+      "routed_tensor_names": [
+        "blk.28.ffn_down_exps.weight",
+        "blk.28.ffn_gate_exps.weight",
+        "blk.28.ffn_up_exps.weight"
+      ]
+    },
+    {
+      "layer": 29,
+      "expert_count": 512,
+      "expert_bytes": 1971200,
+      "routed_bytes": 1009254400,
+      "routed_tensor_names": [
+        "blk.29.ffn_down_exps.weight",
+        "blk.29.ffn_gate_exps.weight",
+        "blk.29.ffn_up_exps.weight"
+      ]
+    },
+    {
+      "layer": 30,
+      "expert_count": 512,
+      "expert_bytes": 1971200,
+      "routed_bytes": 1009254400,
+      "routed_tensor_names": [
+        "blk.30.ffn_down_exps.weight",
+        "blk.30.ffn_gate_exps.weight",
+        "blk.30.ffn_up_exps.weight"
+      ]
+    },
+    {
+      "layer": 31,
+      "expert_count": 512,
+      "expert_bytes": 1971200,
+      "routed_bytes": 1009254400,
+      "routed_tensor_names": [
+        "blk.31.ffn_down_exps.weight",
+        "blk.31.ffn_gate_exps.weight",
+        "blk.31.ffn_up_exps.weight"
+      ]
+    },
+    {
+      "layer": 32,
+      "expert_count": 512,
+      "expert_bytes": 1971200,
+      "routed_bytes": 1009254400,
+      "routed_tensor_names": [
+        "blk.32.ffn_down_exps.weight",
+        "blk.32.ffn_gate_exps.weight",
+        "blk.32.ffn_up_exps.weight"
+      ]
+    },
+    {
+      "layer": 33,
+      "expert_count": 512,
+      "expert_bytes": 1971200,
+      "routed_bytes": 1009254400,
+      "routed_tensor_names": [
+        "blk.33.ffn_down_exps.weight",
+        "blk.33.ffn_gate_exps.weight",
+        "blk.33.ffn_up_exps.weight"
+      ]
+    },
+    {
+      "layer": 34,
+      "expert_count": 512,
+      "expert_bytes": 1971200,
+      "routed_bytes": 1009254400,
+      "routed_tensor_names": [
+        "blk.34.ffn_down_exps.weight",
+        "blk.34.ffn_gate_exps.weight",
+        "blk.34.ffn_up_exps.weight"
+      ]
+    },
+    {
+      "layer": 35,
+      "expert_count": 512,
+      "expert_bytes": 1971200,
+      "routed_bytes": 1009254400,
+      "routed_tensor_names": [
+        "blk.35.ffn_down_exps.weight",
+        "blk.35.ffn_gate_exps.weight",
+        "blk.35.ffn_up_exps.weight"
+      ]
+    },
+    {
+      "layer": 36,
+      "expert_count": 512,
+      "expert_bytes": 1971200,
+      "routed_bytes": 1009254400,
+      "routed_tensor_names": [
+        "blk.36.ffn_down_exps.weight",
+        "blk.36.ffn_gate_exps.weight",
+        "blk.36.ffn_up_exps.weight"
+      ]
+    },
+    {
+      "layer": 37,
+      "expert_count": 512,
+      "expert_bytes": 1971200,
+      "routed_bytes": 1009254400,
+      "routed_tensor_names": [
+        "blk.37.ffn_down_exps.weight",
+        "blk.37.ffn_gate_exps.weight",
+        "blk.37.ffn_up_exps.weight"
+      ]
+    },
+    {
+      "layer": 38,
+      "expert_count": 512,
+      "expert_bytes": 1971200,
+      "routed_bytes": 1009254400,
+      "routed_tensor_names": [
+        "blk.38.ffn_down_exps.weight",
+        "blk.38.ffn_gate_exps.weight",
+        "blk.38.ffn_up_exps.weight"
+      ]
+    },
+    {
+      "layer": 39,
+      "expert_count": 512,
+      "expert_bytes": 1971200,
+      "routed_bytes": 1009254400,
+      "routed_tensor_names": [
+        "blk.39.ffn_down_exps.weight",
+        "blk.39.ffn_gate_exps.weight",
+        "blk.39.ffn_up_exps.weight"
+      ]
+    },
+    {
+      "layer": 40,
+      "expert_count": 512,
+      "expert_bytes": 1971200,
+      "routed_bytes": 1009254400,
+      "routed_tensor_names": [
+        "blk.40.ffn_down_exps.weight",
+        "blk.40.ffn_gate_exps.weight",
+        "blk.40.ffn_up_exps.weight"
+      ]
+    },
+    {
+      "layer": 41,
+      "expert_count": 512,
+      "expert_bytes": 1971200,
+      "routed_bytes": 1009254400,
+      "routed_tensor_names": [
+        "blk.41.ffn_down_exps.weight",
+        "blk.41.ffn_gate_exps.weight",
+        "blk.41.ffn_up_exps.weight"
+      ]
+    },
+    {
+      "layer": 42,
+      "expert_count": 512,
+      "expert_bytes": 1971200,
+      "routed_bytes": 1009254400,
+      "routed_tensor_names": [
+        "blk.42.ffn_down_exps.weight",
+        "blk.42.ffn_gate_exps.weight",
+        "blk.42.ffn_up_exps.weight"
+      ]
+    },
+    {
+      "layer": 43,
+      "expert_count": 512,
+      "expert_bytes": 1971200,
+      "routed_bytes": 1009254400,
+      "routed_tensor_names": [
+        "blk.43.ffn_down_exps.weight",
+        "blk.43.ffn_gate_exps.weight",
+        "blk.43.ffn_up_exps.weight"
+      ]
+    },
+    {
+      "layer": 44,
+      "expert_count": 512,
+      "expert_bytes": 1971200,
+      "routed_bytes": 1009254400,
+      "routed_tensor_names": [
+        "blk.44.ffn_down_exps.weight",
+        "blk.44.ffn_gate_exps.weight",
+        "blk.44.ffn_up_exps.weight"
+      ]
+    },
+    {
+      "layer": 45,
+      "expert_count": 512,
+      "expert_bytes": 1971200,
+      "routed_bytes": 1009254400,
+      "routed_tensor_names": [
+        "blk.45.ffn_down_exps.weight",
+        "blk.45.ffn_gate_exps.weight",
+        "blk.45.ffn_up_exps.weight"
+      ]
+    },
+    {
+      "layer": 46,
+      "expert_count": 512,
+      "expert_bytes": 1971200,
+      "routed_bytes": 1009254400,
+      "routed_tensor_names": [
+        "blk.46.ffn_down_exps.weight",
+        "blk.46.ffn_gate_exps.weight",
+        "blk.46.ffn_up_exps.weight"
+      ]
+    },
+    {
+      "layer": 47,
+      "expert_count": 512,
+      "expert_bytes": 1971200,
+      "routed_bytes": 1009254400,
+      "routed_tensor_names": [
+        "blk.47.ffn_down_exps.weight",
+        "blk.47.ffn_gate_exps.weight",
+        "blk.47.ffn_up_exps.weight"
+      ]
+    }
+  ],
+  "notes": [
+    "metadata/descriptor arithmetic only; catalog construction reads no payload bytes",
+    "expert byte sizes are uniform per layer and validated through R11.0 expert resolution",
+    "catalog presence does not imply model execution is supported"
+  ]
+}
