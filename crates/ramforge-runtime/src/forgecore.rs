@@ -43,6 +43,7 @@ pub enum ForgeCoreAdapterError {
     Decode(String),
     Logits(String),
     Residency(String),
+    State(String),
 }
 
 impl fmt::Display for ForgeCoreAdapterError {
@@ -61,6 +62,7 @@ impl fmt::Display for ForgeCoreAdapterError {
             Self::Decode(message) => write!(formatter, "ForgeCore decode: {message}"),
             Self::Logits(message) => write!(formatter, "ForgeCore logits: {message}"),
             Self::Residency(message) => write!(formatter, "ForgeCore residency: {message}"),
+            Self::State(message) => write!(formatter, "ForgeCore state: {message}"),
         }
     }
 }
@@ -1183,6 +1185,43 @@ impl ForgeCoreSession {
         self.context
             .state_size()
             .map_err(|error| ForgeCoreAdapterError::Context(error.to_string()))
+    }
+
+    /// Exact serialized size of one sequence's native KV state snapshot.
+    ///
+    /// This is a serialization size, not allocated or resident memory.
+    pub fn seq_state_size(&mut self, sequence: u32) -> Result<u64, ForgeCoreAdapterError> {
+        self.context
+            .seq_state_size(sequence)
+            .map_err(|error| ForgeCoreAdapterError::State(error.to_string()))
+    }
+
+    /// Export one sequence's native KV state as an owned snapshot.
+    ///
+    /// The bytes are native-serialized KV cells for this model/cache geometry
+    /// and are valid for `import_seq_state` on a compatible context.
+    pub fn export_seq_state(
+        &mut self,
+        sequence: u32,
+    ) -> Result<forge_core::SeqState, ForgeCoreAdapterError> {
+        self.context
+            .export_seq_state(sequence)
+            .map_err(|error| ForgeCoreAdapterError::State(error.to_string()))
+    }
+
+    /// Import a previously exported native sequence snapshot into `sequence`.
+    ///
+    /// Native validates structure/model/cache geometry and rejects corrupt,
+    /// truncated or mismatched bytes. Callers that need a clean fallback on
+    /// failure must clear the KV state themselves.
+    pub fn import_seq_state(
+        &mut self,
+        sequence: u32,
+        state: &forge_core::SeqState,
+    ) -> Result<(), ForgeCoreAdapterError> {
+        self.context
+            .import_seq_state(sequence, state)
+            .map_err(|error| ForgeCoreAdapterError::State(error.to_string()))
     }
 
     pub fn lifetime_state(&self) -> Result<ContextLifetimeState, ForgeCoreAdapterError> {

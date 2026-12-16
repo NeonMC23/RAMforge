@@ -60,6 +60,8 @@ pub mod model_requirements;
 pub mod moe_routing;
 pub mod multi_gpu;
 pub mod model_storage;
+pub mod native_kv_state;
+pub mod native_kv_state_bench;
 pub mod observation_contract;
 pub mod onboarding;
 pub mod ops;
@@ -179,6 +181,19 @@ pub use crate::paged_kv_bench::{
     PagedKvContiguousComparison, PagedKvMeasurement, PagedKvPressureDetails, PagedKvPressureSource,
     PagedKvScenario, PAGED_KV_BENCH_SCHEMA_VERSION,
 };
+pub use crate::native_kv_state::{
+    NativeKvContextKey, NativeKvExportReservation, NativeKvStateAccountingCheck,
+    NativeKvStateCache, NativeKvStateConfig, NativeKvStateEntryInfo, NativeKvStateError,
+    NativeKvStateId, NativeKvStateLease, NativeKvStateReclaimReport,
+    NativeKvStateReleaseReport, NativeKvStateRestoreReport, NativeKvStateShutdownReport,
+    NativeKvStateSnapshot, NativeKvStateStats, NativeKvStateStoreReport,
+    NATIVE_KV_STATE_SCHEMA_VERSION,
+};
+pub use crate::native_kv_state_bench::{
+    run_native_kv_state_benchmark, NativeKvStateBenchError, NativeKvStateBenchmarkInput,
+    NativeKvStateBenchmarkReport, NativeKvStateComparison,
+    NATIVE_KV_STATE_BENCH_SCHEMA_VERSION,
+};
 pub use crate::shared_budget::{
     BudgetCategory, BudgetCategoryUsage, SharedBudgetError, SharedBudgetSnapshot,
     SharedMemoryBudget, SHARED_BUDGET_SCHEMA_VERSION,
@@ -202,7 +217,8 @@ pub use forge_core::{
     ExpertRoutingSummary, ExpertSlice, ExpertSliceId, ExpertTensorInfo, ExpertTensorKind,
     ExpertWindowOutcome, ModelExpertInfo, NodeDispatchBackend, NodeDispatchEvent,
     NodeDispatchOptions, NodeDispatchSource, NodeDispatchSummary, NodeSamplingStrategy,
-    PageReleaseResult, PageSample, PageSampleStatus, TensorMappingInfo, MAX_NODE_DISPATCH_EVENTS,
+    PageReleaseResult, PageSample, PageSampleStatus, SeqState, State, TensorMappingInfo,
+    MAX_NODE_DISPATCH_EVENTS,
 };
 pub use cooperative::{
     assess_cooperative, ActivityVerdict, CooperativeEvidence, COOPERATIVE_EVIDENCE_SCHEMA_VERSION,
