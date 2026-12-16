@@ -20857,6 +20857,14 @@ fn run_supervisor(command: SupervisorCommands) -> anyhow::Result<()> {
                         snapshot.workloads.len(),
                         snapshot.pending_recovery.len()
                     );
+                    println!(
+                        "session: active={} generation={} config_version={} admission_paused={} transition_phase={}",
+                        snapshot.active_session_id,
+                        snapshot.session_generation,
+                        snapshot.configuration_version,
+                        snapshot.admission_paused,
+                        snapshot.transition_phase
+                    );
                 }
                 if let Some(active) = &active {
                     println!(
@@ -20892,7 +20900,19 @@ fn run_supervisor(command: SupervisorCommands) -> anyhow::Result<()> {
                         feedback.rollbacks,
                         feedback.active_configuration_version
                     );
+                } else {
+                    println!("feedback: unavailable");
                 }
+                if let Some(memory) = &system_memory {
+                    println!(
+                        "memory: host_total_bytes={:?} host_available_bytes={:?} source=procfs:/proc/meminfo semantics=observed",
+                        memory["total_bytes"].as_u64(),
+                        memory["available_bytes"].as_u64()
+                    );
+                }
+                println!(
+                    "live metrics: unsupported for requests/queue/KV/sequences/GPU/residency/estimator/prediction; see JSON unsupported_metrics for reasons"
+                );
             }
             Ok(())
         }
