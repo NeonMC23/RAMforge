@@ -3657,3 +3657,84 @@ fn continuous_duration_mode_replenishes_drains_and_reports_target() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+#[test]
+#[ignore = "requires FORGE_TEST_MODEL and native llama.cpp libraries"]
+fn endurance_scenario_smoke_replenishes_adapts_recovers_and_verifies() {
+    let dir = std::env::temp_dir().join(format!(
+        "ramforge-r1018-endurance-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join("docs/handoff/R10_17C4_SOAK_WORKLOAD.json");
+    let run = Command::new(env!("CARGO_BIN_EXE_ramforge"))
+        .args([
+            "endurance",
+            "run",
+            &model(),
+            "--requests-json",
+            root.to_str().unwrap(),
+            "--dir",
+            dir.to_str().unwrap(),
+            "--target-seconds",
+            "60",
+            "--max-segment-seconds",
+            "10",
+            "--checkpoint-interval-seconds",
+            "2",
+            "--template-count",
+            "2",
+            "--scenario-max-tokens",
+            "2",
+            "--context",
+            "512",
+            "--batch",
+            "512",
+            "--ubatch",
+            "512",
+            "--max-tokens",
+            "2",
+            "--host-budget",
+            "512MiB",
+            "--max-active",
+            "4",
+            "--confirm",
+            "--json",
+        ])
+        .output()
+        .expect("run endurance smoke");
+    assert!(
+        run.status.success(),
+        "endurance smoke failed: {}{}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let verify = Command::new(env!("CARGO_BIN_EXE_ramforge"))
+        .args([
+            "endurance",
+            "verify",
+            dir.to_str().unwrap(),
+            "--json",
+        ])
+        .output()
+        .expect("verify endurance smoke");
+    assert!(
+        verify.status.success(),
+        "endurance verify failed: {}{}",
+        String::from_utf8_lossy(&verify.stdout),
+        String::from_utf8_lossy(&verify.stderr)
+    );
+    let verify: serde_json::Value = serde_json::from_slice(&verify.stdout).unwrap();
+    assert_eq!(verify["passed"], true);
+    assert_eq!(verify["all_outcomes_attributed"], true);
+    assert_eq!(verify["adaptation_events"], 2);
+    assert_eq!(verify["transition_events"], 2);
+    assert_eq!(verify["fault_recovery_events"], 2);
+    assert_eq!(verify["registry_snapshot_fault_events"], 1);
+    assert_eq!(verify["cleanup_ok"], true);
+    assert_eq!(verify["final_state_ok"], true);
+    assert!(verify["completed"].as_u64().unwrap() > 0);
+    assert!(verify["replenished_requests"].as_u64().unwrap() > 0);
+    let _ = std::fs::remove_dir_all(&dir);
+}
