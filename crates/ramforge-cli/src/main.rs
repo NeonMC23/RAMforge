@@ -427,6 +427,66 @@ enum KvCommands {
         #[arg(long)]
         json: bool,
     },
+    /// Run host-side paged KV cache diagnostics/benchmarks (synthetic KV; not inference)
+    PagedBench {
+        #[arg(long, value_enum, default_value_t = KvPagedScenarioArg::AppendRetrieve)]
+        scenario: KvPagedScenarioArg,
+        #[arg(long, default_value_t = 1)]
+        context_id: u64,
+        #[arg(long, default_value_t = 16)]
+        block_tokens: u32,
+        #[arg(long, default_value_t = 4)]
+        layers: u32,
+        #[arg(long, default_value_t = 4)]
+        kv_heads: u32,
+        #[arg(long, default_value_t = 64)]
+        head_dim_k: u32,
+        #[arg(long, default_value_t = 64)]
+        head_dim_v: u32,
+        /// Element storage format: f32, f16 or bf16 (quantized formats are rejected)
+        #[arg(long, default_value = "f32")]
+        format: String,
+        /// Shared host memory budget
+        #[arg(long, default_value = "64MiB")]
+        ram: String,
+        #[arg(long, default_value_t = 64)]
+        tokens: u32,
+        #[arg(long, default_value_t = 4)]
+        sequences: u32,
+        #[arg(long, default_value_t = 4)]
+        threads: u32,
+        #[arg(long, default_value_t = 3)]
+        cycles: u32,
+        /// Zero selects a non-block-aligned prefix for copy-on-write coverage
+        #[arg(long, default_value_t = 0)]
+        prefix_tokens: u32,
+        #[arg(long, default_value_t = 8)]
+        suffix_tokens: u32,
+        #[arg(long, default_value_t = 256)]
+        max_blocks: u32,
+        #[arg(long, default_value_t = 512)]
+        max_tokens_per_sequence: u32,
+        #[arg(long, default_value_t = 128)]
+        max_sequences: u32,
+        #[arg(long, default_value_t = 0)]
+        free_blocks: u32,
+        #[arg(long, default_value_t = 8)]
+        retained_prefixes: u32,
+        /// reject or evict-unreferenced-lru
+        #[arg(long, default_value = "evict-unreferenced-lru")]
+        eviction_policy: String,
+        /// Required for memory-pressure; local model used for real weight/expert allocations
+        #[arg(long, value_name = "PATH")]
+        model: Option<PathBuf>,
+        /// weight-streaming or expert-cache
+        #[arg(long, default_value = "weight-streaming")]
+        pressure_source: String,
+        /// Worker staging bytes for the pressure source manager
+        #[arg(long, default_value = "8MiB")]
+        pressure_staging: String,
+        #[arg(long)]
+        json: bool,
+    },
     /// Show persisted KV allocation, quality and reuse evidence
     History {
         #[arg(long, value_name = "PATH")]
@@ -2371,6 +2431,44 @@ impl From<MoeWorkloadArg> for ramforge_runtime::ExpertWorkloadKind {
             MoeWorkloadArg::HighChurn => Self::HighChurn,
             MoeWorkloadArg::CachePressure => Self::CachePressure,
             MoeWorkloadArg::Mixed => Self::Mixed,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum KvPagedScenarioArg {
+    #[value(name = "allocation-release")]
+    AllocationRelease,
+    #[value(name = "append-retrieve")]
+    AppendRetrieve,
+    #[value(name = "concurrent-sequences")]
+    ConcurrentSequences,
+    #[value(name = "memory-vs-tokens")]
+    MemoryVsTokens,
+    #[value(name = "reuse-fragmentation")]
+    ReuseFragmentation,
+    #[value(name = "prefix-cow")]
+    PrefixCow,
+    #[value(name = "memory-pressure")]
+    MemoryPressure,
+    #[value(name = "failure-cleanup")]
+    FailureCleanup,
+    #[value(name = "contiguous-baseline")]
+    ContiguousBaseline,
+}
+
+impl From<KvPagedScenarioArg> for ramforge_runtime::PagedKvScenario {
+    fn from(value: KvPagedScenarioArg) -> Self {
+        match value {
+            KvPagedScenarioArg::AllocationRelease => Self::AllocationRelease,
+            KvPagedScenarioArg::AppendRetrieve => Self::AppendRetrieve,
+            KvPagedScenarioArg::ConcurrentSequences => Self::ConcurrentSequences,
+            KvPagedScenarioArg::MemoryVsTokens => Self::MemoryVsTokens,
+            KvPagedScenarioArg::ReuseFragmentation => Self::ReuseFragmentation,
+            KvPagedScenarioArg::PrefixCow => Self::PrefixCow,
+            KvPagedScenarioArg::MemoryPressure => Self::MemoryPressure,
+            KvPagedScenarioArg::FailureCleanup => Self::FailureCleanup,
+            KvPagedScenarioArg::ContiguousBaseline => Self::ContiguousBaseline,
         }
     }
 }
@@ -17414,6 +17512,204 @@ fn run_kv(command: KvCommands) -> anyhow::Result<()> {
             if !isolation_confirmed {
                 return Err(anyhow::anyhow!(
                     "multi-sequence probe found order- or mode-dependent outputs: {mismatches:?}"
+                ));
+            }
+            Ok(())
+        }
+        KvCommands::PagedBench {
+            scenario,
+            context_id,
+            block_tokens,
+            layers,
+            kv_heads,
+            head_dim_k,
+            head_dim_v,
+            format,
+            ram,
+            tokens,
+            sequences,
+            threads,
+            cycles,
+            prefix_tokens,
+            suffix_tokens,
+            max_blocks,
+            max_tokens_per_sequence,
+            max_sequences,
+            free_blocks,
+            retained_prefixes,
+            eviction_policy,
+            model,
+            pressure_source,
+            pressure_staging,
+            json,
+        } => {
+            let budget_bytes = parse_memory_size(&ram)
+                .map_err(|error| anyhow::anyhow!("invalid --ram: {error}"))?;
+            let staging_bytes = parse_memory_size(&pressure_staging)
+                .map_err(|error| anyhow::anyhow!("invalid --pressure-staging: {error}"))?;
+            let element_format = ramforge_runtime::KvCacheType::parse(&format)
+                .map_err(|error| anyhow::anyhow!(error))?;
+            let eviction_policy = ramforge_runtime::KvEvictionPolicy::parse(&eviction_policy)
+                .ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "unknown --eviction-policy '{eviction_policy}'; expected reject or evict-unreferenced-lru"
+                    )
+                })?;
+            let pressure_source = ramforge_runtime::PagedKvPressureSource::parse(&pressure_source)
+                .ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "unknown --pressure-source '{pressure_source}'; expected weight-streaming or expert-cache"
+                    )
+                })?;
+            let config = ramforge_runtime::KvCacheConfig {
+                context_id: ramforge_runtime::KvContextId::new(context_id),
+                block_tokens,
+                n_layers: layers,
+                n_kv_heads: kv_heads,
+                head_dim_k,
+                head_dim_v,
+                element_format,
+                max_blocks,
+                max_tokens_per_sequence,
+                max_sequences,
+                max_free_blocks: free_blocks,
+                max_retained_prefixes: retained_prefixes,
+                eviction_policy,
+            };
+            let input = ramforge_runtime::PagedKvBenchmarkInput {
+                scenario: scenario.into(),
+                config,
+                budget_bytes,
+                tokens,
+                sequence_count: sequences,
+                threads,
+                cycles,
+                prefix_tokens,
+                suffix_tokens,
+                pressure_source,
+                pressure_staging_bytes: staging_bytes,
+                model_path: model.map(|path| path.to_string_lossy().to_string()),
+            };
+            let report = ramforge_runtime::run_paged_kv_benchmark(&input)
+                .map_err(|error| anyhow::anyhow!(error))?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                println!(
+                    "Paged KV {} (host-side synthetic KV management; not inference/native PagedAttention): block_tokens={} layers={} kv_heads={} head_dim_k={} head_dim_v={} format={} budget={} verified={} wall={:.3}ms",
+                    report.scenario.label(),
+                    report.layout.block_tokens,
+                    report.layout.n_layers,
+                    report.layout.n_kv_heads,
+                    report.layout.head_dim_k,
+                    report.layout.head_dim_v,
+                    report.layout.element_format.label(),
+                    format_bytes(report.input.budget_bytes),
+                    report.verification_passed,
+                    report.wall_ns as f64 / 1e6
+                );
+                println!(
+                    "  layout: key_bytes_per_block={} value_bytes_per_block={} total_bytes_per_block={}",
+                    report.layout.key_bytes_per_block,
+                    report.layout.value_bytes_per_block,
+                    report.layout.total_bytes_per_block
+                );
+                for row in &report.measurements {
+                    println!(
+                        "  measurement {} [{}]: tokens={} sequences={} live_blocks={} physical_blocks={} free_blocks={} bytes={} bytes_per_token={:?} budget={}/{} pressure={:?} wall={:.3}ms",
+                        row.label,
+                        row.event,
+                        row.tokens,
+                        row.sequences,
+                        row.live_blocks,
+                        row.physical_blocks,
+                        row.free_blocks,
+                        format_bytes(row.bytes_charged),
+                        row.bytes_per_token,
+                        format_bytes(row.budget_used_bytes),
+                        format_bytes(row.budget_available_bytes),
+                        row.budget_pressure,
+                        row.wall_ns as f64 / 1e6
+                    );
+                }
+                if let Some(comparison) = &report.contiguous_comparison {
+                    println!(
+                        "  contiguous baseline: tokens={} paged_blocks={} paged_bytes={} contiguous_actual={} contiguous_max_context={} paged_verified={} contiguous_verified={} paged_append={:.3}ms contiguous_append={:.3}ms",
+                        comparison.tokens,
+                        comparison.paged_live_blocks,
+                        format_bytes(comparison.paged_bytes),
+                        format_bytes(comparison.contiguous_bytes_at_actual_tokens),
+                        format_bytes(comparison.contiguous_bytes_at_max_context),
+                        comparison.paged_verified,
+                        comparison.contiguous_verified,
+                        comparison.paged_append_wall_ns as f64 / 1e6,
+                        comparison.contiguous_append_wall_ns as f64 / 1e6
+                    );
+                }
+                if let Some(pressure) = &report.pressure {
+                    println!(
+                        "  pressure source={} model={} source_charge_before_kv={} kv_blocks={} kv_tokens={} kv_bytes={} kv_failure={:?}",
+                        pressure.source.label(),
+                        pressure.model_path,
+                        format_bytes(pressure.source_charge_bytes_before_kv),
+                        pressure.kv_blocks_allocated,
+                        pressure.kv_tokens_stored,
+                        format_bytes(pressure.kv_bytes_charged),
+                        pressure.kv_failure
+                    );
+                    println!(
+                        "  pressure cleanup: kv_bytes_with_kv={} kv_bytes_after_kv_shutdown={} source_bytes_after_kv_shutdown={} budget_after_full_cleanup={}",
+                        format_bytes(pressure.kv_category_bytes_with_kv),
+                        format_bytes(pressure.kv_category_bytes_after_kv_shutdown),
+                        format_bytes(pressure.source_category_bytes_after_kv_shutdown),
+                        format_bytes(pressure.budget_after_full_cleanup.used_bytes)
+                    );
+                }
+                for event in &report.failure_events {
+                    println!("  event: {event}");
+                }
+                let stats = &report.snapshot_before_cleanup.stats;
+                println!(
+                    "  stats: tokens_appended={} tokens_read={} blocks_allocated={} blocks_freed={} slots_created={} slots_released={} physical_reuses={} copy_on_writes={} copy_bytes={} prefixes_created={} prefixes_evicted={} prefixes_attached={} sequences_created={} sequences_released={} sequences_cancelled={} budget_rollbacks={} budget_rejections={} capacity_rejections={}",
+                    stats.tokens_appended,
+                    stats.tokens_read,
+                    stats.blocks_allocated,
+                    stats.blocks_freed,
+                    stats.slots_created,
+                    stats.slots_released,
+                    stats.physical_block_reuses,
+                    stats.copy_on_writes,
+                    stats.copy_on_write_bytes,
+                    stats.prefixes_created,
+                    stats.prefixes_evicted,
+                    stats.prefixes_attached,
+                    stats.sequences_created,
+                    stats.sequences_released,
+                    stats.sequences_cancelled,
+                    stats.budget_rollbacks,
+                    stats.budget_rejections,
+                    stats.capacity_rejections
+                );
+                println!(
+                    "  accounting: before_shutdown_ok={} after_shutdown_ok={} shutdown_complete={} slots_released={} budget_after_kv_shutdown={} budget_after_full_cleanup={}",
+                    report.accounting_before_shutdown.ok,
+                    report.accounting_after_shutdown.ok,
+                    report.shutdown.shutdown_complete,
+                    report.shutdown.slots_released,
+                    format_bytes(report.budget_after_kv_shutdown.used_bytes),
+                    format_bytes(report.budget_after_full_cleanup.used_bytes)
+                );
+                for note in &report.verification_notes {
+                    println!("  verified: {note}");
+                }
+                for note in &report.notes {
+                    println!("  note: {note}");
+                }
+            }
+            if !report.verification_passed {
+                return Err(anyhow::anyhow!(
+                    "paged KV benchmark verification failed: {:?}",
+                    report.failure_events
                 ));
             }
             Ok(())

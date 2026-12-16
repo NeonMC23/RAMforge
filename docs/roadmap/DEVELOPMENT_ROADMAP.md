@@ -85,6 +85,7 @@ direction is not merely "run a model", but:
 | R8 — Residency correction/stabilization | partially implemented | Supported/advisory scope corrected; native reclaim/migration absent |
 | R9 — Oversized I/O | partially implemented | Legacy CPU out-of-core execution and evidence; ForgeCore streaming and VRAM paths blocked |
 | R10 — Adaptive Runtime & Intelligent Resource Orchestration | partially implemented | R10.0–R10.18 complete: continuous execution, autonomous optimization/verification/rollback, crash recovery, supervisor drain/session replacement, unified runtime status, verified 5400 s soak and verified 7200 s supervised adaptive endurance campaign; R10 as a whole remains partial because exact continuation, shared native streaming/cancellation, multi-GPU/MoE and optional live telemetry (R10-H-51) remain open or blocked |
+| R11.5 — Paged KV cache & context memory engine | implemented (host-side) | Bounded host paged KV manager integrated with `SharedMemoryBudget`; block tables, prefix sharing/COW/retention, eviction policies, rollback/cleanup and synthetic + real-model pressure evidence. Native attention integration, GPU/VRAM KV residency/transfer and long-context inference are not implemented; R11.4 identifier is occupied by the forgeCORE expert-boundary milestone |
 
 ## 2.2 Current test and evidence baseline
 
@@ -5830,15 +5831,26 @@ falsely assigning it to R9/R10.
   `docs/handoff/R8_CORRECTION_2026-12-06.md`
 - R9: `docs/research/R9_OVERSIZED_MODEL_IO/`
 - R10: `docs/research/R10_ARCHITECTURE_CONSOLIDATION/`
+- R11.0: `docs/research/R11_WEIGHT_STREAMING/`
+- R11.2: `docs/research/R11_2_MOE_EXPERT_STREAMING/`
+- R11.3: `docs/research/R11_3_ASYNC_STREAMING/`
+- R11.4: `docs/research/R11_4_EXPERT_BOUNDARY/`
+- R11.5: `docs/research/R11_5_PAGED_KV_CACHE/`,
+  `docs/research/R11_5_PAGED_KV_CACHE/FORGECORE_PAGED_KV_CONTRACT.md`
 - Unified runtime handoff:
   `docs/handoff/R7_R8_R9_UNIFIED_RUNTIME_2026-12-06.md`
 
-Current verification baseline (R10.17 finalization, 2026-12-16):
+Current verification baseline (R11.5 paged KV cache, 2026-12-16):
 
 ```text
 cargo test --workspace
-1119 passed; 0 failed; 87 ignored
+1200 passed; 0 failed; 91 ignored
 ```
+
+The R11.5 host-side paged KV engine and its synthetic/real-model pressure
+evidence are documented in `docs/research/R11_5_PAGED_KV_CACHE/README.md`;
+native attention integration, GPU/VRAM KV/transfer and long-context inference
+remain unimplemented and blocked on the forgeCORE contract in that directory.
 
 R7/R8 real hardware tests and transfer measurements are recorded in their
 correction handoffs. R9 has genuine legacy CPU out-of-core evidence; ForgeCore
