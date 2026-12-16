@@ -223,7 +223,8 @@ mkdir -p "$run_dir"
     echo "include_gptneox=$include_gptneox"
     echo "ld_library_path=$LD_LIBRARY_PATH"
     git -C "$repo_dir" rev-parse HEAD 2>/dev/null | sed 's/^/ramforge_rev=/'
-    git -C "$workspace_dir/forgeCORE" rev-parse HEAD 2>/dev/null | sed 's/^/forgecore_rev=/'
+    forgecore_pin=$(sed -n 's/.*forge-core = .*rev = "\([0-9a-f]\{40\}\)".*/\1/p' "$repo_dir/Cargo.toml" | head -n 1)
+    echo "forgecore_pin=${forgecore_pin:-unknown}"
     git -C "$workspace_dir" rev-parse HEAD 2>/dev/null | sed 's/^/root_rev=/'
 } > "$run_dir/environment.txt"
 

@@ -1,8 +1,10 @@
 #!/usr/bin/env sh
 # Run RAMforge tests with the native llama.cpp/ggml loader path configured.
 #
-# RAMforge links `forge-core`, which links the prebuilt upstream shared
-# libraries. `cargo:rustc-link-arg` does not propagate across crates, so the
+# RAMforge links `forge-core` from its pinned forgeCORE Git dependency, and
+# that crate links the prebuilt upstream shared libraries. Cargo fetches the
+# pinned forgeCORE revision automatically; no sibling forgeCORE checkout is
+# required. `cargo:rustc-link-arg` does not propagate across crates, so the
 # final RAMforge test binaries do not carry an rpath. This script supplies the
 # loader path for the test process only; it does not modify system-wide
 # configuration.
@@ -36,7 +38,8 @@ export FORGE_LLAMA_DIR
 lib_dir="$FORGE_LLAMA_DIR/build/bin"
 if [ ! -d "$lib_dir" ]; then
     echo "RAMforge test: native library directory not found: $lib_dir" >&2
-    echo "Set FORGE_LLAMA_DIR to a llama.cpp/ggml v0.5.0 tree built with shared libraries." >&2
+    echo "Set FORGE_LLAMA_DIR to a llama.cpp/ggml v0.5.0 tree built with shared libraries and forgeCORE's tracked patch." >&2
+    echo "Cargo fetches forge-core from its pinned Git revision; no sibling forgeCORE checkout is required." >&2
     exit 1
 fi
 
