@@ -1,0 +1,98 @@
+{
+  "schema_version": 1,
+  "date": "2026-12-16",
+  "milestone": "M1 — Safe Supervisor Operational Lifecycle",
+  "verdict": "COMPLETE",
+  "baseline_commit": "fd9053e4ed0090cd500a800e3b246c6e5e0b2b8a",
+  "implementation_commit": "ce343a656096debaa47740a6e436dc39cb8e2990",
+  "scope": "RAMforge only; root forge, forgeCORE and native llama.cpp untouched",
+  "behavior_changes": {
+    "shutdown": [
+      "explicit ShutdownOptions with positive drain timeout and drain_admitted control",
+      "graceful drain executes admitted workloads at safe boundaries through existing journal/operation lifecycle",
+      "running workloads without durable terminal record become recovery-required unknown-outcome and are never replayed",
+      "clean_shutdown=true requires stopped state, no pending recovery, no active unresolved workloads, zero observed ledger/sequence residue, reaped child processes, healthy journal and no reasons",
+      "SupervisorSnapshot validation rejects false clean shutdown snapshots",
+      "repeated shutdown is idempotent and appends no duplicate terminal records",
+      "CLI executor enforces deadline, kills and reaps child processes, and reports owned/reaped/outstanding counts"
+    ],
+    "startup_reconciliation": [
+      "RuntimeSupervisor::start_with_config automatically inspects and safely reconciles config/journal/operation registry at startup",
+      "pending adaptation transactions are rolled back to durable baseline with proposed/arbitrated/authorized/completed repair operation lifecycle",
+      "config versions without durable operation records are reconciled with durable repair operations",
+      "interrupted repair operations resume idempotently from their durable authorization state",
+      "degraded journals, corrupt/inconsistent operation records, unsupported incomplete operations, unreadable config and undecodable baselines fail closed with persisted actionable reasons",
+      "completed workloads and existing recovery-required workloads are preserved without replay; recovery authorization remains mandatory"
+    ],
+    "observability": [
+      "supervisor runtime-status JSON/human includes startup reconciliation, shutdown cleanliness, drain/deadline outcome, unresolved workloads, pending recovery, resource cleanup and child-process state",
+      "supervisor status human/JSON exposes persisted startup reconciliation and last shutdown report",
+      "supervisor shutdown JSON retains snapshot fields and adds shutdown_report/unresolved work/resource/child summaries",
+      "existing unsupported live metrics remain explicitly unsupported/null"
+    ]
+  },
+  "validation": {
+    "workspace": {
+      "command": "cargo test --workspace",
+      "passed": 1142,
+      "failed": 0,
+      "ignored": 90
+    },
+    "clippy": {
+      "command": "cargo clippy -p ramforge-runtime -p ramforge-cli --all-targets",
+      "exit_code": 0,
+      "new_warnings": 0,
+      "note": "pre-existing workspace warnings only"
+    },
+    "focused_real_tests": {
+      "model": "Qwen2.5-1.5B-Instruct Q4_0 (CPU/forgeCORE)",
+      "drain": {
+        "test": "supervisor_shutdown_drains_real_qwen_workload_with_bounded_latency",
+        "latency_ms": 2741,
+        "result": "clean_shutdown=true; drain_state=drained; workload completed; ledger_active_bytes=0; sequences_remaining=0; child_processes=all-owned-reaped owned=1 reaped=1 outstanding=0; one WorkloadCompleted and one SupervisorShutdown journal record; no lingering child; repeated shutdown idempotent"
+      },
+      "timeout": {
+        "test": "supervisor_shutdown_timeout_kills_reaps_real_child_and_reports_recovery_required",
+        "deadline_ms": 50,
+        "latency_ms": 69,
+        "result": "clean_shutdown=false; deadline_exceeded=true; drain_state=deadline_exceeded; workload recovery-required; pending_recovery=[w-timeout]; child_processes=all-owned-reaped owned=1 reaped=1 outstanding=0; no lingering child"
+      }
+    },
+    "existing_focused_real_tests": [
+      "configuration_write_without_operation_is_detected_and_repaired",
+      "combined_config_registry_reconciliation_recovers_consistently",
+      "optimization_fault_phases_recover_without_unverified_promotion",
+      "combined_supervisor_session_adaptation_and_registry_recovery",
+      "registry_tail_replay_and_optimization_interrupted_after_apply",
+      "supervisor_persists_runs_and_recovers_interrupted_work",
+      "supervisor_transition_drains_and_recovers_pause_crash"
+    ],
+    "new_unit_and_integration_coverage": [
+      "graceful shutdown drains admitted workload with executor",
+      "shutdown drain timeout marks recovery-required and never clean",
+      "running workload shutdown is unclean; false clean snapshot invariant rejected",
+      "repeated graceful shutdown idempotent without duplicate records",
+      "unreaped child processes reported unclean",
+      "terminal journal record drains without replay",
+      "startup config-without-operation repair idempotent",
+      "startup pending adaptation rollback",
+      "startup fails closed on incomplete operation and degraded journal",
+      "startup fails closed on bad baseline and preserves pending recovery with mandatory authorization",
+      "startup resumes interrupted repair authorization with no duplicate repair records",
+      "startup fails closed on inconsistent operation record and unreadable config path",
+      "startup preserves completed work without replay",
+      "startup repair failure fails closed without claiming consistency",
+      "CLI startup safe repair and truthful shutdown/status human+JSON",
+      "CLI reconcile child fault at repair authorization and config restore resumes on startup",
+      "CLI shutdown running-workload truth and idempotence",
+      "CLI shutdown requeue opt-out and timeout validation",
+      "CLI shutdown fault before drain recovers to clean on retry"
+    ]
+  },
+  "remaining_limits": [
+    "No native abort/cancellation binding; in-process generic executors must implement execute_for_shutdown to interrupt an in-flight call; the CLI executor kills and reaps child processes on deadline.",
+    "A persisted pre-existing Running workload without a terminal journal record is conservatively recovery-required; it is never replayed or guessed.",
+    "Automatic startup reconciliation requires an attached configuration store path (via --config, --runtime-config, or a previously persisted snapshot.config_path). Without it, pending adaptation repairs fail closed.",
+    "No native context/KV migration, live in-session config mutation, CUDA/native changes, telemetry transport, or detached endurance lifecycle were added."
+  ]
+}
