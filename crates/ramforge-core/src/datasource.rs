@@ -6,6 +6,8 @@
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
+#[cfg(unix)]
+use std::os::unix::fs::FileExt;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
@@ -56,6 +58,9 @@ struct FileState {
 struct ShardSource {
     layout: GgufShardLayout,
     state: Mutex<FileState>,
+    /// Independent read-only handle used for lock-free positional (`pread`)
+    /// reads by concurrent async streaming workers.
+    positional_file: File,
 }
 
 /// A file-backed data source for GGUF tensor data
@@ -101,12 +106,14 @@ impl GgufDataSource {
         let mut shards = Vec::with_capacity(set.shards.len());
         for layout in set.shard_layouts() {
             let file = File::open(&layout.path)?;
+            let positional_file = File::open(&layout.path)?;
             shards.push(ShardSource {
                 layout,
                 state: Mutex::new(FileState {
                     file,
                     position: Some(0),
                 }),
+                positional_file,
             });
         }
         Ok(Self {
@@ -415,6 +422,35 @@ impl GgufDataSource {
         byte_length: u64,
         buffer: &mut Vec<u8>,
     ) -> Result<(), DataSourceError> {
+        let logical_bytes =
+            self.validate_coalesced_tensor_range(descriptors, file_offset, byte_length)?;
+        let result = self.read_range_into(file_offset, byte_length, buffer);
+        self.record_coalesced_result(descriptors, byte_length, logical_bytes, result.is_err());
+        result
+    }
+
+    /// Concurrent lock-free variant using positional (`pread`) reads. Safe for
+    /// multiple async workers reading the same shard simultaneously.
+    pub fn read_coalesced_tensor_range_into_positional(
+        &self,
+        descriptors: &[&TensorDescriptor],
+        file_offset: u64,
+        byte_length: u64,
+        buffer: &mut Vec<u8>,
+    ) -> Result<(), DataSourceError> {
+        let logical_bytes =
+            self.validate_coalesced_tensor_range(descriptors, file_offset, byte_length)?;
+        let result = self.read_range_into_positional(file_offset, byte_length, buffer);
+        self.record_coalesced_result(descriptors, byte_length, logical_bytes, result.is_err());
+        result
+    }
+
+    fn validate_coalesced_tensor_range(
+        &self,
+        descriptors: &[&TensorDescriptor],
+        file_offset: u64,
+        byte_length: u64,
+    ) -> Result<u64, DataSourceError> {
         let first = descriptors.first().ok_or_else(|| {
             DataSourceError::InvalidRange("coalesced tensor read is empty".to_string())
         })?;
@@ -458,9 +494,16 @@ impl GgufDataSource {
                 "coalesced tensors overlap or exceed the physical range".to_string(),
             ));
         }
+        Ok(logical_bytes)
+    }
 
-        let result = self.read_range_into(file_offset, byte_length, buffer);
-        let failed = result.is_err();
+    fn record_coalesced_result(
+        &self,
+        descriptors: &[&TensorDescriptor],
+        byte_length: u64,
+        logical_bytes: u64,
+        failed: bool,
+    ) {
         for descriptor in descriptors {
             let bytes = if failed {
                 0
@@ -472,7 +515,6 @@ impl GgufDataSource {
         if !failed && descriptors.len() > 1 {
             self.record_coalesced_range(byte_length - logical_bytes);
         }
-        result
     }
 
     /// Read a byte range within a tensor
@@ -511,6 +553,35 @@ impl GgufDataSource {
         length: u64,
         buffer: &mut Vec<u8>,
     ) -> Result<(), DataSourceError> {
+        let file_offset = self.validate_tensor_slice(desc, offset, length)?;
+        let result = self.read_range_into(file_offset, length, buffer);
+        let bytes = result.as_ref().map(|_| length).unwrap_or(0);
+        self.record_tensor_read(&desc.name, bytes, result.is_err());
+        result
+    }
+
+    /// Concurrent lock-free variant of `read_tensor_range_into` using
+    /// positional (`pread`) reads on an independent shard handle.
+    pub fn read_tensor_range_into_positional(
+        &self,
+        desc: &TensorDescriptor,
+        offset: u64,
+        length: u64,
+        buffer: &mut Vec<u8>,
+    ) -> Result<(), DataSourceError> {
+        let file_offset = self.validate_tensor_slice(desc, offset, length)?;
+        let result = self.read_range_into_positional(file_offset, length, buffer);
+        let bytes = result.as_ref().map(|_| length).unwrap_or(0);
+        self.record_tensor_read(&desc.name, bytes, result.is_err());
+        result
+    }
+
+    fn validate_tensor_slice(
+        &self,
+        desc: &TensorDescriptor,
+        offset: u64,
+        length: u64,
+    ) -> Result<u64, DataSourceError> {
         let byte_length = desc.byte_length.ok_or_else(|| {
             DataSourceError::UnknownByteLength(desc.name.clone(), desc.ggml_type.name())
         })?;
@@ -542,11 +613,7 @@ impl GgufDataSource {
             ))
         })?;
         self.validate_bounds_at(file_offset, length, desc)?;
-
-        let result = self.read_range_into(file_offset, length, buffer);
-        let bytes = result.as_ref().map(|_| length).unwrap_or(0);
-        self.record_tensor_read(&desc.name, bytes, result.is_err());
-        result
+        Ok(file_offset)
     }
 
     fn validate_bounds(
@@ -668,6 +735,150 @@ impl GgufDataSource {
             physical_operations += 1;
         }
         Ok(physical_operations)
+    }
+
+    #[cfg(not(unix))]
+    fn read_exact_into_positional(
+        &self,
+        file_offset: u64,
+        destination: &mut [u8],
+    ) -> Result<u64, DataSourceError> {
+        self.read_exact_into(file_offset, destination)
+    }
+
+    #[cfg(unix)]
+    fn read_exact_into_positional(
+        &self,
+        file_offset: u64,
+        destination: &mut [u8],
+    ) -> Result<u64, DataSourceError> {
+        if destination.is_empty() {
+            return Ok(0);
+        }
+        let mut written = 0usize;
+        let mut physical_operations = 0u64;
+        while written < destination.len() {
+            let virtual_offset = file_offset
+                .checked_add(written as u64)
+                .ok_or_else(|| {
+                    DataSourceError::InvalidRange(format!(
+                        "virtual read position overflow after offset {}",
+                        file_offset
+                    ))
+                })?;
+            let shard = self
+                .shards
+                .iter()
+                .find(|shard| {
+                    virtual_offset >= shard.layout.virtual_start
+                        && virtual_offset < shard.layout.virtual_end
+                })
+                .ok_or_else(|| DataSourceError::OutOfBounds {
+                    name: "<range>".to_string(),
+                    file_offset: virtual_offset,
+                    byte_length: (destination.len() - written) as u64,
+                    file_size: self.file_size,
+                })?;
+            let available = shard.layout.virtual_end.saturating_sub(virtual_offset);
+            let chunk_length = usize::try_from(available)
+                .unwrap_or(usize::MAX)
+                .min(destination.len() - written);
+            let physical_offset = virtual_offset
+                .checked_sub(shard.layout.virtual_start)
+                .and_then(|relative| relative.checked_add(shard.layout.physical_data_start))
+                .ok_or_else(|| {
+                    DataSourceError::InvalidOffset(format!(
+                        "physical shard offset overflow for virtual offset {}",
+                        virtual_offset
+                    ))
+                })?;
+            let mut chunk_written = 0usize;
+            while chunk_written < chunk_length {
+                let offset = physical_offset
+                    .checked_add(chunk_written as u64)
+                    .ok_or_else(|| {
+                        DataSourceError::InvalidRange(format!(
+                            "positional read offset overflow for physical offset {}",
+                            physical_offset
+                        ))
+                    })?;
+                let target = &mut destination
+                    [written + chunk_written..written + chunk_length];
+                match shard.positional_file.read_at(target, offset) {
+                    Ok(0) => {
+                        return Err(DataSourceError::Io(std::io::Error::new(
+                            std::io::ErrorKind::UnexpectedEof,
+                            format!(
+                                "short positional read at physical offset {} ({} of {} bytes)",
+                                physical_offset, chunk_written, chunk_length
+                            ),
+                        )));
+                    }
+                    Ok(read) => chunk_written += read,
+                    Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(error) => return Err(DataSourceError::Io(error)),
+                }
+            }
+            written += chunk_length;
+            physical_operations += 1;
+        }
+        Ok(physical_operations)
+    }
+
+    fn read_range_into_positional(
+        &self,
+        file_offset: u64,
+        length: u64,
+        buffer: &mut Vec<u8>,
+    ) -> Result<(), DataSourceError> {
+        let started = self.profile_start();
+        let capacity_before = buffer.capacity();
+        let result: Result<u64, DataSourceError> = (|| {
+            let length_usize = usize::try_from(length).map_err(|_| {
+                DataSourceError::InvalidRange(format!(
+                    "requested byte range length {} does not fit this platform",
+                    length
+                ))
+            })?;
+            buffer.clear();
+            buffer.try_reserve_exact(length_usize).map_err(|error| {
+                DataSourceError::General(format!(
+                    "failed to reserve {}-byte read buffer: {}",
+                    length_usize, error
+                ))
+            })?;
+            let spare = &mut buffer.spare_capacity_mut()[..length_usize];
+            // SAFETY: the spare region is exactly `length_usize` writable
+            // bytes, the vector length stays zero until every byte is read,
+            // and an error drops no uninitialized `u8` value.
+            let destination = unsafe {
+                std::slice::from_raw_parts_mut(spare.as_mut_ptr().cast::<u8>(), length_usize)
+            };
+            self.read_exact_into_positional(file_offset, destination)
+        })();
+        let bytes = if result.is_ok() { length } else { 0 };
+        if result.is_ok() {
+            // SAFETY: positional read filled every reserved byte.
+            unsafe {
+                buffer.set_len(length as usize);
+            }
+            if self.profiling_enabled.load(Ordering::Relaxed) {
+                if usize::try_from(length)
+                    .ok()
+                    .is_some_and(|required| required > 0 && capacity_before >= required)
+                {
+                    self.profile_read_buffer_reuses
+                        .fetch_add(1, Ordering::Relaxed);
+                }
+                if buffer.capacity() > capacity_before {
+                    self.profile_read_buffer_growths
+                        .fetch_add(1, Ordering::Relaxed);
+                }
+            }
+        }
+        let physical_operations = result.as_ref().copied().unwrap_or(0);
+        self.record_read(started, bytes, result.is_err(), physical_operations);
+        result.map(|_| ())
     }
 
     fn read_range_into(
@@ -1072,6 +1283,64 @@ mod tests {
         assert_eq!(profile.read_buffer_reuses, 1);
         assert_eq!(profile.read_buffer_growths, 1);
         assert!(ds.read_tensor_range_into(b, 28, 8, &mut buffer).is_err());
+    }
+
+    #[test]
+    fn test_positional_tensor_read_matches_reference_and_reuses_buffer() {
+        let tmp = create_test_gguf_with_data();
+        let ds = GgufDataSource::open(tmp.path()).unwrap();
+        ds.set_profiling(true);
+        let b = ds.get_descriptor("b.weight").unwrap();
+        let mut reference = Vec::new();
+        ds.read_tensor_range_into(b, 4, 16, &mut reference)
+            .unwrap();
+        let mut positional = Vec::new();
+        ds.read_tensor_range_into_positional(b, 4, 16, &mut positional)
+            .unwrap();
+        assert_eq!(positional, reference);
+        ds.read_tensor_range_into_positional(b, 4, 16, &mut positional)
+            .unwrap();
+        assert_eq!(positional, reference);
+        let profile = ds.io_profile();
+        assert_eq!(profile.logical_tensor_reads, 3);
+        assert_eq!(profile.logical_tensor_bytes, 48);
+        assert!(profile.read_buffer_reuses >= 1);
+    }
+
+    #[test]
+    fn test_concurrent_positional_reads_are_thread_safe() {
+        let tmp = create_test_gguf_with_data();
+        let ds = std::sync::Arc::new(GgufDataSource::open(tmp.path()).unwrap());
+        let b = ds.get_descriptor("b.weight").unwrap().clone();
+        let mut handles = Vec::new();
+        for _ in 0..4 {
+            let ds = std::sync::Arc::clone(&ds);
+            let descriptor = b.clone();
+            handles.push(std::thread::spawn(move || {
+                let mut buffer = Vec::new();
+                for _ in 0..32 {
+                    ds.read_tensor_range_into_positional(
+                        &descriptor,
+                        0,
+                        32,
+                        &mut buffer,
+                    )
+                    .unwrap();
+                    assert_eq!(buffer.len(), 32);
+                    assert_eq!(
+                        f32::from_le_bytes(buffer[0..4].try_into().unwrap()),
+                        5.0
+                    );
+                    assert_eq!(
+                        f32::from_le_bytes(buffer[28..32].try_into().unwrap()),
+                        12.0
+                    );
+                }
+            }));
+        }
+        for handle in handles {
+            handle.join().unwrap();
+        }
     }
 
     #[test]
