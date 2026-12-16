@@ -16,6 +16,9 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 use crate::context_config::{FlashAttentionMode, KvCacheType};
+use crate::expert_boundary::{
+    verify_bridge_model, ExpertBoundaryBridge, ExpertBoundaryStats, StaticExpertPlacementReport,
+};
 use crate::forgecore::{
     ForgeCoreContextOptions, ForgeCoreContinuousStep, ForgeCoreModel, ForgeCoreModelOptions,
     ForgeCoreSession,
@@ -41,6 +44,7 @@ use crate::shared_budget::SharedMemoryBudget;
 use crate::staging::{Engine, StagingError};
 use crate::staging_plan::{StagingLayerPlan, StagingPlan, StagingPlanState, StagingRequest};
 use crate::ExpertRoutingOptions;
+use forge_core::{ExpertBindingInfo, ExpertLifecycleState};
 use ramforge_core::{discover_model_set, Tokenizer};
 
 pub const INFERENCE_SERVICE_API_VERSION: u32 = 7;
@@ -576,6 +580,7 @@ pub struct InferenceService {
     prefix_reuse: bool,
     prefix_cache: Option<PrefixCache>,
     native_kv_cache: Option<Arc<NativeKvStateCache>>,
+    expert_boundary: Option<Arc<ExpertBoundaryBridge>>,
     /// Target weights exceed the resident window; used to seed adaptive K.
     storage_bound: bool,
     /// Explicit multi-device offload, in native device-ID order.
@@ -700,6 +705,7 @@ impl InferenceService {
             prefix_reuse: false,
             prefix_cache: None,
             native_kv_cache: None,
+            expert_boundary: None,
             storage_bound: false,
             multi_device_ids: Vec::new(),
             multi_tensor_split: None,
@@ -853,6 +859,79 @@ impl InferenceService {
 
     pub fn native_kv_state_cache(&self) -> Option<&Arc<NativeKvStateCache>> {
         self.native_kv_cache.as_ref()
+    }
+
+    /// Attach a real native expert-boundary bridge. On session creation the
+    /// bridge's demand handler is installed on the native context and receives
+    /// actual routed-expert demand during decode. The bridge owns its cache
+    /// and shared budget; callers may construct it with the same
+    /// `SharedMemoryBudget` as the native KV state cache.
+    pub fn with_expert_boundary(mut self, bridge: Arc<ExpertBoundaryBridge>) -> Self {
+        self.expert_boundary = Some(bridge);
+        self
+    }
+
+    pub fn expert_boundary(&self) -> Option<&Arc<ExpertBoundaryBridge>> {
+        self.expert_boundary.as_ref()
+    }
+
+    pub fn expert_boundary_stats(&self) -> Option<ExpertBoundaryStats> {
+        self.expert_boundary.as_ref().map(|bridge| bridge.stats())
+    }
+
+    /// Statically bind selected routed experts for the live native model
+    /// instance. The caller supplies explicit `(layer, experts)` selection;
+    /// no routing prediction is invented. Native consumption is observable via
+    /// `expert_bindings().consume_count`.
+    pub fn bind_static_experts(
+        &mut self,
+        layer: u32,
+        experts: &[u32],
+    ) -> Result<StaticExpertPlacementReport, ServiceError> {
+        if self.state != ServiceState::Ready {
+            return Err(ServiceError::InvalidState {
+                expected: "ready".to_string(),
+                actual: self.state,
+            });
+        }
+        let bridge = self.expert_boundary.as_ref().ok_or_else(|| {
+            ServiceError::Configuration(
+                "expert boundary is not attached; use with_expert_boundary".to_string(),
+            )
+        })?;
+        let session = self.session.as_ref().ok_or_else(|| {
+            ServiceError::InvalidState {
+                expected: "session ready".to_string(),
+                actual: self.state,
+            }
+        })?;
+        bridge
+            .bind_static_experts(session, layer, experts)
+            .map_err(|error| ServiceError::Execution(error.to_string()))
+    }
+
+    pub fn expert_bindings(&self) -> Result<Vec<ExpertBindingInfo>, ServiceError> {
+        let session = self.session.as_ref().ok_or_else(|| {
+            ServiceError::InvalidState {
+                expected: "session ready".to_string(),
+                actual: self.state,
+            }
+        })?;
+        session
+            .expert_bindings()
+            .map_err(|error| ServiceError::Execution(error.to_string()))
+    }
+
+    pub fn expert_lifecycle_state(&self) -> Result<ExpertLifecycleState, ServiceError> {
+        let session = self.session.as_ref().ok_or_else(|| {
+            ServiceError::InvalidState {
+                expected: "session ready".to_string(),
+                actual: self.state,
+            }
+        })?;
+        session
+            .expert_lifecycle_state()
+            .map_err(|error| ServiceError::Execution(error.to_string()))
     }
 
     /// Offload across an explicit ordered device list. The first ID must match
@@ -2004,6 +2083,13 @@ impl InferenceService {
         if self.draft_threads == 0 {
             self.draft_threads = self.plan.effective.threads;
         }
+        if let Some(bridge) = self.expert_boundary.as_ref() {
+            verify_bridge_model(bridge, &model).map_err(|error| {
+                ServiceError::Configuration(format!(
+                    "expert boundary model does not match loaded model: {error}"
+                ))
+            })?;
+        }
         self.tokenizer = Some(tokenizer);
         self.model = Some(model);
         let model_bytes = self
@@ -2077,7 +2163,7 @@ impl InferenceService {
                 expected: "model loaded".to_string(),
                 actual: self.state,
             })?;
-        let session = model
+        let mut session = model
             .open_context(ForgeCoreContextOptions {
                 n_ctx: Some(self.plan.effective.context_tokens),
                 n_threads: self.plan.effective.threads as usize,
@@ -2100,6 +2186,15 @@ impl InferenceService {
                 routing: self.routing_options,
             })
             .map_err(|error| ServiceError::Context(error.to_string()))?;
+        if let Some(bridge) = self.expert_boundary.as_ref() {
+            session
+                .set_expert_demand_handler(bridge.handler())
+                .map_err(|error| {
+                    ServiceError::Context(format!(
+                        "install native expert demand handler: {error}"
+                    ))
+                })?;
+        }
         let effective_context = session.context_length();
         if effective_context == 0 {
             return Err(ServiceError::Context(

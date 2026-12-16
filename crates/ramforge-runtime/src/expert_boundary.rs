@@ -28,6 +28,7 @@ use ramforge_core::{DataSourceError, GgufDataSource};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::async_streaming::{AsyncStreamingConfig, AsyncStreamingStats};
 use crate::expert_cache::{
     expert_model_id, DemandProvenance, ExpertCacheConfig, ExpertCacheError, ExpertCacheManager,
     ExpertCacheStats, ExpertDemand, ExpertWindowCompletion, ExpertWindowReport, ExpertWindowToken,
@@ -75,6 +76,14 @@ pub struct ExpertBoundaryStats {
     pub evictions: u64,
     pub evicted_bytes: u64,
     pub rolled_back_bytes: u64,
+    #[serde(default)]
+    pub async_demand_windows: u64,
+    #[serde(default)]
+    pub async_requests: u64,
+    #[serde(default)]
+    pub async_joined_requests: u64,
+    #[serde(default)]
+    pub async_load_ns_total: u64,
     pub last_error: Option<String>,
     pub injected_failure_layer: Option<u32>,
 }
@@ -154,11 +163,17 @@ impl ExpertDemandHandler for BridgeHandler {
             request.n_tokens,
             request.selected_experts.len()
         ));
-        match self
-            .manager
-            .begin_expert_window(&self.source, &self.budget, demand)
-        {
-            Ok(token) => {
+        let loaded = if self.manager.has_async_runtime() {
+            self.manager
+                .begin_expert_window_async_detailed(demand)
+                .map(|load| (load.token, Some(load.completions)))
+        } else {
+            self.manager
+                .begin_expert_window(&self.source, &self.budget, demand)
+                .map(|token| (token, None))
+        };
+        match loaded {
+            Ok((token, completions)) => {
                 let window_id = token.window_id;
                 let report = token.report.clone();
                 self.active.insert(window_id, token);
@@ -191,6 +206,25 @@ impl ExpertDemandHandler for BridgeHandler {
                         })
                         .sum();
                     stats.evicted_bytes = stats.evicted_bytes.saturating_add(evicted_bytes);
+                    if let Some(completions) = completions.as_ref() {
+                        stats.async_demand_windows = stats.async_demand_windows.saturating_add(1);
+                        stats.async_requests = stats
+                            .async_requests
+                            .saturating_add(completions.len() as u64);
+                        stats.async_joined_requests = stats.async_joined_requests.saturating_add(
+                            completions
+                                .iter()
+                                .filter(|completion| completion.joined_existing)
+                                .count() as u64,
+                        );
+                        stats.async_load_ns_total = stats.async_load_ns_total.saturating_add(
+                            completions
+                                .iter()
+                                .fold(0u64, |total, completion| {
+                                    total.saturating_add(completion.load_ns)
+                                }),
+                        );
+                    }
                     stats.active_windows = self.active.len() as u64;
                     stats.last_error = None;
                 }
@@ -316,9 +350,38 @@ impl ExpertBoundaryBridge {
         cache_config: ExpertCacheConfig,
         budget_bytes: u64,
     ) -> Result<Self, ExpertBoundaryError> {
+        let budget = Arc::new(SharedMemoryBudget::new(budget_bytes)?);
+        Self::new_with_budget(model_path, cache_config, budget)
+    }
+
+    /// Open a model source and create a synchronous host expert cache using a
+    /// caller-owned shared budget (for coordination with other runtime tiers).
+    pub fn new_with_budget(
+        model_path: impl AsRef<Path>,
+        cache_config: ExpertCacheConfig,
+        budget: Arc<SharedMemoryBudget>,
+    ) -> Result<Self, ExpertBoundaryError> {
         let source = Arc::new(GgufDataSource::open(model_path)?);
         let manager = Arc::new(ExpertCacheManager::new(source.model(), cache_config)?);
-        let budget = Arc::new(SharedMemoryBudget::new(budget_bytes)?);
+        Self::from_parts(manager, source, budget)
+    }
+
+    /// Open a model source and create an asynchronous host expert cache using
+    /// the R11.3 bounded runtime and a caller-owned shared budget.
+    pub fn new_async_with_budget(
+        model_path: impl AsRef<Path>,
+        cache_config: ExpertCacheConfig,
+        async_config: AsyncStreamingConfig,
+        budget: Arc<SharedMemoryBudget>,
+    ) -> Result<Self, ExpertBoundaryError> {
+        let source = Arc::new(GgufDataSource::open(model_path)?);
+        let manager = Arc::new(ExpertCacheManager::new_async(
+            source.model(),
+            cache_config,
+            async_config,
+            Arc::clone(&budget),
+            Arc::clone(&source),
+        )?);
         Self::from_parts(manager, source, budget)
     }
 
@@ -362,6 +425,19 @@ impl ExpertBoundaryBridge {
             .lock()
             .map(|state| state.stats.clone())
             .unwrap_or_default()
+    }
+
+    /// Latest R11.3 asynchronous runtime statistics when this bridge owns an
+    /// async expert cache.
+    pub fn async_streaming_stats(&self) -> Option<AsyncStreamingStats> {
+        self.manager
+            .async_runtime_stats()
+            .ok()
+            .flatten()
+    }
+
+    pub fn has_async_runtime(&self) -> bool {
+        self.manager.has_async_runtime()
     }
 
     /// Test/fault-injection hook: make the next demand at `layer` fail
@@ -740,6 +816,61 @@ mod tests {
 
         bridge.close().unwrap();
         assert_eq!(bridge.budget().snapshot().unwrap().used_bytes, 0);
+    }
+
+    #[test]
+    fn async_handler_bridge_uses_r11_3_runtime_and_cleans_up() {
+        use crate::async_streaming::AsyncStreamingConfig;
+        let file = make_expert_model();
+        let budget = Arc::new(SharedMemoryBudget::new(1_024).unwrap());
+        let bridge = ExpertBoundaryBridge::new_async_with_budget(
+            file.path(),
+            config(),
+            AsyncStreamingConfig {
+                worker_count: 2,
+                queue_capacity: 4,
+            },
+            Arc::clone(&budget),
+        )
+        .unwrap();
+        assert!(bridge.has_async_runtime());
+        assert!(bridge.async_streaming_stats().is_some());
+        let mut handler = bridge.handler();
+        let window = handler
+            .on_expert_demand(&demand(1, vec![0, 1]))
+            .expect("async demand window");
+        let stats = bridge.stats();
+        assert_eq!(stats.demand_requests, 1);
+        assert_eq!(stats.demand_successes, 1);
+        assert_eq!(stats.misses, 2);
+        assert_eq!(stats.async_demand_windows, 1);
+        assert_eq!(stats.async_requests, 2);
+        assert_eq!(stats.async_joined_requests, 0);
+        assert_eq!(stats.active_windows, 1);
+        let runtime = bridge.async_streaming_stats().unwrap();
+        assert_eq!(runtime.worker_count, 2);
+        assert_eq!(runtime.completed_loads, 2);
+        assert_eq!(runtime.worker_panics, 0);
+        assert!(budget.snapshot().unwrap().used_bytes > 0);
+
+        handler
+            .on_expert_release(&release(1, window, ExpertWindowOutcome::Completed))
+            .expect("complete async window");
+        assert_eq!(bridge.stats().release_completed, 1);
+        assert_eq!(bridge.stats().active_windows, 0);
+        assert_eq!(bridge.manager().stats().unwrap().active_windows, 0);
+
+        bridge.set_injected_demand_failure(Some(1)).unwrap();
+        assert!(handler.on_expert_demand(&demand(1, vec![2])).is_err());
+        assert_eq!(bridge.stats().demand_failures, 1);
+        assert_eq!(bridge.stats().active_windows, 0);
+        bridge.set_injected_demand_failure(None).unwrap();
+        drop(handler);
+        let close = bridge.close().unwrap();
+        let shutdown = close.async_shutdown.expect("async shutdown report");
+        assert!(shutdown.shutdown_complete);
+        assert_eq!(shutdown.remaining_in_flight, 0);
+        assert_eq!(budget.snapshot().unwrap().used_bytes, 0);
     }
 
     #[test]
