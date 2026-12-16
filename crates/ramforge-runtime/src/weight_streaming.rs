@@ -23,7 +23,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::str::FromStr;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Instant;
 
 use ramforge_core::datasource::GgufDataSource;
@@ -577,6 +577,8 @@ pub struct WeightStreamingStats {
     pub staging_charge_bytes: u64,
     pub current_entries: u64,
     pub current_bytes: u64,
+    /// Bytes reserved for asynchronous loads that have not published yet.
+    pub reserved_bytes: u64,
     pub peak_entries: u64,
     pub peak_bytes: u64,
     pub pinned_entries: u64,
@@ -695,6 +697,18 @@ pub enum WeightStreamingError {
     ProtectedUnit(String),
     #[error("weight unit {0} is not resident")]
     UnitNotResident(String),
+    #[error("weight unit {0} already has an in-flight asynchronous request")]
+    UnitInFlight(String),
+    #[error("weight request cancelled: {0}")]
+    Cancelled(String),
+    #[error("asynchronous streaming runtime is shut down: {0}")]
+    AsyncShutdown(String),
+    #[error("asynchronous weight load failed: {0}")]
+    AsyncFailure(String),
+    #[error("asynchronous streaming backpressure: {0}")]
+    Backpressure(String),
+    #[error("asynchronous reservations are still active: {0}")]
+    ActiveAsyncReservations(String),
     #[error("memory budget error: {0}")]
     Budget(String),
     #[error("data source error: {0}")]
@@ -717,11 +731,33 @@ struct CachedResidentUnit {
     pin_count: u32,
 }
 
-struct LoadIoStats {
-    read_ranges: u64,
-    coalesced_ranges: u64,
-    bytes_copied: u64,
-    read_ns: u64,
+struct ReservedUnitCharge {
+    bytes: u64,
+    charge_names: Vec<String>,
+}
+
+/// Reserved destination buffers and accounting for one asynchronous load.
+/// The manager has already charged `MemoryBudget` and reserved resident capacity;
+/// callers read into `data` without holding cache or budget locks, then call
+/// `publish_async_reserved` or `abort_async_reserved`.
+pub(crate) struct ReservedWeightUnit {
+    pub id: WeightUnitId,
+    pub plan: WeightUnitPlan,
+    pub data: Vec<Vec<u8>>,
+    pub evicted_units: Vec<WeightUnitId>,
+    pub evicted_bytes: u64,
+}
+
+pub(crate) enum AsyncReservationOutcome {
+    Resident(WeightLoadReport),
+    Reserved(ReservedWeightUnit),
+}
+
+pub(crate) struct LoadIoStats {
+    pub read_ranges: u64,
+    pub coalesced_ranges: u64,
+    pub bytes_copied: u64,
+    pub read_ns: u64,
 }
 
 /// Bounded SSD -> host RAM weight streaming cache.
@@ -738,6 +774,7 @@ pub struct WeightStreamingManager {
     lru: VecDeque<WeightUnitId>,
     staging: Option<Vec<u8>>,
     stats: WeightStreamingStats,
+    reserved_units: HashMap<WeightUnitId, ReservedUnitCharge>,
 }
 
 impl WeightStreamingManager {
@@ -763,11 +800,16 @@ impl WeightStreamingManager {
                 staging_charge_bytes: 0,
                 ..WeightStreamingStats::default()
             },
+            reserved_units: HashMap::new(),
         })
     }
 
     pub fn config(&self) -> WeightStreamingConfig {
         self.config
+    }
+
+    pub(crate) fn charge_prefix(&self) -> &str {
+        &self.charge_prefix
     }
 
     pub fn stats(&self) -> WeightStreamingStats {
@@ -806,6 +848,44 @@ impl WeightStreamingManager {
         self.entries.get(id).map(|entry| entry.pin_count)
     }
 
+    fn resident_hit_report(&mut self, id: &WeightUnitId) -> Option<WeightLoadReport> {
+        if !self.entries.contains_key(id) {
+            return None;
+        }
+        let entry = self.entries.get_mut(id).expect("entry validated above");
+        entry.unit.access_count = entry.unit.access_count.saturating_add(1);
+        let report = WeightLoadReport {
+            schema_version: WEIGHT_STREAMING_SCHEMA_VERSION,
+            unit: id.clone(),
+            hit: true,
+            state_before: WeightResidencyState::HostResident,
+            state_after: WeightResidencyState::HostResident,
+            unit_bytes: entry.unit.plan.total_bytes,
+            segments: entry.unit.plan.segments.len(),
+            read_ranges: 0,
+            coalesced_ranges: 0,
+            physical_bytes_read: 0,
+            gap_bytes_read: 0,
+            evicted_units: Vec::new(),
+            evicted_bytes: 0,
+            staging_bytes_used: 0,
+            staging_reused: false,
+            resident_entries_after: self.stats.current_entries,
+            resident_bytes_after: self.stats.current_bytes,
+            load_ns: 0,
+        };
+        self.touch_lru(id);
+        self.stats.hits = self.stats.hits.saturating_add(1);
+        Some(report)
+    }
+
+    pub(crate) fn record_hit_if_resident(
+        &mut self,
+        id: &WeightUnitId,
+    ) -> Option<WeightLoadReport> {
+        self.resident_hit_report(id)
+    }
+
     /// Demand-load a weight unit into managed host RAM. Hits touch the LRU
     /// without reading from storage; misses evict unprotected LRU entries as
     /// needed, read through the reusable staging buffer, and insert atomically.
@@ -816,31 +896,11 @@ impl WeightStreamingManager {
         budget: &mut MemoryBudget,
     ) -> Result<WeightLoadReport, WeightStreamingError> {
         let started = Instant::now();
-        if let Some(entry) = self.entries.get_mut(id) {
-            entry.unit.access_count = entry.unit.access_count.saturating_add(1);
-            let report = WeightLoadReport {
-                schema_version: WEIGHT_STREAMING_SCHEMA_VERSION,
-                unit: id.clone(),
-                hit: true,
-                state_before: WeightResidencyState::HostResident,
-                state_after: WeightResidencyState::HostResident,
-                unit_bytes: entry.unit.plan.total_bytes,
-                segments: entry.unit.plan.segments.len(),
-                read_ranges: 0,
-                coalesced_ranges: 0,
-                physical_bytes_read: 0,
-                gap_bytes_read: 0,
-                evicted_units: Vec::new(),
-                evicted_bytes: 0,
-                staging_bytes_used: 0,
-                staging_reused: false,
-                resident_entries_after: self.stats.current_entries,
-                resident_bytes_after: self.stats.current_bytes,
-                load_ns: 0,
-            };
-            self.touch_lru(id);
-            self.stats.hits = self.stats.hits.saturating_add(1);
+        if let Some(report) = self.resident_hit_report(id) {
             return Ok(report);
+        }
+        if self.reserved_units.contains_key(id) {
+            return Err(WeightStreamingError::UnitInFlight(id.to_string()));
         }
 
         let plan = resolve_weight_unit(source.model(), id)?;
@@ -894,9 +954,11 @@ impl WeightStreamingManager {
                     "evictable byte arithmetic overflow".to_string(),
                 )
             })?;
-        let needed_capacity = self
+        let occupied_bytes = self
             .stats
             .current_bytes
+            .saturating_add(self.stats.reserved_bytes);
+        let needed_capacity = occupied_bytes
             .saturating_add(plan.total_bytes)
             .saturating_sub(self.config.resident_capacity_bytes);
         let available_including_reclaimable =
@@ -906,7 +968,7 @@ impl WeightStreamingManager {
             return Err(WeightStreamingError::CapacityExhausted {
                 unit: id.to_string(),
                 unit_bytes: plan.total_bytes,
-                resident_bytes: self.stats.current_bytes,
+                resident_bytes: occupied_bytes,
                 capacity_bytes: self.config.resident_capacity_bytes,
             });
         }
@@ -921,7 +983,11 @@ impl WeightStreamingManager {
 
         let mut evicted_units = Vec::new();
         let mut evicted_bytes = 0u64;
-        while self.stats.current_bytes.saturating_add(plan.total_bytes)
+        while self
+            .stats
+            .current_bytes
+            .saturating_add(self.stats.reserved_bytes)
+            .saturating_add(plan.total_bytes)
             > self.config.resident_capacity_bytes
             || !budget.can_allocate(required_budget)
         {
@@ -1018,6 +1084,369 @@ impl WeightStreamingManager {
             resident_bytes_after,
             load_ns: elapsed_ns(started),
         })
+    }
+
+    /// Reserve cache capacity, destination buffers and budget charges for an
+    /// asynchronous load. No storage I/O happens here. The caller must later
+    /// call `publish_async_reserved` or `abort_async_reserved` with the exact
+    /// same reservation.
+    pub(crate) fn reserve_async_unit(
+        &mut self,
+        id: &WeightUnitId,
+        plan: &WeightUnitPlan,
+        budget: &mut MemoryBudget,
+        admission_limit: Option<u64>,
+    ) -> Result<AsyncReservationOutcome, WeightStreamingError> {
+        if let Some(report) = self.resident_hit_report(id) {
+            return Ok(AsyncReservationOutcome::Resident(report));
+        }
+        if self.reserved_units.contains_key(id) {
+            return Err(WeightStreamingError::UnitInFlight(id.to_string()));
+        }
+        if plan.total_bytes == 0 || plan.total_bytes > self.config.resident_capacity_bytes {
+            self.stats.load_failures = self.stats.load_failures.saturating_add(1);
+            return Err(WeightStreamingError::UnitTooLarge {
+                unit: id.to_string(),
+                required_bytes: plan.total_bytes,
+                capacity_bytes: self.config.resident_capacity_bytes,
+            });
+        }
+        let staging_bytes_used = plan
+            .read_plan
+            .ranges
+            .iter()
+            .map(|range| range.bytes)
+            .max()
+            .unwrap_or(0);
+        if staging_bytes_used > self.config.staging_bytes {
+            self.stats.load_failures = self.stats.load_failures.saturating_add(1);
+            return Err(WeightStreamingError::StagingTooSmall {
+                unit: id.to_string(),
+                required_bytes: staging_bytes_used,
+                staging_bytes: self.config.staging_bytes,
+            });
+        }
+
+        let occupied = self
+            .stats
+            .current_bytes
+            .saturating_add(self.stats.reserved_bytes);
+        let mut evicted_units = Vec::new();
+        let mut evicted_bytes = 0u64;
+        match admission_limit {
+            Some(limit) => {
+                let limit = limit.min(self.config.resident_capacity_bytes);
+                if occupied.saturating_add(plan.total_bytes) > limit {
+                    self.stats.load_failures = self.stats.load_failures.saturating_add(1);
+                    return Err(WeightStreamingError::CapacityExhausted {
+                        unit: id.to_string(),
+                        unit_bytes: plan.total_bytes,
+                        resident_bytes: occupied,
+                        capacity_bytes: limit,
+                    });
+                }
+                if budget.available_bytes() < plan.total_bytes {
+                    self.stats.load_failures = self.stats.load_failures.saturating_add(1);
+                    return Err(WeightStreamingError::InsufficientMemory {
+                        unit: id.to_string(),
+                        required_bytes: plan.total_bytes,
+                        available_bytes: budget.available_bytes(),
+                    });
+                }
+            }
+            None => {
+                let evictable_bytes = self
+                    .entries
+                    .values()
+                    .filter(|entry| !entry.unit.pinned)
+                    .try_fold(0u64, |total, entry| {
+                        total.checked_add(entry.unit.plan.total_bytes)
+                    })
+                    .ok_or_else(|| {
+                        WeightStreamingError::InvalidDescriptor(
+                            "evictable byte arithmetic overflow".to_string(),
+                        )
+                    })?;
+                let needed_capacity = occupied
+                    .saturating_add(plan.total_bytes)
+                    .saturating_sub(self.config.resident_capacity_bytes);
+                let available_including_reclaimable =
+                    budget.available_bytes().saturating_add(evictable_bytes);
+                if evictable_bytes < needed_capacity {
+                    self.stats.load_failures = self.stats.load_failures.saturating_add(1);
+                    return Err(WeightStreamingError::CapacityExhausted {
+                        unit: id.to_string(),
+                        unit_bytes: plan.total_bytes,
+                        resident_bytes: occupied,
+                        capacity_bytes: self.config.resident_capacity_bytes,
+                    });
+                }
+                if available_including_reclaimable < plan.total_bytes {
+                    self.stats.load_failures = self.stats.load_failures.saturating_add(1);
+                    return Err(WeightStreamingError::InsufficientMemory {
+                        unit: id.to_string(),
+                        required_bytes: plan.total_bytes,
+                        available_bytes: available_including_reclaimable,
+                    });
+                }
+                while occupied
+                    .saturating_add(plan.total_bytes)
+                    .saturating_sub(evicted_bytes)
+                    > self.config.resident_capacity_bytes
+                    || !budget.can_allocate(plan.total_bytes)
+                {
+                    let Some(evict_id) = self.least_recent_unpinned() else {
+                        self.stats.load_failures = self.stats.load_failures.saturating_add(1);
+                        return Err(WeightStreamingError::InsufficientMemory {
+                            unit: id.to_string(),
+                            required_bytes: plan.total_bytes,
+                            available_bytes: budget
+                                .available_bytes()
+                                .saturating_add(self.unpinned_bytes()),
+                        });
+                    };
+                    let bytes = self.evict_entry(&evict_id, budget)?;
+                    evicted_units.push(evict_id);
+                    evicted_bytes = evicted_bytes.saturating_add(bytes);
+                }
+            }
+        }
+
+        self.stats.misses = self.stats.misses.saturating_add(1);
+        let mut charge_names = Vec::with_capacity(plan.segments.len());
+        for (segment_index, segment) in plan.segments.iter().enumerate() {
+            let name = format!("{}:unit:{}:{}", self.charge_prefix, id, segment_index);
+            if let Err(error) = budget.allocate(name.clone(), segment.bytes) {
+                release_charge_names_or_panic(budget, &charge_names);
+                self.stats.load_failures = self.stats.load_failures.saturating_add(1);
+                return Err(WeightStreamingError::Budget(error.to_string()));
+            }
+            charge_names.push(name);
+        }
+        let data = match allocate_unit_buffers(plan) {
+            Ok(data) => data,
+            Err(error) => {
+                release_charge_names_or_panic(budget, &charge_names);
+                self.stats.load_failures = self.stats.load_failures.saturating_add(1);
+                return Err(error);
+            }
+        };
+        let bytes = plan.total_bytes;
+        self.reserved_units.insert(
+            id.clone(),
+            ReservedUnitCharge {
+                bytes,
+                charge_names,
+            },
+        );
+        self.stats.reserved_bytes = self.stats.reserved_bytes.saturating_add(bytes);
+        Ok(AsyncReservationOutcome::Reserved(ReservedWeightUnit {
+            id: id.clone(),
+            plan: plan.clone(),
+            data,
+            evicted_units,
+            evicted_bytes,
+        }))
+    }
+
+    pub(crate) fn publish_async_reserved(
+        &mut self,
+        reserved: ReservedWeightUnit,
+        io: LoadIoStats,
+        load_ns: u64,
+        budget: &mut MemoryBudget,
+        pin_on_publish: u32,
+        staging_reused: bool,
+    ) -> Result<WeightLoadReport, WeightStreamingError> {
+        let ReservedWeightUnit {
+            id,
+            plan,
+            data,
+            evicted_units,
+            evicted_bytes,
+        } = reserved;
+        let bytes = plan.total_bytes;
+        let record = self.reserved_units.get(&id).ok_or_else(|| {
+            WeightStreamingError::Accounting(format!(
+                "reserved weight unit '{id}' missing before publish"
+            ))
+        })?;
+        let charge_bytes = record
+            .charge_names
+            .iter()
+            .try_fold(0u64, |total, name| {
+                let charge = budget.get(name).ok_or_else(|| {
+                    WeightStreamingError::Accounting(format!(
+                        "reserved weight unit '{id}' charge '{name}' missing before publish"
+                    ))
+                })?;
+                total.checked_add(charge).ok_or_else(|| {
+                    WeightStreamingError::Accounting(format!(
+                        "reserved weight unit '{id}' charge total overflow"
+                    ))
+                })
+            })?;
+        if record.bytes != bytes || charge_bytes != bytes {
+            return Err(WeightStreamingError::Accounting(format!(
+                "reserved weight unit '{id}' accounting mismatch: reserved {}, charges {charge_bytes}, plan {bytes}",
+                record.bytes
+            )));
+        }
+        if data.len() != plan.segments.len()
+            || data
+                .iter()
+                .zip(plan.segments.iter())
+                .any(|(buffer, segment)| buffer.len() as u64 != segment.bytes)
+        {
+            let record = self
+                .reserved_units
+                .remove(&id)
+                .expect("reserved record validated above");
+            self.stats.reserved_bytes = self.stats.reserved_bytes.saturating_sub(record.bytes);
+            drop(data);
+            release_charge_names_or_panic(budget, &record.charge_names);
+            return Err(WeightStreamingError::Accounting(format!(
+                "reserved weight unit '{id}' buffer sizes do not match plan"
+            )));
+        }
+        let record = self
+            .reserved_units
+            .remove(&id)
+            .expect("reserved record validated above");
+        let mut segments = Vec::with_capacity(plan.segments.len());
+        for (segment, buffer) in plan.segments.iter().zip(data) {
+            segments.push(ResidentWeightSegment {
+                descriptor_index: segment.descriptor_index,
+                tensor_name: segment.tensor_name.clone(),
+                tensor_offset: segment.tensor_offset,
+                file_offset: segment.file_offset,
+                bytes: segment.bytes,
+                data: buffer,
+            });
+        }
+        let mut unit = ResidentWeightUnit {
+            plan: plan.clone(),
+            segments,
+            pinned: false,
+            access_count: 1,
+        };
+        if pin_on_publish > 0 {
+            unit.pinned = true;
+        }
+        self.stats.reserved_bytes = self.stats.reserved_bytes.saturating_sub(bytes);
+        self.stats.loads = self.stats.loads.saturating_add(1);
+        self.stats.bytes_loaded = self.stats.bytes_loaded.saturating_add(bytes);
+        self.stats.read_ranges = self.stats.read_ranges.saturating_add(io.read_ranges);
+        self.stats.coalesced_ranges = self
+            .stats
+            .coalesced_ranges
+            .saturating_add(io.coalesced_ranges);
+        self.stats.physical_bytes_read = self
+            .stats
+            .physical_bytes_read
+            .saturating_add(plan.physical_bytes);
+        self.stats.gap_bytes_read = self.stats.gap_bytes_read.saturating_add(plan.gap_bytes);
+        self.stats.bytes_copied = self.stats.bytes_copied.saturating_add(io.bytes_copied);
+        self.stats.read_ns = self.stats.read_ns.saturating_add(io.read_ns);
+        if staging_reused {
+            self.stats.staging_reuses = self.stats.staging_reuses.saturating_add(1);
+        }
+        self.stats.current_entries = self.stats.current_entries.saturating_add(1);
+        self.stats.current_bytes = self.stats.current_bytes.saturating_add(bytes);
+        self.stats.peak_entries = self.stats.peak_entries.max(self.stats.current_entries);
+        self.stats.peak_bytes = self.stats.peak_bytes.max(self.stats.current_bytes);
+        if pin_on_publish > 0 {
+            self.stats.pinned_entries = self.stats.pinned_entries.saturating_add(1);
+        }
+        let resident_entries_after = self.stats.current_entries;
+        let resident_bytes_after = self.stats.current_bytes;
+        self.lru.push_front(id.clone());
+        self.entries.insert(
+            id.clone(),
+            CachedResidentUnit {
+                unit,
+                charge_names: record.charge_names,
+                pin_count: pin_on_publish,
+            },
+        );
+        let staging_bytes_used = plan
+            .read_plan
+            .ranges
+            .iter()
+            .map(|range| range.bytes)
+            .max()
+            .unwrap_or(0);
+        Ok(WeightLoadReport {
+            schema_version: WEIGHT_STREAMING_SCHEMA_VERSION,
+            unit: id,
+            hit: false,
+            state_before: WeightResidencyState::StorageBacked,
+            state_after: WeightResidencyState::HostResident,
+            unit_bytes: bytes,
+            segments: plan.segments.len(),
+            read_ranges: plan.read_plan.ranges.len(),
+            coalesced_ranges: plan.read_plan.coalesced_ranges,
+            physical_bytes_read: plan.physical_bytes,
+            gap_bytes_read: plan.gap_bytes,
+            evicted_units,
+            evicted_bytes,
+            staging_bytes_used,
+            staging_reused,
+            resident_entries_after,
+            resident_bytes_after,
+            load_ns,
+        })
+    }
+
+    pub(crate) fn abort_async_reserved(
+        &mut self,
+        reserved: ReservedWeightUnit,
+        budget: &mut MemoryBudget,
+    ) -> Result<u64, WeightStreamingError> {
+        let id = reserved.id.clone();
+        let bytes = reserved.plan.total_bytes;
+        let record = self.reserved_units.get(&id).ok_or_else(|| {
+            WeightStreamingError::Accounting(format!(
+                "reserved weight unit '{id}' missing before abort"
+            ))
+        })?;
+        let charge_bytes = record
+            .charge_names
+            .iter()
+            .try_fold(0u64, |total, name| {
+                let charge = budget.get(name).ok_or_else(|| {
+                    WeightStreamingError::Accounting(format!(
+                        "reserved weight unit '{id}' charge '{name}' missing before abort"
+                    ))
+                })?;
+                total.checked_add(charge).ok_or_else(|| {
+                    WeightStreamingError::Accounting(format!(
+                        "reserved weight unit '{id}' charge total overflow"
+                    ))
+                })
+            })?;
+        if record.bytes != bytes || charge_bytes != bytes {
+            return Err(WeightStreamingError::Accounting(format!(
+                "reserved weight unit '{id}' accounting mismatch before abort"
+            )));
+        }
+        let record = self
+            .reserved_units
+            .remove(&id)
+            .expect("reserved record validated above");
+        drop(reserved.data);
+        drop(reserved.plan);
+        release_charge_names_or_panic(budget, &record.charge_names);
+        self.stats.reserved_bytes = self
+            .stats
+            .reserved_bytes
+            .checked_sub(bytes)
+            .ok_or_else(|| {
+                WeightStreamingError::Accounting(
+                    "reserved async byte accounting underflow".to_string(),
+                )
+            })?;
+        Ok(bytes)
     }
 
     fn ensure_staging(&mut self, budget: &mut MemoryBudget) -> Result<(), WeightStreamingError> {
@@ -1134,6 +1563,13 @@ impl WeightStreamingManager {
 
     /// Release all resident units and the reusable staging buffer. Idempotent.
     pub fn close(&mut self, budget: &mut MemoryBudget) -> Result<(), WeightStreamingError> {
+        if !self.reserved_units.is_empty() || self.stats.reserved_bytes != 0 {
+            return Err(WeightStreamingError::ActiveAsyncReservations(format!(
+                "{} reserved unit(s), {} bytes",
+                self.reserved_units.len(),
+                self.stats.reserved_bytes
+            )));
+        }
         self.clear(budget)?;
         if self.staging.is_some() {
             let charge_name = format!("{}:staging", self.charge_prefix);
@@ -1243,6 +1679,195 @@ impl WeightStreamingManager {
     }
 }
 
+pub(crate) fn allocate_unit_buffers(
+    plan: &WeightUnitPlan,
+) -> Result<Vec<Vec<u8>>, WeightStreamingError> {
+    let mut loaded_data: Vec<Vec<u8>> = Vec::with_capacity(plan.segments.len());
+    for segment in &plan.segments {
+        let length = usize::try_from(segment.bytes).map_err(|_| {
+            WeightStreamingError::Allocation(format!(
+                "weight segment '{}' length {} does not fit this platform",
+                segment.tensor_name, segment.bytes
+            ))
+        })?;
+        let mut data = Vec::new();
+        data.try_reserve_exact(length).map_err(|error| {
+            WeightStreamingError::Allocation(format!(
+                "failed to reserve {length}-byte resident segment '{}': {error}",
+                segment.tensor_name
+            ))
+        })?;
+        data.resize(length, 0);
+        loaded_data.push(data);
+    }
+    Ok(loaded_data)
+}
+
+/// Read a resolved unit plan through a caller-owned staging buffer into
+/// preallocated destination buffers. This function never holds cache or budget
+/// locks; cancellation is checked before every range/member read.
+pub(crate) fn read_plan_into_buffers(
+    plan: &WeightUnitPlan,
+    source: &GgufDataSource,
+    staging: &mut Vec<u8>,
+    loaded_data: &mut [Vec<u8>],
+    cancel: Option<&AtomicBool>,
+) -> Result<LoadIoStats, WeightStreamingError> {
+    if loaded_data.len() != plan.segments.len() {
+        return Err(WeightStreamingError::Accounting(format!(
+            "unit {} has {} destination buffers for {} plan segments",
+            plan.id,
+            loaded_data.len(),
+            plan.segments.len()
+        )));
+    }
+    for (segment, destination) in plan.segments.iter().zip(loaded_data.iter()) {
+        if destination.len() as u64 != segment.bytes {
+            return Err(WeightStreamingError::Accounting(format!(
+                "resident segment '{}' length {} does not match plan {}",
+                segment.tensor_name,
+                destination.len(),
+                segment.bytes
+            )));
+        }
+    }
+    let check_cancel = |stage: &str| -> Result<(), WeightStreamingError> {
+        if cancel.is_some_and(|token| token.load(Ordering::SeqCst)) {
+            Err(WeightStreamingError::Cancelled(format!(
+                "weight unit {} cancelled during {stage}",
+                plan.id
+            )))
+        } else {
+            Ok(())
+        }
+    };
+
+    check_cancel("read start")?;
+    let read_started = Instant::now();
+    let mut read_ranges = 0u64;
+    let mut coalesced_ranges = 0u64;
+    let mut bytes_copied = 0u64;
+    for range in &plan.read_plan.ranges {
+        check_cancel("read range")?;
+        if range.full_tensor_group && range.members.len() > 1 {
+            let mut descriptors: Vec<&TensorDescriptor> =
+                Vec::with_capacity(range.members.len());
+            for member in &range.members {
+                let segment = &plan.segments[member.segment_index];
+                let descriptor = source
+                    .model()
+                    .tensors
+                    .get(segment.descriptor_index)
+                    .ok_or_else(|| {
+                        WeightStreamingError::InvalidDescriptor(format!(
+                            "descriptor index {} out of bounds",
+                            segment.descriptor_index
+                        ))
+                    })?;
+                descriptors.push(descriptor);
+            }
+            source.read_coalesced_tensor_range_into_positional(
+                &descriptors,
+                range.file_offset,
+                range.bytes,
+                staging,
+            )?;
+            for member in &range.members {
+                check_cancel("coalesced copy")?;
+                let segment = &plan.segments[member.segment_index];
+                let length = usize::try_from(segment.bytes).map_err(|_| {
+                    WeightStreamingError::Allocation(format!(
+                        "weight segment '{}' length does not fit this platform",
+                        segment.tensor_name
+                    ))
+                })?;
+                let start = usize::try_from(member.offset_in_range).map_err(|_| {
+                    WeightStreamingError::Accounting(
+                        "coalesced read offset does not fit this platform".to_string(),
+                    )
+                })?;
+                let end = start.checked_add(length).ok_or_else(|| {
+                    WeightStreamingError::Accounting("coalesced read slice overflow".to_string())
+                })?;
+                let source_slice = staging.get(start..end).ok_or_else(|| {
+                    WeightStreamingError::Accounting(format!(
+                        "coalesced staging read length {} is smaller than slice {}..{}",
+                        staging.len(),
+                        start,
+                        end
+                    ))
+                })?;
+                let destination = &mut loaded_data[member.segment_index];
+                if destination.len() != length {
+                    return Err(WeightStreamingError::Accounting(format!(
+                        "resident segment '{}' length {} does not match plan {}",
+                        segment.tensor_name,
+                        destination.len(),
+                        length
+                    )));
+                }
+                destination.copy_from_slice(source_slice);
+                bytes_copied = bytes_copied.saturating_add(segment.bytes);
+            }
+            coalesced_ranges = coalesced_ranges.saturating_add(1);
+        } else {
+            for member in &range.members {
+                check_cancel("member read")?;
+                let segment = &plan.segments[member.segment_index];
+                let descriptor = source
+                    .model()
+                    .tensors
+                    .get(segment.descriptor_index)
+                    .ok_or_else(|| {
+                        WeightStreamingError::InvalidDescriptor(format!(
+                            "descriptor index {} out of bounds",
+                            segment.descriptor_index
+                        ))
+                    })?;
+                source.read_tensor_range_into_positional(
+                    descriptor,
+                    segment.tensor_offset,
+                    segment.bytes,
+                    staging,
+                )?;
+                check_cancel("member copy")?;
+                let length = usize::try_from(segment.bytes).map_err(|_| {
+                    WeightStreamingError::Allocation(format!(
+                        "weight segment '{}' length does not fit this platform",
+                        segment.tensor_name
+                    ))
+                })?;
+                if staging.len() < length {
+                    return Err(WeightStreamingError::Accounting(format!(
+                        "staging read length {} is smaller than segment '{}' length {}",
+                        staging.len(),
+                        segment.tensor_name,
+                        length
+                    )));
+                }
+                let destination = &mut loaded_data[member.segment_index];
+                if destination.len() != length {
+                    return Err(WeightStreamingError::Accounting(format!(
+                        "resident segment '{}' length {} does not match plan {}",
+                        segment.tensor_name,
+                        destination.len(),
+                        length
+                    )));
+                }
+                destination.copy_from_slice(&staging[..length]);
+                bytes_copied = bytes_copied.saturating_add(segment.bytes);
+            }
+        }
+        read_ranges = read_ranges.saturating_add(1);
+    }
+    Ok(LoadIoStats {
+        read_ranges,
+        coalesced_ranges,
+        bytes_copied,
+        read_ns: elapsed_ns(read_started),
+    })
+}
+
 fn load_plan_into_memory(
     id: &WeightUnitId,
     plan: &WeightUnitPlan,
@@ -1261,161 +1886,21 @@ fn load_plan_into_memory(
         charge_names.push(name);
     }
 
-    let mut loaded_data: Vec<Vec<u8>> = Vec::with_capacity(plan.segments.len());
-    for segment in &plan.segments {
-        let length = match usize::try_from(segment.bytes) {
-            Ok(length) => length,
-            Err(_) => {
-                drop(loaded_data);
-                release_charge_names_or_panic(budget, &charge_names);
-                return Err(WeightStreamingError::Allocation(format!(
-                    "weight segment '{}' length {} does not fit this platform",
-                    segment.tensor_name, segment.bytes
-                )));
-            }
-        };
-        let mut data = Vec::new();
-        if let Err(error) = data.try_reserve_exact(length) {
-            drop(data);
-            drop(loaded_data);
+    let mut loaded_data = match allocate_unit_buffers(plan) {
+        Ok(data) => data,
+        Err(error) => {
             release_charge_names_or_panic(budget, &charge_names);
-            return Err(WeightStreamingError::Allocation(format!(
-                "failed to reserve {length}-byte resident segment '{}': {error}",
-                segment.tensor_name
-            )));
+            return Err(error);
         }
-        data.resize(length, 0);
-        loaded_data.push(data);
-    }
-
-    let read_started = Instant::now();
-    let read_result = (|| -> Result<(u64, u64, u64), WeightStreamingError> {
-        let mut read_ranges = 0u64;
-        let mut coalesced_ranges = 0u64;
-        let mut bytes_copied = 0u64;
-        for range in &plan.read_plan.ranges {
-            if range.full_tensor_group && range.members.len() > 1 {
-                let mut descriptors: Vec<&TensorDescriptor> =
-                    Vec::with_capacity(range.members.len());
-                for member in &range.members {
-                    let segment = &plan.segments[member.segment_index];
-                    let descriptor = source
-                        .model()
-                        .tensors
-                        .get(segment.descriptor_index)
-                        .ok_or_else(|| {
-                            WeightStreamingError::InvalidDescriptor(format!(
-                                "descriptor index {} out of bounds",
-                                segment.descriptor_index
-                            ))
-                        })?;
-                    descriptors.push(descriptor);
-                }
-                source.read_coalesced_tensor_range_into(
-                    &descriptors,
-                    range.file_offset,
-                    range.bytes,
-                    staging,
-                )?;
-                for member in &range.members {
-                    let segment = &plan.segments[member.segment_index];
-                    let length = usize::try_from(segment.bytes).map_err(|_| {
-                        WeightStreamingError::Allocation(format!(
-                            "weight segment '{}' length does not fit this platform",
-                            segment.tensor_name
-                        ))
-                    })?;
-                    let start = usize::try_from(member.offset_in_range).map_err(|_| {
-                        WeightStreamingError::Accounting(
-                            "coalesced read offset does not fit this platform".to_string(),
-                        )
-                    })?;
-                    let end = start.checked_add(length).ok_or_else(|| {
-                        WeightStreamingError::Accounting(
-                            "coalesced read slice overflow".to_string(),
-                        )
-                    })?;
-                    let source_slice = staging.get(start..end).ok_or_else(|| {
-                        WeightStreamingError::Accounting(format!(
-                            "coalesced staging read length {} is smaller than slice {}..{}",
-                            staging.len(),
-                            start,
-                            end
-                        ))
-                    })?;
-                    let destination = &mut loaded_data[member.segment_index];
-                    if destination.len() != length {
-                        return Err(WeightStreamingError::Accounting(format!(
-                            "resident segment '{}' length {} does not match plan {}",
-                            segment.tensor_name,
-                            destination.len(),
-                            length
-                        )));
-                    }
-                    destination.copy_from_slice(source_slice);
-                    bytes_copied = bytes_copied.saturating_add(segment.bytes);
-                }
-                coalesced_ranges = coalesced_ranges.saturating_add(1);
-            } else {
-                for member in &range.members {
-                    let segment = &plan.segments[member.segment_index];
-                    let descriptor = source
-                        .model()
-                        .tensors
-                        .get(segment.descriptor_index)
-                        .ok_or_else(|| {
-                            WeightStreamingError::InvalidDescriptor(format!(
-                                "descriptor index {} out of bounds",
-                                segment.descriptor_index
-                            ))
-                        })?;
-                    source.read_tensor_range_into(
-                        descriptor,
-                        segment.tensor_offset,
-                        segment.bytes,
-                        staging,
-                    )?;
-                    let length = usize::try_from(segment.bytes).map_err(|_| {
-                        WeightStreamingError::Allocation(format!(
-                            "weight segment '{}' length does not fit this platform",
-                            segment.tensor_name
-                        ))
-                    })?;
-                    if staging.len() < length {
-                        return Err(WeightStreamingError::Accounting(format!(
-                            "staging read length {} is smaller than segment '{}' length {}",
-                            staging.len(),
-                            segment.tensor_name,
-                            length
-                        )));
-                    }
-                    let destination = &mut loaded_data[member.segment_index];
-                    if destination.len() != length {
-                        return Err(WeightStreamingError::Accounting(format!(
-                            "resident segment '{}' length {} does not match plan {}",
-                            segment.tensor_name,
-                            destination.len(),
-                            length
-                        )));
-                    }
-                    destination.copy_from_slice(&staging[..length]);
-                    bytes_copied = bytes_copied.saturating_add(segment.bytes);
-                }
-            }
-            read_ranges = read_ranges.saturating_add(1);
-        }
-        Ok((read_ranges, coalesced_ranges, bytes_copied))
-    })();
-
-    let (read_ranges, coalesced_ranges, bytes_copied) = match read_result {
-        Ok(stats) => stats,
+    };
+    let io = match read_plan_into_buffers(plan, source, staging, &mut loaded_data, None) {
+        Ok(io) => io,
         Err(error) => {
             drop(loaded_data);
             release_charge_names_or_panic(budget, &charge_names);
             return Err(error);
         }
     };
-    let read_ns = elapsed_ns(read_started);
 
     let mut segments = Vec::with_capacity(plan.segments.len());
     for (segment, data) in plan.segments.iter().zip(loaded_data) {
@@ -1434,16 +1919,7 @@ fn load_plan_into_memory(
         pinned: false,
         access_count: 1,
     };
-    Ok((
-        unit,
-        charge_names,
-        LoadIoStats {
-            read_ranges,
-            coalesced_ranges,
-            bytes_copied,
-            read_ns,
-        },
-    ))
+    Ok((unit, charge_names, io))
 }
 
 fn release_charge_or_panic(budget: &mut MemoryBudget, name: &str) {

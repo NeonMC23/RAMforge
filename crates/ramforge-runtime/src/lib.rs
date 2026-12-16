@@ -16,6 +16,8 @@
 //! `MemoryBudget`. It does NOT include total process RSS or OS page cache.
 
 pub(crate) mod accounting;
+pub mod async_bench;
+pub mod async_streaming;
 pub mod backend;
 pub mod benchmark_runner;
 pub mod capacity;
@@ -136,7 +138,8 @@ pub use crate::streaming_overlap::{
 };
 pub use crate::expert_cache::{
     expert_model_id, generate_deterministic_trace, generate_deterministic_trace_for_layers,
-    run_expert_trace, DemandProvenance,
+    run_expert_trace, AsyncExpertWindowLoad, AsyncPrefetchResult, AsyncPrefetchSubmission,
+    DemandProvenance,
     ExpertCacheCloseReport, ExpertCacheConfig, ExpertCacheEntry, ExpertCacheError,
     ExpertCacheManager, ExpertCacheSnapshot, ExpertCacheStats, ExpertCatalog, ExpertDemand,
     ExpertId, ExpertLayerCatalog, ExpertResidencyState, ExpertTrace, ExpertTraceReport,
@@ -144,6 +147,17 @@ pub use crate::expert_cache::{
     ExpertWorkloadKind, PrefetchCandidate, PrefetchConfig, PrefetchPolicy, PrefetchRunReport,
     PrefetchStats, TraceOrigin, TraceStorageIo, EXPERT_CACHE_SCHEMA_VERSION,
     MAX_PREFETCH_HISTORY_WINDOWS, MAX_TRACE_WINDOWS,
+};
+pub use crate::async_bench::{
+    run_async_expert_benchmark, run_async_weight_benchmark, AsyncDedupSummary,
+    AsyncExpertBenchmarkInput, AsyncExpertBenchmarkReport, AsyncExpertScenario, AsyncLoadMode,
+    AsyncRequestSummary, AsyncWeightBenchmarkReport, LatencyDistribution,
+    ASYNC_BENCH_SCHEMA_VERSION, MAX_REPORT_REQUESTS,
+};
+pub use crate::async_streaming::{
+    AsyncLoadCompletion, AsyncLoadOptions, AsyncRequestState, AsyncShutdownReport,
+    AsyncStreamingConfig, AsyncStreamingStats, AsyncWeightRuntime, LoadPriority, WeightLoadTicket,
+    ASYNC_STREAMING_SCHEMA_VERSION,
 };
 pub use crate::shared_budget::{
     BudgetCategory, BudgetCategoryUsage, SharedBudgetError, SharedBudgetSnapshot,

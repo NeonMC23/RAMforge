@@ -28,6 +28,10 @@ use ramforge_core::model::GgufModel;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::async_streaming::{
+    AsyncLoadCompletion, AsyncLoadOptions, AsyncRequestState, AsyncShutdownReport,
+    AsyncStreamingConfig, AsyncStreamingStats, AsyncWeightRuntime, LoadPriority, WeightLoadTicket,
+};
 use crate::memory_report::process_io;
 use crate::model_architecture::inspect_architecture;
 use crate::model_requirements::model_file_fingerprint;
@@ -508,6 +512,12 @@ pub struct PrefetchStats {
     pub skipped_byte_limit: u64,
     pub skipped_capacity: u64,
     pub skipped_budget: u64,
+    #[serde(default)]
+    pub skipped_backpressure: u64,
+    #[serde(default)]
+    pub cancelled_units: u64,
+    #[serde(default)]
+    pub failed_units: u64,
     pub failed: u64,
 }
 
@@ -591,6 +601,8 @@ pub struct ExpertCacheSnapshot {
     pub budget: SharedBudgetSnapshot,
     pub weights: WeightStreamingSnapshot,
     pub entries: Vec<ExpertCacheEntry>,
+    #[serde(default)]
+    pub async_streaming: Option<AsyncStreamingStats>,
 }
 
 #[derive(Debug, Error)]
@@ -694,7 +706,56 @@ pub struct PrefetchRunReport {
     pub skipped_byte_limit: u64,
     pub skipped_capacity: u64,
     pub skipped_budget: u64,
+    #[serde(default)]
+    pub skipped_backpressure: u64,
+    #[serde(default)]
+    pub cancelled_units: u64,
+    #[serde(default)]
+    pub failed_units: u64,
     pub cancelled: bool,
+}
+
+#[derive(Debug)]
+pub struct AsyncExpertWindowLoad {
+    pub token: ExpertWindowToken,
+    pub completions: Vec<AsyncLoadCompletion>,
+}
+
+/// Non-blocking submission of an asynchronous speculative prefetch pass.
+/// Call `finish_prefetch_async` to wait, reconcile prefetch stats and obtain
+/// the aggregate report. Tickets can be cancelled individually or all at once.
+pub struct AsyncPrefetchSubmission {
+    pub schema_version: u32,
+    pub policy: PrefetchPolicy,
+    pub candidate_count: u64,
+    pub planned_units: u64,
+    pub planned_bytes: u64,
+    pub already_resident: u64,
+    pub skipped_unit_limit: u64,
+    pub skipped_byte_limit: u64,
+    pub skipped_capacity: u64,
+    pub skipped_budget: u64,
+    pub skipped_backpressure: u64,
+    tickets: Vec<(ExpertId, WeightLoadTicket)>,
+}
+
+impl AsyncPrefetchSubmission {
+    pub fn tickets(&self) -> &[(ExpertId, WeightLoadTicket)] {
+        &self.tickets
+    }
+
+    pub fn cancel_all(&self) -> u64 {
+        self.tickets
+            .iter()
+            .filter(|(_, ticket)| ticket.cancel())
+            .count() as u64
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct AsyncPrefetchResult {
+    pub report: PrefetchRunReport,
+    pub completions: Vec<AsyncLoadCompletion>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -703,6 +764,8 @@ pub struct ExpertCacheCloseReport {
     pub active_windows_cancelled: u64,
     pub pending_prefetch_wasted_units: u64,
     pub pending_prefetch_wasted_bytes: u64,
+    #[serde(default)]
+    pub async_shutdown: Option<AsyncShutdownReport>,
 }
 
 struct ActiveWindow {
@@ -713,7 +776,7 @@ struct ActiveWindow {
 
 struct ExpertCacheState {
     model_id: String,
-    weights: WeightStreamingManager,
+    weights: Arc<Mutex<WeightStreamingManager>>,
     stats: ExpertCacheStats,
     next_window_id: u64,
     active_windows: HashMap<u64, ActiveWindow>,
@@ -728,20 +791,32 @@ impl ExpertCacheState {
         self.window_pin_refs.get(expert).copied().unwrap_or(0)
     }
 
-    fn acquire_ref(&mut self, expert: &ExpertId) -> Result<(), WeightStreamingError> {
-        self.weights.pin(&expert.weight_unit())?;
+    fn acquire_ref(
+        &mut self,
+        expert: &ExpertId,
+        weights: &mut WeightStreamingManager,
+    ) -> Result<(), WeightStreamingError> {
+        weights.pin(&expert.weight_unit())?;
         *self.window_pin_refs.entry(expert.clone()).or_insert(0) += 1;
         Ok(())
     }
 
-    fn release_ref(&mut self, expert: &ExpertId) -> Result<bool, WeightStreamingError> {
+    fn add_window_ref(&mut self, expert: &ExpertId) {
+        *self.window_pin_refs.entry(expert.clone()).or_insert(0) += 1;
+    }
+
+    fn release_ref(
+        &mut self,
+        expert: &ExpertId,
+        weights: &mut WeightStreamingManager,
+    ) -> Result<bool, WeightStreamingError> {
         let Some(count) = self.window_pin_refs.get(expert).copied() else {
             return Ok(false);
         };
         if count == 0 {
             return Ok(false);
         }
-        self.weights.unpin(&expert.weight_unit())?;
+        weights.unpin(&expert.weight_unit())?;
         if count == 1 {
             self.window_pin_refs.remove(expert);
         } else {
@@ -810,26 +885,35 @@ impl ExpertCacheState {
     }
 }
 
+fn lock_weights(
+    weights: &Arc<Mutex<WeightStreamingManager>>,
+) -> Result<MutexGuard<'_, WeightStreamingManager>, ExpertCacheError> {
+    weights.lock().map_err(|_| ExpertCacheError::LockPoisoned)
+}
+
 /// Expert cache coordinator integrated with one shared `WeightStreamingManager`.
 ///
 /// The manager is internally synchronized (`Mutex`) and takes a shared
 /// `SharedMemoryBudget`, so independent requests can be issued through `&self`
 /// from multiple threads while all expert and general-weight charges remain in
-/// the same budget.
+/// the same budget. `new_async` additionally attaches the bounded asynchronous
+/// storage-to-host runtime to the same cache and budget.
 pub struct ExpertCacheManager {
     catalog: ExpertCatalog,
     config: ExpertCacheConfig,
+    weights: Arc<Mutex<WeightStreamingManager>>,
     state: Mutex<ExpertCacheState>,
+    async_runtime: Option<Arc<AsyncWeightRuntime>>,
 }
 
 impl ExpertCacheManager {
     pub fn new(model: &GgufModel, config: ExpertCacheConfig) -> Result<Self, ExpertCacheError> {
         config.validate()?;
         let catalog = ExpertCatalog::inspect(model)?;
-        let weights = WeightStreamingManager::new(config.weight)?;
+        let weights = Arc::new(Mutex::new(WeightStreamingManager::new(config.weight)?));
         let state = ExpertCacheState {
             model_id: catalog.model_id.clone(),
-            weights,
+            weights: Arc::clone(&weights),
             stats: ExpertCacheStats::default(),
             next_window_id: 1,
             active_windows: HashMap::new(),
@@ -841,7 +925,52 @@ impl ExpertCacheManager {
         Ok(Self {
             catalog,
             config,
+            weights,
             state: Mutex::new(state),
+            async_runtime: None,
+        })
+    }
+
+    pub fn new_async(
+        model: &GgufModel,
+        config: ExpertCacheConfig,
+        async_config: AsyncStreamingConfig,
+        budget: Arc<SharedMemoryBudget>,
+        source: Arc<GgufDataSource>,
+    ) -> Result<Self, ExpertCacheError> {
+        config.validate()?;
+        let catalog = ExpertCatalog::inspect(model)?;
+        let source_model_id = expert_model_id(source.model());
+        if source_model_id != catalog.model_id {
+            return Err(ExpertCacheError::ModelMismatch {
+                expected: catalog.model_id.clone(),
+                actual: source_model_id,
+            });
+        }
+        let weights = Arc::new(Mutex::new(WeightStreamingManager::new(config.weight)?));
+        let runtime = Arc::new(AsyncWeightRuntime::new(
+            Arc::clone(&weights),
+            budget,
+            source,
+            async_config,
+        )?);
+        let state = ExpertCacheState {
+            model_id: catalog.model_id.clone(),
+            weights: Arc::clone(&weights),
+            stats: ExpertCacheStats::default(),
+            next_window_id: 1,
+            active_windows: HashMap::new(),
+            window_pin_refs: HashMap::new(),
+            demand_counts: HashMap::new(),
+            recent_windows: VecDeque::new(),
+            prefetch_pending: HashMap::new(),
+        };
+        Ok(Self {
+            catalog,
+            config,
+            weights,
+            state: Mutex::new(state),
+            async_runtime: Some(runtime),
         })
     }
 
@@ -851,6 +980,23 @@ impl ExpertCacheManager {
 
     pub fn config(&self) -> ExpertCacheConfig {
         self.config
+    }
+
+    pub fn async_runtime_stats(&self) -> Result<Option<AsyncStreamingStats>, ExpertCacheError> {
+        Ok(self.async_runtime.as_ref().map(|runtime| runtime.stats()))
+    }
+
+    pub fn has_async_runtime(&self) -> bool {
+        self.async_runtime.is_some()
+    }
+
+    fn require_async_runtime(&self) -> Result<&Arc<AsyncWeightRuntime>, ExpertCacheError> {
+        self.async_runtime.as_ref().ok_or_else(|| {
+            ExpertCacheError::InvalidConfig(
+                "expert cache was created without an async runtime; use ExpertCacheManager::new_async"
+                    .to_string(),
+            )
+        })
     }
 
     fn lock_state(&self) -> Result<MutexGuard<'_, ExpertCacheState>, ExpertCacheError> {
@@ -936,7 +1082,8 @@ impl ExpertCacheManager {
         self.expert_bytes_known(expert)?;
         let state = self.lock_state()?;
         let unit = expert.weight_unit();
-        if !state.weights.is_resident(&unit) {
+        let weights = lock_weights(&state.weights)?;
+        if !weights.is_resident(&unit) {
             return Ok(ExpertResidencyState::StorageBacked);
         }
         if state.active_refs(expert) > 0 {
@@ -951,7 +1098,9 @@ impl ExpertCacheManager {
     }
 
     pub fn weights_snapshot(&self) -> Result<WeightStreamingSnapshot, ExpertCacheError> {
-        Ok(self.lock_state()?.weights.snapshot())
+        let state = self.lock_state()?;
+        let snapshot = lock_weights(&state.weights)?.snapshot();
+        Ok(snapshot)
     }
 
     pub fn snapshot(
@@ -960,7 +1109,8 @@ impl ExpertCacheManager {
     ) -> Result<ExpertCacheSnapshot, ExpertCacheError> {
         let state = self.lock_state()?;
         let budget_snapshot = budget.snapshot()?;
-        let weights = state.weights.snapshot();
+        let weights = lock_weights(&state.weights)?.snapshot();
+        let async_streaming = self.async_runtime.as_ref().map(|runtime| runtime.stats());
         let mut entries = Vec::new();
         for entry in &weights.entries {
             if let WeightUnitId::Expert { layer, expert } = &entry.unit {
@@ -991,6 +1141,7 @@ impl ExpertCacheManager {
             budget: budget_snapshot,
             weights,
             entries,
+            async_streaming,
         })
     }
 
@@ -1005,7 +1156,9 @@ impl ExpertCacheManager {
         let (layer, experts, bytes_requested) = self.validate_demand(&demand)?;
         let started = Instant::now();
         let mut state = self.lock_state()?;
+        let weights_arc = Arc::clone(&state.weights);
         let mut budget_guard = budget.lock_budget()?;
+        let mut weights_guard = lock_weights(&weights_arc)?;
 
         let mut required_capacity = bytes_requested;
         for pinned in state.window_pin_refs.keys() {
@@ -1019,7 +1172,7 @@ impl ExpertCacheManager {
                     })?;
             }
         }
-        let capacity = state.weights.config().resident_capacity_bytes;
+        let capacity = weights_guard.config().resident_capacity_bytes;
         if required_capacity > capacity {
             let pinned_bytes = required_capacity.saturating_sub(bytes_requested);
             state.stats.failed_windows = state.stats.failed_windows.saturating_add(1);
@@ -1037,7 +1190,7 @@ impl ExpertCacheManager {
         let mut newly_loaded: Vec<ExpertId> = Vec::new();
         let pre_pinned: HashSet<ExpertId> = experts
             .iter()
-            .filter(|expert| state.weights.is_resident(&expert.weight_unit()))
+            .filter(|expert| weights_guard.is_resident(&expert.weight_unit()))
             .cloned()
             .collect();
         let mut hits = 0u64;
@@ -1053,15 +1206,13 @@ impl ExpertCacheManager {
 
         let result = (|| -> Result<(), ExpertCacheError> {
             for expert in &pre_pinned {
-                state.acquire_ref(expert)?;
+                state.acquire_ref(expert, &mut weights_guard)?;
                 processed.push(expert.clone());
             }
             for expert in &experts {
                 let unit = expert.weight_unit();
                 let was_resident = pre_pinned.contains(expert);
-                let report = state
-                    .weights
-                    .ensure_resident(&unit, source, &mut budget_guard)?;
+                let report = weights_guard.ensure_resident(&unit, source, &mut budget_guard)?;
                 if report.hit {
                     hits += 1;
                     let (units, bytes) = state.mark_prefetch_useful(expert);
@@ -1090,7 +1241,7 @@ impl ExpertCacheManager {
                     evicted_units.extend(evicted);
                 }
                 if !pre_pinned.contains(expert) {
-                    state.acquire_ref(expert)?;
+                    state.acquire_ref(expert, &mut weights_guard)?;
                     processed.push(expert.clone());
                 }
             }
@@ -1099,12 +1250,9 @@ impl ExpertCacheManager {
 
         if let Err(error) = result {
             for expert in processed.iter().rev() {
-                let _ = state.release_ref(expert);
+                let _ = state.release_ref(expert, &mut weights_guard);
                 if newly_loaded.contains(expert) && state.active_refs(expert) == 0 {
-                    match state
-                        .weights
-                        .evict(&expert.weight_unit(), &mut budget_guard)
-                    {
+                    match weights_guard.evict(&expert.weight_unit(), &mut budget_guard) {
                         Ok(true) => {
                             rollback_evicted.push(expert.clone());
                             if let Ok(bytes) = self.expert_bytes_known(expert) {
@@ -1186,6 +1334,8 @@ impl ExpertCacheManager {
         token: ExpertWindowToken,
     ) -> Result<ExpertWindowCompletion, ExpertCacheError> {
         let mut state = self.lock_state()?;
+        let weights_arc = Arc::clone(&state.weights);
+        let mut weights_guard = lock_weights(&weights_arc)?;
         let Some(active) = state.active_windows.remove(&token.window_id) else {
             return Err(ExpertCacheError::WindowNotActive(token.window_id));
         };
@@ -1196,7 +1346,7 @@ impl ExpertCacheManager {
         }
         let mut released_pins = 0u64;
         for expert in &active.experts {
-            state.release_ref(expert)?;
+            state.release_ref(expert, &mut weights_guard)?;
             released_pins = released_pins.saturating_add(1);
         }
         state.stats.completed_windows = state.stats.completed_windows.saturating_add(1);
@@ -1220,7 +1370,9 @@ impl ExpertCacheManager {
         token: ExpertWindowToken,
     ) -> Result<ExpertWindowCompletion, ExpertCacheError> {
         let mut state = self.lock_state()?;
+        let weights_arc = Arc::clone(&state.weights);
         let mut budget_guard = budget.lock_budget()?;
+        let mut weights_guard = lock_weights(&weights_arc)?;
         let Some(active) = state.active_windows.remove(&token.window_id) else {
             return Err(ExpertCacheError::WindowNotActive(token.window_id));
         };
@@ -1231,7 +1383,7 @@ impl ExpertCacheManager {
         }
         let mut released_pins = 0u64;
         for expert in &active.experts {
-            state.release_ref(expert)?;
+            state.release_ref(expert, &mut weights_guard)?;
             released_pins = released_pins.saturating_add(1);
         }
         let mut rolled_back_units = Vec::new();
@@ -1241,10 +1393,10 @@ impl ExpertCacheManager {
                 continue;
             }
             let unit = expert.weight_unit();
-            if !state.weights.is_resident(&unit) {
+            if !weights_guard.is_resident(&unit) {
                 continue;
             }
-            match state.weights.evict(&unit, &mut budget_guard) {
+            match weights_guard.evict(&unit, &mut budget_guard) {
                 Ok(true) => {
                     state.waste_pending(expert);
                     let bytes = self.expert_bytes_known(expert)?;
@@ -1291,12 +1443,14 @@ impl ExpertCacheManager {
         if active_refs > 0 {
             return Err(ExpertCacheError::ExpertInUse(expert.clone(), active_refs));
         }
+        let weights_arc = Arc::clone(&state.weights);
         let mut budget_guard = budget.lock_budget()?;
+        let mut weights_guard = lock_weights(&weights_arc)?;
         let unit = expert.weight_unit();
-        if !state.weights.is_resident(&unit) {
+        if !weights_guard.is_resident(&unit) {
             return Ok(false);
         }
-        let evicted = state.weights.evict(&unit, &mut budget_guard)?;
+        let evicted = weights_guard.evict(&unit, &mut budget_guard)?;
         if evicted {
             state.waste_pending(expert);
         }
@@ -1317,10 +1471,10 @@ impl ExpertCacheManager {
             self.expert_bytes_known(&expert_id)?;
         }
         let mut state = self.lock_state()?;
+        let weights_arc = Arc::clone(&state.weights);
         let mut budget_guard = budget.lock_budget()?;
-        let report = state
-            .weights
-            .ensure_resident(id, source, &mut budget_guard)?;
+        let mut weights_guard = lock_weights(&weights_arc)?;
+        let report = weights_guard.ensure_resident(id, source, &mut budget_guard)?;
         if let WeightUnitId::Expert { layer, expert } = id {
             let expert_id = ExpertId::new(self.catalog.model_id.clone(), *layer, *expert);
             if report.hit {
@@ -1418,7 +1572,9 @@ impl ExpertCacheManager {
     ) -> Result<PrefetchRunReport, ExpertCacheError> {
         self.ensure_source_matches(source)?;
         let mut state = self.lock_state()?;
+        let weights_arc = Arc::clone(&state.weights);
         let mut budget_guard = budget.lock_budget()?;
+        let mut weights_guard = lock_weights(&weights_arc)?;
         let candidates = self.candidates_for_state(&state, future_hints)?;
         let policy = self.config.prefetch.policy;
         let mut report = PrefetchRunReport {
@@ -1433,6 +1589,9 @@ impl ExpertCacheManager {
             skipped_byte_limit: 0,
             skipped_capacity: 0,
             skipped_budget: 0,
+            skipped_backpressure: 0,
+            cancelled_units: 0,
+            failed_units: 0,
             cancelled: false,
         };
         state.stats.prefetch.runs = state.stats.prefetch.runs.saturating_add(1);
@@ -1441,7 +1600,7 @@ impl ExpertCacheManager {
             .prefetch
             .candidates
             .saturating_add(report.candidate_count);
-        let capacity = state.weights.config().resident_capacity_bytes;
+        let capacity = weights_guard.config().resident_capacity_bytes;
         let speculative_cap = capacity
             .saturating_mul(u64::from(self.config.prefetch.max_cache_fraction_bps))
             / 10_000;
@@ -1453,7 +1612,7 @@ impl ExpertCacheManager {
             }
             let expert = &candidate.expert;
             let unit = expert.weight_unit();
-            if state.weights.is_resident(&unit) {
+            if weights_guard.is_resident(&unit) {
                 report.already_resident = report.already_resident.saturating_add(1);
                 continue;
             }
@@ -1466,12 +1625,12 @@ impl ExpertCacheManager {
                 report.skipped_byte_limit = report.skipped_byte_limit.saturating_add(1);
                 continue;
             }
-            let resident_before = state.weights.stats().current_bytes;
+            let resident_before = weights_guard.stats().current_bytes;
             if resident_before.saturating_add(bytes) > speculative_cap {
                 report.skipped_capacity = report.skipped_capacity.saturating_add(1);
                 continue;
             }
-            let staging_extra = if state.weights.stats().staging_charge_bytes == 0 {
+            let staging_extra = if weights_guard.stats().staging_charge_bytes == 0 {
                 self.config.weight.staging_bytes
             } else {
                 0
@@ -1486,10 +1645,7 @@ impl ExpertCacheManager {
 
             report.attempted = report.attempted.saturating_add(1);
             state.stats.prefetch.attempted = state.stats.prefetch.attempted.saturating_add(1);
-            let load_report = match state
-                .weights
-                .ensure_resident(&unit, source, &mut budget_guard)
-            {
+            let load_report = match weights_guard.ensure_resident(&unit, source, &mut budget_guard) {
                 Ok(load_report) => load_report,
                 Err(error) => {
                     state.stats.prefetch.failed = state.stats.prefetch.failed.saturating_add(1);
@@ -1545,12 +1701,583 @@ impl ExpertCacheManager {
         Ok(report)
     }
 
+    /// Submit one asynchronous expert load (non-blocking). The returned ticket
+    /// exposes state/wait/cancel; duplicate in-flight requests for the same
+    /// expert coalesce onto one storage read.
+    pub fn submit_expert_async(
+        &self,
+        layer: u32,
+        expert: u32,
+        priority: LoadPriority,
+    ) -> Result<WeightLoadTicket, ExpertCacheError> {
+        let runtime = self.require_async_runtime()?;
+        let expert_id = ExpertId::new(self.catalog.model_id.clone(), layer, expert);
+        self.expert_bytes_known(&expert_id)?;
+        Ok(runtime.submit(
+            expert_id.weight_unit(),
+            AsyncLoadOptions {
+                priority,
+                pin_on_publish: false,
+                admission_limit: None,
+            },
+        )?)
+    }
+
+    /// Demand-load one expert asynchronously, update expert cache demand and
+    /// prefetch accounting, and return its load report.
+    pub fn ensure_expert_async(
+        &self,
+        layer: u32,
+        expert: u32,
+    ) -> Result<WeightLoadReport, ExpertCacheError> {
+        let ticket = self.submit_expert_async(layer, expert, LoadPriority::Demand)?;
+        let completion = ticket.completion();
+        if completion.state != AsyncRequestState::Resident {
+            return Err(completion_to_expert_error(&completion));
+        }
+        let expert_id = ExpertId::new(self.catalog.model_id.clone(), layer, expert);
+        let report = completion
+            .report
+            .clone()
+            .ok_or_else(|| ExpertCacheError::Weight(WeightStreamingError::AsyncFailure(
+                "resident completion missing report".to_string(),
+            )))?;
+        let mut state = self.lock_state()?;
+        state.stats.demand_requests = state.stats.demand_requests.saturating_add(1);
+        let bytes = self.expert_bytes_known(&expert_id)?;
+        state.stats.demand_bytes_requested =
+            state.stats.demand_bytes_requested.saturating_add(bytes);
+        if report.hit {
+            state.stats.demand_hits = state.stats.demand_hits.saturating_add(1);
+            state.mark_prefetch_useful(&expert_id);
+        } else {
+            state.stats.demand_misses = state.stats.demand_misses.saturating_add(1);
+            state.stats.demand_bytes_loaded = state
+                .stats
+                .demand_bytes_loaded
+                .saturating_add(report.unit_bytes);
+            state.stats.demand_load_ns = state
+                .stats
+                .demand_load_ns
+                .saturating_add(completion.load_ns);
+        }
+        let evicted = state.record_evicted_units(&report.evicted_units);
+        if !evicted.is_empty() {
+            state.stats.demand_evictions = state
+                .stats
+                .demand_evictions
+                .saturating_add(evicted.len() as u64);
+            state.stats.demand_evicted_bytes = state
+                .stats
+                .demand_evicted_bytes
+                .saturating_add(report.evicted_bytes);
+        }
+        Ok(report)
+    }
+
+    /// Demand-load and pin an expert window asynchronously. Submission and
+    /// worker I/O do not hold the expert cache state lock; callers wait for the
+    /// window's coalesced tickets and then publish the pinned window atomically.
+    pub fn begin_expert_window_async(
+        &self,
+        demand: ExpertDemand,
+    ) -> Result<ExpertWindowToken, ExpertCacheError> {
+        Ok(self.begin_expert_window_async_detailed(demand)?.token)
+    }
+
+    /// Same as `begin_expert_window_async` and also returns the per-expert
+    /// asynchronous completion records (queue wait, load latency, dedup/hit).
+    pub fn begin_expert_window_async_detailed(
+        &self,
+        demand: ExpertDemand,
+    ) -> Result<AsyncExpertWindowLoad, ExpertCacheError> {
+        let runtime = self.require_async_runtime()?;
+        self.ensure_source_matches(runtime.source().as_ref())?;
+        let (layer, experts, bytes_requested) = self.validate_demand(&demand)?;
+        let started = Instant::now();
+        {
+            let mut state = self.lock_state()?;
+            let mut required_capacity = bytes_requested;
+            for pinned in state.window_pin_refs.keys() {
+                if !experts.contains(pinned) {
+                    required_capacity = required_capacity
+                        .checked_add(self.expert_bytes_known(pinned)?)
+                        .ok_or_else(|| {
+                            ExpertCacheError::Metadata(
+                                "window capacity arithmetic overflow".to_string(),
+                            )
+                        })?;
+                }
+            }
+            let capacity = self.config.weight.resident_capacity_bytes;
+            if required_capacity > capacity {
+                let pinned_bytes = required_capacity.saturating_sub(bytes_requested);
+                state.stats.failed_windows = state.stats.failed_windows.saturating_add(1);
+                return Err(ExpertCacheError::WindowCapacityExceeded {
+                    layer,
+                    required_bytes: required_capacity,
+                    pinned_bytes,
+                    capacity_bytes: capacity,
+                });
+            }
+        }
+
+        let mut submitted: Vec<(ExpertId, WeightLoadTicket)> = Vec::with_capacity(experts.len());
+        for expert in &experts {
+            let options = AsyncLoadOptions {
+                priority: LoadPriority::Demand,
+                pin_on_publish: true,
+                admission_limit: None,
+            };
+            match runtime.submit(expert.weight_unit(), options) {
+                Ok(ticket) => submitted.push((expert.clone(), ticket)),
+                Err(error) => {
+                    for (_, ticket) in &submitted {
+                        ticket.cancel();
+                    }
+                    let completions: Vec<(ExpertId, AsyncLoadCompletion)> = submitted
+                        .into_iter()
+                        .map(|(expert, ticket)| (expert, ticket.completion()))
+                        .collect();
+                    let rolled_back = self
+                        .cleanup_failed_async_window(runtime.budget(), &completions)
+                        .unwrap_or(0);
+                    let mut state = self.lock_state()?;
+                    state.stats.failed_windows = state.stats.failed_windows.saturating_add(1);
+                    state.stats.window_rollbacks = state.stats.window_rollbacks.saturating_add(1);
+                    state.stats.window_rollback_evictions = state
+                        .stats
+                        .window_rollback_evictions
+                        .saturating_add(rolled_back);
+                    return Err(error.into());
+                }
+            }
+        }
+        let completions: Vec<(ExpertId, AsyncLoadCompletion)> = submitted
+            .into_iter()
+            .map(|(expert, ticket)| (expert, ticket.completion()))
+            .collect();
+        if let Some((_, completion)) = completions
+            .iter()
+            .find(|(_, completion)| completion.state != AsyncRequestState::Resident)
+        {
+            let error = completion_to_expert_error(completion);
+            let rolled_back = self
+                .cleanup_failed_async_window(runtime.budget(), &completions)
+                .unwrap_or(0);
+            let mut state = self.lock_state()?;
+            state.stats.failed_windows = state.stats.failed_windows.saturating_add(1);
+            state.stats.window_rollbacks = state.stats.window_rollbacks.saturating_add(1);
+            state.stats.window_rollback_evictions = state
+                .stats
+                .window_rollback_evictions
+                .saturating_add(rolled_back);
+            return Err(error);
+        }
+        {
+            let weights_guard = lock_weights(&self.weights)?;
+            if completions.iter().any(|(expert, _)| {
+                !weights_guard.is_resident(&expert.weight_unit())
+            }) {
+                drop(weights_guard);
+                let rolled_back = self
+                    .cleanup_failed_async_window(runtime.budget(), &completions)
+                    .unwrap_or(0);
+                let mut state = self.lock_state()?;
+                state.stats.failed_windows = state.stats.failed_windows.saturating_add(1);
+                state.stats.window_rollbacks = state.stats.window_rollbacks.saturating_add(1);
+                state.stats.window_rollback_evictions = state
+                    .stats
+                    .window_rollback_evictions
+                    .saturating_add(rolled_back);
+                return Err(ExpertCacheError::Weight(WeightStreamingError::AsyncFailure(
+                    "expert window units were evicted before pin finalization".to_string(),
+                )));
+            }
+        }
+
+        let mut state = self.lock_state()?;
+        let mut hits = 0u64;
+        let mut misses = 0u64;
+        let mut bytes_loaded = 0u64;
+        let mut physical_bytes_read = 0u64;
+        let mut load_ns = 0u64;
+        let mut prefetch_useful_units = 0u64;
+        let mut prefetch_useful_bytes = 0u64;
+        let mut evicted_units = Vec::new();
+        let mut newly_loaded = Vec::new();
+        for (expert, completion) in &completions {
+            let report = completion.report.as_ref().ok_or_else(|| {
+                ExpertCacheError::Weight(WeightStreamingError::AsyncFailure(
+                    "resident async window completion missing report".to_string(),
+                ))
+            })?;
+            if report.hit {
+                hits = hits.saturating_add(1);
+                let (units, bytes) = state.mark_prefetch_useful(expert);
+                prefetch_useful_units = prefetch_useful_units.saturating_add(units);
+                prefetch_useful_bytes = prefetch_useful_bytes.saturating_add(bytes);
+            } else {
+                misses = misses.saturating_add(1);
+                bytes_loaded = bytes_loaded.saturating_add(report.unit_bytes);
+                load_ns = load_ns.saturating_add(completion.load_ns);
+                newly_loaded.push(expert.clone());
+            }
+            physical_bytes_read =
+                physical_bytes_read.saturating_add(report.physical_bytes_read);
+            let evicted = state.record_evicted_units(&report.evicted_units);
+            if !evicted.is_empty() {
+                state.stats.demand_evictions = state
+                    .stats
+                    .demand_evictions
+                    .saturating_add(evicted.len() as u64);
+                state.stats.demand_evicted_bytes = state
+                    .stats
+                    .demand_evicted_bytes
+                    .saturating_add(report.evicted_bytes);
+                evicted_units.extend(evicted);
+            }
+            // The asynchronous runtime already applied exactly one manager pin
+            // per successful request (pin_on_publish=true); mirror that in the
+            // expert window reference map without pinning twice.
+            state.add_window_ref(expert);
+        }
+        let window_id = state.next_window_id;
+        state.next_window_id = state.next_window_id.saturating_add(1);
+        state.active_windows.insert(
+            window_id,
+            ActiveWindow {
+                layer,
+                experts: experts.clone(),
+                new_units: newly_loaded,
+            },
+        );
+        state.stats.demand_windows = state.stats.demand_windows.saturating_add(1);
+        state.stats.active_windows = state.active_windows.len() as u64;
+        state.stats.demand_requests = state
+            .stats
+            .demand_requests
+            .saturating_add(experts.len() as u64);
+        state.stats.demand_hits = state.stats.demand_hits.saturating_add(hits);
+        state.stats.demand_misses = state.stats.demand_misses.saturating_add(misses);
+        state.stats.demand_bytes_requested = state
+            .stats
+            .demand_bytes_requested
+            .saturating_add(bytes_requested);
+        state.stats.demand_bytes_loaded = state
+            .stats
+            .demand_bytes_loaded
+            .saturating_add(bytes_loaded);
+        state.stats.demand_load_ns = state.stats.demand_load_ns.saturating_add(load_ns);
+        for expert in &experts {
+            *state.demand_counts.entry(expert.clone()).or_insert(0) += 1;
+        }
+        let history_limit = self.config.prefetch.history_windows as usize;
+        state.recent_windows.push_front(experts.clone());
+        while state.recent_windows.len() > history_limit {
+            state.recent_windows.pop_back();
+        }
+        let report = ExpertWindowReport {
+            schema_version: EXPERT_CACHE_SCHEMA_VERSION,
+            window_id,
+            layer,
+            experts: experts.clone(),
+            hits,
+            misses,
+            bytes_requested,
+            bytes_loaded,
+            physical_bytes_read,
+            evicted_units,
+            prefetch_useful_units,
+            prefetch_useful_bytes,
+            load_ns: elapsed_ns(started),
+        };
+        Ok(AsyncExpertWindowLoad {
+            token: ExpertWindowToken {
+                window_id,
+                layer,
+                experts,
+                report,
+            },
+            completions: completions.into_iter().map(|(_, c)| c).collect(),
+        })
+    }
+
+    fn cleanup_failed_async_window(
+        &self,
+        budget: &SharedMemoryBudget,
+        completions: &[(ExpertId, AsyncLoadCompletion)],
+    ) -> Result<u64, ExpertCacheError> {
+        let mut rolled_back = 0u64;
+        let mut budget_guard = budget.lock_budget()?;
+        let mut weights_guard = lock_weights(&self.weights)?;
+        for (expert, completion) in completions {
+            if completion.state != AsyncRequestState::Resident {
+                continue;
+            }
+            let unit = expert.weight_unit();
+            let was_hit = completion.report.as_ref().is_some_and(|report| report.hit);
+            let _ = weights_guard.unpin(&unit);
+            if !was_hit
+                && weights_guard.pin_count(&unit).is_some_and(|count| count == 0)
+                && weights_guard.is_resident(&unit)
+                && weights_guard
+                    .evict(&unit, &mut budget_guard)
+                    .unwrap_or(false)
+            {
+                rolled_back = rolled_back.saturating_add(1);
+            }
+        }
+        Ok(rolled_back)
+    }
+
+    /// Submit a bounded prefetch pass through the asynchronous workers. Future
+    /// hints are mandatory for Lookahead; no identities are invented.
+    pub fn submit_prefetch_async(
+        &self,
+        future_hints: &[ExpertDemand],
+    ) -> Result<AsyncPrefetchSubmission, ExpertCacheError> {
+        let runtime = self.require_async_runtime()?;
+        self.ensure_source_matches(runtime.source().as_ref())?;
+        let candidates = {
+            let state = self.lock_state()?;
+            self.candidates_for_state(&state, future_hints)?
+        };
+        let policy = self.config.prefetch.policy;
+        let capacity = self.config.weight.resident_capacity_bytes;
+        let speculative_cap = capacity
+            .saturating_mul(u64::from(self.config.prefetch.max_cache_fraction_bps))
+            / 10_000;
+        let mut submission = AsyncPrefetchSubmission {
+            schema_version: EXPERT_CACHE_SCHEMA_VERSION,
+            policy,
+            candidate_count: candidates.len() as u64,
+            planned_units: 0,
+            planned_bytes: 0,
+            already_resident: 0,
+            skipped_unit_limit: 0,
+            skipped_byte_limit: 0,
+            skipped_capacity: 0,
+            skipped_budget: 0,
+            skipped_backpressure: 0,
+            tickets: Vec::new(),
+        };
+        for candidate in &candidates {
+            let expert = &candidate.expert;
+            let unit = expert.weight_unit();
+            let resident = lock_weights(&self.weights)?.is_resident(&unit);
+            if resident {
+                submission.already_resident = submission.already_resident.saturating_add(1);
+                continue;
+            }
+            let bytes = self.expert_bytes_known(expert)?;
+            if submission.tickets.len() as u64
+                >= u64::from(self.config.prefetch.max_prefetch_units)
+            {
+                submission.skipped_unit_limit = submission.skipped_unit_limit.saturating_add(1);
+                continue;
+            }
+            if submission.planned_bytes.saturating_add(bytes)
+                > self.config.prefetch.max_prefetch_bytes
+            {
+                submission.skipped_byte_limit = submission.skipped_byte_limit.saturating_add(1);
+                continue;
+            }
+            match runtime.submit(
+                unit,
+                AsyncLoadOptions {
+                    priority: LoadPriority::Prefetch,
+                    pin_on_publish: false,
+                    admission_limit: Some(speculative_cap),
+                },
+            ) {
+                Ok(ticket) => {
+                    submission.planned_units = submission.planned_units.saturating_add(1);
+                    submission.planned_bytes = submission.planned_bytes.saturating_add(bytes);
+                    submission.tickets.push((expert.clone(), ticket));
+                }
+                Err(WeightStreamingError::Backpressure(_)) => {
+                    submission.skipped_backpressure =
+                        submission.skipped_backpressure.saturating_add(1);
+                }
+                Err(error) => {
+                    for (_, ticket) in &submission.tickets {
+                        ticket.cancel();
+                    }
+                    return Err(error.into());
+                }
+            }
+        }
+        Ok(submission)
+    }
+
+    /// Wait for a prefetch submission, update prefetch usefulness/waste stats
+    /// and return the aggregate report.
+    pub fn finish_prefetch_async(
+        &self,
+        submission: AsyncPrefetchSubmission,
+    ) -> Result<PrefetchRunReport, ExpertCacheError> {
+        Ok(self.finish_prefetch_async_detailed(submission)?.report)
+    }
+
+    /// Same as `finish_prefetch_async` and also returns per-ticket completions
+    /// for latency/dedup/cancellation evidence.
+    pub fn finish_prefetch_async_detailed(
+        &self,
+        submission: AsyncPrefetchSubmission,
+    ) -> Result<AsyncPrefetchResult, ExpertCacheError> {
+        let AsyncPrefetchSubmission {
+            policy,
+            candidate_count,
+            planned_units,
+            planned_bytes: _,
+            already_resident: initial_already_resident,
+            skipped_unit_limit,
+            skipped_byte_limit,
+            skipped_capacity: initial_skipped_capacity,
+            skipped_budget: initial_skipped_budget,
+            skipped_backpressure: initial_skipped_backpressure,
+            tickets,
+            ..
+        } = submission;
+        let completions: Vec<(ExpertId, AsyncLoadCompletion)> = tickets
+            .into_iter()
+            .map(|(expert, ticket)| (expert, ticket.completion()))
+            .collect();
+        let mut report = PrefetchRunReport {
+            schema_version: EXPERT_CACHE_SCHEMA_VERSION,
+            policy,
+            candidate_count,
+            attempted: planned_units,
+            loaded_units: 0,
+            loaded_bytes: 0,
+            already_resident: initial_already_resident,
+            skipped_unit_limit,
+            skipped_byte_limit,
+            skipped_capacity: initial_skipped_capacity,
+            skipped_budget: initial_skipped_budget,
+            skipped_backpressure: initial_skipped_backpressure,
+            cancelled_units: 0,
+            failed_units: 0,
+            cancelled: false,
+        };
+        let mut loaded: Vec<(ExpertId, u64)> = Vec::new();
+        let mut evicted: Vec<WeightUnitId> = Vec::new();
+        for (expert, completion) in &completions {
+            match completion.state {
+                AsyncRequestState::Resident => {
+                    if let Some(load_report) = completion.report.as_ref() {
+                        let is_hit = completion.hit || load_report.hit;
+                        if is_hit {
+                            report.already_resident =
+                                report.already_resident.saturating_add(1);
+                        } else {
+                            report.loaded_units = report.loaded_units.saturating_add(1);
+                            report.loaded_bytes =
+                                report.loaded_bytes.saturating_add(load_report.unit_bytes);
+                            loaded.push((expert.clone(), load_report.unit_bytes));
+                        }
+                        evicted.extend(load_report.evicted_units.clone());
+                    }
+                }
+                AsyncRequestState::Cancelled => {
+                    report.cancelled = true;
+                    report.cancelled_units = report.cancelled_units.saturating_add(1);
+                }
+                AsyncRequestState::Failed => {
+                    let error = completion.error.as_deref().unwrap_or("");
+                    if error.contains("capacity exhausted") {
+                        report.skipped_capacity = report.skipped_capacity.saturating_add(1);
+                    } else if error.contains("insufficient reclaimable memory")
+                        || error.contains("memory budget")
+                    {
+                        report.skipped_budget = report.skipped_budget.saturating_add(1);
+                    } else if error.contains("backpressure") || error.contains("queue is full") {
+                        report.skipped_backpressure = report.skipped_backpressure.saturating_add(1);
+                    } else {
+                        report.failed_units = report.failed_units.saturating_add(1);
+                    }
+                }
+                AsyncRequestState::Queued | AsyncRequestState::Loading => {}
+            }
+        }
+        let mut state = self.lock_state()?;
+        let prefetch = &mut state.stats.prefetch;
+        prefetch.runs = prefetch.runs.saturating_add(1);
+        prefetch.candidates = prefetch.candidates.saturating_add(report.candidate_count);
+        prefetch.attempted = prefetch
+            .attempted
+            .saturating_add(report.attempted);
+        prefetch.already_resident = prefetch
+            .already_resident
+            .saturating_add(report.already_resident);
+        prefetch.skipped_unit_limit = prefetch
+            .skipped_unit_limit
+            .saturating_add(report.skipped_unit_limit);
+        prefetch.skipped_byte_limit = prefetch
+            .skipped_byte_limit
+            .saturating_add(report.skipped_byte_limit);
+        prefetch.skipped_capacity = prefetch
+            .skipped_capacity
+            .saturating_add(report.skipped_capacity);
+        prefetch.skipped_budget = prefetch
+            .skipped_budget
+            .saturating_add(report.skipped_budget);
+        prefetch.skipped_backpressure = prefetch
+            .skipped_backpressure
+            .saturating_add(report.skipped_backpressure);
+        prefetch.cancelled_units = prefetch
+            .cancelled_units
+            .saturating_add(report.cancelled_units);
+        prefetch.failed_units = prefetch
+            .failed_units
+            .saturating_add(report.failed_units);
+        prefetch.loaded_units = prefetch.loaded_units.saturating_add(report.loaded_units);
+        prefetch.loaded_bytes = prefetch.loaded_bytes.saturating_add(report.loaded_bytes);
+        prefetch.failed = prefetch.failed.saturating_add(report.failed_units);
+        if report.cancelled {
+            prefetch.runs_cancelled = prefetch.runs_cancelled.saturating_add(1);
+        }
+        if report.failed_units > 0 {
+            prefetch.runs_failed = prefetch.runs_failed.saturating_add(1);
+        }
+        for (expert, bytes) in loaded {
+            state.record_pending_prefetch(expert, bytes);
+        }
+        let _ = state.record_evicted_units(&evicted);
+        Ok(AsyncPrefetchResult {
+            report,
+            completions: completions.into_iter().map(|(_, c)| c).collect(),
+        })
+    }
+
+    /// Submit and wait for one asynchronous prefetch pass. Cancellation tokens
+    /// are checked before waiting; use `submit_prefetch_async` plus ticket
+    /// cancellation for cancellation during active work.
+    pub fn prefetch_async(
+        &self,
+        future_hints: &[ExpertDemand],
+        cancel: Option<&AtomicBool>,
+    ) -> Result<PrefetchRunReport, ExpertCacheError> {
+        let submission = self.submit_prefetch_async(future_hints)?;
+        if cancel.is_some_and(|token| token.load(Ordering::Relaxed)) {
+            submission.cancel_all();
+        }
+        self.finish_prefetch_async(submission)
+    }
+
     pub fn close(
         &self,
         budget: &SharedMemoryBudget,
     ) -> Result<ExpertCacheCloseReport, ExpertCacheError> {
+        let async_shutdown = match self.async_runtime.as_ref() {
+            Some(runtime) => Some(runtime.shutdown()?),
+            None => None,
+        };
         let mut state = self.lock_state()?;
+        let weights_arc = Arc::clone(&state.weights);
         let mut budget_guard = budget.lock_budget()?;
+        let mut weights_guard = lock_weights(&weights_arc)?;
         let active_windows_cancelled = state.active_windows.len() as u64;
         let active: Vec<ActiveWindow> = state
             .active_windows
@@ -1559,20 +2286,45 @@ impl ExpertCacheManager {
             .collect();
         for window in &active {
             for expert in &window.experts {
-                state.release_ref(expert)?;
+                state.release_ref(expert, &mut weights_guard)?;
             }
         }
         state.window_pin_refs.clear();
         state.stats.active_windows = 0;
         let (pending_prefetch_wasted_units, pending_prefetch_wasted_bytes) =
             state.waste_all_pending();
-        state.weights.close(&mut budget_guard)?;
+        weights_guard.close(&mut budget_guard)?;
         Ok(ExpertCacheCloseReport {
             schema_version: EXPERT_CACHE_SCHEMA_VERSION,
             active_windows_cancelled,
             pending_prefetch_wasted_units,
             pending_prefetch_wasted_bytes,
+            async_shutdown,
         })
+    }
+}
+
+impl Drop for ExpertCacheManager {
+    fn drop(&mut self) {
+        if let Some(runtime) = self.async_runtime.as_ref() {
+            let _ = runtime.shutdown();
+        }
+    }
+}
+
+fn completion_to_expert_error(completion: &AsyncLoadCompletion) -> ExpertCacheError {
+    let message = completion
+        .error
+        .clone()
+        .unwrap_or_else(|| format!("priority {:?} expert load did not complete", completion.priority));
+    match completion.state {
+        AsyncRequestState::Cancelled => {
+            ExpertCacheError::Weight(WeightStreamingError::Cancelled(message))
+        }
+        AsyncRequestState::Failed => {
+            ExpertCacheError::Weight(WeightStreamingError::AsyncFailure(message))
+        }
+        _ => ExpertCacheError::Weight(WeightStreamingError::AsyncFailure(message)),
     }
 }
 
@@ -1961,7 +2713,7 @@ impl ExpertTraceReport {
     }
 }
 
-fn process_io_delta(
+pub(crate) fn process_io_delta(
     before: Option<crate::memory_report::ProcessIo>,
     after: Option<crate::memory_report::ProcessIo>,
     field: impl Fn(crate::memory_report::ProcessIo) -> u64,
@@ -2925,5 +3677,327 @@ mod tests {
         assert!(stats.demand_windows >= 32);
         manager.close(&budget).unwrap();
         assert_eq!(budget.snapshot().unwrap().used_bytes, 0);
+    }
+}
+
+#[cfg(test)]
+mod async_integration_tests {
+    use super::tests_support::*;
+    use super::*;
+
+    #[test]
+    fn async_expert_window_loads_pins_completes_and_cancels_with_cleanup() {
+        let (_source, budget, manager) = async_cache(128, 16, 1_024, 2, 4, PrefetchPolicy::DemandOnly);
+        let token = manager
+            .begin_expert_window_async(ExpertDemand::new(
+                1,
+                vec![0, 1],
+                DemandProvenance::CallerSupplied,
+            ))
+            .unwrap();
+        assert_eq!(token.report.hits, 0);
+        assert_eq!(token.report.misses, 2);
+        assert_eq!(token.report.bytes_loaded, 64);
+        let expert0 = manager_expert(&manager, 1, 0);
+        let expert1 = manager_expert(&manager, 1, 1);
+        assert_eq!(
+            manager.residency_state(&expert0).unwrap(),
+            ExpertResidencyState::InUseHost
+        );
+        let runtime_stats = manager.async_runtime_stats().unwrap().unwrap();
+        assert_eq!(runtime_stats.completed_loads, 2);
+        assert_eq!(runtime_stats.enqueued, 2);
+        let snapshot = manager.snapshot(&budget).unwrap();
+        assert_eq!(snapshot.entries.len(), 2);
+        assert!(snapshot.entries.iter().all(|entry| entry.active_refs == 1));
+        assert_eq!(manager.stats().unwrap().active_windows, 1);
+        let completion = manager.complete_expert_window(token).unwrap();
+        assert_eq!(completion.released_pins, 2);
+        assert_eq!(manager.stats().unwrap().active_windows, 0);
+        assert_eq!(
+            manager.residency_state(&expert0).unwrap(),
+            ExpertResidencyState::HostResident
+        );
+        assert_eq!(
+            manager.residency_state(&expert1).unwrap(),
+            ExpertResidencyState::HostResident
+        );
+
+        let cancelled_window = manager
+            .begin_expert_window_async(ExpertDemand::new(
+                1,
+                vec![2, 3],
+                DemandProvenance::CallerSupplied,
+            ))
+            .unwrap();
+        assert_eq!(cancelled_window.report.misses, 2);
+        let cancel = manager
+            .cancel_expert_window(&budget, cancelled_window)
+            .unwrap();
+        assert_eq!(cancel.rolled_back_units.len(), 2);
+        assert_eq!(
+            manager.residency_state(&manager_expert(&manager, 1, 2)).unwrap(),
+            ExpertResidencyState::StorageBacked
+        );
+        let report = manager.close(&budget).unwrap();
+        assert!(report.async_shutdown.is_some());
+        assert_eq!(budget.snapshot().unwrap().used_bytes, 0);
+        let repeated = manager.close(&budget).unwrap();
+        assert!(repeated
+            .async_shutdown
+            .as_ref()
+            .is_some_and(|shutdown| shutdown.repeated));
+        assert_eq!(budget.snapshot().unwrap().used_bytes, 0);
+    }
+
+    #[test]
+    fn async_window_failure_rolls_back_pins_and_new_units() {
+        let (source, budget, manager) = async_cache(128, 16, 1_024, 2, 4, PrefetchPolicy::DemandOnly);
+        let data_start = source.model().data_start_offset;
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(source.model().path.as_path())
+            .unwrap();
+        file.set_len(data_start + 70 * 1024 + 300).unwrap();
+        drop(file);
+        let result = manager.begin_expert_window_async(ExpertDemand::new(
+            1,
+            vec![0, 3],
+            DemandProvenance::CallerSupplied,
+        ));
+        assert!(result.is_err());
+        let stats = manager.stats().unwrap();
+        assert_eq!(stats.failed_windows, 1);
+        assert_eq!(stats.window_rollbacks, 1);
+        assert_eq!(stats.active_windows, 0);
+        assert_eq!(
+            manager.residency_state(&manager_expert(&manager, 1, 0)).unwrap(),
+            ExpertResidencyState::StorageBacked
+        );
+        assert_eq!(manager.weights_snapshot().unwrap().stats.current_bytes, 0);
+        assert_eq!(manager.weights_snapshot().unwrap().stats.reserved_bytes, 0);
+        manager.close(&budget).unwrap();
+        assert_eq!(budget.snapshot().unwrap().used_bytes, 0);
+    }
+
+    #[test]
+    fn async_prefetch_lookahead_is_useful_and_respects_backpressure() {
+        let (_source, budget, manager) = async_cache(128, 16, 1_024, 2, 4, PrefetchPolicy::Lookahead);
+        let hint = ExpertDemand::new(1, vec![0, 1], DemandProvenance::TraceDriven);
+        let submission = manager.submit_prefetch_async(std::slice::from_ref(&hint)).unwrap();
+        assert_eq!(submission.planned_units, 2);
+        assert_eq!(submission.tickets().len(), 2);
+        let report = manager.finish_prefetch_async(submission).unwrap();
+        assert_eq!(report.loaded_units, 2);
+        assert_eq!(report.loaded_bytes, 64);
+        let stats = manager.stats().unwrap();
+        assert_eq!(stats.prefetch.pending_unused_units, 2);
+        let token = manager.begin_expert_window_async(hint).unwrap();
+        assert_eq!(token.report.hits, 2);
+        assert_eq!(token.report.prefetch_useful_units, 2);
+        assert_eq!(token.report.prefetch_useful_bytes, 64);
+        manager.complete_expert_window(token).unwrap();
+        let stats = manager.stats().unwrap();
+        assert_eq!(stats.prefetch.useful_units, 2);
+        assert_eq!(stats.prefetch.pending_unused_units, 0);
+        manager.close(&budget).unwrap();
+        assert_eq!(budget.snapshot().unwrap().used_bytes, 0);
+
+        // Speculation cap smaller than one expert => capacity backpressure.
+        let mut cfg = async_config(PrefetchPolicy::Lookahead);
+        cfg.prefetch.max_cache_fraction_bps = 2_000; // 25 B of 128 B < 32 B expert
+        let (_source3, budget3, manager3) = async_cache_with_config(
+            async_config_with(cfg),
+            1_024,
+            2,
+            4,
+        );
+        let report = manager3
+            .prefetch_async(
+                &[ExpertDemand::new(1, vec![0, 1], DemandProvenance::TraceDriven)],
+                None,
+            )
+            .unwrap();
+        assert_eq!(report.loaded_units, 0);
+        assert!(report.skipped_capacity >= 1);
+        manager3.close(&budget3).unwrap();
+        assert_eq!(budget3.snapshot().unwrap().used_bytes, 0);
+    }
+
+    #[test]
+    fn concurrent_async_expert_windows_share_cache_and_release_all_refs() {
+        let (source, budget, manager) = async_cache(128, 16, 1_024, 2, 8, PrefetchPolicy::DemandOnly);
+        let manager = Arc::new(manager);
+        let mut handles = Vec::new();
+        for thread_index in 0..4u32 {
+            let manager = Arc::clone(&manager);
+            handles.push(std::thread::spawn(move || {
+                for iteration in 0..6u32 {
+                    let first = (thread_index + iteration) % 4;
+                    let second = (thread_index + iteration + 1) % 4;
+                    let token = manager
+                        .begin_expert_window_async(ExpertDemand::new(
+                            1,
+                            vec![first, second],
+                            DemandProvenance::CallerSupplied,
+                        ))
+                        .unwrap();
+                    manager.complete_expert_window(token).unwrap();
+                }
+            }));
+        }
+        for handle in handles {
+            handle.join().unwrap();
+        }
+        assert_eq!(manager.stats().unwrap().active_windows, 0);
+        assert!(manager.stats().unwrap().demand_windows >= 24);
+        let runtime_stats = manager.async_runtime_stats().unwrap().unwrap();
+        assert_eq!(runtime_stats.failed, 0);
+        let report = manager.close(&budget).unwrap();
+        assert!(report.async_shutdown.is_some());
+        assert_eq!(budget.snapshot().unwrap().used_bytes, 0);
+        let _ = source;
+    }
+}
+
+#[cfg(test)]
+mod tests_support {
+    use super::*;
+    use ramforge_core::model::align_offset;
+    use std::io::Write;
+    use tempfile::NamedTempFile;
+
+    fn write_string(buffer: &mut Vec<u8>, value: &str) {
+        buffer
+            .write_all(&(value.len() as u64).to_le_bytes())
+            .unwrap();
+        buffer.write_all(value.as_bytes()).unwrap();
+    }
+
+    fn write_u32(buffer: &mut Vec<u8>, value: u32) {
+        buffer.write_all(&value.to_le_bytes()).unwrap();
+    }
+
+    fn write_u64(buffer: &mut Vec<u8>, value: u64) {
+        buffer.write_all(&value.to_le_bytes()).unwrap();
+    }
+
+    fn write_kv_string(buffer: &mut Vec<u8>, key: &str, value: &str) {
+        write_string(buffer, key);
+        write_u32(buffer, 8);
+        write_string(buffer, value);
+    }
+
+    fn write_kv_u32(buffer: &mut Vec<u8>, key: &str, value: u32) {
+        write_string(buffer, key);
+        write_u32(buffer, 4);
+        write_u32(buffer, value);
+    }
+
+    fn model_file() -> NamedTempFile {
+        let mut tensors: Vec<(&str, Vec<u64>, u64)> = vec![
+            ("token_embd.weight", vec![4], 0),
+            ("blk.1.ffn_gate_exps.weight", vec![2, 2, 4], 128),
+            ("blk.1.ffn_down_exps.weight", vec![2, 2, 4], 70 * 1024 + 256),
+        ];
+        tensors.sort_by_key(|(_, _, offset)| *offset);
+        let payload: Vec<u8> = (0..(72 * 1024u32))
+            .map(|index| ((index * 5 + 3) & 0xff) as u8)
+            .collect();
+        let mut buffer = Vec::new();
+        buffer.extend_from_slice(b"GGUF");
+        write_u32(&mut buffer, 3);
+        write_u64(&mut buffer, tensors.len() as u64);
+        write_u64(&mut buffer, 4);
+        write_kv_string(&mut buffer, "general.architecture", "deepseek2");
+        write_kv_u32(&mut buffer, "deepseek2.expert_count", 4);
+        write_kv_u32(&mut buffer, "deepseek2.expert_used_count", 2);
+        write_kv_u32(&mut buffer, "deepseek2.block_count", 2);
+        for (name, dimensions, offset) in &tensors {
+            write_string(&mut buffer, name);
+            write_u32(&mut buffer, dimensions.len() as u32);
+            for dimension in dimensions {
+                write_u64(&mut buffer, *dimension);
+            }
+            write_u32(&mut buffer, 0);
+            write_u64(&mut buffer, *offset);
+        }
+        let position = buffer.len() as u64;
+        let aligned = align_offset(position, 32);
+        buffer.extend(vec![0u8; (aligned - position) as usize]);
+        buffer.extend_from_slice(&payload);
+        let mut file = NamedTempFile::new().unwrap();
+        file.write_all(&buffer).unwrap();
+        file.flush().unwrap();
+        file
+    }
+
+    pub fn async_config(policy: PrefetchPolicy) -> ExpertCacheConfig {
+        let prefetch = PrefetchConfig {
+            policy,
+            max_prefetch_units: 4,
+            max_prefetch_bytes: 1_024,
+            max_cache_fraction_bps: 10_000,
+            history_windows: 4,
+            min_demand_count: 1,
+            ..PrefetchConfig::default()
+        };
+        ExpertCacheConfig {
+            weight: WeightStreamingConfig {
+                resident_capacity_bytes: 128,
+                staging_bytes: 16,
+            },
+            prefetch,
+        }
+    }
+
+    pub fn async_config_with(mut cfg: ExpertCacheConfig) -> ExpertCacheConfig {
+        cfg.weight.resident_capacity_bytes = 128;
+        cfg.weight.staging_bytes = 16;
+        cfg
+    }
+
+    pub fn async_cache(
+        capacity: u64,
+        staging: u64,
+        budget_bytes: u64,
+        workers: u32,
+        queue: u32,
+        policy: PrefetchPolicy,
+    ) -> (Arc<GgufDataSource>, Arc<SharedMemoryBudget>, ExpertCacheManager) {
+        let mut cfg = async_config(policy);
+        cfg.weight.resident_capacity_bytes = capacity;
+        cfg.weight.staging_bytes = staging;
+        async_cache_with_config(cfg, budget_bytes, workers, queue)
+    }
+
+    pub fn async_cache_with_config(
+        cfg: ExpertCacheConfig,
+        budget_bytes: u64,
+        workers: u32,
+        queue: u32,
+    ) -> (Arc<GgufDataSource>, Arc<SharedMemoryBudget>, ExpertCacheManager) {
+        let file = model_file();
+        let source = Arc::new(GgufDataSource::open(file.path()).unwrap());
+        // Keep the temp file alive by leaking it for the duration of the test;
+        // NamedTempFile would delete the path when dropped.
+        std::mem::forget(file);
+        let budget = Arc::new(SharedMemoryBudget::new(budget_bytes).unwrap());
+        let manager = ExpertCacheManager::new_async(
+            source.model(),
+            cfg,
+            AsyncStreamingConfig {
+                worker_count: workers,
+                queue_capacity: queue,
+            },
+            Arc::clone(&budget),
+            Arc::clone(&source),
+        )
+        .unwrap();
+        (source, budget, manager)
+    }
+
+    pub fn manager_expert(manager: &ExpertCacheManager, layer: u32, expert: u32) -> ExpertId {
+        ExpertId::new(manager.catalog().model_id.clone(), layer, expert)
     }
 }
