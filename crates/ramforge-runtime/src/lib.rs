@@ -66,6 +66,8 @@ pub mod ops;
 pub mod optimization_loop;
 pub mod orchestration;
 pub mod page_residency;
+pub mod paged_kv;
+pub mod paged_kv_bench;
 pub mod persistent;
 pub mod plan;
 pub mod plan_compiler;
@@ -164,6 +166,18 @@ pub use crate::async_streaming::{
     AsyncLoadCompletion, AsyncLoadOptions, AsyncRequestState, AsyncShutdownReport,
     AsyncStreamingConfig, AsyncStreamingStats, AsyncWeightRuntime, LoadPriority, WeightLoadTicket,
     ASYNC_STREAMING_SCHEMA_VERSION,
+};
+pub use crate::paged_kv::{
+    KvAccountingCheck, KvAppendReport, KvBlock, KvBlockId, KvBlockLayout, KvBlockTable,
+    KvCacheConfig, KvCacheManager, KvCacheSnapshot, KvCacheStats, KvContextId, KvError,
+    KvEvictionPolicy, KvForkReport, KvLayerRange, KvLayerToken, KvPositionMapping, KvPrefixId,
+    KvPrefixInfo, KvPrefixReleaseReport, KvReclaimReport, KvReleaseReport, KvSequence,
+    KvSequenceId, KvShutdownReport, KvTokenData, KvTruncateReport, PAGED_KV_SCHEMA_VERSION,
+};
+pub use crate::paged_kv_bench::{
+    run_paged_kv_benchmark, PagedKvBenchError, PagedKvBenchmarkInput, PagedKvBenchmarkReport,
+    PagedKvContiguousComparison, PagedKvMeasurement, PagedKvPressureDetails, PagedKvPressureSource,
+    PagedKvScenario, PAGED_KV_BENCH_SCHEMA_VERSION,
 };
 pub use crate::shared_budget::{
     BudgetCategory, BudgetCategoryUsage, SharedBudgetError, SharedBudgetSnapshot,
