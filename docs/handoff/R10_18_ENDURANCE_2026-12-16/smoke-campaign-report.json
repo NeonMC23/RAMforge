@@ -1,0 +1,3016 @@
+{
+  "campaign_id": "r1018-1797385160983",
+  "checkpoint_count": 47,
+  "elapsed_seconds": 182,
+  "epochs": [
+    {
+      "all_outcomes_attributed": true,
+      "authorized_restart": false,
+      "cancelled": 0,
+      "completed": 85,
+      "configuration_version": 1,
+      "drained": true,
+      "duration_reached": true,
+      "expected_configuration_version": 1,
+      "failed": 0,
+      "generated_tokens": 680,
+      "ledger_active_bytes": 0,
+      "outcome_count": 85,
+      "phase": "epoch-001",
+      "rejected": 0,
+      "replenished_requests": 81,
+      "report_path": "/tmp/r1018_smoke1/reports/epoch-000.json",
+      "requested_duration_seconds": 20,
+      "sequences_remaining": 0,
+      "session_id": "continuous-1797385162430",
+      "state": "completed",
+      "submitted": 85,
+      "supervisor_workload": {
+        "attempts": 0,
+        "operation_id": "epoch-000:attempt-1",
+        "outcome": {
+          "completed": 85,
+          "detail": "configuration_version=1 wall_ns=20479894849 replenished_requests=81 reconciliation=\"reconciled\"",
+          "failed": 0,
+          "generated_tokens": 680,
+          "ledger_active_bytes": 0,
+          "sequences_remaining": 0,
+          "session_id": "continuous-1797385162430",
+          "state": "completed"
+        },
+        "output_exposed": false,
+        "provenance": {
+          "acknowledged_tokens": 0,
+          "attempt": 1,
+          "committed_tokens": 680,
+          "exposed_tokens": 0,
+          "generated_tokens": 680,
+          "output_state": "persisted",
+          "parent_result_id": null,
+          "persisted_tokens": 680,
+          "result_id": "epoch-000:result:attempt-1",
+          "text_persisted": false
+        },
+        "recovery_decision": null,
+        "recovery_required": false,
+        "served_tokens": 680,
+        "state": "completed",
+        "workload_id": "epoch-000"
+      },
+      "target_duration_ms": 20000,
+      "tick": {
+        "admitted": [
+          "epoch-000"
+        ],
+        "completed": [
+          "epoch-000"
+        ],
+        "deferred": [],
+        "failed": [],
+        "gep_explanation": "admitted 1 workload(s) at the supervision boundary",
+        "gep_planning_ns": 8623,
+        "gep_selected": [
+          "epoch-000"
+        ],
+        "journal_sequence": 11,
+        "remaining": 0,
+        "state": "idle"
+      },
+      "wall_ns": 20479894849,
+      "workload_id": "epoch-000"
+    },
+    {
+      "all_outcomes_attributed": true,
+      "authorized_restart": false,
+      "cancelled": 0,
+      "completed": 55,
+      "configuration_version": 1,
+      "drained": true,
+      "duration_reached": true,
+      "expected_configuration_version": 1,
+      "failed": 0,
+      "generated_tokens": 440,
+      "ledger_active_bytes": 0,
+      "outcome_count": 55,
+      "phase": "epoch-002",
+      "rejected": 0,
+      "replenished_requests": 51,
+      "report_path": "/tmp/r1018_smoke1/reports/epoch-001.json",
+      "requested_duration_seconds": 13,
+      "sequences_remaining": 0,
+      "session_id": "continuous-1797385185472",
+      "state": "completed",
+      "submitted": 55,
+      "supervisor_workload": {
+        "attempts": 0,
+        "operation_id": "epoch-001:attempt-1",
+        "outcome": {
+          "completed": 55,
+          "detail": "configuration_version=1 wall_ns=13360839067 replenished_requests=51 reconciliation=\"reconciled\"",
+          "failed": 0,
+          "generated_tokens": 440,
+          "ledger_active_bytes": 0,
+          "sequences_remaining": 0,
+          "session_id": "continuous-1797385185472",
+          "state": "completed"
+        },
+        "output_exposed": false,
+        "provenance": {
+          "acknowledged_tokens": 0,
+          "attempt": 1,
+          "committed_tokens": 440,
+          "exposed_tokens": 0,
+          "generated_tokens": 440,
+          "output_state": "persisted",
+          "parent_result_id": null,
+          "persisted_tokens": 440,
+          "result_id": "epoch-001:result:attempt-1",
+          "text_persisted": false
+        },
+        "recovery_decision": null,
+        "recovery_required": false,
+        "served_tokens": 440,
+        "state": "completed",
+        "workload_id": "epoch-001"
+      },
+      "target_duration_ms": 13000,
+      "tick": {
+        "admitted": [
+          "epoch-001"
+        ],
+        "completed": [
+          "epoch-001"
+        ],
+        "deferred": [],
+        "failed": [],
+        "gep_explanation": "admitted 1 workload(s) at the supervision boundary",
+        "gep_planning_ns": 5554,
+        "gep_selected": [
+          "epoch-001"
+        ],
+        "journal_sequence": 17,
+        "remaining": 0,
+        "state": "idle"
+      },
+      "wall_ns": 13360839067,
+      "workload_id": "epoch-001"
+    },
+    {
+      "all_outcomes_attributed": true,
+      "authorized_restart": false,
+      "cancelled": 0,
+      "completed": 83,
+      "configuration_version": 2,
+      "drained": true,
+      "duration_reached": true,
+      "expected_configuration_version": 2,
+      "failed": 0,
+      "generated_tokens": 664,
+      "ledger_active_bytes": 0,
+      "outcome_count": 83,
+      "phase": "epoch-003",
+      "rejected": 0,
+      "replenished_requests": 79,
+      "report_path": "/tmp/r1018_smoke1/reports/epoch-002.json",
+      "requested_duration_seconds": 20,
+      "sequences_remaining": 0,
+      "session_id": "continuous-1797385203988",
+      "state": "completed",
+      "submitted": 83,
+      "supervisor_workload": {
+        "attempts": 0,
+        "operation_id": "epoch-002:attempt-1",
+        "outcome": {
+          "completed": 83,
+          "detail": "configuration_version=2 wall_ns=20533858606 replenished_requests=79 reconciliation=\"reconciled\"",
+          "failed": 0,
+          "generated_tokens": 664,
+          "ledger_active_bytes": 0,
+          "sequences_remaining": 0,
+          "session_id": "continuous-1797385203988",
+          "state": "completed"
+        },
+        "output_exposed": false,
+        "provenance": {
+          "acknowledged_tokens": 0,
+          "attempt": 1,
+          "committed_tokens": 664,
+          "exposed_tokens": 0,
+          "generated_tokens": 664,
+          "output_state": "persisted",
+          "parent_result_id": null,
+          "persisted_tokens": 664,
+          "result_id": "epoch-002:result:attempt-1",
+          "text_persisted": false
+        },
+        "recovery_decision": null,
+        "recovery_required": false,
+        "served_tokens": 664,
+        "state": "completed",
+        "workload_id": "epoch-002"
+      },
+      "target_duration_ms": 20000,
+      "tick": {
+        "admitted": [
+          "epoch-002"
+        ],
+        "completed": [
+          "epoch-002"
+        ],
+        "deferred": [],
+        "failed": [],
+        "gep_explanation": "admitted 1 workload(s) at the supervision boundary",
+        "gep_planning_ns": 4659,
+        "gep_selected": [
+          "epoch-002"
+        ],
+        "journal_sequence": 35,
+        "remaining": 0,
+        "state": "idle"
+      },
+      "wall_ns": 20533858606,
+      "workload_id": "epoch-002"
+    },
+    {
+      "all_outcomes_attributed": true,
+      "authorized_restart": false,
+      "cancelled": 0,
+      "completed": 85,
+      "configuration_version": 3,
+      "drained": true,
+      "duration_reached": true,
+      "expected_configuration_version": 3,
+      "failed": 0,
+      "generated_tokens": 680,
+      "ledger_active_bytes": 0,
+      "outcome_count": 85,
+      "phase": "epoch-004",
+      "rejected": 0,
+      "replenished_requests": 81,
+      "report_path": "/tmp/r1018_smoke1/reports/epoch-003.json",
+      "requested_duration_seconds": 20,
+      "sequences_remaining": 0,
+      "session_id": "continuous-1797385227072",
+      "state": "completed",
+      "submitted": 85,
+      "supervisor_workload": {
+        "attempts": 0,
+        "operation_id": "epoch-003:attempt-1",
+        "outcome": {
+          "completed": 85,
+          "detail": "configuration_version=3 wall_ns=20427642184 replenished_requests=81 reconciliation=\"reconciled\"",
+          "failed": 0,
+          "generated_tokens": 680,
+          "ledger_active_bytes": 0,
+          "sequences_remaining": 0,
+          "session_id": "continuous-1797385227072",
+          "state": "completed"
+        },
+        "output_exposed": false,
+        "provenance": {
+          "acknowledged_tokens": 0,
+          "attempt": 1,
+          "committed_tokens": 680,
+          "exposed_tokens": 0,
+          "generated_tokens": 680,
+          "output_state": "persisted",
+          "parent_result_id": null,
+          "persisted_tokens": 680,
+          "result_id": "epoch-003:result:attempt-1",
+          "text_persisted": false
+        },
+        "recovery_decision": null,
+        "recovery_required": false,
+        "served_tokens": 680,
+        "state": "completed",
+        "workload_id": "epoch-003"
+      },
+      "target_duration_ms": 20000,
+      "tick": {
+        "admitted": [
+          "epoch-003"
+        ],
+        "completed": [
+          "epoch-003"
+        ],
+        "deferred": [],
+        "failed": [],
+        "gep_explanation": "admitted 1 workload(s) at the supervision boundary",
+        "gep_planning_ns": 4979,
+        "gep_selected": [
+          "epoch-003"
+        ],
+        "journal_sequence": 49,
+        "remaining": 0,
+        "state": "idle"
+      },
+      "wall_ns": 20427642184,
+      "workload_id": "epoch-003"
+    },
+    {
+      "all_outcomes_attributed": true,
+      "authorized_restart": true,
+      "cancelled": 0,
+      "completed": 85,
+      "configuration_version": 3,
+      "drained": true,
+      "duration_reached": true,
+      "expected_configuration_version": 3,
+      "failed": 0,
+      "generated_tokens": 680,
+      "ledger_active_bytes": 0,
+      "outcome_count": 85,
+      "phase": "fault-after-intent",
+      "rejected": 0,
+      "replenished_requests": 81,
+      "report_path": "/tmp/r1018_smoke1/reports/fault-fault-after-intent.json",
+      "requested_duration_seconds": 20,
+      "sequences_remaining": 0,
+      "session_id": "continuous-1797385250158",
+      "state": "completed",
+      "submitted": 85,
+      "supervisor_workload": {
+        "attempts": 1,
+        "operation_id": "fault-fault-after-intent:attempt-2",
+        "outcome": {
+          "completed": 85,
+          "detail": "configuration_version=3 wall_ns=20606038385 replenished_requests=81 reconciliation=\"reconciled\"",
+          "failed": 0,
+          "generated_tokens": 680,
+          "ledger_active_bytes": 0,
+          "sequences_remaining": 0,
+          "session_id": "continuous-1797385250158",
+          "state": "completed"
+        },
+        "output_exposed": false,
+        "provenance": {
+          "acknowledged_tokens": 0,
+          "attempt": 2,
+          "committed_tokens": 680,
+          "exposed_tokens": 0,
+          "generated_tokens": 680,
+          "output_state": "persisted",
+          "parent_result_id": null,
+          "persisted_tokens": 680,
+          "result_id": "fault-fault-after-intent:result:attempt-2",
+          "text_persisted": false
+        },
+        "recovery_decision": "restart-from-beginning authorized by r10.18-authorized-recovery",
+        "recovery_required": false,
+        "served_tokens": 680,
+        "state": "completed",
+        "workload_id": "fault-fault-after-intent"
+      },
+      "target_duration_ms": 20000,
+      "tick": {
+        "admitted": [
+          "fault-fault-after-intent"
+        ],
+        "completed": [
+          "fault-fault-after-intent"
+        ],
+        "deferred": [],
+        "failed": [],
+        "gep_explanation": "admitted 1 workload(s) at the supervision boundary",
+        "gep_planning_ns": 8195,
+        "gep_selected": [
+          "fault-fault-after-intent"
+        ],
+        "journal_sequence": 67,
+        "remaining": 0,
+        "state": "idle"
+      },
+      "wall_ns": 20606038385,
+      "workload_id": "fault-fault-after-intent"
+    },
+    {
+      "all_outcomes_attributed": true,
+      "authorized_restart": false,
+      "cancelled": 0,
+      "completed": 7,
+      "configuration_version": 3,
+      "drained": true,
+      "duration_reached": true,
+      "expected_configuration_version": 3,
+      "failed": 0,
+      "generated_tokens": 56,
+      "ledger_active_bytes": 0,
+      "outcome_count": 7,
+      "phase": "epoch-005",
+      "rejected": 0,
+      "replenished_requests": 3,
+      "report_path": "/tmp/r1018_smoke1/reports/epoch-004.json",
+      "requested_duration_seconds": 1,
+      "sequences_remaining": 0,
+      "session_id": "continuous-1797385273213",
+      "state": "completed",
+      "submitted": 7,
+      "supervisor_workload": {
+        "attempts": 0,
+        "operation_id": "epoch-004:attempt-1",
+        "outcome": {
+          "completed": 7,
+          "detail": "configuration_version=3 wall_ns=1418955681 replenished_requests=3 reconciliation=\"reconciled\"",
+          "failed": 0,
+          "generated_tokens": 56,
+          "ledger_active_bytes": 0,
+          "sequences_remaining": 0,
+          "session_id": "continuous-1797385273213",
+          "state": "completed"
+        },
+        "output_exposed": false,
+        "provenance": {
+          "acknowledged_tokens": 0,
+          "attempt": 1,
+          "committed_tokens": 56,
+          "exposed_tokens": 0,
+          "generated_tokens": 56,
+          "output_state": "persisted",
+          "parent_result_id": null,
+          "persisted_tokens": 56,
+          "result_id": "epoch-004:result:attempt-1",
+          "text_persisted": false
+        },
+        "recovery_decision": null,
+        "recovery_required": false,
+        "served_tokens": 56,
+        "state": "completed",
+        "workload_id": "epoch-004"
+      },
+      "target_duration_ms": 1000,
+      "tick": {
+        "admitted": [
+          "epoch-004"
+        ],
+        "completed": [
+          "epoch-004"
+        ],
+        "deferred": [],
+        "failed": [],
+        "gep_explanation": "admitted 1 workload(s) at the supervision boundary",
+        "gep_planning_ns": 5685,
+        "gep_selected": [
+          "epoch-004"
+        ],
+        "journal_sequence": 73,
+        "remaining": 0,
+        "state": "idle"
+      },
+      "wall_ns": 1418955681,
+      "workload_id": "epoch-004"
+    },
+    {
+      "all_outcomes_attributed": true,
+      "authorized_restart": false,
+      "cancelled": 0,
+      "completed": 77,
+      "configuration_version": 5,
+      "drained": true,
+      "duration_reached": true,
+      "expected_configuration_version": 5,
+      "failed": 0,
+      "generated_tokens": 616,
+      "ledger_active_bytes": 0,
+      "outcome_count": 77,
+      "phase": "epoch-006",
+      "rejected": 0,
+      "replenished_requests": 73,
+      "report_path": "/tmp/r1018_smoke1/reports/epoch-005.json",
+      "requested_duration_seconds": 18,
+      "sequences_remaining": 0,
+      "session_id": "continuous-1797385280802",
+      "state": "completed",
+      "submitted": 77,
+      "supervisor_workload": {
+        "attempts": 0,
+        "operation_id": "epoch-005:attempt-1",
+        "outcome": {
+          "completed": 77,
+          "detail": "configuration_version=5 wall_ns=18616406136 replenished_requests=73 reconciliation=\"reconciled\"",
+          "failed": 0,
+          "generated_tokens": 616,
+          "ledger_active_bytes": 0,
+          "sequences_remaining": 0,
+          "session_id": "continuous-1797385280802",
+          "state": "completed"
+        },
+        "output_exposed": false,
+        "provenance": {
+          "acknowledged_tokens": 0,
+          "attempt": 1,
+          "committed_tokens": 616,
+          "exposed_tokens": 0,
+          "generated_tokens": 616,
+          "output_state": "persisted",
+          "parent_result_id": null,
+          "persisted_tokens": 616,
+          "result_id": "epoch-005:result:attempt-1",
+          "text_persisted": false
+        },
+        "recovery_decision": null,
+        "recovery_required": false,
+        "served_tokens": 616,
+        "state": "completed",
+        "workload_id": "epoch-005"
+      },
+      "target_duration_ms": 18000,
+      "tick": {
+        "admitted": [
+          "epoch-005"
+        ],
+        "completed": [
+          "epoch-005"
+        ],
+        "deferred": [],
+        "failed": [],
+        "gep_explanation": "admitted 1 workload(s) at the supervision boundary",
+        "gep_planning_ns": 6155,
+        "gep_selected": [
+          "epoch-005"
+        ],
+        "journal_sequence": 95,
+        "remaining": 0,
+        "state": "idle"
+      },
+      "wall_ns": 18616406136,
+      "workload_id": "epoch-005"
+    },
+    {
+      "all_outcomes_attributed": true,
+      "authorized_restart": false,
+      "cancelled": 0,
+      "completed": 80,
+      "configuration_version": 6,
+      "drained": true,
+      "duration_reached": true,
+      "expected_configuration_version": 6,
+      "failed": 0,
+      "generated_tokens": 640,
+      "ledger_active_bytes": 0,
+      "outcome_count": 80,
+      "phase": "epoch-007",
+      "rejected": 0,
+      "replenished_requests": 76,
+      "report_path": "/tmp/r1018_smoke1/reports/epoch-006.json",
+      "requested_duration_seconds": 19,
+      "sequences_remaining": 0,
+      "session_id": "continuous-1797385301884",
+      "state": "completed",
+      "submitted": 80,
+      "supervisor_workload": {
+        "attempts": 0,
+        "operation_id": "epoch-006:attempt-1",
+        "outcome": {
+          "completed": 80,
+          "detail": "configuration_version=6 wall_ns=19384487395 replenished_requests=76 reconciliation=\"reconciled\"",
+          "failed": 0,
+          "generated_tokens": 640,
+          "ledger_active_bytes": 0,
+          "sequences_remaining": 0,
+          "session_id": "continuous-1797385301884",
+          "state": "completed"
+        },
+        "output_exposed": false,
+        "provenance": {
+          "acknowledged_tokens": 0,
+          "attempt": 1,
+          "committed_tokens": 640,
+          "exposed_tokens": 0,
+          "generated_tokens": 640,
+          "output_state": "persisted",
+          "parent_result_id": null,
+          "persisted_tokens": 640,
+          "result_id": "epoch-006:result:attempt-1",
+          "text_persisted": false
+        },
+        "recovery_decision": null,
+        "recovery_required": false,
+        "served_tokens": 640,
+        "state": "completed",
+        "workload_id": "epoch-006"
+      },
+      "target_duration_ms": 19000,
+      "tick": {
+        "admitted": [
+          "epoch-006"
+        ],
+        "completed": [
+          "epoch-006"
+        ],
+        "deferred": [],
+        "failed": [],
+        "gep_explanation": "admitted 1 workload(s) at the supervision boundary",
+        "gep_planning_ns": 5109,
+        "gep_selected": [
+          "epoch-006"
+        ],
+        "journal_sequence": 109,
+        "remaining": 0,
+        "state": "idle"
+      },
+      "wall_ns": 19384487395,
+      "workload_id": "epoch-006"
+    },
+    {
+      "all_outcomes_attributed": true,
+      "authorized_restart": true,
+      "cancelled": 0,
+      "completed": 34,
+      "configuration_version": 6,
+      "drained": true,
+      "duration_reached": true,
+      "expected_configuration_version": 6,
+      "failed": 0,
+      "generated_tokens": 272,
+      "ledger_active_bytes": 0,
+      "outcome_count": 34,
+      "phase": "fault-after-admission",
+      "rejected": 0,
+      "replenished_requests": 30,
+      "report_path": "/tmp/r1018_smoke1/reports/fault-fault-after-admission.json",
+      "requested_duration_seconds": 8,
+      "sequences_remaining": 0,
+      "session_id": "continuous-1797385324012",
+      "state": "completed",
+      "submitted": 34,
+      "supervisor_workload": {
+        "attempts": 1,
+        "operation_id": "fault-fault-after-admission:attempt-2",
+        "outcome": {
+          "completed": 34,
+          "detail": "configuration_version=6 wall_ns=8408332231 replenished_requests=30 reconciliation=\"reconciled\"",
+          "failed": 0,
+          "generated_tokens": 272,
+          "ledger_active_bytes": 0,
+          "sequences_remaining": 0,
+          "session_id": "continuous-1797385324012",
+          "state": "completed"
+        },
+        "output_exposed": false,
+        "provenance": {
+          "acknowledged_tokens": 0,
+          "attempt": 2,
+          "committed_tokens": 272,
+          "exposed_tokens": 0,
+          "generated_tokens": 272,
+          "output_state": "persisted",
+          "parent_result_id": null,
+          "persisted_tokens": 272,
+          "result_id": "fault-fault-after-admission:result:attempt-2",
+          "text_persisted": false
+        },
+        "recovery_decision": "restart-from-beginning authorized by r10.18-authorized-recovery",
+        "recovery_required": false,
+        "served_tokens": 272,
+        "state": "completed",
+        "workload_id": "fault-fault-after-admission"
+      },
+      "target_duration_ms": 8000,
+      "tick": {
+        "admitted": [
+          "fault-fault-after-admission"
+        ],
+        "completed": [
+          "fault-fault-after-admission"
+        ],
+        "deferred": [],
+        "failed": [],
+        "gep_explanation": "admitted 1 workload(s) at the supervision boundary",
+        "gep_planning_ns": 9948,
+        "gep_selected": [
+          "fault-fault-after-admission"
+        ],
+        "journal_sequence": 126,
+        "remaining": 0,
+        "state": "idle"
+      },
+      "wall_ns": 8408332231,
+      "workload_id": "fault-fault-after-admission"
+    },
+    {
+      "all_outcomes_attributed": true,
+      "authorized_restart": false,
+      "cancelled": 0,
+      "completed": 35,
+      "configuration_version": 6,
+      "drained": true,
+      "duration_reached": true,
+      "expected_configuration_version": 6,
+      "failed": 0,
+      "generated_tokens": 280,
+      "ledger_active_bytes": 0,
+      "outcome_count": 35,
+      "phase": "epoch-008",
+      "rejected": 0,
+      "replenished_requests": 31,
+      "report_path": "/tmp/r1018_smoke1/reports/epoch-007.json",
+      "requested_duration_seconds": 8,
+      "sequences_remaining": 0,
+      "session_id": "continuous-1797385335096",
+      "state": "completed",
+      "submitted": 35,
+      "supervisor_workload": {
+        "attempts": 0,
+        "operation_id": "epoch-007:attempt-1",
+        "outcome": {
+          "completed": 35,
+          "detail": "configuration_version=6 wall_ns=8360574165 replenished_requests=31 reconciliation=\"reconciled\"",
+          "failed": 0,
+          "generated_tokens": 280,
+          "ledger_active_bytes": 0,
+          "sequences_remaining": 0,
+          "session_id": "continuous-1797385335096",
+          "state": "completed"
+        },
+        "output_exposed": false,
+        "provenance": {
+          "acknowledged_tokens": 0,
+          "attempt": 1,
+          "committed_tokens": 280,
+          "exposed_tokens": 0,
+          "generated_tokens": 280,
+          "output_state": "persisted",
+          "parent_result_id": null,
+          "persisted_tokens": 280,
+          "result_id": "epoch-007:result:attempt-1",
+          "text_persisted": false
+        },
+        "recovery_decision": null,
+        "recovery_required": false,
+        "served_tokens": 280,
+        "state": "completed",
+        "workload_id": "epoch-007"
+      },
+      "target_duration_ms": 8000,
+      "tick": {
+        "admitted": [
+          "epoch-007"
+        ],
+        "completed": [
+          "epoch-007"
+        ],
+        "deferred": [],
+        "failed": [],
+        "gep_explanation": "admitted 1 workload(s) at the supervision boundary",
+        "gep_planning_ns": 5684,
+        "gep_selected": [
+          "epoch-007"
+        ],
+        "journal_sequence": 132,
+        "remaining": 0,
+        "state": "idle"
+      },
+      "wall_ns": 8360574165,
+      "workload_id": "epoch-007"
+    }
+  ],
+  "events": [
+    {
+      "active_max_prefill_tokens_after": 64,
+      "active_version_after": 2,
+      "applied_state": "applied",
+      "at_seconds": 36,
+      "base_max_prefill_tokens": 128,
+      "base_version": 1,
+      "baseline_path": "/tmp/r1018_smoke1/events/adaptation-1-baseline.json",
+      "bundle_path": "/tmp/r1018_smoke1/events/adaptation-1-bundle.json",
+      "campaign_elapsed_seconds": 41,
+      "candidate_max_prefill_tokens": 64,
+      "candidate_observation_version": 2,
+      "closed_loop_path": "/tmp/r1018_smoke1/events/adaptation-1-closed-loop.json",
+      "decision_verdict": "promote",
+      "kind": "adaptation",
+      "label": "adaptation-1",
+      "reconciliation": {
+        "label": "adaptation-1",
+        "reconcile": {
+          "active_configuration_version": 2,
+          "consistent": true,
+          "effective_configuration": {
+            "config": {
+              "max_active": 4,
+              "max_batch_tokens": 512,
+              "max_prefill_tokens": 64,
+              "policy": "balanced"
+            },
+            "schema_version": 1,
+            "updated_at_unix_ms": 1797385200792,
+            "version": 2
+          },
+          "missing_operation_versions": [],
+          "pending_adaptations": [],
+          "recorded_operation_versions": [
+            1,
+            2
+          ],
+          "recovery_actions": [],
+          "registry_problems": []
+        },
+        "snapshot": {
+          "checksum": 2729694515942582656,
+          "generation": 3,
+          "hit": false,
+          "journal_sequence": 29,
+          "operations": 3,
+          "previous_generation": 2,
+          "schema_version": 1
+        }
+      },
+      "rollback_present": false,
+      "transition": {
+        "label": "adaptation-1",
+        "new_session": "endurance-adaptation-1-v2-1797385202534",
+        "new_version": 2,
+        "old_session": "session-0",
+        "old_version": 1,
+        "session_generation": 1
+      }
+    },
+    {
+      "at_seconds": 61,
+      "campaign_elapsed_seconds": 64,
+      "kind": "transition",
+      "label": "transition-1",
+      "new_max_prefill_tokens": 128,
+      "new_version": 3,
+      "old_version": 2,
+      "reconciliation": {
+        "label": "transition-1",
+        "reconcile": {
+          "active_configuration_version": 3,
+          "consistent": true,
+          "effective_configuration": {
+            "config": {
+              "max_active": 4,
+              "max_batch_tokens": 512,
+              "max_prefill_tokens": 128,
+              "policy": "balanced"
+            },
+            "schema_version": 1,
+            "updated_at_unix_ms": 1797385225603,
+            "version": 3
+          },
+          "missing_operation_versions": [],
+          "pending_adaptations": [],
+          "recorded_operation_versions": [
+            1,
+            2,
+            3
+          ],
+          "recovery_actions": [],
+          "registry_problems": []
+        },
+        "snapshot": {
+          "checksum": 5614526554850705146,
+          "generation": 5,
+          "hit": false,
+          "journal_sequence": 43,
+          "operations": 4,
+          "previous_generation": 4,
+          "schema_version": 1
+        }
+      },
+      "transition": {
+        "label": "transition-1",
+        "new_session": "endurance-transition-1-v3-1797385225605",
+        "new_version": 3,
+        "old_session": "endurance-adaptation-1-v2-1797385202534",
+        "old_version": 2,
+        "session_generation": 2
+      }
+    },
+    {
+      "at_seconds": 86,
+      "authorization": {
+        "applied": true,
+        "attempts": 1,
+        "authorization": "r10.18-authorized-recovery",
+        "mode": "restart_from_beginning",
+        "operation_id": "fault-fault-after-intent:attempt-2",
+        "parent_operation_id": "fault-fault-after-intent:attempt-1",
+        "reason": "workload reset to registered for a new logical attempt at Some(1797385248716)",
+        "workload_id": "fault-fault-after-intent"
+      },
+      "authorization_path": "/tmp/r1018_smoke1/events/fault-after-intent-authorize.json",
+      "campaign_elapsed_seconds": 87,
+      "classification": {
+        "classification": "unknown-outcome",
+        "previous_state": "admitted",
+        "replayed": false,
+        "terminal_state": "recovery_required",
+        "workload_id": "fault-fault-after-intent"
+      },
+      "fault_exit_code": 137,
+      "fault_metadata": {
+        "at_unix_ms": 1797385248697,
+        "pid": 174225,
+        "requested_window": "after-intent",
+        "seed": 0,
+        "selected_window": "after-intent"
+      },
+      "fault_window": "after-intent",
+      "fault_worker_pid": 174225,
+      "kind": "fault_recovery",
+      "label": "fault-after-intent",
+      "recovery_path": "/tmp/r1018_smoke1/events/fault-after-intent-recover.json",
+      "recovery_state": "recovery_required",
+      "replayed_operations": 0,
+      "workload_id": "fault-fault-after-intent"
+    },
+    {
+      "active_max_prefill_tokens_after": 128,
+      "active_version_after": 5,
+      "applied_state": "applied",
+      "at_seconds": 111,
+      "base_max_prefill_tokens": 128,
+      "base_version": 3,
+      "baseline_path": "/tmp/r1018_smoke1/events/adaptation-2-baseline.json",
+      "bundle_path": "/tmp/r1018_smoke1/events/adaptation-2-bundle.json",
+      "campaign_elapsed_seconds": 118,
+      "candidate_max_prefill_tokens": 64,
+      "candidate_observation_version": 4,
+      "closed_loop_path": "/tmp/r1018_smoke1/events/adaptation-2-closed-loop.json",
+      "decision_verdict": "reject",
+      "kind": "adaptation",
+      "label": "adaptation-2",
+      "reconciliation": {
+        "label": "adaptation-2",
+        "reconcile": {
+          "active_configuration_version": 5,
+          "consistent": true,
+          "effective_configuration": {
+            "config": {
+              "max_active": 4,
+              "max_batch_tokens": 512,
+              "max_prefill_tokens": 128,
+              "policy": "balanced"
+            },
+            "schema_version": 1,
+            "updated_at_unix_ms": 1797385279316,
+            "version": 5
+          },
+          "missing_operation_versions": [],
+          "pending_adaptations": [],
+          "recorded_operation_versions": [
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "recovery_actions": [],
+          "registry_problems": []
+        },
+        "snapshot": {
+          "checksum": 53592114728426023,
+          "generation": 9,
+          "hit": false,
+          "journal_sequence": 89,
+          "operations": 8,
+          "previous_generation": 8,
+          "schema_version": 1
+        }
+      },
+      "rollback_present": true,
+      "transition": {
+        "label": "adaptation-2",
+        "new_session": "endurance-adaptation-2-v5-1797385279334",
+        "new_version": 5,
+        "old_session": "endurance-transition-1-v3-1797385225605",
+        "old_version": 3,
+        "session_generation": 3
+      }
+    },
+    {
+      "at_seconds": 136,
+      "campaign_elapsed_seconds": 139,
+      "kind": "transition",
+      "label": "transition-2",
+      "new_max_prefill_tokens": 256,
+      "new_version": 6,
+      "old_version": 5,
+      "reconciliation": {
+        "label": "transition-2",
+        "reconcile": {
+          "active_configuration_version": 6,
+          "consistent": true,
+          "effective_configuration": {
+            "config": {
+              "max_active": 4,
+              "max_batch_tokens": 512,
+              "max_prefill_tokens": 256,
+              "policy": "balanced"
+            },
+            "schema_version": 1,
+            "updated_at_unix_ms": 1797385300420,
+            "version": 6
+          },
+          "missing_operation_versions": [],
+          "pending_adaptations": [],
+          "recorded_operation_versions": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6
+          ],
+          "recovery_actions": [],
+          "registry_problems": []
+        },
+        "snapshot": {
+          "checksum": 16013998524993525811,
+          "generation": 11,
+          "hit": false,
+          "journal_sequence": 103,
+          "operations": 9,
+          "previous_generation": 10,
+          "schema_version": 1
+        }
+      },
+      "transition": {
+        "label": "transition-2",
+        "new_session": "endurance-transition-2-v6-1797385300423",
+        "new_version": 6,
+        "old_session": "endurance-adaptation-2-v5-1797385279334",
+        "old_version": 5,
+        "session_generation": 4
+      }
+    },
+    {
+      "at_seconds": 158,
+      "authorization": {
+        "applied": true,
+        "attempts": 1,
+        "authorization": "r10.18-authorized-recovery",
+        "mode": "restart_from_beginning",
+        "operation_id": "fault-fault-after-admission:attempt-2",
+        "parent_operation_id": "fault-fault-after-admission:attempt-1",
+        "reason": "workload reset to registered for a new logical attempt at Some(1797385322567)",
+        "workload_id": "fault-fault-after-admission"
+      },
+      "authorization_path": "/tmp/r1018_smoke1/events/fault-after-admission-authorize.json",
+      "campaign_elapsed_seconds": 161,
+      "classification": {
+        "classification": "unknown-outcome",
+        "previous_state": "admitted",
+        "replayed": false,
+        "terminal_state": "recovery_required",
+        "workload_id": "fault-fault-after-admission"
+      },
+      "fault_exit_code": 137,
+      "fault_metadata": {
+        "at_unix_ms": 1797385322539,
+        "pid": 174805,
+        "requested_window": "after-admission",
+        "seed": 0,
+        "selected_window": "after-admission"
+      },
+      "fault_window": "after-admission",
+      "fault_worker_pid": 174805,
+      "kind": "fault_recovery",
+      "label": "fault-after-admission",
+      "recovery_path": "/tmp/r1018_smoke1/events/fault-after-admission-recover.json",
+      "recovery_state": "recovery_required",
+      "replayed_operations": 0,
+      "workload_id": "fault-fault-after-admission"
+    },
+    {
+      "at_seconds": 169,
+      "campaign_elapsed_seconds": 172,
+      "fallback_operations_path": "/tmp/r1018_smoke1/events/registry-snapshot-fault-fallback-operations.json",
+      "fallback_problems_empty": true,
+      "fallback_snapshot_error_null": true,
+      "fault_exit_code": 137,
+      "fault_window": "registry-before-manifest",
+      "fault_worker_pid": 175471,
+      "kind": "registry_snapshot_fault",
+      "label": "registry-snapshot-fault",
+      "recovery": {
+        "label": "registry-snapshot-fault",
+        "reconcile": {
+          "active_configuration_version": 6,
+          "consistent": true,
+          "effective_configuration": {
+            "config": {
+              "max_active": 4,
+              "max_batch_tokens": 512,
+              "max_prefill_tokens": 256,
+              "policy": "balanced"
+            },
+            "schema_version": 1,
+            "updated_at_unix_ms": 1797385300420,
+            "version": 6
+          },
+          "missing_operation_versions": [],
+          "pending_adaptations": [],
+          "recorded_operation_versions": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6
+          ],
+          "recovery_actions": [],
+          "registry_problems": []
+        },
+        "snapshot": {
+          "checksum": 16919894023924230624,
+          "generation": 14,
+          "hit": false,
+          "journal_sequence": 126,
+          "operations": 10,
+          "previous_generation": 13,
+          "schema_version": 1
+        }
+      },
+      "snapshot_generation": 13
+    }
+  ],
+  "final_configuration_version": 6,
+  "final_snapshot": {
+    "active_session_id": "endurance-transition-2-v6-1797385300423",
+    "admission_paused": false,
+    "clean_shutdown": true,
+    "configuration_version": 6,
+    "generation": 63,
+    "journal_path": "/tmp/r1018_smoke1/journal.jsonl",
+    "last_gep_decision": {
+      "abstained": false,
+      "arbitration_id": "supervision-arb-1797385333666",
+      "committed_operations_unchanged": true,
+      "decisions": [
+        {
+          "fair_score": 0,
+          "reason": "fits current slots and resource budget",
+          "verdict": "admit",
+          "workload_id": "epoch-007"
+        }
+      ],
+      "explanation": "admitted 1 workload(s) at the supervision boundary",
+      "feasible": true,
+      "planning_ns": 5684,
+      "schema_version": 1,
+      "selected": [
+        "epoch-007"
+      ]
+    },
+    "last_heartbeat_unix_ms": 1797385333666,
+    "limitations": [
+      "foreground supervisor only; no system service installation",
+      "committed native operations are never replayed after interruption"
+    ],
+    "pending_recovery": [],
+    "policy": {
+      "automatic_recovery": false,
+      "host_budget_bytes": 536870912,
+      "max_active_workloads": 1,
+      "max_queue": 32,
+      "policy_id": "default-supervisor",
+      "recovery_cooldown_ms": 60000,
+      "schema_version": 1,
+      "version": 1,
+      "vram_budget_bytes": 0,
+      "weights": {}
+    },
+    "schema_version": 1,
+    "sequence": 133,
+    "session_generation": 4,
+    "started_at_unix_ms": 1797385160985,
+    "state": "stopped",
+    "supervisor_id": "supervisor-1797385160985",
+    "transition_phase": "idle",
+    "workloads": [
+      {
+        "admitted_at_unix_ms": 1797385160987,
+        "attempts": 0,
+        "completed_at_unix_ms": 1797385184004,
+        "created_at_unix_ms": 1797385160986,
+        "error": null,
+        "estimated_host_bytes": 8388608,
+        "estimated_vram_bytes": 0,
+        "execution": {
+          "batch": 512,
+          "context": 512,
+          "execution_kind": "continuous",
+          "headroom_bytes": 33554432,
+          "max_tokens": 8,
+          "model_path": "/mnt/ssd-2tb/models/qwen2.5-1.5b-instruct-q4_0/qwen2.5-1.5b-instruct-q4_0.gguf",
+          "prompt": null,
+          "requests_json": "/tmp/r1018_smoke1/scenario_requests.json",
+          "ubatch": 512
+        },
+        "last_reconciled_unix_ms": 1797385184004,
+        "operation_id": "epoch-000:attempt-1",
+        "outcome": {
+          "completed": 85,
+          "detail": "configuration_version=1 wall_ns=20479894849 replenished_requests=81 reconciliation=\"reconciled\"",
+          "failed": 0,
+          "generated_tokens": 680,
+          "ledger_active_bytes": 0,
+          "sequences_remaining": 0,
+          "session_id": "continuous-1797385162430",
+          "state": "completed"
+        },
+        "output_exposed": false,
+        "parent_operation_id": null,
+        "parent_result_id": null,
+        "priority": 1,
+        "provenance": {
+          "acknowledged_tokens": 0,
+          "attempt": 1,
+          "committed_tokens": 680,
+          "exposed_tokens": 0,
+          "generated_tokens": 680,
+          "output_state": "persisted",
+          "parent_result_id": null,
+          "persisted_tokens": 680,
+          "result_id": "epoch-000:result:attempt-1",
+          "text_persisted": false
+        },
+        "recovery_decision": null,
+        "recovery_required": false,
+        "served_tokens": 680,
+        "state": "completed",
+        "weight": 4,
+        "workload_id": "epoch-000",
+        "workload_key": null
+      },
+      {
+        "admitted_at_unix_ms": 1797385184046,
+        "attempts": 0,
+        "completed_at_unix_ms": 1797385199057,
+        "created_at_unix_ms": 1797385184046,
+        "error": null,
+        "estimated_host_bytes": 8388608,
+        "estimated_vram_bytes": 0,
+        "execution": {
+          "batch": 512,
+          "context": 512,
+          "execution_kind": "continuous",
+          "headroom_bytes": 33554432,
+          "max_tokens": 8,
+          "model_path": "/mnt/ssd-2tb/models/qwen2.5-1.5b-instruct-q4_0/qwen2.5-1.5b-instruct-q4_0.gguf",
+          "prompt": null,
+          "requests_json": "/tmp/r1018_smoke1/scenario_requests.json",
+          "ubatch": 512
+        },
+        "last_reconciled_unix_ms": 1797385199057,
+        "operation_id": "epoch-001:attempt-1",
+        "outcome": {
+          "completed": 55,
+          "detail": "configuration_version=1 wall_ns=13360839067 replenished_requests=51 reconciliation=\"reconciled\"",
+          "failed": 0,
+          "generated_tokens": 440,
+          "ledger_active_bytes": 0,
+          "sequences_remaining": 0,
+          "session_id": "continuous-1797385185472",
+          "state": "completed"
+        },
+        "output_exposed": false,
+        "parent_operation_id": null,
+        "parent_result_id": null,
+        "priority": 1,
+        "provenance": {
+          "acknowledged_tokens": 0,
+          "attempt": 1,
+          "committed_tokens": 440,
+          "exposed_tokens": 0,
+          "generated_tokens": 440,
+          "output_state": "persisted",
+          "parent_result_id": null,
+          "persisted_tokens": 440,
+          "result_id": "epoch-001:result:attempt-1",
+          "text_persisted": false
+        },
+        "recovery_decision": null,
+        "recovery_required": false,
+        "served_tokens": 440,
+        "state": "completed",
+        "weight": 4,
+        "workload_id": "epoch-001",
+        "workload_key": null
+      },
+      {
+        "admitted_at_unix_ms": 1797385202555,
+        "attempts": 0,
+        "completed_at_unix_ms": 1797385225571,
+        "created_at_unix_ms": 1797385202555,
+        "error": null,
+        "estimated_host_bytes": 8388608,
+        "estimated_vram_bytes": 0,
+        "execution": {
+          "batch": 512,
+          "context": 512,
+          "execution_kind": "continuous",
+          "headroom_bytes": 33554432,
+          "max_tokens": 8,
+          "model_path": "/mnt/ssd-2tb/models/qwen2.5-1.5b-instruct-q4_0/qwen2.5-1.5b-instruct-q4_0.gguf",
+          "prompt": null,
+          "requests_json": "/tmp/r1018_smoke1/scenario_requests.json",
+          "ubatch": 512
+        },
+        "last_reconciled_unix_ms": 1797385225571,
+        "operation_id": "epoch-002:attempt-1",
+        "outcome": {
+          "completed": 83,
+          "detail": "configuration_version=2 wall_ns=20533858606 replenished_requests=79 reconciliation=\"reconciled\"",
+          "failed": 0,
+          "generated_tokens": 664,
+          "ledger_active_bytes": 0,
+          "sequences_remaining": 0,
+          "session_id": "continuous-1797385203988",
+          "state": "completed"
+        },
+        "output_exposed": false,
+        "parent_operation_id": null,
+        "parent_result_id": null,
+        "priority": 1,
+        "provenance": {
+          "acknowledged_tokens": 0,
+          "attempt": 1,
+          "committed_tokens": 664,
+          "exposed_tokens": 0,
+          "generated_tokens": 664,
+          "output_state": "persisted",
+          "parent_result_id": null,
+          "persisted_tokens": 664,
+          "result_id": "epoch-002:result:attempt-1",
+          "text_persisted": false
+        },
+        "recovery_decision": null,
+        "recovery_required": false,
+        "served_tokens": 664,
+        "state": "completed",
+        "weight": 4,
+        "workload_id": "epoch-002",
+        "workload_key": null
+      },
+      {
+        "admitted_at_unix_ms": 1797385225626,
+        "attempts": 0,
+        "completed_at_unix_ms": 1797385248644,
+        "created_at_unix_ms": 1797385225626,
+        "error": null,
+        "estimated_host_bytes": 8388608,
+        "estimated_vram_bytes": 0,
+        "execution": {
+          "batch": 512,
+          "context": 512,
+          "execution_kind": "continuous",
+          "headroom_bytes": 33554432,
+          "max_tokens": 8,
+          "model_path": "/mnt/ssd-2tb/models/qwen2.5-1.5b-instruct-q4_0/qwen2.5-1.5b-instruct-q4_0.gguf",
+          "prompt": null,
+          "requests_json": "/tmp/r1018_smoke1/scenario_requests.json",
+          "ubatch": 512
+        },
+        "last_reconciled_unix_ms": 1797385248644,
+        "operation_id": "epoch-003:attempt-1",
+        "outcome": {
+          "completed": 85,
+          "detail": "configuration_version=3 wall_ns=20427642184 replenished_requests=81 reconciliation=\"reconciled\"",
+          "failed": 0,
+          "generated_tokens": 680,
+          "ledger_active_bytes": 0,
+          "sequences_remaining": 0,
+          "session_id": "continuous-1797385227072",
+          "state": "completed"
+        },
+        "output_exposed": false,
+        "parent_operation_id": null,
+        "parent_result_id": null,
+        "priority": 1,
+        "provenance": {
+          "acknowledged_tokens": 0,
+          "attempt": 1,
+          "committed_tokens": 680,
+          "exposed_tokens": 0,
+          "generated_tokens": 680,
+          "output_state": "persisted",
+          "parent_result_id": null,
+          "persisted_tokens": 680,
+          "result_id": "epoch-003:result:attempt-1",
+          "text_persisted": false
+        },
+        "recovery_decision": null,
+        "recovery_required": false,
+        "served_tokens": 680,
+        "state": "completed",
+        "weight": 4,
+        "workload_id": "epoch-003",
+        "workload_key": null
+      },
+      {
+        "admitted_at_unix_ms": 1797385248720,
+        "attempts": 1,
+        "completed_at_unix_ms": 1797385271738,
+        "created_at_unix_ms": 1797385248697,
+        "error": null,
+        "estimated_host_bytes": 8388608,
+        "estimated_vram_bytes": 0,
+        "execution": {
+          "batch": 512,
+          "context": 512,
+          "execution_kind": "continuous",
+          "headroom_bytes": 33554432,
+          "max_tokens": 8,
+          "model_path": "/mnt/ssd-2tb/models/qwen2.5-1.5b-instruct-q4_0/qwen2.5-1.5b-instruct-q4_0.gguf",
+          "prompt": null,
+          "requests_json": "/tmp/r1018_smoke1/scenario_requests.json",
+          "ubatch": 512
+        },
+        "last_reconciled_unix_ms": 1797385271738,
+        "operation_id": "fault-fault-after-intent:attempt-2",
+        "outcome": {
+          "completed": 85,
+          "detail": "configuration_version=3 wall_ns=20606038385 replenished_requests=81 reconciliation=\"reconciled\"",
+          "failed": 0,
+          "generated_tokens": 680,
+          "ledger_active_bytes": 0,
+          "sequences_remaining": 0,
+          "session_id": "continuous-1797385250158",
+          "state": "completed"
+        },
+        "output_exposed": false,
+        "parent_operation_id": "fault-fault-after-intent:attempt-1",
+        "parent_result_id": null,
+        "priority": 1,
+        "provenance": {
+          "acknowledged_tokens": 0,
+          "attempt": 2,
+          "committed_tokens": 680,
+          "exposed_tokens": 0,
+          "generated_tokens": 680,
+          "output_state": "persisted",
+          "parent_result_id": null,
+          "persisted_tokens": 680,
+          "result_id": "fault-fault-after-intent:result:attempt-2",
+          "text_persisted": false
+        },
+        "recovery_decision": "restart-from-beginning authorized by r10.18-authorized-recovery",
+        "recovery_required": false,
+        "served_tokens": 680,
+        "state": "completed",
+        "weight": 4,
+        "workload_id": "fault-fault-after-intent",
+        "workload_key": null
+      },
+      {
+        "admitted_at_unix_ms": 1797385271788,
+        "attempts": 0,
+        "completed_at_unix_ms": 1797385275791,
+        "created_at_unix_ms": 1797385271788,
+        "error": null,
+        "estimated_host_bytes": 8388608,
+        "estimated_vram_bytes": 0,
+        "execution": {
+          "batch": 512,
+          "context": 512,
+          "execution_kind": "continuous",
+          "headroom_bytes": 33554432,
+          "max_tokens": 8,
+          "model_path": "/mnt/ssd-2tb/models/qwen2.5-1.5b-instruct-q4_0/qwen2.5-1.5b-instruct-q4_0.gguf",
+          "prompt": null,
+          "requests_json": "/tmp/r1018_smoke1/scenario_requests.json",
+          "ubatch": 512
+        },
+        "last_reconciled_unix_ms": 1797385275791,
+        "operation_id": "epoch-004:attempt-1",
+        "outcome": {
+          "completed": 7,
+          "detail": "configuration_version=3 wall_ns=1418955681 replenished_requests=3 reconciliation=\"reconciled\"",
+          "failed": 0,
+          "generated_tokens": 56,
+          "ledger_active_bytes": 0,
+          "sequences_remaining": 0,
+          "session_id": "continuous-1797385273213",
+          "state": "completed"
+        },
+        "output_exposed": false,
+        "parent_operation_id": null,
+        "parent_result_id": null,
+        "priority": 1,
+        "provenance": {
+          "acknowledged_tokens": 0,
+          "attempt": 1,
+          "committed_tokens": 56,
+          "exposed_tokens": 0,
+          "generated_tokens": 56,
+          "output_state": "persisted",
+          "parent_result_id": null,
+          "persisted_tokens": 56,
+          "result_id": "epoch-004:result:attempt-1",
+          "text_persisted": false
+        },
+        "recovery_decision": null,
+        "recovery_required": false,
+        "served_tokens": 56,
+        "state": "completed",
+        "weight": 4,
+        "workload_id": "epoch-004",
+        "workload_key": null
+      },
+      {
+        "admitted_at_unix_ms": 1797385279362,
+        "attempts": 0,
+        "completed_at_unix_ms": 1797385300383,
+        "created_at_unix_ms": 1797385279362,
+        "error": null,
+        "estimated_host_bytes": 8388608,
+        "estimated_vram_bytes": 0,
+        "execution": {
+          "batch": 512,
+          "context": 512,
+          "execution_kind": "continuous",
+          "headroom_bytes": 33554432,
+          "max_tokens": 8,
+          "model_path": "/mnt/ssd-2tb/models/qwen2.5-1.5b-instruct-q4_0/qwen2.5-1.5b-instruct-q4_0.gguf",
+          "prompt": null,
+          "requests_json": "/tmp/r1018_smoke1/scenario_requests.json",
+          "ubatch": 512
+        },
+        "last_reconciled_unix_ms": 1797385300383,
+        "operation_id": "epoch-005:attempt-1",
+        "outcome": {
+          "completed": 77,
+          "detail": "configuration_version=5 wall_ns=18616406136 replenished_requests=73 reconciliation=\"reconciled\"",
+          "failed": 0,
+          "generated_tokens": 616,
+          "ledger_active_bytes": 0,
+          "sequences_remaining": 0,
+          "session_id": "continuous-1797385280802",
+          "state": "completed"
+        },
+        "output_exposed": false,
+        "parent_operation_id": null,
+        "parent_result_id": null,
+        "priority": 1,
+        "provenance": {
+          "acknowledged_tokens": 0,
+          "attempt": 1,
+          "committed_tokens": 616,
+          "exposed_tokens": 0,
+          "generated_tokens": 616,
+          "output_state": "persisted",
+          "parent_result_id": null,
+          "persisted_tokens": 616,
+          "result_id": "epoch-005:result:attempt-1",
+          "text_persisted": false
+        },
+        "recovery_decision": null,
+        "recovery_required": false,
+        "served_tokens": 616,
+        "state": "completed",
+        "weight": 4,
+        "workload_id": "epoch-005",
+        "workload_key": null
+      },
+      {
+        "admitted_at_unix_ms": 1797385300452,
+        "attempts": 0,
+        "completed_at_unix_ms": 1797385322468,
+        "created_at_unix_ms": 1797385300451,
+        "error": null,
+        "estimated_host_bytes": 8388608,
+        "estimated_vram_bytes": 0,
+        "execution": {
+          "batch": 512,
+          "context": 512,
+          "execution_kind": "continuous",
+          "headroom_bytes": 33554432,
+          "max_tokens": 8,
+          "model_path": "/mnt/ssd-2tb/models/qwen2.5-1.5b-instruct-q4_0/qwen2.5-1.5b-instruct-q4_0.gguf",
+          "prompt": null,
+          "requests_json": "/tmp/r1018_smoke1/scenario_requests.json",
+          "ubatch": 512
+        },
+        "last_reconciled_unix_ms": 1797385322468,
+        "operation_id": "epoch-006:attempt-1",
+        "outcome": {
+          "completed": 80,
+          "detail": "configuration_version=6 wall_ns=19384487395 replenished_requests=76 reconciliation=\"reconciled\"",
+          "failed": 0,
+          "generated_tokens": 640,
+          "ledger_active_bytes": 0,
+          "sequences_remaining": 0,
+          "session_id": "continuous-1797385301884",
+          "state": "completed"
+        },
+        "output_exposed": false,
+        "parent_operation_id": null,
+        "parent_result_id": null,
+        "priority": 1,
+        "provenance": {
+          "acknowledged_tokens": 0,
+          "attempt": 1,
+          "committed_tokens": 640,
+          "exposed_tokens": 0,
+          "generated_tokens": 640,
+          "output_state": "persisted",
+          "parent_result_id": null,
+          "persisted_tokens": 640,
+          "result_id": "epoch-006:result:attempt-1",
+          "text_persisted": false
+        },
+        "recovery_decision": null,
+        "recovery_required": false,
+        "served_tokens": 640,
+        "state": "completed",
+        "weight": 4,
+        "workload_id": "epoch-006",
+        "workload_key": null
+      },
+      {
+        "admitted_at_unix_ms": 1797385322574,
+        "attempts": 1,
+        "completed_at_unix_ms": 1797385333582,
+        "created_at_unix_ms": 1797385322538,
+        "error": null,
+        "estimated_host_bytes": 8388608,
+        "estimated_vram_bytes": 0,
+        "execution": {
+          "batch": 512,
+          "context": 512,
+          "execution_kind": "continuous",
+          "headroom_bytes": 33554432,
+          "max_tokens": 8,
+          "model_path": "/mnt/ssd-2tb/models/qwen2.5-1.5b-instruct-q4_0/qwen2.5-1.5b-instruct-q4_0.gguf",
+          "prompt": null,
+          "requests_json": "/tmp/r1018_smoke1/scenario_requests.json",
+          "ubatch": 512
+        },
+        "last_reconciled_unix_ms": 1797385333582,
+        "operation_id": "fault-fault-after-admission:attempt-2",
+        "outcome": {
+          "completed": 34,
+          "detail": "configuration_version=6 wall_ns=8408332231 replenished_requests=30 reconciliation=\"reconciled\"",
+          "failed": 0,
+          "generated_tokens": 272,
+          "ledger_active_bytes": 0,
+          "sequences_remaining": 0,
+          "session_id": "continuous-1797385324012",
+          "state": "completed"
+        },
+        "output_exposed": false,
+        "parent_operation_id": "fault-fault-after-admission:attempt-1",
+        "parent_result_id": null,
+        "priority": 1,
+        "provenance": {
+          "acknowledged_tokens": 0,
+          "attempt": 2,
+          "committed_tokens": 272,
+          "exposed_tokens": 0,
+          "generated_tokens": 272,
+          "output_state": "persisted",
+          "parent_result_id": null,
+          "persisted_tokens": 272,
+          "result_id": "fault-fault-after-admission:result:attempt-2",
+          "text_persisted": false
+        },
+        "recovery_decision": "restart-from-beginning authorized by r10.18-authorized-recovery",
+        "recovery_required": false,
+        "served_tokens": 272,
+        "state": "completed",
+        "weight": 4,
+        "workload_id": "fault-fault-after-admission",
+        "workload_key": null
+      },
+      {
+        "admitted_at_unix_ms": 1797385333666,
+        "attempts": 0,
+        "completed_at_unix_ms": 1797385343674,
+        "created_at_unix_ms": 1797385333665,
+        "error": null,
+        "estimated_host_bytes": 8388608,
+        "estimated_vram_bytes": 0,
+        "execution": {
+          "batch": 512,
+          "context": 512,
+          "execution_kind": "continuous",
+          "headroom_bytes": 33554432,
+          "max_tokens": 8,
+          "model_path": "/mnt/ssd-2tb/models/qwen2.5-1.5b-instruct-q4_0/qwen2.5-1.5b-instruct-q4_0.gguf",
+          "prompt": null,
+          "requests_json": "/tmp/r1018_smoke1/scenario_requests.json",
+          "ubatch": 512
+        },
+        "last_reconciled_unix_ms": 1797385343674,
+        "operation_id": "epoch-007:attempt-1",
+        "outcome": {
+          "completed": 35,
+          "detail": "configuration_version=6 wall_ns=8360574165 replenished_requests=31 reconciliation=\"reconciled\"",
+          "failed": 0,
+          "generated_tokens": 280,
+          "ledger_active_bytes": 0,
+          "sequences_remaining": 0,
+          "session_id": "continuous-1797385335096",
+          "state": "completed"
+        },
+        "output_exposed": false,
+        "parent_operation_id": null,
+        "parent_result_id": null,
+        "priority": 1,
+        "provenance": {
+          "acknowledged_tokens": 0,
+          "attempt": 1,
+          "committed_tokens": 280,
+          "exposed_tokens": 0,
+          "generated_tokens": 280,
+          "output_state": "persisted",
+          "parent_result_id": null,
+          "persisted_tokens": 280,
+          "result_id": "epoch-007:result:attempt-1",
+          "text_persisted": false
+        },
+        "recovery_decision": null,
+        "recovery_required": false,
+        "served_tokens": 280,
+        "state": "completed",
+        "weight": 4,
+        "workload_id": "epoch-007",
+        "workload_key": null
+      }
+    ]
+  },
+  "initial_event_plan": [
+    [
+      "adaptation-1",
+      36
+    ],
+    [
+      "transition-1",
+      61
+    ],
+    [
+      "fault-after-intent",
+      86
+    ],
+    [
+      "adaptation-2",
+      111
+    ],
+    [
+      "transition-2",
+      136
+    ],
+    [
+      "fault-after-admission",
+      158
+    ],
+    [
+      "registry-snapshot-fault",
+      169
+    ]
+  ],
+  "journal_health": {
+    "corrupt_records": 0,
+    "duplicate_records": 0,
+    "last_sequence": 133,
+    "max_records": 4096,
+    "out_of_order_records": 0,
+    "records": 133,
+    "retained": 133,
+    "trailing_incomplete": 0
+  },
+  "operations": {
+    "active_count": 0,
+    "journal_sequence": 133,
+    "operations_count": 10,
+    "path": "/tmp/r1018_smoke1/events/final-operations.json",
+    "problems": [],
+    "replayed_records": 1,
+    "snapshot_error": null,
+    "snapshot_generation": 16,
+    "snapshot_sequence": 132
+  },
+  "plan": [
+    {
+      "at_seconds": 36,
+      "kind": "adaptation-1"
+    },
+    {
+      "at_seconds": 61,
+      "kind": "transition-1"
+    },
+    {
+      "at_seconds": 86,
+      "kind": "fault-after-intent"
+    },
+    {
+      "at_seconds": 111,
+      "kind": "adaptation-2"
+    },
+    {
+      "at_seconds": 136,
+      "kind": "transition-2"
+    },
+    {
+      "at_seconds": 158,
+      "kind": "fault-after-admission"
+    },
+    {
+      "at_seconds": 169,
+      "kind": "registry-snapshot-fault"
+    }
+  ],
+  "pre_shutdown_snapshot_workloads": [
+    {
+      "admitted_at_unix_ms": 1797385160987,
+      "attempts": 0,
+      "completed_at_unix_ms": 1797385184004,
+      "created_at_unix_ms": 1797385160986,
+      "error": null,
+      "estimated_host_bytes": 8388608,
+      "estimated_vram_bytes": 0,
+      "execution": {
+        "batch": 512,
+        "context": 512,
+        "execution_kind": "continuous",
+        "headroom_bytes": 33554432,
+        "max_tokens": 8,
+        "model_path": "/mnt/ssd-2tb/models/qwen2.5-1.5b-instruct-q4_0/qwen2.5-1.5b-instruct-q4_0.gguf",
+        "prompt": null,
+        "requests_json": "/tmp/r1018_smoke1/scenario_requests.json",
+        "ubatch": 512
+      },
+      "last_reconciled_unix_ms": 1797385184004,
+      "operation_id": "epoch-000:attempt-1",
+      "outcome": {
+        "completed": 85,
+        "detail": "configuration_version=1 wall_ns=20479894849 replenished_requests=81 reconciliation=\"reconciled\"",
+        "failed": 0,
+        "generated_tokens": 680,
+        "ledger_active_bytes": 0,
+        "sequences_remaining": 0,
+        "session_id": "continuous-1797385162430",
+        "state": "completed"
+      },
+      "output_exposed": false,
+      "parent_operation_id": null,
+      "parent_result_id": null,
+      "priority": 1,
+      "provenance": {
+        "acknowledged_tokens": 0,
+        "attempt": 1,
+        "committed_tokens": 680,
+        "exposed_tokens": 0,
+        "generated_tokens": 680,
+        "output_state": "persisted",
+        "parent_result_id": null,
+        "persisted_tokens": 680,
+        "result_id": "epoch-000:result:attempt-1",
+        "text_persisted": false
+      },
+      "recovery_decision": null,
+      "recovery_required": false,
+      "served_tokens": 680,
+      "state": "completed",
+      "weight": 4,
+      "workload_id": "epoch-000",
+      "workload_key": null
+    },
+    {
+      "admitted_at_unix_ms": 1797385184046,
+      "attempts": 0,
+      "completed_at_unix_ms": 1797385199057,
+      "created_at_unix_ms": 1797385184046,
+      "error": null,
+      "estimated_host_bytes": 8388608,
+      "estimated_vram_bytes": 0,
+      "execution": {
+        "batch": 512,
+        "context": 512,
+        "execution_kind": "continuous",
+        "headroom_bytes": 33554432,
+        "max_tokens": 8,
+        "model_path": "/mnt/ssd-2tb/models/qwen2.5-1.5b-instruct-q4_0/qwen2.5-1.5b-instruct-q4_0.gguf",
+        "prompt": null,
+        "requests_json": "/tmp/r1018_smoke1/scenario_requests.json",
+        "ubatch": 512
+      },
+      "last_reconciled_unix_ms": 1797385199057,
+      "operation_id": "epoch-001:attempt-1",
+      "outcome": {
+        "completed": 55,
+        "detail": "configuration_version=1 wall_ns=13360839067 replenished_requests=51 reconciliation=\"reconciled\"",
+        "failed": 0,
+        "generated_tokens": 440,
+        "ledger_active_bytes": 0,
+        "sequences_remaining": 0,
+        "session_id": "continuous-1797385185472",
+        "state": "completed"
+      },
+      "output_exposed": false,
+      "parent_operation_id": null,
+      "parent_result_id": null,
+      "priority": 1,
+      "provenance": {
+        "acknowledged_tokens": 0,
+        "attempt": 1,
+        "committed_tokens": 440,
+        "exposed_tokens": 0,
+        "generated_tokens": 440,
+        "output_state": "persisted",
+        "parent_result_id": null,
+        "persisted_tokens": 440,
+        "result_id": "epoch-001:result:attempt-1",
+        "text_persisted": false
+      },
+      "recovery_decision": null,
+      "recovery_required": false,
+      "served_tokens": 440,
+      "state": "completed",
+      "weight": 4,
+      "workload_id": "epoch-001",
+      "workload_key": null
+    },
+    {
+      "admitted_at_unix_ms": 1797385202555,
+      "attempts": 0,
+      "completed_at_unix_ms": 1797385225571,
+      "created_at_unix_ms": 1797385202555,
+      "error": null,
+      "estimated_host_bytes": 8388608,
+      "estimated_vram_bytes": 0,
+      "execution": {
+        "batch": 512,
+        "context": 512,
+        "execution_kind": "continuous",
+        "headroom_bytes": 33554432,
+        "max_tokens": 8,
+        "model_path": "/mnt/ssd-2tb/models/qwen2.5-1.5b-instruct-q4_0/qwen2.5-1.5b-instruct-q4_0.gguf",
+        "prompt": null,
+        "requests_json": "/tmp/r1018_smoke1/scenario_requests.json",
+        "ubatch": 512
+      },
+      "last_reconciled_unix_ms": 1797385225571,
+      "operation_id": "epoch-002:attempt-1",
+      "outcome": {
+        "completed": 83,
+        "detail": "configuration_version=2 wall_ns=20533858606 replenished_requests=79 reconciliation=\"reconciled\"",
+        "failed": 0,
+        "generated_tokens": 664,
+        "ledger_active_bytes": 0,
+        "sequences_remaining": 0,
+        "session_id": "continuous-1797385203988",
+        "state": "completed"
+      },
+      "output_exposed": false,
+      "parent_operation_id": null,
+      "parent_result_id": null,
+      "priority": 1,
+      "provenance": {
+        "acknowledged_tokens": 0,
+        "attempt": 1,
+        "committed_tokens": 664,
+        "exposed_tokens": 0,
+        "generated_tokens": 664,
+        "output_state": "persisted",
+        "parent_result_id": null,
+        "persisted_tokens": 664,
+        "result_id": "epoch-002:result:attempt-1",
+        "text_persisted": false
+      },
+      "recovery_decision": null,
+      "recovery_required": false,
+      "served_tokens": 664,
+      "state": "completed",
+      "weight": 4,
+      "workload_id": "epoch-002",
+      "workload_key": null
+    },
+    {
+      "admitted_at_unix_ms": 1797385225626,
+      "attempts": 0,
+      "completed_at_unix_ms": 1797385248644,
+      "created_at_unix_ms": 1797385225626,
+      "error": null,
+      "estimated_host_bytes": 8388608,
+      "estimated_vram_bytes": 0,
+      "execution": {
+        "batch": 512,
+        "context": 512,
+        "execution_kind": "continuous",
+        "headroom_bytes": 33554432,
+        "max_tokens": 8,
+        "model_path": "/mnt/ssd-2tb/models/qwen2.5-1.5b-instruct-q4_0/qwen2.5-1.5b-instruct-q4_0.gguf",
+        "prompt": null,
+        "requests_json": "/tmp/r1018_smoke1/scenario_requests.json",
+        "ubatch": 512
+      },
+      "last_reconciled_unix_ms": 1797385248644,
+      "operation_id": "epoch-003:attempt-1",
+      "outcome": {
+        "completed": 85,
+        "detail": "configuration_version=3 wall_ns=20427642184 replenished_requests=81 reconciliation=\"reconciled\"",
+        "failed": 0,
+        "generated_tokens": 680,
+        "ledger_active_bytes": 0,
+        "sequences_remaining": 0,
+        "session_id": "continuous-1797385227072",
+        "state": "completed"
+      },
+      "output_exposed": false,
+      "parent_operation_id": null,
+      "parent_result_id": null,
+      "priority": 1,
+      "provenance": {
+        "acknowledged_tokens": 0,
+        "attempt": 1,
+        "committed_tokens": 680,
+        "exposed_tokens": 0,
+        "generated_tokens": 680,
+        "output_state": "persisted",
+        "parent_result_id": null,
+        "persisted_tokens": 680,
+        "result_id": "epoch-003:result:attempt-1",
+        "text_persisted": false
+      },
+      "recovery_decision": null,
+      "recovery_required": false,
+      "served_tokens": 680,
+      "state": "completed",
+      "weight": 4,
+      "workload_id": "epoch-003",
+      "workload_key": null
+    },
+    {
+      "admitted_at_unix_ms": 1797385248720,
+      "attempts": 1,
+      "completed_at_unix_ms": 1797385271738,
+      "created_at_unix_ms": 1797385248697,
+      "error": null,
+      "estimated_host_bytes": 8388608,
+      "estimated_vram_bytes": 0,
+      "execution": {
+        "batch": 512,
+        "context": 512,
+        "execution_kind": "continuous",
+        "headroom_bytes": 33554432,
+        "max_tokens": 8,
+        "model_path": "/mnt/ssd-2tb/models/qwen2.5-1.5b-instruct-q4_0/qwen2.5-1.5b-instruct-q4_0.gguf",
+        "prompt": null,
+        "requests_json": "/tmp/r1018_smoke1/scenario_requests.json",
+        "ubatch": 512
+      },
+      "last_reconciled_unix_ms": 1797385271738,
+      "operation_id": "fault-fault-after-intent:attempt-2",
+      "outcome": {
+        "completed": 85,
+        "detail": "configuration_version=3 wall_ns=20606038385 replenished_requests=81 reconciliation=\"reconciled\"",
+        "failed": 0,
+        "generated_tokens": 680,
+        "ledger_active_bytes": 0,
+        "sequences_remaining": 0,
+        "session_id": "continuous-1797385250158",
+        "state": "completed"
+      },
+      "output_exposed": false,
+      "parent_operation_id": "fault-fault-after-intent:attempt-1",
+      "parent_result_id": null,
+      "priority": 1,
+      "provenance": {
+        "acknowledged_tokens": 0,
+        "attempt": 2,
+        "committed_tokens": 680,
+        "exposed_tokens": 0,
+        "generated_tokens": 680,
+        "output_state": "persisted",
+        "parent_result_id": null,
+        "persisted_tokens": 680,
+        "result_id": "fault-fault-after-intent:result:attempt-2",
+        "text_persisted": false
+      },
+      "recovery_decision": "restart-from-beginning authorized by r10.18-authorized-recovery",
+      "recovery_required": false,
+      "served_tokens": 680,
+      "state": "completed",
+      "weight": 4,
+      "workload_id": "fault-fault-after-intent",
+      "workload_key": null
+    },
+    {
+      "admitted_at_unix_ms": 1797385271788,
+      "attempts": 0,
+      "completed_at_unix_ms": 1797385275791,
+      "created_at_unix_ms": 1797385271788,
+      "error": null,
+      "estimated_host_bytes": 8388608,
+      "estimated_vram_bytes": 0,
+      "execution": {
+        "batch": 512,
+        "context": 512,
+        "execution_kind": "continuous",
+        "headroom_bytes": 33554432,
+        "max_tokens": 8,
+        "model_path": "/mnt/ssd-2tb/models/qwen2.5-1.5b-instruct-q4_0/qwen2.5-1.5b-instruct-q4_0.gguf",
+        "prompt": null,
+        "requests_json": "/tmp/r1018_smoke1/scenario_requests.json",
+        "ubatch": 512
+      },
+      "last_reconciled_unix_ms": 1797385275791,
+      "operation_id": "epoch-004:attempt-1",
+      "outcome": {
+        "completed": 7,
+        "detail": "configuration_version=3 wall_ns=1418955681 replenished_requests=3 reconciliation=\"reconciled\"",
+        "failed": 0,
+        "generated_tokens": 56,
+        "ledger_active_bytes": 0,
+        "sequences_remaining": 0,
+        "session_id": "continuous-1797385273213",
+        "state": "completed"
+      },
+      "output_exposed": false,
+      "parent_operation_id": null,
+      "parent_result_id": null,
+      "priority": 1,
+      "provenance": {
+        "acknowledged_tokens": 0,
+        "attempt": 1,
+        "committed_tokens": 56,
+        "exposed_tokens": 0,
+        "generated_tokens": 56,
+        "output_state": "persisted",
+        "parent_result_id": null,
+        "persisted_tokens": 56,
+        "result_id": "epoch-004:result:attempt-1",
+        "text_persisted": false
+      },
+      "recovery_decision": null,
+      "recovery_required": false,
+      "served_tokens": 56,
+      "state": "completed",
+      "weight": 4,
+      "workload_id": "epoch-004",
+      "workload_key": null
+    },
+    {
+      "admitted_at_unix_ms": 1797385279362,
+      "attempts": 0,
+      "completed_at_unix_ms": 1797385300383,
+      "created_at_unix_ms": 1797385279362,
+      "error": null,
+      "estimated_host_bytes": 8388608,
+      "estimated_vram_bytes": 0,
+      "execution": {
+        "batch": 512,
+        "context": 512,
+        "execution_kind": "continuous",
+        "headroom_bytes": 33554432,
+        "max_tokens": 8,
+        "model_path": "/mnt/ssd-2tb/models/qwen2.5-1.5b-instruct-q4_0/qwen2.5-1.5b-instruct-q4_0.gguf",
+        "prompt": null,
+        "requests_json": "/tmp/r1018_smoke1/scenario_requests.json",
+        "ubatch": 512
+      },
+      "last_reconciled_unix_ms": 1797385300383,
+      "operation_id": "epoch-005:attempt-1",
+      "outcome": {
+        "completed": 77,
+        "detail": "configuration_version=5 wall_ns=18616406136 replenished_requests=73 reconciliation=\"reconciled\"",
+        "failed": 0,
+        "generated_tokens": 616,
+        "ledger_active_bytes": 0,
+        "sequences_remaining": 0,
+        "session_id": "continuous-1797385280802",
+        "state": "completed"
+      },
+      "output_exposed": false,
+      "parent_operation_id": null,
+      "parent_result_id": null,
+      "priority": 1,
+      "provenance": {
+        "acknowledged_tokens": 0,
+        "attempt": 1,
+        "committed_tokens": 616,
+        "exposed_tokens": 0,
+        "generated_tokens": 616,
+        "output_state": "persisted",
+        "parent_result_id": null,
+        "persisted_tokens": 616,
+        "result_id": "epoch-005:result:attempt-1",
+        "text_persisted": false
+      },
+      "recovery_decision": null,
+      "recovery_required": false,
+      "served_tokens": 616,
+      "state": "completed",
+      "weight": 4,
+      "workload_id": "epoch-005",
+      "workload_key": null
+    },
+    {
+      "admitted_at_unix_ms": 1797385300452,
+      "attempts": 0,
+      "completed_at_unix_ms": 1797385322468,
+      "created_at_unix_ms": 1797385300451,
+      "error": null,
+      "estimated_host_bytes": 8388608,
+      "estimated_vram_bytes": 0,
+      "execution": {
+        "batch": 512,
+        "context": 512,
+        "execution_kind": "continuous",
+        "headroom_bytes": 33554432,
+        "max_tokens": 8,
+        "model_path": "/mnt/ssd-2tb/models/qwen2.5-1.5b-instruct-q4_0/qwen2.5-1.5b-instruct-q4_0.gguf",
+        "prompt": null,
+        "requests_json": "/tmp/r1018_smoke1/scenario_requests.json",
+        "ubatch": 512
+      },
+      "last_reconciled_unix_ms": 1797385322468,
+      "operation_id": "epoch-006:attempt-1",
+      "outcome": {
+        "completed": 80,
+        "detail": "configuration_version=6 wall_ns=19384487395 replenished_requests=76 reconciliation=\"reconciled\"",
+        "failed": 0,
+        "generated_tokens": 640,
+        "ledger_active_bytes": 0,
+        "sequences_remaining": 0,
+        "session_id": "continuous-1797385301884",
+        "state": "completed"
+      },
+      "output_exposed": false,
+      "parent_operation_id": null,
+      "parent_result_id": null,
+      "priority": 1,
+      "provenance": {
+        "acknowledged_tokens": 0,
+        "attempt": 1,
+        "committed_tokens": 640,
+        "exposed_tokens": 0,
+        "generated_tokens": 640,
+        "output_state": "persisted",
+        "parent_result_id": null,
+        "persisted_tokens": 640,
+        "result_id": "epoch-006:result:attempt-1",
+        "text_persisted": false
+      },
+      "recovery_decision": null,
+      "recovery_required": false,
+      "served_tokens": 640,
+      "state": "completed",
+      "weight": 4,
+      "workload_id": "epoch-006",
+      "workload_key": null
+    },
+    {
+      "admitted_at_unix_ms": 1797385322574,
+      "attempts": 1,
+      "completed_at_unix_ms": 1797385333582,
+      "created_at_unix_ms": 1797385322538,
+      "error": null,
+      "estimated_host_bytes": 8388608,
+      "estimated_vram_bytes": 0,
+      "execution": {
+        "batch": 512,
+        "context": 512,
+        "execution_kind": "continuous",
+        "headroom_bytes": 33554432,
+        "max_tokens": 8,
+        "model_path": "/mnt/ssd-2tb/models/qwen2.5-1.5b-instruct-q4_0/qwen2.5-1.5b-instruct-q4_0.gguf",
+        "prompt": null,
+        "requests_json": "/tmp/r1018_smoke1/scenario_requests.json",
+        "ubatch": 512
+      },
+      "last_reconciled_unix_ms": 1797385333582,
+      "operation_id": "fault-fault-after-admission:attempt-2",
+      "outcome": {
+        "completed": 34,
+        "detail": "configuration_version=6 wall_ns=8408332231 replenished_requests=30 reconciliation=\"reconciled\"",
+        "failed": 0,
+        "generated_tokens": 272,
+        "ledger_active_bytes": 0,
+        "sequences_remaining": 0,
+        "session_id": "continuous-1797385324012",
+        "state": "completed"
+      },
+      "output_exposed": false,
+      "parent_operation_id": "fault-fault-after-admission:attempt-1",
+      "parent_result_id": null,
+      "priority": 1,
+      "provenance": {
+        "acknowledged_tokens": 0,
+        "attempt": 2,
+        "committed_tokens": 272,
+        "exposed_tokens": 0,
+        "generated_tokens": 272,
+        "output_state": "persisted",
+        "parent_result_id": null,
+        "persisted_tokens": 272,
+        "result_id": "fault-fault-after-admission:result:attempt-2",
+        "text_persisted": false
+      },
+      "recovery_decision": "restart-from-beginning authorized by r10.18-authorized-recovery",
+      "recovery_required": false,
+      "served_tokens": 272,
+      "state": "completed",
+      "weight": 4,
+      "workload_id": "fault-fault-after-admission",
+      "workload_key": null
+    },
+    {
+      "admitted_at_unix_ms": 1797385333666,
+      "attempts": 0,
+      "completed_at_unix_ms": 1797385343674,
+      "created_at_unix_ms": 1797385333665,
+      "error": null,
+      "estimated_host_bytes": 8388608,
+      "estimated_vram_bytes": 0,
+      "execution": {
+        "batch": 512,
+        "context": 512,
+        "execution_kind": "continuous",
+        "headroom_bytes": 33554432,
+        "max_tokens": 8,
+        "model_path": "/mnt/ssd-2tb/models/qwen2.5-1.5b-instruct-q4_0/qwen2.5-1.5b-instruct-q4_0.gguf",
+        "prompt": null,
+        "requests_json": "/tmp/r1018_smoke1/scenario_requests.json",
+        "ubatch": 512
+      },
+      "last_reconciled_unix_ms": 1797385343674,
+      "operation_id": "epoch-007:attempt-1",
+      "outcome": {
+        "completed": 35,
+        "detail": "configuration_version=6 wall_ns=8360574165 replenished_requests=31 reconciliation=\"reconciled\"",
+        "failed": 0,
+        "generated_tokens": 280,
+        "ledger_active_bytes": 0,
+        "sequences_remaining": 0,
+        "session_id": "continuous-1797385335096",
+        "state": "completed"
+      },
+      "output_exposed": false,
+      "parent_operation_id": null,
+      "parent_result_id": null,
+      "priority": 1,
+      "provenance": {
+        "acknowledged_tokens": 0,
+        "attempt": 1,
+        "committed_tokens": 280,
+        "exposed_tokens": 0,
+        "generated_tokens": 280,
+        "output_state": "persisted",
+        "parent_result_id": null,
+        "persisted_tokens": 280,
+        "result_id": "epoch-007:result:attempt-1",
+        "text_persisted": false
+      },
+      "recovery_decision": null,
+      "recovery_required": false,
+      "served_tokens": 280,
+      "state": "completed",
+      "weight": 4,
+      "workload_id": "epoch-007",
+      "workload_key": null
+    }
+  ],
+  "reconciliations": [
+    {
+      "active_configuration_version": 1,
+      "consistent": true,
+      "effective_configuration": {
+        "config": {
+          "max_active": 4,
+          "max_batch_tokens": 512,
+          "max_prefill_tokens": 128,
+          "policy": "balanced"
+        },
+        "schema_version": 1,
+        "updated_at_unix_ms": 1797385160985,
+        "version": 1
+      },
+      "missing_operation_versions": [],
+      "pending_adaptations": [],
+      "recorded_operation_versions": [
+        1
+      ],
+      "recovery_actions": [],
+      "registry_problems": []
+    },
+    {
+      "active_configuration_version": 1,
+      "consistent": true,
+      "effective_configuration": {
+        "config": {
+          "max_active": 4,
+          "max_batch_tokens": 512,
+          "max_prefill_tokens": 128,
+          "policy": "balanced"
+        },
+        "schema_version": 1,
+        "updated_at_unix_ms": 1797385160985,
+        "version": 1
+      },
+      "missing_operation_versions": [],
+      "pending_adaptations": [],
+      "recorded_operation_versions": [
+        1
+      ],
+      "recovery_actions": [],
+      "registry_problems": []
+    },
+    {
+      "active_configuration_version": 2,
+      "consistent": true,
+      "effective_configuration": {
+        "config": {
+          "max_active": 4,
+          "max_batch_tokens": 512,
+          "max_prefill_tokens": 64,
+          "policy": "balanced"
+        },
+        "schema_version": 1,
+        "updated_at_unix_ms": 1797385200792,
+        "version": 2
+      },
+      "missing_operation_versions": [],
+      "pending_adaptations": [],
+      "recorded_operation_versions": [
+        1,
+        2
+      ],
+      "recovery_actions": [],
+      "registry_problems": []
+    },
+    {
+      "active_configuration_version": 2,
+      "consistent": true,
+      "effective_configuration": {
+        "config": {
+          "max_active": 4,
+          "max_batch_tokens": 512,
+          "max_prefill_tokens": 64,
+          "policy": "balanced"
+        },
+        "schema_version": 1,
+        "updated_at_unix_ms": 1797385200792,
+        "version": 2
+      },
+      "missing_operation_versions": [],
+      "pending_adaptations": [],
+      "recorded_operation_versions": [
+        1,
+        2
+      ],
+      "recovery_actions": [],
+      "registry_problems": []
+    },
+    {
+      "active_configuration_version": 3,
+      "consistent": true,
+      "effective_configuration": {
+        "config": {
+          "max_active": 4,
+          "max_batch_tokens": 512,
+          "max_prefill_tokens": 128,
+          "policy": "balanced"
+        },
+        "schema_version": 1,
+        "updated_at_unix_ms": 1797385225603,
+        "version": 3
+      },
+      "missing_operation_versions": [],
+      "pending_adaptations": [],
+      "recorded_operation_versions": [
+        1,
+        2,
+        3
+      ],
+      "recovery_actions": [],
+      "registry_problems": []
+    },
+    {
+      "active_configuration_version": 3,
+      "consistent": true,
+      "effective_configuration": {
+        "config": {
+          "max_active": 4,
+          "max_batch_tokens": 512,
+          "max_prefill_tokens": 128,
+          "policy": "balanced"
+        },
+        "schema_version": 1,
+        "updated_at_unix_ms": 1797385225603,
+        "version": 3
+      },
+      "missing_operation_versions": [],
+      "pending_adaptations": [],
+      "recorded_operation_versions": [
+        1,
+        2,
+        3
+      ],
+      "recovery_actions": [],
+      "registry_problems": []
+    },
+    {
+      "active_configuration_version": 3,
+      "consistent": true,
+      "effective_configuration": {
+        "config": {
+          "max_active": 4,
+          "max_batch_tokens": 512,
+          "max_prefill_tokens": 128,
+          "policy": "balanced"
+        },
+        "schema_version": 1,
+        "updated_at_unix_ms": 1797385225603,
+        "version": 3
+      },
+      "missing_operation_versions": [],
+      "pending_adaptations": [],
+      "recorded_operation_versions": [
+        1,
+        2,
+        3
+      ],
+      "recovery_actions": [],
+      "registry_problems": []
+    },
+    {
+      "active_configuration_version": 3,
+      "consistent": true,
+      "effective_configuration": {
+        "config": {
+          "max_active": 4,
+          "max_batch_tokens": 512,
+          "max_prefill_tokens": 128,
+          "policy": "balanced"
+        },
+        "schema_version": 1,
+        "updated_at_unix_ms": 1797385225603,
+        "version": 3
+      },
+      "missing_operation_versions": [],
+      "pending_adaptations": [],
+      "recorded_operation_versions": [
+        1,
+        2,
+        3
+      ],
+      "recovery_actions": [],
+      "registry_problems": []
+    },
+    {
+      "active_configuration_version": 5,
+      "consistent": true,
+      "effective_configuration": {
+        "config": {
+          "max_active": 4,
+          "max_batch_tokens": 512,
+          "max_prefill_tokens": 128,
+          "policy": "balanced"
+        },
+        "schema_version": 1,
+        "updated_at_unix_ms": 1797385279316,
+        "version": 5
+      },
+      "missing_operation_versions": [],
+      "pending_adaptations": [],
+      "recorded_operation_versions": [
+        1,
+        2,
+        3,
+        4,
+        5
+      ],
+      "recovery_actions": [],
+      "registry_problems": []
+    },
+    {
+      "active_configuration_version": 5,
+      "consistent": true,
+      "effective_configuration": {
+        "config": {
+          "max_active": 4,
+          "max_batch_tokens": 512,
+          "max_prefill_tokens": 128,
+          "policy": "balanced"
+        },
+        "schema_version": 1,
+        "updated_at_unix_ms": 1797385279316,
+        "version": 5
+      },
+      "missing_operation_versions": [],
+      "pending_adaptations": [],
+      "recorded_operation_versions": [
+        1,
+        2,
+        3,
+        4,
+        5
+      ],
+      "recovery_actions": [],
+      "registry_problems": []
+    },
+    {
+      "active_configuration_version": 6,
+      "consistent": true,
+      "effective_configuration": {
+        "config": {
+          "max_active": 4,
+          "max_batch_tokens": 512,
+          "max_prefill_tokens": 256,
+          "policy": "balanced"
+        },
+        "schema_version": 1,
+        "updated_at_unix_ms": 1797385300420,
+        "version": 6
+      },
+      "missing_operation_versions": [],
+      "pending_adaptations": [],
+      "recorded_operation_versions": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6
+      ],
+      "recovery_actions": [],
+      "registry_problems": []
+    },
+    {
+      "active_configuration_version": 6,
+      "consistent": true,
+      "effective_configuration": {
+        "config": {
+          "max_active": 4,
+          "max_batch_tokens": 512,
+          "max_prefill_tokens": 256,
+          "policy": "balanced"
+        },
+        "schema_version": 1,
+        "updated_at_unix_ms": 1797385300420,
+        "version": 6
+      },
+      "missing_operation_versions": [],
+      "pending_adaptations": [],
+      "recorded_operation_versions": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6
+      ],
+      "recovery_actions": [],
+      "registry_problems": []
+    },
+    {
+      "active_configuration_version": 6,
+      "consistent": true,
+      "effective_configuration": {
+        "config": {
+          "max_active": 4,
+          "max_batch_tokens": 512,
+          "max_prefill_tokens": 256,
+          "policy": "balanced"
+        },
+        "schema_version": 1,
+        "updated_at_unix_ms": 1797385300420,
+        "version": 6
+      },
+      "missing_operation_versions": [],
+      "pending_adaptations": [],
+      "recorded_operation_versions": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6
+      ],
+      "recovery_actions": [],
+      "registry_problems": []
+    },
+    {
+      "active_configuration_version": 6,
+      "consistent": true,
+      "effective_configuration": {
+        "config": {
+          "max_active": 4,
+          "max_batch_tokens": 512,
+          "max_prefill_tokens": 256,
+          "policy": "balanced"
+        },
+        "schema_version": 1,
+        "updated_at_unix_ms": 1797385300420,
+        "version": 6
+      },
+      "missing_operation_versions": [],
+      "pending_adaptations": [],
+      "recorded_operation_versions": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6
+      ],
+      "recovery_actions": [],
+      "registry_problems": []
+    },
+    {
+      "active_configuration_version": 6,
+      "consistent": true,
+      "effective_configuration": {
+        "config": {
+          "max_active": 4,
+          "max_batch_tokens": 512,
+          "max_prefill_tokens": 256,
+          "policy": "balanced"
+        },
+        "schema_version": 1,
+        "updated_at_unix_ms": 1797385300420,
+        "version": 6
+      },
+      "missing_operation_versions": [],
+      "pending_adaptations": [],
+      "recorded_operation_versions": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6
+      ],
+      "recovery_actions": [],
+      "registry_problems": []
+    }
+  ],
+  "runtime_status_path": "/tmp/r1018_smoke1/events/final-runtime-status.json",
+  "runtime_status_summary": {
+    "journal_health": {
+      "corrupt_records": 0,
+      "duplicate_records": 0,
+      "last_sequence": 133,
+      "max_records": 4096,
+      "out_of_order_records": 0,
+      "records": 133,
+      "retained": 133,
+      "trailing_incomplete": 0
+    },
+    "operation_registry": {
+      "active_operations": 0,
+      "operation_states": {
+        "completed": 10
+      },
+      "operations": 10,
+      "problems": [],
+      "snapshot_generation": 16,
+      "snapshot_sequence": 132
+    },
+    "session": {
+      "active_session_id": "endurance-transition-2-v6-1797385300423",
+      "admission_paused": false,
+      "configuration_version": 6,
+      "pending_recovery": [],
+      "session_generation": 4,
+      "transition_phase": "idle"
+    },
+    "system_memory": {
+      "available_bytes": 11891818496,
+      "sampled_at_unix_ms": 1797385343766,
+      "scope": "host",
+      "semantics": "observed",
+      "source": "procfs:/proc/meminfo",
+      "total_bytes": 16525172736,
+      "units": "bytes"
+    },
+    "unsupported_metrics": {
+      "adaptation": {
+        "reason": "active configuration, feedback state and operation registry are reported directly",
+        "scope": "runtime-config",
+        "source": "config-store+feedback-state+journal",
+        "status": "observed",
+        "units": "version"
+      },
+      "estimator_and_prediction": {
+        "reason": "stage estimator and prediction snapshots are emitted by continuous execution reports, not persisted in supervisor state",
+        "scope": "runtime",
+        "source": null,
+        "status": "unsupported",
+        "units": "ns_per_token"
+      },
+      "gpu_vram": {
+        "reason": "no device query is performed by runtime-status and logical estimates are not physical VRAM",
+        "scope": "device",
+        "source": null,
+        "status": "unsupported",
+        "units": "bytes"
+      },
+      "kv": {
+        "reason": "live KV cache allocation is not exposed outside a running continuous session",
+        "scope": "live-session",
+        "source": null,
+        "status": "unsupported",
+        "units": "bytes"
+      },
+      "queue": {
+        "reason": "no live queue depth is exposed by the persisted supervisor status path",
+        "scope": "live-session",
+        "source": null,
+        "status": "unsupported",
+        "units": "requests"
+      },
+      "recovery": {
+        "reason": "pending recovery and workload recovery flags come from the persisted snapshot",
+        "scope": "supervisor",
+        "source": "supervisor-snapshot+journal",
+        "status": "observed",
+        "units": "workloads"
+      },
+      "requests": {
+        "reason": "no live request counter is exposed by the persisted supervisor status path",
+        "scope": "live-session",
+        "source": null,
+        "status": "unsupported",
+        "units": "requests"
+      },
+      "residency": {
+        "reason": "physical residency is not exposed by the persisted status path",
+        "scope": "runtime",
+        "source": null,
+        "status": "unsupported",
+        "units": "bytes"
+      },
+      "sequences": {
+        "reason": "active/pending sequence slots exist only inside a running scheduler",
+        "scope": "live-session",
+        "source": null,
+        "status": "unsupported",
+        "units": "sequences"
+      }
+    }
+  },
+  "scenario": {
+    "batch": 512,
+    "checkpoint_interval_seconds": 5,
+    "context": 512,
+    "host_budget": "512MiB",
+    "max_active": 4,
+    "max_segment_seconds": 20,
+    "max_tokens": 8,
+    "scenario_max_tokens": 8,
+    "scenario_requests_json": "/tmp/r1018_smoke1/scenario_requests.json",
+    "source_request_count": 256,
+    "source_requests_json": "/home/neon/Documents/CODE LOCAL/forge/RAMforge/docs/handoff/R10_17C4_SOAK_WORKLOAD.json",
+    "template_count": 4,
+    "ubatch": 512
+  },
+  "schema_version": 1,
+  "snapshots": [
+    {
+      "checksum": 6100614217366513115,
+      "generation": 1,
+      "hit": false,
+      "journal_sequence": 11,
+      "operations": 1,
+      "previous_generation": null,
+      "schema_version": 1
+    },
+    {
+      "checksum": 5776691257289786834,
+      "generation": 2,
+      "hit": false,
+      "journal_sequence": 17,
+      "operations": 1,
+      "previous_generation": 1,
+      "schema_version": 1
+    },
+    {
+      "checksum": 2729694515942582656,
+      "generation": 3,
+      "hit": false,
+      "journal_sequence": 29,
+      "operations": 3,
+      "previous_generation": 2,
+      "schema_version": 1
+    },
+    {
+      "checksum": 14329724034718198940,
+      "generation": 4,
+      "hit": false,
+      "journal_sequence": 35,
+      "operations": 3,
+      "previous_generation": 3,
+      "schema_version": 1
+    },
+    {
+      "checksum": 5614526554850705146,
+      "generation": 5,
+      "hit": false,
+      "journal_sequence": 43,
+      "operations": 4,
+      "previous_generation": 4,
+      "schema_version": 1
+    },
+    {
+      "checksum": 14565538067306110992,
+      "generation": 6,
+      "hit": false,
+      "journal_sequence": 49,
+      "operations": 4,
+      "previous_generation": 5,
+      "schema_version": 1
+    },
+    {
+      "checksum": 1938715515093053231,
+      "generation": 7,
+      "hit": false,
+      "journal_sequence": 67,
+      "operations": 5,
+      "previous_generation": 6,
+      "schema_version": 1
+    },
+    {
+      "checksum": 4723027636223013259,
+      "generation": 8,
+      "hit": false,
+      "journal_sequence": 73,
+      "operations": 5,
+      "previous_generation": 7,
+      "schema_version": 1
+    },
+    {
+      "checksum": 53592114728426023,
+      "generation": 9,
+      "hit": false,
+      "journal_sequence": 89,
+      "operations": 8,
+      "previous_generation": 8,
+      "schema_version": 1
+    },
+    {
+      "checksum": 9394701509712503724,
+      "generation": 10,
+      "hit": false,
+      "journal_sequence": 95,
+      "operations": 8,
+      "previous_generation": 9,
+      "schema_version": 1
+    },
+    {
+      "checksum": 16013998524993525811,
+      "generation": 11,
+      "hit": false,
+      "journal_sequence": 103,
+      "operations": 9,
+      "previous_generation": 10,
+      "schema_version": 1
+    },
+    {
+      "checksum": 13618357321180362047,
+      "generation": 12,
+      "hit": false,
+      "journal_sequence": 109,
+      "operations": 9,
+      "previous_generation": 11,
+      "schema_version": 1
+    },
+    {
+      "checksum": 14060906427186493902,
+      "generation": 13,
+      "hit": false,
+      "journal_sequence": 126,
+      "operations": 10,
+      "previous_generation": 12,
+      "schema_version": 1
+    },
+    {
+      "checksum": 16919894023924230624,
+      "generation": 14,
+      "hit": false,
+      "journal_sequence": 126,
+      "operations": 10,
+      "previous_generation": 13,
+      "schema_version": 1
+    },
+    {
+      "checksum": 11987795644267592585,
+      "generation": 15,
+      "hit": false,
+      "journal_sequence": 132,
+      "operations": 10,
+      "previous_generation": 14,
+      "schema_version": 1
+    },
+    {
+      "checksum": 14846472196273610405,
+      "generation": 16,
+      "hit": false,
+      "journal_sequence": 132,
+      "operations": 10,
+      "previous_generation": 15,
+      "schema_version": 1
+    }
+  ],
+  "started_unix_ms": 1797385160983,
+  "status": "completed",
+  "stopped_unix_ms": 1797385343773,
+  "target_seconds": 180
+}

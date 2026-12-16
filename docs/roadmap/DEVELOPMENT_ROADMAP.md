@@ -84,7 +84,7 @@ direction is not merely "run a model", but:
 | R7 — Core scheduler stabilization | validated | Lifecycle, bounded batching, admission, independent stopping |
 | R8 — Residency correction/stabilization | partially implemented | Supported/advisory scope corrected; native reclaim/migration absent |
 | R9 — Oversized I/O | partially implemented | Legacy CPU out-of-core execution and evidence; ForgeCore streaming and VRAM paths blocked |
-| R10 — Adaptive Runtime & Intelligent Resource Orchestration | partially implemented | R10.0–R10.17 complete: continuous execution, autonomous optimization/verification/rollback, crash recovery, supervisor drain/session replacement, unified runtime status and verified 5400 s soak; R10 as a whole remains partial because exact continuation, shared native streaming/cancellation, multi-GPU/MoE and broader R10.16 two-hour reliability (R10-E-32) remain open or blocked |
+| R10 — Adaptive Runtime & Intelligent Resource Orchestration | partially implemented | R10.0–R10.18 complete: continuous execution, autonomous optimization/verification/rollback, crash recovery, supervisor drain/session replacement, unified runtime status, verified 5400 s soak and verified 7200 s supervised adaptive endurance campaign; R10 as a whole remains partial because exact continuation, shared native streaming/cancellation, multi-GPU/MoE and optional live telemetry (R10-H-51) remain open or blocked |
 
 ## 2.2 Current test and evidence baseline
 
@@ -261,6 +261,13 @@ At R10.17 finalization audit:
 ```text
 cargo test --workspace
 1119 passed; 0 failed; 87 ignored
+```
+
+At R10.18 supervised adaptive endurance:
+
+```text
+cargo test --workspace
+1121 passed; 0 failed; 88 ignored
 ```
 
 R10.13 adds atomic adaptation bundles, operation-registry snapshots, robust
@@ -4169,7 +4176,7 @@ must not duplicate their acceptance criteria.
 
 ### R10-E-31 — Multi-hour reliability campaign
 
-- **Status:** partially_implemented
+- **Status:** validated
 - **Priority:** P1
 - **Phase:** R10.15
 - **Description:** Two-hour sustained operation with adaptation, registry growth
@@ -4178,11 +4185,19 @@ must not duplicate their acceptance criteria.
 - **Dependencies:** E-30, H-35.
 - **Acceptance:** actual duration ≥2 h or explicit limiting condition; no leaks;
   degradation analysis.
-- **Implementation evidence:** R10.14 29.2-minute, 26-session soak (345,040
-  tokens, 256/256 each, zero leaks) remains the longest evidence; R10.15 did not
-  extend it.
-- **Blockers/limits:** campaign window/workstation time; no two-hour run.
-- **References:** R10_15 report.
+- **Implementation evidence:** R10.14 had a 29.2-minute 26-session soak; R10.18
+  closed the two-hour acceptance with campaign `r1018-1797385571619`: elapsed
+  7213 s (target 7200 s), 15 supervised adaptive workload epochs, 1,305/1,305
+  completed requests (825 replenished), 327,969 tokens, config versions 1→5,
+  two real closed-loop promotions, two supervised transitions, two child-kill
+  recoveries with authorized restarts and zero duplicate completions, registry
+  snapshot fault fallback, clean journal/operations, zero leaks, stable
+  throughput 44.64–46.19 tok/s and flat post-warmup RSS. `endurance verify`
+  exited 0 with `reasons=[]`.
+- **Blockers/limits:** campaign spans 15 supervised sessions with deliberate
+  transitions/fault recovery rather than one uninterrupted native context;
+  live continuous-session telemetry remains H-51. Evidence: `R10_18_ENDURANCE_2026-12-16.md`.
+- **References:** R10_15 report, R10_18_ENDURANCE_2026-12-16 report.
 
 ### R10-H-38 — Session transition contract
 
@@ -4255,7 +4270,7 @@ must not duplicate their acceptance criteria.
 
 ### R10-E-32 — Two-hour sustained reliability
 
-- **Status:** partially_implemented
+- **Status:** validated
 - **Priority:** P1
 - **Phase:** R10.16
 - **Description:** At least two hours of continuous operation with adaptation,
@@ -4264,11 +4279,24 @@ must not duplicate their acceptance criteria.
 - **Dependencies:** E-31, H-35, H-40.
 - **Acceptance:** actual duration ≥2 h or explicit limiting condition; no leaks;
   degradation analysis.
-- **Implementation evidence:** 30-session soak launched with updated release and
-  stopped after one session due the campaign execution window; R10.14 29.2-minute
-  campaign remains the longest evidence.
-- **Blockers/limits:** no two-hour run.
-- **References:** R10_16 report.
+- **Implementation evidence:** R10.18 campaign `r1018-1797385571619` passed
+  `endurance verify` after 7213 s elapsed (target 7200 s): 1,305/1,305 requests
+  completed, 825 replenished, zero failures/rejections/cancellations, two real
+  closed-loop adaptations promoted (config v1→2 and v3→4, real verification),
+  two supervised session transitions (v2→3 and v4→5), two real child-process
+  faults (`after-intent`, `after-admission`) recovered as `unknown-outcome` with
+  `replayed_operations=0` and authorized restart-from-beginning, registry
+  snapshot write fault recovered via fallback, 21 bounded snapshots, 159 journal
+  records with zero corrupt/trailing/duplicate/out-of-order, zero active
+  operations and no missing versions, final clean supervisor shutdown, all 15
+  workload IDs completed once with positive served tokens, zero ledger/sequence
+  residues. Throughput 44.64–46.19 tok/s (overall 45.64), latency p50 17.63 s/p95
+  34.78 s, queue wait 0, post-warmup RSS stable (~+0.99 MB/h over final 90 min).
+- **Blockers/limits:** adaptation occurs at supervised workload boundaries, not
+  by in-session native context/KV mutation; live telemetry remains future H-51;
+  two hours does not prove absence of all longer-horizon failures. Evidence:
+  `R10_18_ENDURANCE_2026-12-16.md`.
+- **References:** R10_16 report, R10_18_ENDURANCE_2026-12-16 report.
 
 ### R10-H-42 — Drain-boundary admission pause
 
@@ -4531,6 +4559,46 @@ must not duplicate their acceptance criteria.
   device-query support are not present; intentionally deferred beyond R10.17.
 - **References:** R10_17 finalization audit, R10_17C6C report.
 
+### R10-E-34 — Supervised adaptive endurance scenario
+
+- **Status:** validated
+- **Priority:** P0
+- **Phase:** R10.18
+- **Description:** RAMforge-only supervised adaptive endurance scenario and
+  verifier combining continuous mixed workload replenishment, periodic
+  supervised transitions and closed-loop adaptations, durable config versions and
+  request-level attribution, operation-registry/journal snapshots and
+  reconciliation, real child-process fault/restart injection, conservative
+  recovery with authorized retry, and durable periodic checkpoints/evidence.
+- **Rationale:** Prove that the R10.16/R10.17 supervision, adaptation,
+  persistence, recovery and soak capabilities work together over a two-hour
+  real-model campaign without expanding native or hardware scope.
+- **Dependencies:** R10-E-32, H-31, H-35, H-40, H-42, H-44, H-45, H-46, H-47,
+  H-49, H-50.
+- **Acceptance:** adaptation and config transitions durable; every request
+  correctly attributed; registry/journal/reconciliation clean; real controlled
+  faults recovered only through authorized paths with no duplicate execution or
+  replay; zero resource/ledger/sequence residues; uninterrupted 7200-second
+  campaign verifies; degradation/resource trends documented.
+- **Implementation evidence:** New CLI `ramforge endurance run|verify` reusing
+  `RuntimeSupervisor`, `ConfigStore`/closed-loop adaptation, durable journal/
+  operation registry/snapshots/reconciliation, schedule continuous
+  replenishment/drain, fault-inject/recover/recovery-authorize and operations
+  snapshot fault hooks. Real Qwen2.5-1.5B Q4_0 smoke (180 s target, verify exit 0)
+  and full campaign `r1018-1797385571619` (7213 s elapsed, 15 epochs, 7 events,
+  1,305/1,305 requests, 825 replenished, 327,969 tokens, config v1–5, two
+  promotions, two transitions, two recovered child-kill faults, registry snapshot
+  fault fallback, 21 snapshots, clean journal/operations/shutdown, verify exit 0
+  with `reasons=[]`). Focused unit tests validate event planning and per-request
+  report attribution/drain checks; ignored real smoke regression test passed in
+  62.54 s.
+- **Blockers/limits:** adaptation is at supervised workload boundaries, not
+  in-session mutation of an active native context/KV; checkpoints carry child
+  RSS/CPU/alive and post-session request/latency evidence (live telemetry H-51
+  remains future); no claim of longer-horizon or hardware-specific failures
+  beyond two hours. Evidence directory `docs/handoff/R10_18_ENDURANCE_2026-12-16/`.
+- **References:** `R10_18_ENDURANCE_2026-12-16.md`.
+
 ## R10 ordering and phase summary
 
 1. R10.0 foundations (FND-01..08) precede any execution authority.
@@ -4563,11 +4631,11 @@ must not duplicate their acceptance criteria.
     registry snapshots and empirical interval coverage. It must not claim
     mid-session mutation, formal calibration or shared native streaming.
 14. R10.15 (H-33/34/35/36/37, E-31) matures identity, mutability, feedback and
-    registry fault coverage. Mid-session mutation and a two-hour soak remain
-    incomplete.
+    registry fault coverage. Mid-session native mutation remains unsupported;
+    R10.18 later provided the two-hour campaign evidence closing E-31.
 15. R10.16 (H-38/39/40/41, E-32) adds transition contracts, automatic candidate
-    generation, reconciliation and repair. Running-session drain and the
-    two-hour soak remain incomplete.
+    generation, reconciliation and repair. R10.17 added supervisor drain/
+    replacement and R10.18 closed E-32 with the verified 7200-second campaign.
 16. R10.17 (H-42/43/44/45/46/47/48/49/50, E-33) adds a drain barrier, unified
     runtime status, supervisor drain/session replacement, automatic
     post-apply evaluation/promotion, an independent overnight soak
@@ -4575,6 +4643,15 @@ must not duplicate their acceptance criteria.
     5400-second continuous soak. R10.17 is closed under the revised 5400-second
     criterion; 7200-second extended validation remains optional, and live
     telemetry transport is deferred to R10-H-51.
+17. R10.18 (E-34) adds the RAMforge-only `endurance run|verify` supervised
+    adaptive campaign harness and a verified 7200-second real-model run closing
+    R10-E-31/R10-E-32: durable config transitions and closed-loop adaptations,
+    per-request attribution, bounded registry snapshots/reconciliation, real
+    child-process fault/restart injection with authorized recovery and zero
+    duplicate outcomes, resource cleanup and degradation/resource analysis.
+    Adaptation occurs at supervised workload boundaries; native streaming/
+    cancellation/migration, GPU/MoE and optional live telemetry remain outside
+    R10.18.
 
 No R10 objective may be marked validated from a plan, ledger, interface or
 advisory model alone.

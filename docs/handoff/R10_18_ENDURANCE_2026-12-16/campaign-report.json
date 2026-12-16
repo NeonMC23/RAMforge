@@ -1,0 +1,4101 @@
+{
+  "campaign_id": "r1018-1797385571619",
+  "checkpoint_count": 258,
+  "elapsed_seconds": 7213,
+  "epochs": [
+    {
+      "all_outcomes_attributed": true,
+      "authorized_restart": false,
+      "cancelled": 0,
+      "completed": 108,
+      "configuration_version": 1,
+      "drained": true,
+      "duration_reached": true,
+      "expected_configuration_version": 1,
+      "failed": 0,
+      "generated_tokens": 27142,
+      "ledger_active_bytes": 0,
+      "outcome_count": 108,
+      "phase": "epoch-001",
+      "rejected": 0,
+      "replenished_requests": 76,
+      "report_path": "/home/neon/Documents/CODE LOCAL/forge/RAMforge/artifacts/endurance/r1018-full/reports/epoch-000.json",
+      "requested_duration_seconds": 600,
+      "sequences_remaining": 0,
+      "session_id": "continuous-1797385572774",
+      "state": "completed",
+      "submitted": 108,
+      "supervisor_workload": {
+        "attempts": 0,
+        "operation_id": "epoch-000:attempt-1",
+        "outcome": {
+          "completed": 108,
+          "detail": "configuration_version=1 wall_ns=608054921354 replenished_requests=76 reconciliation=\"reconciled\"",
+          "failed": 0,
+          "generated_tokens": 27142,
+          "ledger_active_bytes": 0,
+          "sequences_remaining": 0,
+          "session_id": "continuous-1797385572774",
+          "state": "completed"
+        },
+        "output_exposed": false,
+        "provenance": {
+          "acknowledged_tokens": 0,
+          "attempt": 1,
+          "committed_tokens": 27142,
+          "exposed_tokens": 0,
+          "generated_tokens": 27142,
+          "output_state": "persisted",
+          "parent_result_id": null,
+          "persisted_tokens": 27142,
+          "result_id": "epoch-000:result:attempt-1",
+          "text_persisted": false
+        },
+        "recovery_decision": null,
+        "recovery_required": false,
+        "served_tokens": 27142,
+        "state": "completed",
+        "workload_id": "epoch-000"
+      },
+      "target_duration_ms": 600000,
+      "tick": {
+        "admitted": [
+          "epoch-000"
+        ],
+        "completed": [
+          "epoch-000"
+        ],
+        "deferred": [],
+        "failed": [],
+        "gep_explanation": "admitted 1 workload(s) at the supervision boundary",
+        "gep_planning_ns": 2292,
+        "gep_selected": [
+          "epoch-000"
+        ],
+        "journal_sequence": 11,
+        "remaining": 0,
+        "state": "idle"
+      },
+      "wall_ns": 608054921354,
+      "workload_id": "epoch-000"
+    },
+    {
+      "all_outcomes_attributed": true,
+      "authorized_restart": false,
+      "cancelled": 0,
+      "completed": 111,
+      "configuration_version": 1,
+      "drained": true,
+      "duration_reached": true,
+      "expected_configuration_version": 1,
+      "failed": 0,
+      "generated_tokens": 27897,
+      "ledger_active_bytes": 0,
+      "outcome_count": 111,
+      "phase": "epoch-002",
+      "rejected": 0,
+      "replenished_requests": 79,
+      "report_path": "/home/neon/Documents/CODE LOCAL/forge/RAMforge/artifacts/endurance/r1018-full/reports/epoch-001.json",
+      "requested_duration_seconds": 600,
+      "sequences_remaining": 0,
+      "session_id": "continuous-1797386182810",
+      "state": "completed",
+      "submitted": 111,
+      "supervisor_workload": {
+        "attempts": 0,
+        "operation_id": "epoch-001:attempt-1",
+        "outcome": {
+          "completed": 111,
+          "detail": "configuration_version=1 wall_ns=610301386132 replenished_requests=79 reconciliation=\"reconciled\"",
+          "failed": 0,
+          "generated_tokens": 27897,
+          "ledger_active_bytes": 0,
+          "sequences_remaining": 0,
+          "session_id": "continuous-1797386182810",
+          "state": "completed"
+        },
+        "output_exposed": false,
+        "provenance": {
+          "acknowledged_tokens": 0,
+          "attempt": 1,
+          "committed_tokens": 27897,
+          "exposed_tokens": 0,
+          "generated_tokens": 27897,
+          "output_state": "persisted",
+          "parent_result_id": null,
+          "persisted_tokens": 27897,
+          "result_id": "epoch-001:result:attempt-1",
+          "text_persisted": false
+        },
+        "recovery_decision": null,
+        "recovery_required": false,
+        "served_tokens": 27897,
+        "state": "completed",
+        "workload_id": "epoch-001"
+      },
+      "target_duration_ms": 600000,
+      "tick": {
+        "admitted": [
+          "epoch-001"
+        ],
+        "completed": [
+          "epoch-001"
+        ],
+        "deferred": [],
+        "failed": [],
+        "gep_explanation": "admitted 1 workload(s) at the supervision boundary",
+        "gep_planning_ns": 1733,
+        "gep_selected": [
+          "epoch-001"
+        ],
+        "journal_sequence": 17,
+        "remaining": 0,
+        "state": "idle"
+      },
+      "wall_ns": 610301386132,
+      "workload_id": "epoch-001"
+    },
+    {
+      "all_outcomes_attributed": true,
+      "authorized_restart": false,
+      "cancelled": 0,
+      "completed": 43,
+      "configuration_version": 1,
+      "drained": true,
+      "duration_reached": true,
+      "expected_configuration_version": 1,
+      "failed": 0,
+      "generated_tokens": 10807,
+      "ledger_active_bytes": 0,
+      "outcome_count": 43,
+      "phase": "epoch-003",
+      "rejected": 0,
+      "replenished_requests": 11,
+      "report_path": "/home/neon/Documents/CODE LOCAL/forge/RAMforge/artifacts/endurance/r1018-full/reports/epoch-002.json",
+      "requested_duration_seconds": 218,
+      "sequences_remaining": 0,
+      "session_id": "continuous-1797386794795",
+      "state": "completed",
+      "submitted": 43,
+      "supervisor_workload": {
+        "attempts": 0,
+        "operation_id": "epoch-002:attempt-1",
+        "outcome": {
+          "completed": 43,
+          "detail": "configuration_version=1 wall_ns=233950840841 replenished_requests=11 reconciliation=\"reconciled\"",
+          "failed": 0,
+          "generated_tokens": 10807,
+          "ledger_active_bytes": 0,
+          "sequences_remaining": 0,
+          "session_id": "continuous-1797386794795",
+          "state": "completed"
+        },
+        "output_exposed": false,
+        "provenance": {
+          "acknowledged_tokens": 0,
+          "attempt": 1,
+          "committed_tokens": 10807,
+          "exposed_tokens": 0,
+          "generated_tokens": 10807,
+          "output_state": "persisted",
+          "parent_result_id": null,
+          "persisted_tokens": 10807,
+          "result_id": "epoch-002:result:attempt-1",
+          "text_persisted": false
+        },
+        "recovery_decision": null,
+        "recovery_required": false,
+        "served_tokens": 10807,
+        "state": "completed",
+        "workload_id": "epoch-002"
+      },
+      "target_duration_ms": 218000,
+      "tick": {
+        "admitted": [
+          "epoch-002"
+        ],
+        "completed": [
+          "epoch-002"
+        ],
+        "deferred": [],
+        "failed": [],
+        "gep_explanation": "admitted 1 workload(s) at the supervision boundary",
+        "gep_planning_ns": 1774,
+        "gep_selected": [
+          "epoch-002"
+        ],
+        "journal_sequence": 23,
+        "remaining": 0,
+        "state": "idle"
+      },
+      "wall_ns": 233950840841,
+      "workload_id": "epoch-002"
+    },
+    {
+      "all_outcomes_attributed": true,
+      "authorized_restart": false,
+      "cancelled": 0,
+      "completed": 111,
+      "configuration_version": 2,
+      "drained": true,
+      "duration_reached": true,
+      "expected_configuration_version": 2,
+      "failed": 0,
+      "generated_tokens": 27897,
+      "ledger_active_bytes": 0,
+      "outcome_count": 111,
+      "phase": "epoch-004",
+      "rejected": 0,
+      "replenished_requests": 79,
+      "report_path": "/home/neon/Documents/CODE LOCAL/forge/RAMforge/artifacts/endurance/r1018-full/reports/epoch-003.json",
+      "requested_duration_seconds": 600,
+      "sequences_remaining": 0,
+      "session_id": "continuous-1797387031611",
+      "state": "completed",
+      "submitted": 111,
+      "supervisor_workload": {
+        "attempts": 0,
+        "operation_id": "epoch-003:attempt-1",
+        "outcome": {
+          "completed": 111,
+          "detail": "configuration_version=2 wall_ns=609440524310 replenished_requests=79 reconciliation=\"reconciled\"",
+          "failed": 0,
+          "generated_tokens": 27897,
+          "ledger_active_bytes": 0,
+          "sequences_remaining": 0,
+          "session_id": "continuous-1797387031611",
+          "state": "completed"
+        },
+        "output_exposed": false,
+        "provenance": {
+          "acknowledged_tokens": 0,
+          "attempt": 1,
+          "committed_tokens": 27897,
+          "exposed_tokens": 0,
+          "generated_tokens": 27897,
+          "output_state": "persisted",
+          "parent_result_id": null,
+          "persisted_tokens": 27897,
+          "result_id": "epoch-003:result:attempt-1",
+          "text_persisted": false
+        },
+        "recovery_decision": null,
+        "recovery_required": false,
+        "served_tokens": 27897,
+        "state": "completed",
+        "workload_id": "epoch-003"
+      },
+      "target_duration_ms": 600000,
+      "tick": {
+        "admitted": [
+          "epoch-003"
+        ],
+        "completed": [
+          "epoch-003"
+        ],
+        "deferred": [],
+        "failed": [],
+        "gep_explanation": "admitted 1 workload(s) at the supervision boundary",
+        "gep_planning_ns": 1654,
+        "gep_selected": [
+          "epoch-003"
+        ],
+        "journal_sequence": 41,
+        "remaining": 0,
+        "state": "idle"
+      },
+      "wall_ns": 609440524310,
+      "workload_id": "epoch-003"
+    },
+    {
+      "all_outcomes_attributed": true,
+      "authorized_restart": false,
+      "cancelled": 0,
+      "completed": 71,
+      "configuration_version": 2,
+      "drained": true,
+      "duration_reached": true,
+      "expected_configuration_version": 2,
+      "failed": 0,
+      "generated_tokens": 17843,
+      "ledger_active_bytes": 0,
+      "outcome_count": 71,
+      "phase": "epoch-005",
+      "rejected": 0,
+      "replenished_requests": 39,
+      "report_path": "/home/neon/Documents/CODE LOCAL/forge/RAMforge/artifacts/endurance/r1018-full/reports/epoch-004.json",
+      "requested_duration_seconds": 378,
+      "sequences_remaining": 0,
+      "session_id": "continuous-1797387642791",
+      "state": "completed",
+      "submitted": 71,
+      "supervisor_workload": {
+        "attempts": 0,
+        "operation_id": "epoch-004:attempt-1",
+        "outcome": {
+          "completed": 71,
+          "detail": "configuration_version=2 wall_ns=389919967981 replenished_requests=39 reconciliation=\"reconciled\"",
+          "failed": 0,
+          "generated_tokens": 17843,
+          "ledger_active_bytes": 0,
+          "sequences_remaining": 0,
+          "session_id": "continuous-1797387642791",
+          "state": "completed"
+        },
+        "output_exposed": false,
+        "provenance": {
+          "acknowledged_tokens": 0,
+          "attempt": 1,
+          "committed_tokens": 17843,
+          "exposed_tokens": 0,
+          "generated_tokens": 17843,
+          "output_state": "persisted",
+          "parent_result_id": null,
+          "persisted_tokens": 17843,
+          "result_id": "epoch-004:result:attempt-1",
+          "text_persisted": false
+        },
+        "recovery_decision": null,
+        "recovery_required": false,
+        "served_tokens": 17843,
+        "state": "completed",
+        "workload_id": "epoch-004"
+      },
+      "target_duration_ms": 378000,
+      "tick": {
+        "admitted": [
+          "epoch-004"
+        ],
+        "completed": [
+          "epoch-004"
+        ],
+        "deferred": [],
+        "failed": [],
+        "gep_explanation": "admitted 1 workload(s) at the supervision boundary",
+        "gep_planning_ns": 2069,
+        "gep_selected": [
+          "epoch-004"
+        ],
+        "journal_sequence": 47,
+        "remaining": 0,
+        "state": "idle"
+      },
+      "wall_ns": 389919967981,
+      "workload_id": "epoch-004"
+    },
+    {
+      "all_outcomes_attributed": true,
+      "authorized_restart": false,
+      "cancelled": 0,
+      "completed": 111,
+      "configuration_version": 3,
+      "drained": true,
+      "duration_reached": true,
+      "expected_configuration_version": 3,
+      "failed": 0,
+      "generated_tokens": 27897,
+      "ledger_active_bytes": 0,
+      "outcome_count": 111,
+      "phase": "epoch-006",
+      "rejected": 0,
+      "replenished_requests": 79,
+      "report_path": "/home/neon/Documents/CODE LOCAL/forge/RAMforge/artifacts/endurance/r1018-full/reports/epoch-005.json",
+      "requested_duration_seconds": 600,
+      "sequences_remaining": 0,
+      "session_id": "continuous-1797388033969",
+      "state": "completed",
+      "submitted": 111,
+      "supervisor_workload": {
+        "attempts": 0,
+        "operation_id": "epoch-005:attempt-1",
+        "outcome": {
+          "completed": 111,
+          "detail": "configuration_version=3 wall_ns=608623402701 replenished_requests=79 reconciliation=\"reconciled\"",
+          "failed": 0,
+          "generated_tokens": 27897,
+          "ledger_active_bytes": 0,
+          "sequences_remaining": 0,
+          "session_id": "continuous-1797388033969",
+          "state": "completed"
+        },
+        "output_exposed": false,
+        "provenance": {
+          "acknowledged_tokens": 0,
+          "attempt": 1,
+          "committed_tokens": 27897,
+          "exposed_tokens": 0,
+          "generated_tokens": 27897,
+          "output_state": "persisted",
+          "parent_result_id": null,
+          "persisted_tokens": 27897,
+          "result_id": "epoch-005:result:attempt-1",
+          "text_persisted": false
+        },
+        "recovery_decision": null,
+        "recovery_required": false,
+        "served_tokens": 27897,
+        "state": "completed",
+        "workload_id": "epoch-005"
+      },
+      "target_duration_ms": 600000,
+      "tick": {
+        "admitted": [
+          "epoch-005"
+        ],
+        "completed": [
+          "epoch-005"
+        ],
+        "deferred": [],
+        "failed": [],
+        "gep_explanation": "admitted 1 workload(s) at the supervision boundary",
+        "gep_planning_ns": 1727,
+        "gep_selected": [
+          "epoch-005"
+        ],
+        "journal_sequence": 61,
+        "remaining": 0,
+        "state": "idle"
+      },
+      "wall_ns": 608623402701,
+      "workload_id": "epoch-005"
+    },
+    {
+      "all_outcomes_attributed": true,
+      "authorized_restart": false,
+      "cancelled": 0,
+      "completed": 72,
+      "configuration_version": 3,
+      "drained": true,
+      "duration_reached": true,
+      "expected_configuration_version": 3,
+      "failed": 0,
+      "generated_tokens": 18094,
+      "ledger_active_bytes": 0,
+      "outcome_count": 72,
+      "phase": "epoch-007",
+      "rejected": 0,
+      "replenished_requests": 40,
+      "report_path": "/home/neon/Documents/CODE LOCAL/forge/RAMforge/artifacts/endurance/r1018-full/reports/epoch-006.json",
+      "requested_duration_seconds": 385,
+      "sequences_remaining": 0,
+      "session_id": "continuous-1797388644168",
+      "state": "completed",
+      "submitted": 72,
+      "supervisor_workload": {
+        "attempts": 0,
+        "operation_id": "epoch-006:attempt-1",
+        "outcome": {
+          "completed": 72,
+          "detail": "configuration_version=3 wall_ns=396812584857 replenished_requests=40 reconciliation=\"reconciled\"",
+          "failed": 0,
+          "generated_tokens": 18094,
+          "ledger_active_bytes": 0,
+          "sequences_remaining": 0,
+          "session_id": "continuous-1797388644168",
+          "state": "completed"
+        },
+        "output_exposed": false,
+        "provenance": {
+          "acknowledged_tokens": 0,
+          "attempt": 1,
+          "committed_tokens": 18094,
+          "exposed_tokens": 0,
+          "generated_tokens": 18094,
+          "output_state": "persisted",
+          "parent_result_id": null,
+          "persisted_tokens": 18094,
+          "result_id": "epoch-006:result:attempt-1",
+          "text_persisted": false
+        },
+        "recovery_decision": null,
+        "recovery_required": false,
+        "served_tokens": 18094,
+        "state": "completed",
+        "workload_id": "epoch-006"
+      },
+      "target_duration_ms": 385000,
+      "tick": {
+        "admitted": [
+          "epoch-006"
+        ],
+        "completed": [
+          "epoch-006"
+        ],
+        "deferred": [],
+        "failed": [],
+        "gep_explanation": "admitted 1 workload(s) at the supervision boundary",
+        "gep_planning_ns": 2361,
+        "gep_selected": [
+          "epoch-006"
+        ],
+        "journal_sequence": 67,
+        "remaining": 0,
+        "state": "idle"
+      },
+      "wall_ns": 396812584857,
+      "workload_id": "epoch-006"
+    },
+    {
+      "all_outcomes_attributed": true,
+      "authorized_restart": true,
+      "cancelled": 0,
+      "completed": 111,
+      "configuration_version": 3,
+      "drained": true,
+      "duration_reached": true,
+      "expected_configuration_version": 3,
+      "failed": 0,
+      "generated_tokens": 27897,
+      "ledger_active_bytes": 0,
+      "outcome_count": 111,
+      "phase": "fault-after-intent",
+      "rejected": 0,
+      "replenished_requests": 79,
+      "report_path": "/home/neon/Documents/CODE LOCAL/forge/RAMforge/artifacts/endurance/r1018-full/reports/fault-fault-after-intent.json",
+      "requested_duration_seconds": 600,
+      "sequences_remaining": 0,
+      "session_id": "continuous-1797389042331",
+      "state": "completed",
+      "submitted": 111,
+      "supervisor_workload": {
+        "attempts": 1,
+        "operation_id": "fault-fault-after-intent:attempt-2",
+        "outcome": {
+          "completed": 111,
+          "detail": "configuration_version=3 wall_ns=610674270571 replenished_requests=79 reconciliation=\"reconciled\"",
+          "failed": 0,
+          "generated_tokens": 27897,
+          "ledger_active_bytes": 0,
+          "sequences_remaining": 0,
+          "session_id": "continuous-1797389042331",
+          "state": "completed"
+        },
+        "output_exposed": false,
+        "provenance": {
+          "acknowledged_tokens": 0,
+          "attempt": 2,
+          "committed_tokens": 27897,
+          "exposed_tokens": 0,
+          "generated_tokens": 27897,
+          "output_state": "persisted",
+          "parent_result_id": null,
+          "persisted_tokens": 27897,
+          "result_id": "fault-fault-after-intent:result:attempt-2",
+          "text_persisted": false
+        },
+        "recovery_decision": "restart-from-beginning authorized by r10.18-authorized-recovery",
+        "recovery_required": false,
+        "served_tokens": 27897,
+        "state": "completed",
+        "workload_id": "fault-fault-after-intent"
+      },
+      "target_duration_ms": 600000,
+      "tick": {
+        "admitted": [
+          "fault-fault-after-intent"
+        ],
+        "completed": [
+          "fault-fault-after-intent"
+        ],
+        "deferred": [],
+        "failed": [],
+        "gep_explanation": "admitted 1 workload(s) at the supervision boundary",
+        "gep_planning_ns": 1538,
+        "gep_selected": [
+          "fault-fault-after-intent"
+        ],
+        "journal_sequence": 85,
+        "remaining": 0,
+        "state": "idle"
+      },
+      "wall_ns": 610674270571,
+      "workload_id": "fault-fault-after-intent"
+    },
+    {
+      "all_outcomes_attributed": true,
+      "authorized_restart": false,
+      "cancelled": 0,
+      "completed": 72,
+      "configuration_version": 3,
+      "drained": true,
+      "duration_reached": true,
+      "expected_configuration_version": 3,
+      "failed": 0,
+      "generated_tokens": 18094,
+      "ledger_active_bytes": 0,
+      "outcome_count": 72,
+      "phase": "epoch-008",
+      "rejected": 0,
+      "replenished_requests": 40,
+      "report_path": "/home/neon/Documents/CODE LOCAL/forge/RAMforge/artifacts/endurance/r1018-full/reports/epoch-007.json",
+      "requested_duration_seconds": 382,
+      "sequences_remaining": 0,
+      "session_id": "continuous-1797389654539",
+      "state": "completed",
+      "submitted": 72,
+      "supervisor_workload": {
+        "attempts": 0,
+        "operation_id": "epoch-007:attempt-1",
+        "outcome": {
+          "completed": 72,
+          "detail": "configuration_version=3 wall_ns=395575355309 replenished_requests=40 reconciliation=\"reconciled\"",
+          "failed": 0,
+          "generated_tokens": 18094,
+          "ledger_active_bytes": 0,
+          "sequences_remaining": 0,
+          "session_id": "continuous-1797389654539",
+          "state": "completed"
+        },
+        "output_exposed": false,
+        "provenance": {
+          "acknowledged_tokens": 0,
+          "attempt": 1,
+          "committed_tokens": 18094,
+          "exposed_tokens": 0,
+          "generated_tokens": 18094,
+          "output_state": "persisted",
+          "parent_result_id": null,
+          "persisted_tokens": 18094,
+          "result_id": "epoch-007:result:attempt-1",
+          "text_persisted": false
+        },
+        "recovery_decision": null,
+        "recovery_required": false,
+        "served_tokens": 18094,
+        "state": "completed",
+        "workload_id": "epoch-007"
+      },
+      "target_duration_ms": 382000,
+      "tick": {
+        "admitted": [
+          "epoch-007"
+        ],
+        "completed": [
+          "epoch-007"
+        ],
+        "deferred": [],
+        "failed": [],
+        "gep_explanation": "admitted 1 workload(s) at the supervision boundary",
+        "gep_planning_ns": 2225,
+        "gep_selected": [
+          "epoch-007"
+        ],
+        "journal_sequence": 91,
+        "remaining": 0,
+        "state": "idle"
+      },
+      "wall_ns": 395575355309,
+      "workload_id": "epoch-007"
+    },
+    {
+      "all_outcomes_attributed": true,
+      "authorized_restart": false,
+      "cancelled": 0,
+      "completed": 111,
+      "configuration_version": 4,
+      "drained": true,
+      "duration_reached": true,
+      "expected_configuration_version": 4,
+      "failed": 0,
+      "generated_tokens": 27897,
+      "ledger_active_bytes": 0,
+      "outcome_count": 111,
+      "phase": "epoch-009",
+      "rejected": 0,
+      "replenished_requests": 79,
+      "report_path": "/home/neon/Documents/CODE LOCAL/forge/RAMforge/artifacts/endurance/r1018-full/reports/epoch-008.json",
+      "requested_duration_seconds": 600,
+      "sequences_remaining": 0,
+      "session_id": "continuous-1797390053407",
+      "state": "completed",
+      "submitted": 111,
+      "supervisor_workload": {
+        "attempts": 0,
+        "operation_id": "epoch-008:attempt-1",
+        "outcome": {
+          "completed": 111,
+          "detail": "configuration_version=4 wall_ns=609304628805 replenished_requests=79 reconciliation=\"reconciled\"",
+          "failed": 0,
+          "generated_tokens": 27897,
+          "ledger_active_bytes": 0,
+          "sequences_remaining": 0,
+          "session_id": "continuous-1797390053407",
+          "state": "completed"
+        },
+        "output_exposed": false,
+        "provenance": {
+          "acknowledged_tokens": 0,
+          "attempt": 1,
+          "committed_tokens": 27897,
+          "exposed_tokens": 0,
+          "generated_tokens": 27897,
+          "output_state": "persisted",
+          "parent_result_id": null,
+          "persisted_tokens": 27897,
+          "result_id": "epoch-008:result:attempt-1",
+          "text_persisted": false
+        },
+        "recovery_decision": null,
+        "recovery_required": false,
+        "served_tokens": 27897,
+        "state": "completed",
+        "workload_id": "epoch-008"
+      },
+      "target_duration_ms": 600000,
+      "tick": {
+        "admitted": [
+          "epoch-008"
+        ],
+        "completed": [
+          "epoch-008"
+        ],
+        "deferred": [],
+        "failed": [],
+        "gep_explanation": "admitted 1 workload(s) at the supervision boundary",
+        "gep_planning_ns": 1621,
+        "gep_selected": [
+          "epoch-008"
+        ],
+        "journal_sequence": 109,
+        "remaining": 0,
+        "state": "idle"
+      },
+      "wall_ns": 609304628805,
+      "workload_id": "epoch-008"
+    },
+    {
+      "all_outcomes_attributed": true,
+      "authorized_restart": false,
+      "cancelled": 0,
+      "completed": 71,
+      "configuration_version": 4,
+      "drained": true,
+      "duration_reached": true,
+      "expected_configuration_version": 4,
+      "failed": 0,
+      "generated_tokens": 17843,
+      "ledger_active_bytes": 0,
+      "outcome_count": 71,
+      "phase": "epoch-010",
+      "rejected": 0,
+      "replenished_requests": 39,
+      "report_path": "/home/neon/Documents/CODE LOCAL/forge/RAMforge/artifacts/endurance/r1018-full/reports/epoch-009.json",
+      "requested_duration_seconds": 380,
+      "sequences_remaining": 0,
+      "session_id": "continuous-1797390664627",
+      "state": "completed",
+      "submitted": 71,
+      "supervisor_workload": {
+        "attempts": 0,
+        "operation_id": "epoch-009:attempt-1",
+        "outcome": {
+          "completed": 71,
+          "detail": "configuration_version=4 wall_ns=391220115673 replenished_requests=39 reconciliation=\"reconciled\"",
+          "failed": 0,
+          "generated_tokens": 17843,
+          "ledger_active_bytes": 0,
+          "sequences_remaining": 0,
+          "session_id": "continuous-1797390664627",
+          "state": "completed"
+        },
+        "output_exposed": false,
+        "provenance": {
+          "acknowledged_tokens": 0,
+          "attempt": 1,
+          "committed_tokens": 17843,
+          "exposed_tokens": 0,
+          "generated_tokens": 17843,
+          "output_state": "persisted",
+          "parent_result_id": null,
+          "persisted_tokens": 17843,
+          "result_id": "epoch-009:result:attempt-1",
+          "text_persisted": false
+        },
+        "recovery_decision": null,
+        "recovery_required": false,
+        "served_tokens": 17843,
+        "state": "completed",
+        "workload_id": "epoch-009"
+      },
+      "target_duration_ms": 380000,
+      "tick": {
+        "admitted": [
+          "epoch-009"
+        ],
+        "completed": [
+          "epoch-009"
+        ],
+        "deferred": [],
+        "failed": [],
+        "gep_explanation": "admitted 1 workload(s) at the supervision boundary",
+        "gep_planning_ns": 2199,
+        "gep_selected": [
+          "epoch-009"
+        ],
+        "journal_sequence": 115,
+        "remaining": 0,
+        "state": "idle"
+      },
+      "wall_ns": 391220115673,
+      "workload_id": "epoch-009"
+    },
+    {
+      "all_outcomes_attributed": true,
+      "authorized_restart": false,
+      "cancelled": 0,
+      "completed": 111,
+      "configuration_version": 5,
+      "drained": true,
+      "duration_reached": true,
+      "expected_configuration_version": 5,
+      "failed": 0,
+      "generated_tokens": 27897,
+      "ledger_active_bytes": 0,
+      "outcome_count": 111,
+      "phase": "epoch-011",
+      "rejected": 0,
+      "replenished_requests": 79,
+      "report_path": "/home/neon/Documents/CODE LOCAL/forge/RAMforge/artifacts/endurance/r1018-full/reports/epoch-010.json",
+      "requested_duration_seconds": 600,
+      "sequences_remaining": 0,
+      "session_id": "continuous-1797391056791",
+      "state": "completed",
+      "submitted": 111,
+      "supervisor_workload": {
+        "attempts": 0,
+        "operation_id": "epoch-010:attempt-1",
+        "outcome": {
+          "completed": 111,
+          "detail": "configuration_version=5 wall_ns=610309200201 replenished_requests=79 reconciliation=\"reconciled\"",
+          "failed": 0,
+          "generated_tokens": 27897,
+          "ledger_active_bytes": 0,
+          "sequences_remaining": 0,
+          "session_id": "continuous-1797391056791",
+          "state": "completed"
+        },
+        "output_exposed": false,
+        "provenance": {
+          "acknowledged_tokens": 0,
+          "attempt": 1,
+          "committed_tokens": 27897,
+          "exposed_tokens": 0,
+          "generated_tokens": 27897,
+          "output_state": "persisted",
+          "parent_result_id": null,
+          "persisted_tokens": 27897,
+          "result_id": "epoch-010:result:attempt-1",
+          "text_persisted": false
+        },
+        "recovery_decision": null,
+        "recovery_required": false,
+        "served_tokens": 27897,
+        "state": "completed",
+        "workload_id": "epoch-010"
+      },
+      "target_duration_ms": 600000,
+      "tick": {
+        "admitted": [
+          "epoch-010"
+        ],
+        "completed": [
+          "epoch-010"
+        ],
+        "deferred": [],
+        "failed": [],
+        "gep_explanation": "admitted 1 workload(s) at the supervision boundary",
+        "gep_planning_ns": 1689,
+        "gep_selected": [
+          "epoch-010"
+        ],
+        "journal_sequence": 129,
+        "remaining": 0,
+        "state": "idle"
+      },
+      "wall_ns": 610309200201,
+      "workload_id": "epoch-010"
+    },
+    {
+      "all_outcomes_attributed": true,
+      "authorized_restart": false,
+      "cancelled": 0,
+      "completed": 46,
+      "configuration_version": 5,
+      "drained": true,
+      "duration_reached": true,
+      "expected_configuration_version": 5,
+      "failed": 0,
+      "generated_tokens": 11560,
+      "ledger_active_bytes": 0,
+      "outcome_count": 46,
+      "phase": "epoch-012",
+      "rejected": 0,
+      "replenished_requests": 14,
+      "report_path": "/home/neon/Documents/CODE LOCAL/forge/RAMforge/artifacts/endurance/r1018-full/reports/epoch-011.json",
+      "requested_duration_seconds": 240,
+      "sequences_remaining": 0,
+      "session_id": "continuous-1797391668974",
+      "state": "completed",
+      "submitted": 46,
+      "supervisor_workload": {
+        "attempts": 0,
+        "operation_id": "epoch-011:attempt-1",
+        "outcome": {
+          "completed": 46,
+          "detail": "configuration_version=5 wall_ns=250334037597 replenished_requests=14 reconciliation=\"reconciled\"",
+          "failed": 0,
+          "generated_tokens": 11560,
+          "ledger_active_bytes": 0,
+          "sequences_remaining": 0,
+          "session_id": "continuous-1797391668974",
+          "state": "completed"
+        },
+        "output_exposed": false,
+        "provenance": {
+          "acknowledged_tokens": 0,
+          "attempt": 1,
+          "committed_tokens": 11560,
+          "exposed_tokens": 0,
+          "generated_tokens": 11560,
+          "output_state": "persisted",
+          "parent_result_id": null,
+          "persisted_tokens": 11560,
+          "result_id": "epoch-011:result:attempt-1",
+          "text_persisted": false
+        },
+        "recovery_decision": null,
+        "recovery_required": false,
+        "served_tokens": 11560,
+        "state": "completed",
+        "workload_id": "epoch-011"
+      },
+      "target_duration_ms": 240000,
+      "tick": {
+        "admitted": [
+          "epoch-011"
+        ],
+        "completed": [
+          "epoch-011"
+        ],
+        "deferred": [],
+        "failed": [],
+        "gep_explanation": "admitted 1 workload(s) at the supervision boundary",
+        "gep_planning_ns": 1866,
+        "gep_selected": [
+          "epoch-011"
+        ],
+        "journal_sequence": 135,
+        "remaining": 0,
+        "state": "idle"
+      },
+      "wall_ns": 250334037597,
+      "workload_id": "epoch-011"
+    },
+    {
+      "all_outcomes_attributed": true,
+      "authorized_restart": true,
+      "cancelled": 0,
+      "completed": 78,
+      "configuration_version": 5,
+      "drained": true,
+      "duration_reached": true,
+      "expected_configuration_version": 5,
+      "failed": 0,
+      "generated_tokens": 19602,
+      "ledger_active_bytes": 0,
+      "outcome_count": 78,
+      "phase": "fault-after-admission",
+      "rejected": 0,
+      "replenished_requests": 46,
+      "report_path": "/home/neon/Documents/CODE LOCAL/forge/RAMforge/artifacts/endurance/r1018-full/reports/fault-fault-after-admission.json",
+      "requested_duration_seconds": 420,
+      "sequences_remaining": 0,
+      "session_id": "continuous-1797391921133",
+      "state": "completed",
+      "submitted": 78,
+      "supervisor_workload": {
+        "attempts": 1,
+        "operation_id": "fault-fault-after-admission:attempt-2",
+        "outcome": {
+          "completed": 78,
+          "detail": "configuration_version=5 wall_ns=430749697069 replenished_requests=46 reconciliation=\"reconciled\"",
+          "failed": 0,
+          "generated_tokens": 19602,
+          "ledger_active_bytes": 0,
+          "sequences_remaining": 0,
+          "session_id": "continuous-1797391921133",
+          "state": "completed"
+        },
+        "output_exposed": false,
+        "provenance": {
+          "acknowledged_tokens": 0,
+          "attempt": 2,
+          "committed_tokens": 19602,
+          "exposed_tokens": 0,
+          "generated_tokens": 19602,
+          "output_state": "persisted",
+          "parent_result_id": null,
+          "persisted_tokens": 19602,
+          "result_id": "fault-fault-after-admission:result:attempt-2",
+          "text_persisted": false
+        },
+        "recovery_decision": "restart-from-beginning authorized by r10.18-authorized-recovery",
+        "recovery_required": false,
+        "served_tokens": 19602,
+        "state": "completed",
+        "workload_id": "fault-fault-after-admission"
+      },
+      "target_duration_ms": 420000,
+      "tick": {
+        "admitted": [
+          "fault-fault-after-admission"
+        ],
+        "completed": [
+          "fault-fault-after-admission"
+        ],
+        "deferred": [],
+        "failed": [],
+        "gep_explanation": "admitted 1 workload(s) at the supervision boundary",
+        "gep_planning_ns": 1926,
+        "gep_selected": [
+          "fault-fault-after-admission"
+        ],
+        "journal_sequence": 152,
+        "remaining": 0,
+        "state": "idle"
+      },
+      "wall_ns": 430749697069,
+      "workload_id": "fault-fault-after-admission"
+    },
+    {
+      "all_outcomes_attributed": true,
+      "authorized_restart": false,
+      "cancelled": 0,
+      "completed": 78,
+      "configuration_version": 5,
+      "drained": true,
+      "duration_reached": true,
+      "expected_configuration_version": 5,
+      "failed": 0,
+      "generated_tokens": 19602,
+      "ledger_active_bytes": 0,
+      "outcome_count": 78,
+      "phase": "epoch-013",
+      "rejected": 0,
+      "replenished_requests": 46,
+      "report_path": "/home/neon/Documents/CODE LOCAL/forge/RAMforge/artifacts/endurance/r1018-full/reports/epoch-012.json",
+      "requested_duration_seconds": 420,
+      "sequences_remaining": 0,
+      "session_id": "continuous-1797392353315",
+      "state": "completed",
+      "submitted": 78,
+      "supervisor_workload": {
+        "attempts": 0,
+        "operation_id": "epoch-012:attempt-1",
+        "outcome": {
+          "completed": 78,
+          "detail": "configuration_version=5 wall_ns=431132318094 replenished_requests=46 reconciliation=\"reconciled\"",
+          "failed": 0,
+          "generated_tokens": 19602,
+          "ledger_active_bytes": 0,
+          "sequences_remaining": 0,
+          "session_id": "continuous-1797392353315",
+          "state": "completed"
+        },
+        "output_exposed": false,
+        "provenance": {
+          "acknowledged_tokens": 0,
+          "attempt": 1,
+          "committed_tokens": 19602,
+          "exposed_tokens": 0,
+          "generated_tokens": 19602,
+          "output_state": "persisted",
+          "parent_result_id": null,
+          "persisted_tokens": 19602,
+          "result_id": "epoch-012:result:attempt-1",
+          "text_persisted": false
+        },
+        "recovery_decision": null,
+        "recovery_required": false,
+        "served_tokens": 19602,
+        "state": "completed",
+        "workload_id": "epoch-012"
+      },
+      "target_duration_ms": 420000,
+      "tick": {
+        "admitted": [
+          "epoch-012"
+        ],
+        "completed": [
+          "epoch-012"
+        ],
+        "deferred": [],
+        "failed": [],
+        "gep_explanation": "admitted 1 workload(s) at the supervision boundary",
+        "gep_planning_ns": 1654,
+        "gep_selected": [
+          "epoch-012"
+        ],
+        "journal_sequence": 158,
+        "remaining": 0,
+        "state": "idle"
+      },
+      "wall_ns": 431132318094,
+      "workload_id": "epoch-012"
+    }
+  ],
+  "events": [
+    {
+      "active_max_prefill_tokens_after": 64,
+      "active_version_after": 2,
+      "applied_state": "applied",
+      "at_seconds": 1440,
+      "base_max_prefill_tokens": 128,
+      "base_version": 1,
+      "baseline_path": "/home/neon/Documents/CODE LOCAL/forge/RAMforge/artifacts/endurance/r1018-full/events/adaptation-1-baseline.json",
+      "bundle_path": "/home/neon/Documents/CODE LOCAL/forge/RAMforge/artifacts/endurance/r1018-full/events/adaptation-1-bundle.json",
+      "campaign_elapsed_seconds": 1459,
+      "candidate_max_prefill_tokens": 64,
+      "candidate_observation_version": 2,
+      "closed_loop_path": "/home/neon/Documents/CODE LOCAL/forge/RAMforge/artifacts/endurance/r1018-full/events/adaptation-1-closed-loop.json",
+      "decision_verdict": "promote",
+      "kind": "adaptation",
+      "label": "adaptation-1",
+      "reconciliation": {
+        "label": "adaptation-1",
+        "reconcile": {
+          "active_configuration_version": 2,
+          "consistent": true,
+          "effective_configuration": {
+            "config": {
+              "max_active": 4,
+              "max_batch_tokens": 512,
+              "max_prefill_tokens": 64,
+              "policy": "balanced"
+            },
+            "schema_version": 1,
+            "updated_at_unix_ms": 1797387030051,
+            "version": 2
+          },
+          "missing_operation_versions": [],
+          "pending_adaptations": [],
+          "recorded_operation_versions": [
+            1,
+            2
+          ],
+          "recovery_actions": [],
+          "registry_problems": []
+        },
+        "snapshot": {
+          "checksum": 18238756598695589425,
+          "generation": 4,
+          "hit": false,
+          "journal_sequence": 35,
+          "operations": 3,
+          "previous_generation": 3,
+          "schema_version": 1
+        }
+      },
+      "rollback_present": false,
+      "transition": {
+        "label": "adaptation-1",
+        "new_session": "endurance-adaptation-1-v2-1797387030904",
+        "new_version": 2,
+        "old_session": "session-0",
+        "old_version": 1,
+        "session_generation": 1
+      }
+    },
+    {
+      "at_seconds": 2448,
+      "campaign_elapsed_seconds": 2461,
+      "kind": "transition",
+      "label": "transition-1",
+      "new_max_prefill_tokens": 128,
+      "new_version": 3,
+      "old_version": 2,
+      "reconciliation": {
+        "label": "transition-1",
+        "reconcile": {
+          "active_configuration_version": 3,
+          "consistent": true,
+          "effective_configuration": {
+            "config": {
+              "max_active": 4,
+              "max_batch_tokens": 512,
+              "max_prefill_tokens": 128,
+              "policy": "balanced"
+            },
+            "schema_version": 1,
+            "updated_at_unix_ms": 1797388033255,
+            "version": 3
+          },
+          "missing_operation_versions": [],
+          "pending_adaptations": [],
+          "recorded_operation_versions": [
+            1,
+            2,
+            3
+          ],
+          "recovery_actions": [],
+          "registry_problems": []
+        },
+        "snapshot": {
+          "checksum": 10910593644211036694,
+          "generation": 7,
+          "hit": false,
+          "journal_sequence": 55,
+          "operations": 4,
+          "previous_generation": 6,
+          "schema_version": 1
+        }
+      },
+      "transition": {
+        "label": "transition-1",
+        "new_session": "endurance-transition-1-v3-1797388033261",
+        "new_version": 3,
+        "old_session": "endurance-adaptation-1-v2-1797387030904",
+        "old_version": 2,
+        "session_generation": 2
+      }
+    },
+    {
+      "at_seconds": 3456,
+      "authorization": {
+        "applied": true,
+        "attempts": 1,
+        "authorization": "r10.18-authorized-recovery",
+        "mode": "restart_from_beginning",
+        "operation_id": "fault-fault-after-intent:attempt-2",
+        "parent_operation_id": "fault-fault-after-intent:attempt-1",
+        "reason": "workload reset to registered for a new logical attempt at Some(1797389041657)",
+        "workload_id": "fault-fault-after-intent"
+      },
+      "authorization_path": "/home/neon/Documents/CODE LOCAL/forge/RAMforge/artifacts/endurance/r1018-full/events/fault-after-intent-authorize.json",
+      "campaign_elapsed_seconds": 3470,
+      "classification": {
+        "classification": "unknown-outcome",
+        "previous_state": "admitted",
+        "replayed": false,
+        "terminal_state": "recovery_required",
+        "workload_id": "fault-fault-after-intent"
+      },
+      "fault_exit_code": 137,
+      "fault_metadata": {
+        "at_unix_ms": 1797389041633,
+        "pid": 190594,
+        "requested_window": "after-intent",
+        "seed": 0,
+        "selected_window": "after-intent"
+      },
+      "fault_window": "after-intent",
+      "fault_worker_pid": 190594,
+      "kind": "fault_recovery",
+      "label": "fault-after-intent",
+      "recovery_path": "/home/neon/Documents/CODE LOCAL/forge/RAMforge/artifacts/endurance/r1018-full/events/fault-after-intent-recover.json",
+      "recovery_state": "recovery_required",
+      "replayed_operations": 0,
+      "workload_id": "fault-fault-after-intent"
+    },
+    {
+      "active_max_prefill_tokens_after": 64,
+      "active_version_after": 4,
+      "applied_state": "applied",
+      "at_seconds": 4464,
+      "base_max_prefill_tokens": 128,
+      "base_version": 3,
+      "baseline_path": "/home/neon/Documents/CODE LOCAL/forge/RAMforge/artifacts/endurance/r1018-full/events/adaptation-2-baseline.json",
+      "bundle_path": "/home/neon/Documents/CODE LOCAL/forge/RAMforge/artifacts/endurance/r1018-full/events/adaptation-2-bundle.json",
+      "campaign_elapsed_seconds": 4481,
+      "candidate_max_prefill_tokens": 64,
+      "candidate_observation_version": 4,
+      "closed_loop_path": "/home/neon/Documents/CODE LOCAL/forge/RAMforge/artifacts/endurance/r1018-full/events/adaptation-2-closed-loop.json",
+      "decision_verdict": "promote",
+      "kind": "adaptation",
+      "label": "adaptation-2",
+      "reconciliation": {
+        "label": "adaptation-2",
+        "reconcile": {
+          "active_configuration_version": 4,
+          "consistent": true,
+          "effective_configuration": {
+            "config": {
+              "max_active": 4,
+              "max_batch_tokens": 512,
+              "max_prefill_tokens": 64,
+              "policy": "balanced"
+            },
+            "schema_version": 1,
+            "updated_at_unix_ms": 1797390051873,
+            "version": 4
+          },
+          "missing_operation_versions": [],
+          "pending_adaptations": [],
+          "recorded_operation_versions": [
+            1,
+            2,
+            3,
+            4
+          ],
+          "recovery_actions": [],
+          "registry_problems": []
+        },
+        "snapshot": {
+          "checksum": 2125195172758542471,
+          "generation": 12,
+          "hit": false,
+          "journal_sequence": 103,
+          "operations": 7,
+          "previous_generation": 11,
+          "schema_version": 1
+        }
+      },
+      "rollback_present": false,
+      "transition": {
+        "label": "adaptation-2",
+        "new_session": "endurance-adaptation-2-v4-1797390052695",
+        "new_version": 4,
+        "old_session": "endurance-transition-1-v3-1797388033261",
+        "old_version": 3,
+        "session_generation": 3
+      }
+    },
+    {
+      "at_seconds": 5472,
+      "campaign_elapsed_seconds": 5484,
+      "kind": "transition",
+      "label": "transition-2",
+      "new_max_prefill_tokens": 128,
+      "new_version": 5,
+      "old_version": 4,
+      "reconciliation": {
+        "label": "transition-2",
+        "reconcile": {
+          "active_configuration_version": 5,
+          "consistent": true,
+          "effective_configuration": {
+            "config": {
+              "max_active": 4,
+              "max_batch_tokens": 512,
+              "max_prefill_tokens": 128,
+              "policy": "balanced"
+            },
+            "schema_version": 1,
+            "updated_at_unix_ms": 1797391056070,
+            "version": 5
+          },
+          "missing_operation_versions": [],
+          "pending_adaptations": [],
+          "recorded_operation_versions": [
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "recovery_actions": [],
+          "registry_problems": []
+        },
+        "snapshot": {
+          "checksum": 2843256956304923458,
+          "generation": 15,
+          "hit": false,
+          "journal_sequence": 123,
+          "operations": 8,
+          "previous_generation": 14,
+          "schema_version": 1
+        }
+      },
+      "transition": {
+        "label": "transition-2",
+        "new_session": "endurance-transition-2-v5-1797391056076",
+        "new_version": 5,
+        "old_session": "endurance-adaptation-2-v4-1797390052695",
+        "old_version": 4,
+        "session_generation": 4
+      }
+    },
+    {
+      "at_seconds": 6336,
+      "authorization": {
+        "applied": true,
+        "attempts": 1,
+        "authorization": "r10.18-authorized-recovery",
+        "mode": "restart_from_beginning",
+        "operation_id": "fault-fault-after-admission:attempt-2",
+        "parent_operation_id": "fault-fault-after-admission:attempt-1",
+        "reason": "workload reset to registered for a new logical attempt at Some(1797391920437)",
+        "workload_id": "fault-fault-after-admission"
+      },
+      "authorization_path": "/home/neon/Documents/CODE LOCAL/forge/RAMforge/artifacts/endurance/r1018-full/events/fault-after-admission-authorize.json",
+      "campaign_elapsed_seconds": 6348,
+      "classification": {
+        "classification": "unknown-outcome",
+        "previous_state": "admitted",
+        "replayed": false,
+        "terminal_state": "recovery_required",
+        "workload_id": "fault-fault-after-admission"
+      },
+      "fault_exit_code": 137,
+      "fault_metadata": {
+        "at_unix_ms": 1797391920412,
+        "pid": 199964,
+        "requested_window": "after-admission",
+        "seed": 0,
+        "selected_window": "after-admission"
+      },
+      "fault_window": "after-admission",
+      "fault_worker_pid": 199964,
+      "kind": "fault_recovery",
+      "label": "fault-after-admission",
+      "recovery_path": "/home/neon/Documents/CODE LOCAL/forge/RAMforge/artifacts/endurance/r1018-full/events/fault-after-admission-recover.json",
+      "recovery_state": "recovery_required",
+      "replayed_operations": 0,
+      "workload_id": "fault-fault-after-admission"
+    },
+    {
+      "at_seconds": 6768,
+      "campaign_elapsed_seconds": 6780,
+      "fallback_operations_path": "/home/neon/Documents/CODE LOCAL/forge/RAMforge/artifacts/endurance/r1018-full/events/registry-snapshot-fault-fallback-operations.json",
+      "fallback_problems_empty": true,
+      "fallback_snapshot_error_null": true,
+      "fault_exit_code": 137,
+      "fault_window": "registry-before-manifest",
+      "fault_worker_pid": 201357,
+      "kind": "registry_snapshot_fault",
+      "label": "registry-snapshot-fault",
+      "recovery": {
+        "label": "registry-snapshot-fault",
+        "reconcile": {
+          "active_configuration_version": 5,
+          "consistent": true,
+          "effective_configuration": {
+            "config": {
+              "max_active": 4,
+              "max_batch_tokens": 512,
+              "max_prefill_tokens": 128,
+              "policy": "balanced"
+            },
+            "schema_version": 1,
+            "updated_at_unix_ms": 1797391056070,
+            "version": 5
+          },
+          "missing_operation_versions": [],
+          "pending_adaptations": [],
+          "recorded_operation_versions": [
+            1,
+            2,
+            3,
+            4,
+            5
+          ],
+          "recovery_actions": [],
+          "registry_problems": []
+        },
+        "snapshot": {
+          "checksum": 15496775762012626302,
+          "generation": 19,
+          "hit": false,
+          "journal_sequence": 152,
+          "operations": 9,
+          "previous_generation": 18,
+          "schema_version": 1
+        }
+      },
+      "snapshot_generation": 18
+    }
+  ],
+  "final_configuration_version": 5,
+  "final_snapshot": {
+    "active_session_id": "endurance-transition-2-v5-1797391056076",
+    "admission_paused": false,
+    "clean_shutdown": true,
+    "configuration_version": 5,
+    "generation": 83,
+    "journal_path": "/home/neon/Documents/CODE LOCAL/forge/RAMforge/artifacts/endurance/r1018-full/journal.jsonl",
+    "last_gep_decision": {
+      "abstained": false,
+      "arbitration_id": "supervision-arb-1797392352626",
+      "committed_operations_unchanged": true,
+      "decisions": [
+        {
+          "fair_score": 0,
+          "reason": "fits current slots and resource budget",
+          "verdict": "admit",
+          "workload_id": "epoch-012"
+        }
+      ],
+      "explanation": "admitted 1 workload(s) at the supervision boundary",
+      "feasible": true,
+      "planning_ns": 1654,
+      "schema_version": 1,
+      "selected": [
+        "epoch-012"
+      ]
+    },
+    "last_heartbeat_unix_ms": 1797392352625,
+    "limitations": [
+      "foreground supervisor only; no system service installation",
+      "committed native operations are never replayed after interruption"
+    ],
+    "pending_recovery": [],
+    "policy": {
+      "automatic_recovery": false,
+      "host_budget_bytes": 805306368,
+      "max_active_workloads": 1,
+      "max_queue": 32,
+      "policy_id": "default-supervisor",
+      "recovery_cooldown_ms": 60000,
+      "schema_version": 1,
+      "version": 1,
+      "vram_budget_bytes": 0,
+      "weights": {}
+    },
+    "schema_version": 1,
+    "sequence": 159,
+    "session_generation": 4,
+    "started_at_unix_ms": 1797385571626,
+    "state": "stopped",
+    "supervisor_id": "supervisor-1797385571626",
+    "transition_phase": "idle",
+    "workloads": [
+      {
+        "admitted_at_unix_ms": 1797385571654,
+        "attempts": 0,
+        "completed_at_unix_ms": 1797386181787,
+        "created_at_unix_ms": 1797385571649,
+        "error": null,
+        "estimated_host_bytes": 8388608,
+        "estimated_vram_bytes": 0,
+        "execution": {
+          "batch": 512,
+          "context": 1024,
+          "execution_kind": "continuous",
+          "headroom_bytes": 33554432,
+          "max_tokens": 512,
+          "model_path": "/mnt/ssd-2tb/models/qwen2.5-1.5b-instruct-q4_0/qwen2.5-1.5b-instruct-q4_0.gguf",
+          "prompt": null,
+          "requests_json": "/home/neon/Documents/CODE LOCAL/forge/RAMforge/artifacts/endurance/r1018-full/scenario_requests.json",
+          "ubatch": 512
+        },
+        "last_reconciled_unix_ms": 1797386181787,
+        "operation_id": "epoch-000:attempt-1",
+        "outcome": {
+          "completed": 108,
+          "detail": "configuration_version=1 wall_ns=608054921354 replenished_requests=76 reconciliation=\"reconciled\"",
+          "failed": 0,
+          "generated_tokens": 27142,
+          "ledger_active_bytes": 0,
+          "sequences_remaining": 0,
+          "session_id": "continuous-1797385572774",
+          "state": "completed"
+        },
+        "output_exposed": false,
+        "parent_operation_id": null,
+        "parent_result_id": null,
+        "priority": 1,
+        "provenance": {
+          "acknowledged_tokens": 0,
+          "attempt": 1,
+          "committed_tokens": 27142,
+          "exposed_tokens": 0,
+          "generated_tokens": 27142,
+          "output_state": "persisted",
+          "parent_result_id": null,
+          "persisted_tokens": 27142,
+          "result_id": "epoch-000:result:attempt-1",
+          "text_persisted": false
+        },
+        "recovery_decision": null,
+        "recovery_required": false,
+        "served_tokens": 27142,
+        "state": "completed",
+        "weight": 4,
+        "workload_id": "epoch-000",
+        "workload_key": null
+      },
+      {
+        "admitted_at_unix_ms": 1797386181874,
+        "attempts": 0,
+        "completed_at_unix_ms": 1797386793980,
+        "created_at_unix_ms": 1797386181868,
+        "error": null,
+        "estimated_host_bytes": 8388608,
+        "estimated_vram_bytes": 0,
+        "execution": {
+          "batch": 512,
+          "context": 1024,
+          "execution_kind": "continuous",
+          "headroom_bytes": 33554432,
+          "max_tokens": 512,
+          "model_path": "/mnt/ssd-2tb/models/qwen2.5-1.5b-instruct-q4_0/qwen2.5-1.5b-instruct-q4_0.gguf",
+          "prompt": null,
+          "requests_json": "/home/neon/Documents/CODE LOCAL/forge/RAMforge/artifacts/endurance/r1018-full/scenario_requests.json",
+          "ubatch": 512
+        },
+        "last_reconciled_unix_ms": 1797386793980,
+        "operation_id": "epoch-001:attempt-1",
+        "outcome": {
+          "completed": 111,
+          "detail": "configuration_version=1 wall_ns=610301386132 replenished_requests=79 reconciliation=\"reconciled\"",
+          "failed": 0,
+          "generated_tokens": 27897,
+          "ledger_active_bytes": 0,
+          "sequences_remaining": 0,
+          "session_id": "continuous-1797386182810",
+          "state": "completed"
+        },
+        "output_exposed": false,
+        "parent_operation_id": null,
+        "parent_result_id": null,
+        "priority": 1,
+        "provenance": {
+          "acknowledged_tokens": 0,
+          "attempt": 1,
+          "committed_tokens": 27897,
+          "exposed_tokens": 0,
+          "generated_tokens": 27897,
+          "output_state": "persisted",
+          "parent_result_id": null,
+          "persisted_tokens": 27897,
+          "result_id": "epoch-001:result:attempt-1",
+          "text_persisted": false
+        },
+        "recovery_decision": null,
+        "recovery_required": false,
+        "served_tokens": 27897,
+        "state": "completed",
+        "weight": 4,
+        "workload_id": "epoch-001",
+        "workload_key": null
+      },
+      {
+        "admitted_at_unix_ms": 1797386794065,
+        "attempts": 0,
+        "completed_at_unix_ms": 1797387029123,
+        "created_at_unix_ms": 1797386794059,
+        "error": null,
+        "estimated_host_bytes": 8388608,
+        "estimated_vram_bytes": 0,
+        "execution": {
+          "batch": 512,
+          "context": 1024,
+          "execution_kind": "continuous",
+          "headroom_bytes": 33554432,
+          "max_tokens": 512,
+          "model_path": "/mnt/ssd-2tb/models/qwen2.5-1.5b-instruct-q4_0/qwen2.5-1.5b-instruct-q4_0.gguf",
+          "prompt": null,
+          "requests_json": "/home/neon/Documents/CODE LOCAL/forge/RAMforge/artifacts/endurance/r1018-full/scenario_requests.json",
+          "ubatch": 512
+        },
+        "last_reconciled_unix_ms": 1797387029123,
+        "operation_id": "epoch-002:attempt-1",
+        "outcome": {
+          "completed": 43,
+          "detail": "configuration_version=1 wall_ns=233950840841 replenished_requests=11 reconciliation=\"reconciled\"",
+          "failed": 0,
+          "generated_tokens": 10807,
+          "ledger_active_bytes": 0,
+          "sequences_remaining": 0,
+          "session_id": "continuous-1797386794795",
+          "state": "completed"
+        },
+        "output_exposed": false,
+        "parent_operation_id": null,
+        "parent_result_id": null,
+        "priority": 1,
+        "provenance": {
+          "acknowledged_tokens": 0,
+          "attempt": 1,
+          "committed_tokens": 10807,
+          "exposed_tokens": 0,
+          "generated_tokens": 10807,
+          "output_state": "persisted",
+          "parent_result_id": null,
+          "persisted_tokens": 10807,
+          "result_id": "epoch-002:result:attempt-1",
+          "text_persisted": false
+        },
+        "recovery_decision": null,
+        "recovery_required": false,
+        "served_tokens": 10807,
+        "state": "completed",
+        "weight": 4,
+        "workload_id": "epoch-002",
+        "workload_key": null
+      },
+      {
+        "admitted_at_unix_ms": 1797387030945,
+        "attempts": 0,
+        "completed_at_unix_ms": 1797387642049,
+        "created_at_unix_ms": 1797387030936,
+        "error": null,
+        "estimated_host_bytes": 8388608,
+        "estimated_vram_bytes": 0,
+        "execution": {
+          "batch": 512,
+          "context": 1024,
+          "execution_kind": "continuous",
+          "headroom_bytes": 33554432,
+          "max_tokens": 512,
+          "model_path": "/mnt/ssd-2tb/models/qwen2.5-1.5b-instruct-q4_0/qwen2.5-1.5b-instruct-q4_0.gguf",
+          "prompt": null,
+          "requests_json": "/home/neon/Documents/CODE LOCAL/forge/RAMforge/artifacts/endurance/r1018-full/scenario_requests.json",
+          "ubatch": 512
+        },
+        "last_reconciled_unix_ms": 1797387642049,
+        "operation_id": "epoch-003:attempt-1",
+        "outcome": {
+          "completed": 111,
+          "detail": "configuration_version=2 wall_ns=609440524310 replenished_requests=79 reconciliation=\"reconciled\"",
+          "failed": 0,
+          "generated_tokens": 27897,
+          "ledger_active_bytes": 0,
+          "sequences_remaining": 0,
+          "session_id": "continuous-1797387031611",
+          "state": "completed"
+        },
+        "output_exposed": false,
+        "parent_operation_id": null,
+        "parent_result_id": null,
+        "priority": 1,
+        "provenance": {
+          "acknowledged_tokens": 0,
+          "attempt": 1,
+          "committed_tokens": 27897,
+          "exposed_tokens": 0,
+          "generated_tokens": 27897,
+          "output_state": "persisted",
+          "parent_result_id": null,
+          "persisted_tokens": 27897,
+          "result_id": "epoch-003:result:attempt-1",
+          "text_persisted": false
+        },
+        "recovery_decision": null,
+        "recovery_required": false,
+        "served_tokens": 27897,
+        "state": "completed",
+        "weight": 4,
+        "workload_id": "epoch-003",
+        "workload_key": null
+      },
+      {
+        "admitted_at_unix_ms": 1797387642131,
+        "attempts": 0,
+        "completed_at_unix_ms": 1797388033200,
+        "created_at_unix_ms": 1797387642126,
+        "error": null,
+        "estimated_host_bytes": 8388608,
+        "estimated_vram_bytes": 0,
+        "execution": {
+          "batch": 512,
+          "context": 1024,
+          "execution_kind": "continuous",
+          "headroom_bytes": 33554432,
+          "max_tokens": 512,
+          "model_path": "/mnt/ssd-2tb/models/qwen2.5-1.5b-instruct-q4_0/qwen2.5-1.5b-instruct-q4_0.gguf",
+          "prompt": null,
+          "requests_json": "/home/neon/Documents/CODE LOCAL/forge/RAMforge/artifacts/endurance/r1018-full/scenario_requests.json",
+          "ubatch": 512
+        },
+        "last_reconciled_unix_ms": 1797388033200,
+        "operation_id": "epoch-004:attempt-1",
+        "outcome": {
+          "completed": 71,
+          "detail": "configuration_version=2 wall_ns=389919967981 replenished_requests=39 reconciliation=\"reconciled\"",
+          "failed": 0,
+          "generated_tokens": 17843,
+          "ledger_active_bytes": 0,
+          "sequences_remaining": 0,
+          "session_id": "continuous-1797387642791",
+          "state": "completed"
+        },
+        "output_exposed": false,
+        "parent_operation_id": null,
+        "parent_result_id": null,
+        "priority": 1,
+        "provenance": {
+          "acknowledged_tokens": 0,
+          "attempt": 1,
+          "committed_tokens": 17843,
+          "exposed_tokens": 0,
+          "generated_tokens": 17843,
+          "output_state": "persisted",
+          "parent_result_id": null,
+          "persisted_tokens": 17843,
+          "result_id": "epoch-004:result:attempt-1",
+          "text_persisted": false
+        },
+        "recovery_decision": null,
+        "recovery_required": false,
+        "served_tokens": 17843,
+        "state": "completed",
+        "weight": 4,
+        "workload_id": "epoch-004",
+        "workload_key": null
+      },
+      {
+        "admitted_at_unix_ms": 1797388033296,
+        "attempts": 0,
+        "completed_at_unix_ms": 1797388643399,
+        "created_at_unix_ms": 1797388033292,
+        "error": null,
+        "estimated_host_bytes": 8388608,
+        "estimated_vram_bytes": 0,
+        "execution": {
+          "batch": 512,
+          "context": 1024,
+          "execution_kind": "continuous",
+          "headroom_bytes": 33554432,
+          "max_tokens": 512,
+          "model_path": "/mnt/ssd-2tb/models/qwen2.5-1.5b-instruct-q4_0/qwen2.5-1.5b-instruct-q4_0.gguf",
+          "prompt": null,
+          "requests_json": "/home/neon/Documents/CODE LOCAL/forge/RAMforge/artifacts/endurance/r1018-full/scenario_requests.json",
+          "ubatch": 512
+        },
+        "last_reconciled_unix_ms": 1797388643399,
+        "operation_id": "epoch-005:attempt-1",
+        "outcome": {
+          "completed": 111,
+          "detail": "configuration_version=3 wall_ns=608623402701 replenished_requests=79 reconciliation=\"reconciled\"",
+          "failed": 0,
+          "generated_tokens": 27897,
+          "ledger_active_bytes": 0,
+          "sequences_remaining": 0,
+          "session_id": "continuous-1797388033969",
+          "state": "completed"
+        },
+        "output_exposed": false,
+        "parent_operation_id": null,
+        "parent_result_id": null,
+        "priority": 1,
+        "provenance": {
+          "acknowledged_tokens": 0,
+          "attempt": 1,
+          "committed_tokens": 27897,
+          "exposed_tokens": 0,
+          "generated_tokens": 27897,
+          "output_state": "persisted",
+          "parent_result_id": null,
+          "persisted_tokens": 27897,
+          "result_id": "epoch-005:result:attempt-1",
+          "text_persisted": false
+        },
+        "recovery_decision": null,
+        "recovery_required": false,
+        "served_tokens": 27897,
+        "state": "completed",
+        "weight": 4,
+        "workload_id": "epoch-005",
+        "workload_key": null
+      },
+      {
+        "admitted_at_unix_ms": 1797388643485,
+        "attempts": 0,
+        "completed_at_unix_ms": 1797389041558,
+        "created_at_unix_ms": 1797388643479,
+        "error": null,
+        "estimated_host_bytes": 8388608,
+        "estimated_vram_bytes": 0,
+        "execution": {
+          "batch": 512,
+          "context": 1024,
+          "execution_kind": "continuous",
+          "headroom_bytes": 33554432,
+          "max_tokens": 512,
+          "model_path": "/mnt/ssd-2tb/models/qwen2.5-1.5b-instruct-q4_0/qwen2.5-1.5b-instruct-q4_0.gguf",
+          "prompt": null,
+          "requests_json": "/home/neon/Documents/CODE LOCAL/forge/RAMforge/artifacts/endurance/r1018-full/scenario_requests.json",
+          "ubatch": 512
+        },
+        "last_reconciled_unix_ms": 1797389041558,
+        "operation_id": "epoch-006:attempt-1",
+        "outcome": {
+          "completed": 72,
+          "detail": "configuration_version=3 wall_ns=396812584857 replenished_requests=40 reconciliation=\"reconciled\"",
+          "failed": 0,
+          "generated_tokens": 18094,
+          "ledger_active_bytes": 0,
+          "sequences_remaining": 0,
+          "session_id": "continuous-1797388644168",
+          "state": "completed"
+        },
+        "output_exposed": false,
+        "parent_operation_id": null,
+        "parent_result_id": null,
+        "priority": 1,
+        "provenance": {
+          "acknowledged_tokens": 0,
+          "attempt": 1,
+          "committed_tokens": 18094,
+          "exposed_tokens": 0,
+          "generated_tokens": 18094,
+          "output_state": "persisted",
+          "parent_result_id": null,
+          "persisted_tokens": 18094,
+          "result_id": "epoch-006:result:attempt-1",
+          "text_persisted": false
+        },
+        "recovery_decision": null,
+        "recovery_required": false,
+        "served_tokens": 18094,
+        "state": "completed",
+        "weight": 4,
+        "workload_id": "epoch-006",
+        "workload_key": null
+      },
+      {
+        "admitted_at_unix_ms": 1797389041668,
+        "attempts": 1,
+        "completed_at_unix_ms": 1797389653772,
+        "created_at_unix_ms": 1797389041629,
+        "error": null,
+        "estimated_host_bytes": 8388608,
+        "estimated_vram_bytes": 0,
+        "execution": {
+          "batch": 512,
+          "context": 1024,
+          "execution_kind": "continuous",
+          "headroom_bytes": 33554432,
+          "max_tokens": 512,
+          "model_path": "/mnt/ssd-2tb/models/qwen2.5-1.5b-instruct-q4_0/qwen2.5-1.5b-instruct-q4_0.gguf",
+          "prompt": null,
+          "requests_json": "/home/neon/Documents/CODE LOCAL/forge/RAMforge/artifacts/endurance/r1018-full/scenario_requests.json",
+          "ubatch": 512
+        },
+        "last_reconciled_unix_ms": 1797389653772,
+        "operation_id": "fault-fault-after-intent:attempt-2",
+        "outcome": {
+          "completed": 111,
+          "detail": "configuration_version=3 wall_ns=610674270571 replenished_requests=79 reconciliation=\"reconciled\"",
+          "failed": 0,
+          "generated_tokens": 27897,
+          "ledger_active_bytes": 0,
+          "sequences_remaining": 0,
+          "session_id": "continuous-1797389042331",
+          "state": "completed"
+        },
+        "output_exposed": false,
+        "parent_operation_id": "fault-fault-after-intent:attempt-1",
+        "parent_result_id": null,
+        "priority": 1,
+        "provenance": {
+          "acknowledged_tokens": 0,
+          "attempt": 2,
+          "committed_tokens": 27897,
+          "exposed_tokens": 0,
+          "generated_tokens": 27897,
+          "output_state": "persisted",
+          "parent_result_id": null,
+          "persisted_tokens": 27897,
+          "result_id": "fault-fault-after-intent:result:attempt-2",
+          "text_persisted": false
+        },
+        "recovery_decision": "restart-from-beginning authorized by r10.18-authorized-recovery",
+        "recovery_required": false,
+        "served_tokens": 27897,
+        "state": "completed",
+        "weight": 4,
+        "workload_id": "fault-fault-after-intent",
+        "workload_key": null
+      },
+      {
+        "admitted_at_unix_ms": 1797389653865,
+        "attempts": 0,
+        "completed_at_unix_ms": 1797390050936,
+        "created_at_unix_ms": 1797389653853,
+        "error": null,
+        "estimated_host_bytes": 8388608,
+        "estimated_vram_bytes": 0,
+        "execution": {
+          "batch": 512,
+          "context": 1024,
+          "execution_kind": "continuous",
+          "headroom_bytes": 33554432,
+          "max_tokens": 512,
+          "model_path": "/mnt/ssd-2tb/models/qwen2.5-1.5b-instruct-q4_0/qwen2.5-1.5b-instruct-q4_0.gguf",
+          "prompt": null,
+          "requests_json": "/home/neon/Documents/CODE LOCAL/forge/RAMforge/artifacts/endurance/r1018-full/scenario_requests.json",
+          "ubatch": 512
+        },
+        "last_reconciled_unix_ms": 1797390050936,
+        "operation_id": "epoch-007:attempt-1",
+        "outcome": {
+          "completed": 72,
+          "detail": "configuration_version=3 wall_ns=395575355309 replenished_requests=40 reconciliation=\"reconciled\"",
+          "failed": 0,
+          "generated_tokens": 18094,
+          "ledger_active_bytes": 0,
+          "sequences_remaining": 0,
+          "session_id": "continuous-1797389654539",
+          "state": "completed"
+        },
+        "output_exposed": false,
+        "parent_operation_id": null,
+        "parent_result_id": null,
+        "priority": 1,
+        "provenance": {
+          "acknowledged_tokens": 0,
+          "attempt": 1,
+          "committed_tokens": 18094,
+          "exposed_tokens": 0,
+          "generated_tokens": 18094,
+          "output_state": "persisted",
+          "parent_result_id": null,
+          "persisted_tokens": 18094,
+          "result_id": "epoch-007:result:attempt-1",
+          "text_persisted": false
+        },
+        "recovery_decision": null,
+        "recovery_required": false,
+        "served_tokens": 18094,
+        "state": "completed",
+        "weight": 4,
+        "workload_id": "epoch-007",
+        "workload_key": null
+      },
+      {
+        "admitted_at_unix_ms": 1797390052735,
+        "attempts": 0,
+        "completed_at_unix_ms": 1797390663840,
+        "created_at_unix_ms": 1797390052729,
+        "error": null,
+        "estimated_host_bytes": 8388608,
+        "estimated_vram_bytes": 0,
+        "execution": {
+          "batch": 512,
+          "context": 1024,
+          "execution_kind": "continuous",
+          "headroom_bytes": 33554432,
+          "max_tokens": 512,
+          "model_path": "/mnt/ssd-2tb/models/qwen2.5-1.5b-instruct-q4_0/qwen2.5-1.5b-instruct-q4_0.gguf",
+          "prompt": null,
+          "requests_json": "/home/neon/Documents/CODE LOCAL/forge/RAMforge/artifacts/endurance/r1018-full/scenario_requests.json",
+          "ubatch": 512
+        },
+        "last_reconciled_unix_ms": 1797390663840,
+        "operation_id": "epoch-008:attempt-1",
+        "outcome": {
+          "completed": 111,
+          "detail": "configuration_version=4 wall_ns=609304628805 replenished_requests=79 reconciliation=\"reconciled\"",
+          "failed": 0,
+          "generated_tokens": 27897,
+          "ledger_active_bytes": 0,
+          "sequences_remaining": 0,
+          "session_id": "continuous-1797390053407",
+          "state": "completed"
+        },
+        "output_exposed": false,
+        "parent_operation_id": null,
+        "parent_result_id": null,
+        "priority": 1,
+        "provenance": {
+          "acknowledged_tokens": 0,
+          "attempt": 1,
+          "committed_tokens": 27897,
+          "exposed_tokens": 0,
+          "generated_tokens": 27897,
+          "output_state": "persisted",
+          "parent_result_id": null,
+          "persisted_tokens": 27897,
+          "result_id": "epoch-008:result:attempt-1",
+          "text_persisted": false
+        },
+        "recovery_decision": null,
+        "recovery_required": false,
+        "served_tokens": 27897,
+        "state": "completed",
+        "weight": 4,
+        "workload_id": "epoch-008",
+        "workload_key": null
+      },
+      {
+        "admitted_at_unix_ms": 1797390663932,
+        "attempts": 0,
+        "completed_at_unix_ms": 1797391056005,
+        "created_at_unix_ms": 1797390663927,
+        "error": null,
+        "estimated_host_bytes": 8388608,
+        "estimated_vram_bytes": 0,
+        "execution": {
+          "batch": 512,
+          "context": 1024,
+          "execution_kind": "continuous",
+          "headroom_bytes": 33554432,
+          "max_tokens": 512,
+          "model_path": "/mnt/ssd-2tb/models/qwen2.5-1.5b-instruct-q4_0/qwen2.5-1.5b-instruct-q4_0.gguf",
+          "prompt": null,
+          "requests_json": "/home/neon/Documents/CODE LOCAL/forge/RAMforge/artifacts/endurance/r1018-full/scenario_requests.json",
+          "ubatch": 512
+        },
+        "last_reconciled_unix_ms": 1797391056005,
+        "operation_id": "epoch-009:attempt-1",
+        "outcome": {
+          "completed": 71,
+          "detail": "configuration_version=4 wall_ns=391220115673 replenished_requests=39 reconciliation=\"reconciled\"",
+          "failed": 0,
+          "generated_tokens": 17843,
+          "ledger_active_bytes": 0,
+          "sequences_remaining": 0,
+          "session_id": "continuous-1797390664627",
+          "state": "completed"
+        },
+        "output_exposed": false,
+        "parent_operation_id": null,
+        "parent_result_id": null,
+        "priority": 1,
+        "provenance": {
+          "acknowledged_tokens": 0,
+          "attempt": 1,
+          "committed_tokens": 17843,
+          "exposed_tokens": 0,
+          "generated_tokens": 17843,
+          "output_state": "persisted",
+          "parent_result_id": null,
+          "persisted_tokens": 17843,
+          "result_id": "epoch-009:result:attempt-1",
+          "text_persisted": false
+        },
+        "recovery_decision": null,
+        "recovery_required": false,
+        "served_tokens": 17843,
+        "state": "completed",
+        "weight": 4,
+        "workload_id": "epoch-009",
+        "workload_key": null
+      },
+      {
+        "admitted_at_unix_ms": 1797391056112,
+        "attempts": 0,
+        "completed_at_unix_ms": 1797391668215,
+        "created_at_unix_ms": 1797391056106,
+        "error": null,
+        "estimated_host_bytes": 8388608,
+        "estimated_vram_bytes": 0,
+        "execution": {
+          "batch": 512,
+          "context": 1024,
+          "execution_kind": "continuous",
+          "headroom_bytes": 33554432,
+          "max_tokens": 512,
+          "model_path": "/mnt/ssd-2tb/models/qwen2.5-1.5b-instruct-q4_0/qwen2.5-1.5b-instruct-q4_0.gguf",
+          "prompt": null,
+          "requests_json": "/home/neon/Documents/CODE LOCAL/forge/RAMforge/artifacts/endurance/r1018-full/scenario_requests.json",
+          "ubatch": 512
+        },
+        "last_reconciled_unix_ms": 1797391668215,
+        "operation_id": "epoch-010:attempt-1",
+        "outcome": {
+          "completed": 111,
+          "detail": "configuration_version=5 wall_ns=610309200201 replenished_requests=79 reconciliation=\"reconciled\"",
+          "failed": 0,
+          "generated_tokens": 27897,
+          "ledger_active_bytes": 0,
+          "sequences_remaining": 0,
+          "session_id": "continuous-1797391056791",
+          "state": "completed"
+        },
+        "output_exposed": false,
+        "parent_operation_id": null,
+        "parent_result_id": null,
+        "priority": 1,
+        "provenance": {
+          "acknowledged_tokens": 0,
+          "attempt": 1,
+          "committed_tokens": 27897,
+          "exposed_tokens": 0,
+          "generated_tokens": 27897,
+          "output_state": "persisted",
+          "parent_result_id": null,
+          "persisted_tokens": 27897,
+          "result_id": "epoch-010:result:attempt-1",
+          "text_persisted": false
+        },
+        "recovery_decision": null,
+        "recovery_required": false,
+        "served_tokens": 27897,
+        "state": "completed",
+        "weight": 4,
+        "workload_id": "epoch-010",
+        "workload_key": null
+      },
+      {
+        "admitted_at_unix_ms": 1797391668300,
+        "attempts": 0,
+        "completed_at_unix_ms": 1797391920347,
+        "created_at_unix_ms": 1797391668295,
+        "error": null,
+        "estimated_host_bytes": 8388608,
+        "estimated_vram_bytes": 0,
+        "execution": {
+          "batch": 512,
+          "context": 1024,
+          "execution_kind": "continuous",
+          "headroom_bytes": 33554432,
+          "max_tokens": 512,
+          "model_path": "/mnt/ssd-2tb/models/qwen2.5-1.5b-instruct-q4_0/qwen2.5-1.5b-instruct-q4_0.gguf",
+          "prompt": null,
+          "requests_json": "/home/neon/Documents/CODE LOCAL/forge/RAMforge/artifacts/endurance/r1018-full/scenario_requests.json",
+          "ubatch": 512
+        },
+        "last_reconciled_unix_ms": 1797391920347,
+        "operation_id": "epoch-011:attempt-1",
+        "outcome": {
+          "completed": 46,
+          "detail": "configuration_version=5 wall_ns=250334037597 replenished_requests=14 reconciliation=\"reconciled\"",
+          "failed": 0,
+          "generated_tokens": 11560,
+          "ledger_active_bytes": 0,
+          "sequences_remaining": 0,
+          "session_id": "continuous-1797391668974",
+          "state": "completed"
+        },
+        "output_exposed": false,
+        "parent_operation_id": null,
+        "parent_result_id": null,
+        "priority": 1,
+        "provenance": {
+          "acknowledged_tokens": 0,
+          "attempt": 1,
+          "committed_tokens": 11560,
+          "exposed_tokens": 0,
+          "generated_tokens": 11560,
+          "output_state": "persisted",
+          "parent_result_id": null,
+          "persisted_tokens": 11560,
+          "result_id": "epoch-011:result:attempt-1",
+          "text_persisted": false
+        },
+        "recovery_decision": null,
+        "recovery_required": false,
+        "served_tokens": 11560,
+        "state": "completed",
+        "weight": 4,
+        "workload_id": "epoch-011",
+        "workload_key": null
+      },
+      {
+        "admitted_at_unix_ms": 1797391920448,
+        "attempts": 1,
+        "completed_at_unix_ms": 1797392352524,
+        "created_at_unix_ms": 1797391920408,
+        "error": null,
+        "estimated_host_bytes": 8388608,
+        "estimated_vram_bytes": 0,
+        "execution": {
+          "batch": 512,
+          "context": 1024,
+          "execution_kind": "continuous",
+          "headroom_bytes": 33554432,
+          "max_tokens": 512,
+          "model_path": "/mnt/ssd-2tb/models/qwen2.5-1.5b-instruct-q4_0/qwen2.5-1.5b-instruct-q4_0.gguf",
+          "prompt": null,
+          "requests_json": "/home/neon/Documents/CODE LOCAL/forge/RAMforge/artifacts/endurance/r1018-full/scenario_requests.json",
+          "ubatch": 512
+        },
+        "last_reconciled_unix_ms": 1797392352524,
+        "operation_id": "fault-fault-after-admission:attempt-2",
+        "outcome": {
+          "completed": 78,
+          "detail": "configuration_version=5 wall_ns=430749697069 replenished_requests=46 reconciliation=\"reconciled\"",
+          "failed": 0,
+          "generated_tokens": 19602,
+          "ledger_active_bytes": 0,
+          "sequences_remaining": 0,
+          "session_id": "continuous-1797391921133",
+          "state": "completed"
+        },
+        "output_exposed": false,
+        "parent_operation_id": "fault-fault-after-admission:attempt-1",
+        "parent_result_id": null,
+        "priority": 1,
+        "provenance": {
+          "acknowledged_tokens": 0,
+          "attempt": 2,
+          "committed_tokens": 19602,
+          "exposed_tokens": 0,
+          "generated_tokens": 19602,
+          "output_state": "persisted",
+          "parent_result_id": null,
+          "persisted_tokens": 19602,
+          "result_id": "fault-fault-after-admission:result:attempt-2",
+          "text_persisted": false
+        },
+        "recovery_decision": "restart-from-beginning authorized by r10.18-authorized-recovery",
+        "recovery_required": false,
+        "served_tokens": 19602,
+        "state": "completed",
+        "weight": 4,
+        "workload_id": "fault-fault-after-admission",
+        "workload_key": null
+      },
+      {
+        "admitted_at_unix_ms": 1797392352626,
+        "attempts": 0,
+        "completed_at_unix_ms": 1797392784706,
+        "created_at_unix_ms": 1797392352620,
+        "error": null,
+        "estimated_host_bytes": 8388608,
+        "estimated_vram_bytes": 0,
+        "execution": {
+          "batch": 512,
+          "context": 1024,
+          "execution_kind": "continuous",
+          "headroom_bytes": 33554432,
+          "max_tokens": 512,
+          "model_path": "/mnt/ssd-2tb/models/qwen2.5-1.5b-instruct-q4_0/qwen2.5-1.5b-instruct-q4_0.gguf",
+          "prompt": null,
+          "requests_json": "/home/neon/Documents/CODE LOCAL/forge/RAMforge/artifacts/endurance/r1018-full/scenario_requests.json",
+          "ubatch": 512
+        },
+        "last_reconciled_unix_ms": 1797392784706,
+        "operation_id": "epoch-012:attempt-1",
+        "outcome": {
+          "completed": 78,
+          "detail": "configuration_version=5 wall_ns=431132318094 replenished_requests=46 reconciliation=\"reconciled\"",
+          "failed": 0,
+          "generated_tokens": 19602,
+          "ledger_active_bytes": 0,
+          "sequences_remaining": 0,
+          "session_id": "continuous-1797392353315",
+          "state": "completed"
+        },
+        "output_exposed": false,
+        "parent_operation_id": null,
+        "parent_result_id": null,
+        "priority": 1,
+        "provenance": {
+          "acknowledged_tokens": 0,
+          "attempt": 1,
+          "committed_tokens": 19602,
+          "exposed_tokens": 0,
+          "generated_tokens": 19602,
+          "output_state": "persisted",
+          "parent_result_id": null,
+          "persisted_tokens": 19602,
+          "result_id": "epoch-012:result:attempt-1",
+          "text_persisted": false
+        },
+        "recovery_decision": null,
+        "recovery_required": false,
+        "served_tokens": 19602,
+        "state": "completed",
+        "weight": 4,
+        "workload_id": "epoch-012",
+        "workload_key": null
+      }
+    ]
+  },
+  "initial_event_plan": [
+    [
+      "adaptation-1",
+      1440
+    ],
+    [
+      "transition-1",
+      2448
+    ],
+    [
+      "fault-after-intent",
+      3456
+    ],
+    [
+      "adaptation-2",
+      4464
+    ],
+    [
+      "transition-2",
+      5472
+    ],
+    [
+      "fault-after-admission",
+      6336
+    ],
+    [
+      "registry-snapshot-fault",
+      6768
+    ]
+  ],
+  "journal_health": {
+    "corrupt_records": 0,
+    "duplicate_records": 0,
+    "last_sequence": 159,
+    "max_records": 4096,
+    "out_of_order_records": 0,
+    "records": 159,
+    "retained": 159,
+    "trailing_incomplete": 0
+  },
+  "operations": {
+    "active_count": 0,
+    "journal_sequence": 159,
+    "operations_count": 9,
+    "path": "/home/neon/Documents/CODE LOCAL/forge/RAMforge/artifacts/endurance/r1018-full/events/final-operations.json",
+    "problems": [],
+    "replayed_records": 1,
+    "snapshot_error": null,
+    "snapshot_generation": 21,
+    "snapshot_sequence": 158
+  },
+  "plan": [
+    {
+      "at_seconds": 1440,
+      "kind": "adaptation-1"
+    },
+    {
+      "at_seconds": 2448,
+      "kind": "transition-1"
+    },
+    {
+      "at_seconds": 3456,
+      "kind": "fault-after-intent"
+    },
+    {
+      "at_seconds": 4464,
+      "kind": "adaptation-2"
+    },
+    {
+      "at_seconds": 5472,
+      "kind": "transition-2"
+    },
+    {
+      "at_seconds": 6336,
+      "kind": "fault-after-admission"
+    },
+    {
+      "at_seconds": 6768,
+      "kind": "registry-snapshot-fault"
+    }
+  ],
+  "pre_shutdown_snapshot_workloads": [
+    {
+      "admitted_at_unix_ms": 1797385571654,
+      "attempts": 0,
+      "completed_at_unix_ms": 1797386181787,
+      "created_at_unix_ms": 1797385571649,
+      "error": null,
+      "estimated_host_bytes": 8388608,
+      "estimated_vram_bytes": 0,
+      "execution": {
+        "batch": 512,
+        "context": 1024,
+        "execution_kind": "continuous",
+        "headroom_bytes": 33554432,
+        "max_tokens": 512,
+        "model_path": "/mnt/ssd-2tb/models/qwen2.5-1.5b-instruct-q4_0/qwen2.5-1.5b-instruct-q4_0.gguf",
+        "prompt": null,
+        "requests_json": "/home/neon/Documents/CODE LOCAL/forge/RAMforge/artifacts/endurance/r1018-full/scenario_requests.json",
+        "ubatch": 512
+      },
+      "last_reconciled_unix_ms": 1797386181787,
+      "operation_id": "epoch-000:attempt-1",
+      "outcome": {
+        "completed": 108,
+        "detail": "configuration_version=1 wall_ns=608054921354 replenished_requests=76 reconciliation=\"reconciled\"",
+        "failed": 0,
+        "generated_tokens": 27142,
+        "ledger_active_bytes": 0,
+        "sequences_remaining": 0,
+        "session_id": "continuous-1797385572774",
+        "state": "completed"
+      },
+      "output_exposed": false,
+      "parent_operation_id": null,
+      "parent_result_id": null,
+      "priority": 1,
+      "provenance": {
+        "acknowledged_tokens": 0,
+        "attempt": 1,
+        "committed_tokens": 27142,
+        "exposed_tokens": 0,
+        "generated_tokens": 27142,
+        "output_state": "persisted",
+        "parent_result_id": null,
+        "persisted_tokens": 27142,
+        "result_id": "epoch-000:result:attempt-1",
+        "text_persisted": false
+      },
+      "recovery_decision": null,
+      "recovery_required": false,
+      "served_tokens": 27142,
+      "state": "completed",
+      "weight": 4,
+      "workload_id": "epoch-000",
+      "workload_key": null
+    },
+    {
+      "admitted_at_unix_ms": 1797386181874,
+      "attempts": 0,
+      "completed_at_unix_ms": 1797386793980,
+      "created_at_unix_ms": 1797386181868,
+      "error": null,
+      "estimated_host_bytes": 8388608,
+      "estimated_vram_bytes": 0,
+      "execution": {
+        "batch": 512,
+        "context": 1024,
+        "execution_kind": "continuous",
+        "headroom_bytes": 33554432,
+        "max_tokens": 512,
+        "model_path": "/mnt/ssd-2tb/models/qwen2.5-1.5b-instruct-q4_0/qwen2.5-1.5b-instruct-q4_0.gguf",
+        "prompt": null,
+        "requests_json": "/home/neon/Documents/CODE LOCAL/forge/RAMforge/artifacts/endurance/r1018-full/scenario_requests.json",
+        "ubatch": 512
+      },
+      "last_reconciled_unix_ms": 1797386793980,
+      "operation_id": "epoch-001:attempt-1",
+      "outcome": {
+        "completed": 111,
+        "detail": "configuration_version=1 wall_ns=610301386132 replenished_requests=79 reconciliation=\"reconciled\"",
+        "failed": 0,
+        "generated_tokens": 27897,
+        "ledger_active_bytes": 0,
+        "sequences_remaining": 0,
+        "session_id": "continuous-1797386182810",
+        "state": "completed"
+      },
+      "output_exposed": false,
+      "parent_operation_id": null,
+      "parent_result_id": null,
+      "priority": 1,
+      "provenance": {
+        "acknowledged_tokens": 0,
+        "attempt": 1,
+        "committed_tokens": 27897,
+        "exposed_tokens": 0,
+        "generated_tokens": 27897,
+        "output_state": "persisted",
+        "parent_result_id": null,
+        "persisted_tokens": 27897,
+        "result_id": "epoch-001:result:attempt-1",
+        "text_persisted": false
+      },
+      "recovery_decision": null,
+      "recovery_required": false,
+      "served_tokens": 27897,
+      "state": "completed",
+      "weight": 4,
+      "workload_id": "epoch-001",
+      "workload_key": null
+    },
+    {
+      "admitted_at_unix_ms": 1797386794065,
+      "attempts": 0,
+      "completed_at_unix_ms": 1797387029123,
+      "created_at_unix_ms": 1797386794059,
+      "error": null,
+      "estimated_host_bytes": 8388608,
+      "estimated_vram_bytes": 0,
+      "execution": {
+        "batch": 512,
+        "context": 1024,
+        "execution_kind": "continuous",
+        "headroom_bytes": 33554432,
+        "max_tokens": 512,
+        "model_path": "/mnt/ssd-2tb/models/qwen2.5-1.5b-instruct-q4_0/qwen2.5-1.5b-instruct-q4_0.gguf",
+        "prompt": null,
+        "requests_json": "/home/neon/Documents/CODE LOCAL/forge/RAMforge/artifacts/endurance/r1018-full/scenario_requests.json",
+        "ubatch": 512
+      },
+      "last_reconciled_unix_ms": 1797387029123,
+      "operation_id": "epoch-002:attempt-1",
+      "outcome": {
+        "completed": 43,
+        "detail": "configuration_version=1 wall_ns=233950840841 replenished_requests=11 reconciliation=\"reconciled\"",
+        "failed": 0,
+        "generated_tokens": 10807,
+        "ledger_active_bytes": 0,
+        "sequences_remaining": 0,
+        "session_id": "continuous-1797386794795",
+        "state": "completed"
+      },
+      "output_exposed": false,
+      "parent_operation_id": null,
+      "parent_result_id": null,
+      "priority": 1,
+      "provenance": {
+        "acknowledged_tokens": 0,
+        "attempt": 1,
+        "committed_tokens": 10807,
+        "exposed_tokens": 0,
+        "generated_tokens": 10807,
+        "output_state": "persisted",
+        "parent_result_id": null,
+        "persisted_tokens": 10807,
+        "result_id": "epoch-002:result:attempt-1",
+        "text_persisted": false
+      },
+      "recovery_decision": null,
+      "recovery_required": false,
+      "served_tokens": 10807,
+      "state": "completed",
+      "weight": 4,
+      "workload_id": "epoch-002",
+      "workload_key": null
+    },
+    {
+      "admitted_at_unix_ms": 1797387030945,
+      "attempts": 0,
+      "completed_at_unix_ms": 1797387642049,
+      "created_at_unix_ms": 1797387030936,
+      "error": null,
+      "estimated_host_bytes": 8388608,
+      "estimated_vram_bytes": 0,
+      "execution": {
+        "batch": 512,
+        "context": 1024,
+        "execution_kind": "continuous",
+        "headroom_bytes": 33554432,
+        "max_tokens": 512,
+        "model_path": "/mnt/ssd-2tb/models/qwen2.5-1.5b-instruct-q4_0/qwen2.5-1.5b-instruct-q4_0.gguf",
+        "prompt": null,
+        "requests_json": "/home/neon/Documents/CODE LOCAL/forge/RAMforge/artifacts/endurance/r1018-full/scenario_requests.json",
+        "ubatch": 512
+      },
+      "last_reconciled_unix_ms": 1797387642049,
+      "operation_id": "epoch-003:attempt-1",
+      "outcome": {
+        "completed": 111,
+        "detail": "configuration_version=2 wall_ns=609440524310 replenished_requests=79 reconciliation=\"reconciled\"",
+        "failed": 0,
+        "generated_tokens": 27897,
+        "ledger_active_bytes": 0,
+        "sequences_remaining": 0,
+        "session_id": "continuous-1797387031611",
+        "state": "completed"
+      },
+      "output_exposed": false,
+      "parent_operation_id": null,
+      "parent_result_id": null,
+      "priority": 1,
+      "provenance": {
+        "acknowledged_tokens": 0,
+        "attempt": 1,
+        "committed_tokens": 27897,
+        "exposed_tokens": 0,
+        "generated_tokens": 27897,
+        "output_state": "persisted",
+        "parent_result_id": null,
+        "persisted_tokens": 27897,
+        "result_id": "epoch-003:result:attempt-1",
+        "text_persisted": false
+      },
+      "recovery_decision": null,
+      "recovery_required": false,
+      "served_tokens": 27897,
+      "state": "completed",
+      "weight": 4,
+      "workload_id": "epoch-003",
+      "workload_key": null
+    },
+    {
+      "admitted_at_unix_ms": 1797387642131,
+      "attempts": 0,
+      "completed_at_unix_ms": 1797388033200,
+      "created_at_unix_ms": 1797387642126,
+      "error": null,
+      "estimated_host_bytes": 8388608,
+      "estimated_vram_bytes": 0,
+      "execution": {
+        "batch": 512,
+        "context": 1024,
+        "execution_kind": "continuous",
+        "headroom_bytes": 33554432,
+        "max_tokens": 512,
+        "model_path": "/mnt/ssd-2tb/models/qwen2.5-1.5b-instruct-q4_0/qwen2.5-1.5b-instruct-q4_0.gguf",
+        "prompt": null,
+        "requests_json": "/home/neon/Documents/CODE LOCAL/forge/RAMforge/artifacts/endurance/r1018-full/scenario_requests.json",
+        "ubatch": 512
+      },
+      "last_reconciled_unix_ms": 1797388033200,
+      "operation_id": "epoch-004:attempt-1",
+      "outcome": {
+        "completed": 71,
+        "detail": "configuration_version=2 wall_ns=389919967981 replenished_requests=39 reconciliation=\"reconciled\"",
+        "failed": 0,
+        "generated_tokens": 17843,
+        "ledger_active_bytes": 0,
+        "sequences_remaining": 0,
+        "session_id": "continuous-1797387642791",
+        "state": "completed"
+      },
+      "output_exposed": false,
+      "parent_operation_id": null,
+      "parent_result_id": null,
+      "priority": 1,
+      "provenance": {
+        "acknowledged_tokens": 0,
+        "attempt": 1,
+        "committed_tokens": 17843,
+        "exposed_tokens": 0,
+        "generated_tokens": 17843,
+        "output_state": "persisted",
+        "parent_result_id": null,
+        "persisted_tokens": 17843,
+        "result_id": "epoch-004:result:attempt-1",
+        "text_persisted": false
+      },
+      "recovery_decision": null,
+      "recovery_required": false,
+      "served_tokens": 17843,
+      "state": "completed",
+      "weight": 4,
+      "workload_id": "epoch-004",
+      "workload_key": null
+    },
+    {
+      "admitted_at_unix_ms": 1797388033296,
+      "attempts": 0,
+      "completed_at_unix_ms": 1797388643399,
+      "created_at_unix_ms": 1797388033292,
+      "error": null,
+      "estimated_host_bytes": 8388608,
+      "estimated_vram_bytes": 0,
+      "execution": {
+        "batch": 512,
+        "context": 1024,
+        "execution_kind": "continuous",
+        "headroom_bytes": 33554432,
+        "max_tokens": 512,
+        "model_path": "/mnt/ssd-2tb/models/qwen2.5-1.5b-instruct-q4_0/qwen2.5-1.5b-instruct-q4_0.gguf",
+        "prompt": null,
+        "requests_json": "/home/neon/Documents/CODE LOCAL/forge/RAMforge/artifacts/endurance/r1018-full/scenario_requests.json",
+        "ubatch": 512
+      },
+      "last_reconciled_unix_ms": 1797388643399,
+      "operation_id": "epoch-005:attempt-1",
+      "outcome": {
+        "completed": 111,
+        "detail": "configuration_version=3 wall_ns=608623402701 replenished_requests=79 reconciliation=\"reconciled\"",
+        "failed": 0,
+        "generated_tokens": 27897,
+        "ledger_active_bytes": 0,
+        "sequences_remaining": 0,
+        "session_id": "continuous-1797388033969",
+        "state": "completed"
+      },
+      "output_exposed": false,
+      "parent_operation_id": null,
+      "parent_result_id": null,
+      "priority": 1,
+      "provenance": {
+        "acknowledged_tokens": 0,
+        "attempt": 1,
+        "committed_tokens": 27897,
+        "exposed_tokens": 0,
+        "generated_tokens": 27897,
+        "output_state": "persisted",
+        "parent_result_id": null,
+        "persisted_tokens": 27897,
+        "result_id": "epoch-005:result:attempt-1",
+        "text_persisted": false
+      },
+      "recovery_decision": null,
+      "recovery_required": false,
+      "served_tokens": 27897,
+      "state": "completed",
+      "weight": 4,
+      "workload_id": "epoch-005",
+      "workload_key": null
+    },
+    {
+      "admitted_at_unix_ms": 1797388643485,
+      "attempts": 0,
+      "completed_at_unix_ms": 1797389041558,
+      "created_at_unix_ms": 1797388643479,
+      "error": null,
+      "estimated_host_bytes": 8388608,
+      "estimated_vram_bytes": 0,
+      "execution": {
+        "batch": 512,
+        "context": 1024,
+        "execution_kind": "continuous",
+        "headroom_bytes": 33554432,
+        "max_tokens": 512,
+        "model_path": "/mnt/ssd-2tb/models/qwen2.5-1.5b-instruct-q4_0/qwen2.5-1.5b-instruct-q4_0.gguf",
+        "prompt": null,
+        "requests_json": "/home/neon/Documents/CODE LOCAL/forge/RAMforge/artifacts/endurance/r1018-full/scenario_requests.json",
+        "ubatch": 512
+      },
+      "last_reconciled_unix_ms": 1797389041558,
+      "operation_id": "epoch-006:attempt-1",
+      "outcome": {
+        "completed": 72,
+        "detail": "configuration_version=3 wall_ns=396812584857 replenished_requests=40 reconciliation=\"reconciled\"",
+        "failed": 0,
+        "generated_tokens": 18094,
+        "ledger_active_bytes": 0,
+        "sequences_remaining": 0,
+        "session_id": "continuous-1797388644168",
+        "state": "completed"
+      },
+      "output_exposed": false,
+      "parent_operation_id": null,
+      "parent_result_id": null,
+      "priority": 1,
+      "provenance": {
+        "acknowledged_tokens": 0,
+        "attempt": 1,
+        "committed_tokens": 18094,
+        "exposed_tokens": 0,
+        "generated_tokens": 18094,
+        "output_state": "persisted",
+        "parent_result_id": null,
+        "persisted_tokens": 18094,
+        "result_id": "epoch-006:result:attempt-1",
+        "text_persisted": false
+      },
+      "recovery_decision": null,
+      "recovery_required": false,
+      "served_tokens": 18094,
+      "state": "completed",
+      "weight": 4,
+      "workload_id": "epoch-006",
+      "workload_key": null
+    },
+    {
+      "admitted_at_unix_ms": 1797389041668,
+      "attempts": 1,
+      "completed_at_unix_ms": 1797389653772,
+      "created_at_unix_ms": 1797389041629,
+      "error": null,
+      "estimated_host_bytes": 8388608,
+      "estimated_vram_bytes": 0,
+      "execution": {
+        "batch": 512,
+        "context": 1024,
+        "execution_kind": "continuous",
+        "headroom_bytes": 33554432,
+        "max_tokens": 512,
+        "model_path": "/mnt/ssd-2tb/models/qwen2.5-1.5b-instruct-q4_0/qwen2.5-1.5b-instruct-q4_0.gguf",
+        "prompt": null,
+        "requests_json": "/home/neon/Documents/CODE LOCAL/forge/RAMforge/artifacts/endurance/r1018-full/scenario_requests.json",
+        "ubatch": 512
+      },
+      "last_reconciled_unix_ms": 1797389653772,
+      "operation_id": "fault-fault-after-intent:attempt-2",
+      "outcome": {
+        "completed": 111,
+        "detail": "configuration_version=3 wall_ns=610674270571 replenished_requests=79 reconciliation=\"reconciled\"",
+        "failed": 0,
+        "generated_tokens": 27897,
+        "ledger_active_bytes": 0,
+        "sequences_remaining": 0,
+        "session_id": "continuous-1797389042331",
+        "state": "completed"
+      },
+      "output_exposed": false,
+      "parent_operation_id": "fault-fault-after-intent:attempt-1",
+      "parent_result_id": null,
+      "priority": 1,
+      "provenance": {
+        "acknowledged_tokens": 0,
+        "attempt": 2,
+        "committed_tokens": 27897,
+        "exposed_tokens": 0,
+        "generated_tokens": 27897,
+        "output_state": "persisted",
+        "parent_result_id": null,
+        "persisted_tokens": 27897,
+        "result_id": "fault-fault-after-intent:result:attempt-2",
+        "text_persisted": false
+      },
+      "recovery_decision": "restart-from-beginning authorized by r10.18-authorized-recovery",
+      "recovery_required": false,
+      "served_tokens": 27897,
+      "state": "completed",
+      "weight": 4,
+      "workload_id": "fault-fault-after-intent",
+      "workload_key": null
+    },
+    {
+      "admitted_at_unix_ms": 1797389653865,
+      "attempts": 0,
+      "completed_at_unix_ms": 1797390050936,
+      "created_at_unix_ms": 1797389653853,
+      "error": null,
+      "estimated_host_bytes": 8388608,
+      "estimated_vram_bytes": 0,
+      "execution": {
+        "batch": 512,
+        "context": 1024,
+        "execution_kind": "continuous",
+        "headroom_bytes": 33554432,
+        "max_tokens": 512,
+        "model_path": "/mnt/ssd-2tb/models/qwen2.5-1.5b-instruct-q4_0/qwen2.5-1.5b-instruct-q4_0.gguf",
+        "prompt": null,
+        "requests_json": "/home/neon/Documents/CODE LOCAL/forge/RAMforge/artifacts/endurance/r1018-full/scenario_requests.json",
+        "ubatch": 512
+      },
+      "last_reconciled_unix_ms": 1797390050936,
+      "operation_id": "epoch-007:attempt-1",
+      "outcome": {
+        "completed": 72,
+        "detail": "configuration_version=3 wall_ns=395575355309 replenished_requests=40 reconciliation=\"reconciled\"",
+        "failed": 0,
+        "generated_tokens": 18094,
+        "ledger_active_bytes": 0,
+        "sequences_remaining": 0,
+        "session_id": "continuous-1797389654539",
+        "state": "completed"
+      },
+      "output_exposed": false,
+      "parent_operation_id": null,
+      "parent_result_id": null,
+      "priority": 1,
+      "provenance": {
+        "acknowledged_tokens": 0,
+        "attempt": 1,
+        "committed_tokens": 18094,
+        "exposed_tokens": 0,
+        "generated_tokens": 18094,
+        "output_state": "persisted",
+        "parent_result_id": null,
+        "persisted_tokens": 18094,
+        "result_id": "epoch-007:result:attempt-1",
+        "text_persisted": false
+      },
+      "recovery_decision": null,
+      "recovery_required": false,
+      "served_tokens": 18094,
+      "state": "completed",
+      "weight": 4,
+      "workload_id": "epoch-007",
+      "workload_key": null
+    },
+    {
+      "admitted_at_unix_ms": 1797390052735,
+      "attempts": 0,
+      "completed_at_unix_ms": 1797390663840,
+      "created_at_unix_ms": 1797390052729,
+      "error": null,
+      "estimated_host_bytes": 8388608,
+      "estimated_vram_bytes": 0,
+      "execution": {
+        "batch": 512,
+        "context": 1024,
+        "execution_kind": "continuous",
+        "headroom_bytes": 33554432,
+        "max_tokens": 512,
+        "model_path": "/mnt/ssd-2tb/models/qwen2.5-1.5b-instruct-q4_0/qwen2.5-1.5b-instruct-q4_0.gguf",
+        "prompt": null,
+        "requests_json": "/home/neon/Documents/CODE LOCAL/forge/RAMforge/artifacts/endurance/r1018-full/scenario_requests.json",
+        "ubatch": 512
+      },
+      "last_reconciled_unix_ms": 1797390663840,
+      "operation_id": "epoch-008:attempt-1",
+      "outcome": {
+        "completed": 111,
+        "detail": "configuration_version=4 wall_ns=609304628805 replenished_requests=79 reconciliation=\"reconciled\"",
+        "failed": 0,
+        "generated_tokens": 27897,
+        "ledger_active_bytes": 0,
+        "sequences_remaining": 0,
+        "session_id": "continuous-1797390053407",
+        "state": "completed"
+      },
+      "output_exposed": false,
+      "parent_operation_id": null,
+      "parent_result_id": null,
+      "priority": 1,
+      "provenance": {
+        "acknowledged_tokens": 0,
+        "attempt": 1,
+        "committed_tokens": 27897,
+        "exposed_tokens": 0,
+        "generated_tokens": 27897,
+        "output_state": "persisted",
+        "parent_result_id": null,
+        "persisted_tokens": 27897,
+        "result_id": "epoch-008:result:attempt-1",
+        "text_persisted": false
+      },
+      "recovery_decision": null,
+      "recovery_required": false,
+      "served_tokens": 27897,
+      "state": "completed",
+      "weight": 4,
+      "workload_id": "epoch-008",
+      "workload_key": null
+    },
+    {
+      "admitted_at_unix_ms": 1797390663932,
+      "attempts": 0,
+      "completed_at_unix_ms": 1797391056005,
+      "created_at_unix_ms": 1797390663927,
+      "error": null,
+      "estimated_host_bytes": 8388608,
+      "estimated_vram_bytes": 0,
+      "execution": {
+        "batch": 512,
+        "context": 1024,
+        "execution_kind": "continuous",
+        "headroom_bytes": 33554432,
+        "max_tokens": 512,
+        "model_path": "/mnt/ssd-2tb/models/qwen2.5-1.5b-instruct-q4_0/qwen2.5-1.5b-instruct-q4_0.gguf",
+        "prompt": null,
+        "requests_json": "/home/neon/Documents/CODE LOCAL/forge/RAMforge/artifacts/endurance/r1018-full/scenario_requests.json",
+        "ubatch": 512
+      },
+      "last_reconciled_unix_ms": 1797391056005,
+      "operation_id": "epoch-009:attempt-1",
+      "outcome": {
+        "completed": 71,
+        "detail": "configuration_version=4 wall_ns=391220115673 replenished_requests=39 reconciliation=\"reconciled\"",
+        "failed": 0,
+        "generated_tokens": 17843,
+        "ledger_active_bytes": 0,
+        "sequences_remaining": 0,
+        "session_id": "continuous-1797390664627",
+        "state": "completed"
+      },
+      "output_exposed": false,
+      "parent_operation_id": null,
+      "parent_result_id": null,
+      "priority": 1,
+      "provenance": {
+        "acknowledged_tokens": 0,
+        "attempt": 1,
+        "committed_tokens": 17843,
+        "exposed_tokens": 0,
+        "generated_tokens": 17843,
+        "output_state": "persisted",
+        "parent_result_id": null,
+        "persisted_tokens": 17843,
+        "result_id": "epoch-009:result:attempt-1",
+        "text_persisted": false
+      },
+      "recovery_decision": null,
+      "recovery_required": false,
+      "served_tokens": 17843,
+      "state": "completed",
+      "weight": 4,
+      "workload_id": "epoch-009",
+      "workload_key": null
+    },
+    {
+      "admitted_at_unix_ms": 1797391056112,
+      "attempts": 0,
+      "completed_at_unix_ms": 1797391668215,
+      "created_at_unix_ms": 1797391056106,
+      "error": null,
+      "estimated_host_bytes": 8388608,
+      "estimated_vram_bytes": 0,
+      "execution": {
+        "batch": 512,
+        "context": 1024,
+        "execution_kind": "continuous",
+        "headroom_bytes": 33554432,
+        "max_tokens": 512,
+        "model_path": "/mnt/ssd-2tb/models/qwen2.5-1.5b-instruct-q4_0/qwen2.5-1.5b-instruct-q4_0.gguf",
+        "prompt": null,
+        "requests_json": "/home/neon/Documents/CODE LOCAL/forge/RAMforge/artifacts/endurance/r1018-full/scenario_requests.json",
+        "ubatch": 512
+      },
+      "last_reconciled_unix_ms": 1797391668215,
+      "operation_id": "epoch-010:attempt-1",
+      "outcome": {
+        "completed": 111,
+        "detail": "configuration_version=5 wall_ns=610309200201 replenished_requests=79 reconciliation=\"reconciled\"",
+        "failed": 0,
+        "generated_tokens": 27897,
+        "ledger_active_bytes": 0,
+        "sequences_remaining": 0,
+        "session_id": "continuous-1797391056791",
+        "state": "completed"
+      },
+      "output_exposed": false,
+      "parent_operation_id": null,
+      "parent_result_id": null,
+      "priority": 1,
+      "provenance": {
+        "acknowledged_tokens": 0,
+        "attempt": 1,
+        "committed_tokens": 27897,
+        "exposed_tokens": 0,
+        "generated_tokens": 27897,
+        "output_state": "persisted",
+        "parent_result_id": null,
+        "persisted_tokens": 27897,
+        "result_id": "epoch-010:result:attempt-1",
+        "text_persisted": false
+      },
+      "recovery_decision": null,
+      "recovery_required": false,
+      "served_tokens": 27897,
+      "state": "completed",
+      "weight": 4,
+      "workload_id": "epoch-010",
+      "workload_key": null
+    },
+    {
+      "admitted_at_unix_ms": 1797391668300,
+      "attempts": 0,
+      "completed_at_unix_ms": 1797391920347,
+      "created_at_unix_ms": 1797391668295,
+      "error": null,
+      "estimated_host_bytes": 8388608,
+      "estimated_vram_bytes": 0,
+      "execution": {
+        "batch": 512,
+        "context": 1024,
+        "execution_kind": "continuous",
+        "headroom_bytes": 33554432,
+        "max_tokens": 512,
+        "model_path": "/mnt/ssd-2tb/models/qwen2.5-1.5b-instruct-q4_0/qwen2.5-1.5b-instruct-q4_0.gguf",
+        "prompt": null,
+        "requests_json": "/home/neon/Documents/CODE LOCAL/forge/RAMforge/artifacts/endurance/r1018-full/scenario_requests.json",
+        "ubatch": 512
+      },
+      "last_reconciled_unix_ms": 1797391920347,
+      "operation_id": "epoch-011:attempt-1",
+      "outcome": {
+        "completed": 46,
+        "detail": "configuration_version=5 wall_ns=250334037597 replenished_requests=14 reconciliation=\"reconciled\"",
+        "failed": 0,
+        "generated_tokens": 11560,
+        "ledger_active_bytes": 0,
+        "sequences_remaining": 0,
+        "session_id": "continuous-1797391668974",
+        "state": "completed"
+      },
+      "output_exposed": false,
+      "parent_operation_id": null,
+      "parent_result_id": null,
+      "priority": 1,
+      "provenance": {
+        "acknowledged_tokens": 0,
+        "attempt": 1,
+        "committed_tokens": 11560,
+        "exposed_tokens": 0,
+        "generated_tokens": 11560,
+        "output_state": "persisted",
+        "parent_result_id": null,
+        "persisted_tokens": 11560,
+        "result_id": "epoch-011:result:attempt-1",
+        "text_persisted": false
+      },
+      "recovery_decision": null,
+      "recovery_required": false,
+      "served_tokens": 11560,
+      "state": "completed",
+      "weight": 4,
+      "workload_id": "epoch-011",
+      "workload_key": null
+    },
+    {
+      "admitted_at_unix_ms": 1797391920448,
+      "attempts": 1,
+      "completed_at_unix_ms": 1797392352524,
+      "created_at_unix_ms": 1797391920408,
+      "error": null,
+      "estimated_host_bytes": 8388608,
+      "estimated_vram_bytes": 0,
+      "execution": {
+        "batch": 512,
+        "context": 1024,
+        "execution_kind": "continuous",
+        "headroom_bytes": 33554432,
+        "max_tokens": 512,
+        "model_path": "/mnt/ssd-2tb/models/qwen2.5-1.5b-instruct-q4_0/qwen2.5-1.5b-instruct-q4_0.gguf",
+        "prompt": null,
+        "requests_json": "/home/neon/Documents/CODE LOCAL/forge/RAMforge/artifacts/endurance/r1018-full/scenario_requests.json",
+        "ubatch": 512
+      },
+      "last_reconciled_unix_ms": 1797392352524,
+      "operation_id": "fault-fault-after-admission:attempt-2",
+      "outcome": {
+        "completed": 78,
+        "detail": "configuration_version=5 wall_ns=430749697069 replenished_requests=46 reconciliation=\"reconciled\"",
+        "failed": 0,
+        "generated_tokens": 19602,
+        "ledger_active_bytes": 0,
+        "sequences_remaining": 0,
+        "session_id": "continuous-1797391921133",
+        "state": "completed"
+      },
+      "output_exposed": false,
+      "parent_operation_id": "fault-fault-after-admission:attempt-1",
+      "parent_result_id": null,
+      "priority": 1,
+      "provenance": {
+        "acknowledged_tokens": 0,
+        "attempt": 2,
+        "committed_tokens": 19602,
+        "exposed_tokens": 0,
+        "generated_tokens": 19602,
+        "output_state": "persisted",
+        "parent_result_id": null,
+        "persisted_tokens": 19602,
+        "result_id": "fault-fault-after-admission:result:attempt-2",
+        "text_persisted": false
+      },
+      "recovery_decision": "restart-from-beginning authorized by r10.18-authorized-recovery",
+      "recovery_required": false,
+      "served_tokens": 19602,
+      "state": "completed",
+      "weight": 4,
+      "workload_id": "fault-fault-after-admission",
+      "workload_key": null
+    },
+    {
+      "admitted_at_unix_ms": 1797392352626,
+      "attempts": 0,
+      "completed_at_unix_ms": 1797392784706,
+      "created_at_unix_ms": 1797392352620,
+      "error": null,
+      "estimated_host_bytes": 8388608,
+      "estimated_vram_bytes": 0,
+      "execution": {
+        "batch": 512,
+        "context": 1024,
+        "execution_kind": "continuous",
+        "headroom_bytes": 33554432,
+        "max_tokens": 512,
+        "model_path": "/mnt/ssd-2tb/models/qwen2.5-1.5b-instruct-q4_0/qwen2.5-1.5b-instruct-q4_0.gguf",
+        "prompt": null,
+        "requests_json": "/home/neon/Documents/CODE LOCAL/forge/RAMforge/artifacts/endurance/r1018-full/scenario_requests.json",
+        "ubatch": 512
+      },
+      "last_reconciled_unix_ms": 1797392784706,
+      "operation_id": "epoch-012:attempt-1",
+      "outcome": {
+        "completed": 78,
+        "detail": "configuration_version=5 wall_ns=431132318094 replenished_requests=46 reconciliation=\"reconciled\"",
+        "failed": 0,
+        "generated_tokens": 19602,
+        "ledger_active_bytes": 0,
+        "sequences_remaining": 0,
+        "session_id": "continuous-1797392353315",
+        "state": "completed"
+      },
+      "output_exposed": false,
+      "parent_operation_id": null,
+      "parent_result_id": null,
+      "priority": 1,
+      "provenance": {
+        "acknowledged_tokens": 0,
+        "attempt": 1,
+        "committed_tokens": 19602,
+        "exposed_tokens": 0,
+        "generated_tokens": 19602,
+        "output_state": "persisted",
+        "parent_result_id": null,
+        "persisted_tokens": 19602,
+        "result_id": "epoch-012:result:attempt-1",
+        "text_persisted": false
+      },
+      "recovery_decision": null,
+      "recovery_required": false,
+      "served_tokens": 19602,
+      "state": "completed",
+      "weight": 4,
+      "workload_id": "epoch-012",
+      "workload_key": null
+    }
+  ],
+  "reconciliations": [
+    {
+      "active_configuration_version": 1,
+      "consistent": true,
+      "effective_configuration": {
+        "config": {
+          "max_active": 4,
+          "max_batch_tokens": 512,
+          "max_prefill_tokens": 128,
+          "policy": "balanced"
+        },
+        "schema_version": 1,
+        "updated_at_unix_ms": 1797385571622,
+        "version": 1
+      },
+      "missing_operation_versions": [],
+      "pending_adaptations": [],
+      "recorded_operation_versions": [
+        1
+      ],
+      "recovery_actions": [],
+      "registry_problems": []
+    },
+    {
+      "active_configuration_version": 1,
+      "consistent": true,
+      "effective_configuration": {
+        "config": {
+          "max_active": 4,
+          "max_batch_tokens": 512,
+          "max_prefill_tokens": 128,
+          "policy": "balanced"
+        },
+        "schema_version": 1,
+        "updated_at_unix_ms": 1797385571622,
+        "version": 1
+      },
+      "missing_operation_versions": [],
+      "pending_adaptations": [],
+      "recorded_operation_versions": [
+        1
+      ],
+      "recovery_actions": [],
+      "registry_problems": []
+    },
+    {
+      "active_configuration_version": 1,
+      "consistent": true,
+      "effective_configuration": {
+        "config": {
+          "max_active": 4,
+          "max_batch_tokens": 512,
+          "max_prefill_tokens": 128,
+          "policy": "balanced"
+        },
+        "schema_version": 1,
+        "updated_at_unix_ms": 1797385571622,
+        "version": 1
+      },
+      "missing_operation_versions": [],
+      "pending_adaptations": [],
+      "recorded_operation_versions": [
+        1
+      ],
+      "recovery_actions": [],
+      "registry_problems": []
+    },
+    {
+      "active_configuration_version": 2,
+      "consistent": true,
+      "effective_configuration": {
+        "config": {
+          "max_active": 4,
+          "max_batch_tokens": 512,
+          "max_prefill_tokens": 64,
+          "policy": "balanced"
+        },
+        "schema_version": 1,
+        "updated_at_unix_ms": 1797387030051,
+        "version": 2
+      },
+      "missing_operation_versions": [],
+      "pending_adaptations": [],
+      "recorded_operation_versions": [
+        1,
+        2
+      ],
+      "recovery_actions": [],
+      "registry_problems": []
+    },
+    {
+      "active_configuration_version": 2,
+      "consistent": true,
+      "effective_configuration": {
+        "config": {
+          "max_active": 4,
+          "max_batch_tokens": 512,
+          "max_prefill_tokens": 64,
+          "policy": "balanced"
+        },
+        "schema_version": 1,
+        "updated_at_unix_ms": 1797387030051,
+        "version": 2
+      },
+      "missing_operation_versions": [],
+      "pending_adaptations": [],
+      "recorded_operation_versions": [
+        1,
+        2
+      ],
+      "recovery_actions": [],
+      "registry_problems": []
+    },
+    {
+      "active_configuration_version": 2,
+      "consistent": true,
+      "effective_configuration": {
+        "config": {
+          "max_active": 4,
+          "max_batch_tokens": 512,
+          "max_prefill_tokens": 64,
+          "policy": "balanced"
+        },
+        "schema_version": 1,
+        "updated_at_unix_ms": 1797387030051,
+        "version": 2
+      },
+      "missing_operation_versions": [],
+      "pending_adaptations": [],
+      "recorded_operation_versions": [
+        1,
+        2
+      ],
+      "recovery_actions": [],
+      "registry_problems": []
+    },
+    {
+      "active_configuration_version": 3,
+      "consistent": true,
+      "effective_configuration": {
+        "config": {
+          "max_active": 4,
+          "max_batch_tokens": 512,
+          "max_prefill_tokens": 128,
+          "policy": "balanced"
+        },
+        "schema_version": 1,
+        "updated_at_unix_ms": 1797388033255,
+        "version": 3
+      },
+      "missing_operation_versions": [],
+      "pending_adaptations": [],
+      "recorded_operation_versions": [
+        1,
+        2,
+        3
+      ],
+      "recovery_actions": [],
+      "registry_problems": []
+    },
+    {
+      "active_configuration_version": 3,
+      "consistent": true,
+      "effective_configuration": {
+        "config": {
+          "max_active": 4,
+          "max_batch_tokens": 512,
+          "max_prefill_tokens": 128,
+          "policy": "balanced"
+        },
+        "schema_version": 1,
+        "updated_at_unix_ms": 1797388033255,
+        "version": 3
+      },
+      "missing_operation_versions": [],
+      "pending_adaptations": [],
+      "recorded_operation_versions": [
+        1,
+        2,
+        3
+      ],
+      "recovery_actions": [],
+      "registry_problems": []
+    },
+    {
+      "active_configuration_version": 3,
+      "consistent": true,
+      "effective_configuration": {
+        "config": {
+          "max_active": 4,
+          "max_batch_tokens": 512,
+          "max_prefill_tokens": 128,
+          "policy": "balanced"
+        },
+        "schema_version": 1,
+        "updated_at_unix_ms": 1797388033255,
+        "version": 3
+      },
+      "missing_operation_versions": [],
+      "pending_adaptations": [],
+      "recorded_operation_versions": [
+        1,
+        2,
+        3
+      ],
+      "recovery_actions": [],
+      "registry_problems": []
+    },
+    {
+      "active_configuration_version": 3,
+      "consistent": true,
+      "effective_configuration": {
+        "config": {
+          "max_active": 4,
+          "max_batch_tokens": 512,
+          "max_prefill_tokens": 128,
+          "policy": "balanced"
+        },
+        "schema_version": 1,
+        "updated_at_unix_ms": 1797388033255,
+        "version": 3
+      },
+      "missing_operation_versions": [],
+      "pending_adaptations": [],
+      "recorded_operation_versions": [
+        1,
+        2,
+        3
+      ],
+      "recovery_actions": [],
+      "registry_problems": []
+    },
+    {
+      "active_configuration_version": 3,
+      "consistent": true,
+      "effective_configuration": {
+        "config": {
+          "max_active": 4,
+          "max_batch_tokens": 512,
+          "max_prefill_tokens": 128,
+          "policy": "balanced"
+        },
+        "schema_version": 1,
+        "updated_at_unix_ms": 1797388033255,
+        "version": 3
+      },
+      "missing_operation_versions": [],
+      "pending_adaptations": [],
+      "recorded_operation_versions": [
+        1,
+        2,
+        3
+      ],
+      "recovery_actions": [],
+      "registry_problems": []
+    },
+    {
+      "active_configuration_version": 4,
+      "consistent": true,
+      "effective_configuration": {
+        "config": {
+          "max_active": 4,
+          "max_batch_tokens": 512,
+          "max_prefill_tokens": 64,
+          "policy": "balanced"
+        },
+        "schema_version": 1,
+        "updated_at_unix_ms": 1797390051873,
+        "version": 4
+      },
+      "missing_operation_versions": [],
+      "pending_adaptations": [],
+      "recorded_operation_versions": [
+        1,
+        2,
+        3,
+        4
+      ],
+      "recovery_actions": [],
+      "registry_problems": []
+    },
+    {
+      "active_configuration_version": 4,
+      "consistent": true,
+      "effective_configuration": {
+        "config": {
+          "max_active": 4,
+          "max_batch_tokens": 512,
+          "max_prefill_tokens": 64,
+          "policy": "balanced"
+        },
+        "schema_version": 1,
+        "updated_at_unix_ms": 1797390051873,
+        "version": 4
+      },
+      "missing_operation_versions": [],
+      "pending_adaptations": [],
+      "recorded_operation_versions": [
+        1,
+        2,
+        3,
+        4
+      ],
+      "recovery_actions": [],
+      "registry_problems": []
+    },
+    {
+      "active_configuration_version": 4,
+      "consistent": true,
+      "effective_configuration": {
+        "config": {
+          "max_active": 4,
+          "max_batch_tokens": 512,
+          "max_prefill_tokens": 64,
+          "policy": "balanced"
+        },
+        "schema_version": 1,
+        "updated_at_unix_ms": 1797390051873,
+        "version": 4
+      },
+      "missing_operation_versions": [],
+      "pending_adaptations": [],
+      "recorded_operation_versions": [
+        1,
+        2,
+        3,
+        4
+      ],
+      "recovery_actions": [],
+      "registry_problems": []
+    },
+    {
+      "active_configuration_version": 5,
+      "consistent": true,
+      "effective_configuration": {
+        "config": {
+          "max_active": 4,
+          "max_batch_tokens": 512,
+          "max_prefill_tokens": 128,
+          "policy": "balanced"
+        },
+        "schema_version": 1,
+        "updated_at_unix_ms": 1797391056070,
+        "version": 5
+      },
+      "missing_operation_versions": [],
+      "pending_adaptations": [],
+      "recorded_operation_versions": [
+        1,
+        2,
+        3,
+        4,
+        5
+      ],
+      "recovery_actions": [],
+      "registry_problems": []
+    },
+    {
+      "active_configuration_version": 5,
+      "consistent": true,
+      "effective_configuration": {
+        "config": {
+          "max_active": 4,
+          "max_batch_tokens": 512,
+          "max_prefill_tokens": 128,
+          "policy": "balanced"
+        },
+        "schema_version": 1,
+        "updated_at_unix_ms": 1797391056070,
+        "version": 5
+      },
+      "missing_operation_versions": [],
+      "pending_adaptations": [],
+      "recorded_operation_versions": [
+        1,
+        2,
+        3,
+        4,
+        5
+      ],
+      "recovery_actions": [],
+      "registry_problems": []
+    },
+    {
+      "active_configuration_version": 5,
+      "consistent": true,
+      "effective_configuration": {
+        "config": {
+          "max_active": 4,
+          "max_batch_tokens": 512,
+          "max_prefill_tokens": 128,
+          "policy": "balanced"
+        },
+        "schema_version": 1,
+        "updated_at_unix_ms": 1797391056070,
+        "version": 5
+      },
+      "missing_operation_versions": [],
+      "pending_adaptations": [],
+      "recorded_operation_versions": [
+        1,
+        2,
+        3,
+        4,
+        5
+      ],
+      "recovery_actions": [],
+      "registry_problems": []
+    },
+    {
+      "active_configuration_version": 5,
+      "consistent": true,
+      "effective_configuration": {
+        "config": {
+          "max_active": 4,
+          "max_batch_tokens": 512,
+          "max_prefill_tokens": 128,
+          "policy": "balanced"
+        },
+        "schema_version": 1,
+        "updated_at_unix_ms": 1797391056070,
+        "version": 5
+      },
+      "missing_operation_versions": [],
+      "pending_adaptations": [],
+      "recorded_operation_versions": [
+        1,
+        2,
+        3,
+        4,
+        5
+      ],
+      "recovery_actions": [],
+      "registry_problems": []
+    },
+    {
+      "active_configuration_version": 5,
+      "consistent": true,
+      "effective_configuration": {
+        "config": {
+          "max_active": 4,
+          "max_batch_tokens": 512,
+          "max_prefill_tokens": 128,
+          "policy": "balanced"
+        },
+        "schema_version": 1,
+        "updated_at_unix_ms": 1797391056070,
+        "version": 5
+      },
+      "missing_operation_versions": [],
+      "pending_adaptations": [],
+      "recorded_operation_versions": [
+        1,
+        2,
+        3,
+        4,
+        5
+      ],
+      "recovery_actions": [],
+      "registry_problems": []
+    },
+    {
+      "active_configuration_version": 5,
+      "consistent": true,
+      "effective_configuration": {
+        "config": {
+          "max_active": 4,
+          "max_batch_tokens": 512,
+          "max_prefill_tokens": 128,
+          "policy": "balanced"
+        },
+        "schema_version": 1,
+        "updated_at_unix_ms": 1797391056070,
+        "version": 5
+      },
+      "missing_operation_versions": [],
+      "pending_adaptations": [],
+      "recorded_operation_versions": [
+        1,
+        2,
+        3,
+        4,
+        5
+      ],
+      "recovery_actions": [],
+      "registry_problems": []
+    }
+  ],
+  "runtime_status_path": "/home/neon/Documents/CODE LOCAL/forge/RAMforge/artifacts/endurance/r1018-full/events/final-runtime-status.json",
+  "runtime_status_summary": {
+    "journal_health": {
+      "corrupt_records": 0,
+      "duplicate_records": 0,
+      "last_sequence": 159,
+      "max_records": 4096,
+      "out_of_order_records": 0,
+      "records": 159,
+      "retained": 159,
+      "trailing_incomplete": 0
+    },
+    "operation_registry": {
+      "active_operations": 0,
+      "operation_states": {
+        "completed": 9
+      },
+      "operations": 9,
+      "problems": [],
+      "snapshot_generation": 21,
+      "snapshot_sequence": 158
+    },
+    "session": {
+      "active_session_id": "endurance-transition-2-v5-1797391056076",
+      "admission_paused": false,
+      "configuration_version": 5,
+      "pending_recovery": [],
+      "session_generation": 4,
+      "transition_phase": "idle"
+    },
+    "system_memory": {
+      "available_bytes": 11310194688,
+      "sampled_at_unix_ms": 1797392784810,
+      "scope": "host",
+      "semantics": "observed",
+      "source": "procfs:/proc/meminfo",
+      "total_bytes": 16525172736,
+      "units": "bytes"
+    },
+    "unsupported_metrics": {
+      "adaptation": {
+        "reason": "active configuration, feedback state and operation registry are reported directly",
+        "scope": "runtime-config",
+        "source": "config-store+feedback-state+journal",
+        "status": "observed",
+        "units": "version"
+      },
+      "estimator_and_prediction": {
+        "reason": "stage estimator and prediction snapshots are emitted by continuous execution reports, not persisted in supervisor state",
+        "scope": "runtime",
+        "source": null,
+        "status": "unsupported",
+        "units": "ns_per_token"
+      },
+      "gpu_vram": {
+        "reason": "no device query is performed by runtime-status and logical estimates are not physical VRAM",
+        "scope": "device",
+        "source": null,
+        "status": "unsupported",
+        "units": "bytes"
+      },
+      "kv": {
+        "reason": "live KV cache allocation is not exposed outside a running continuous session",
+        "scope": "live-session",
+        "source": null,
+        "status": "unsupported",
+        "units": "bytes"
+      },
+      "queue": {
+        "reason": "no live queue depth is exposed by the persisted supervisor status path",
+        "scope": "live-session",
+        "source": null,
+        "status": "unsupported",
+        "units": "requests"
+      },
+      "recovery": {
+        "reason": "pending recovery and workload recovery flags come from the persisted snapshot",
+        "scope": "supervisor",
+        "source": "supervisor-snapshot+journal",
+        "status": "observed",
+        "units": "workloads"
+      },
+      "requests": {
+        "reason": "no live request counter is exposed by the persisted supervisor status path",
+        "scope": "live-session",
+        "source": null,
+        "status": "unsupported",
+        "units": "requests"
+      },
+      "residency": {
+        "reason": "physical residency is not exposed by the persisted status path",
+        "scope": "runtime",
+        "source": null,
+        "status": "unsupported",
+        "units": "bytes"
+      },
+      "sequences": {
+        "reason": "active/pending sequence slots exist only inside a running scheduler",
+        "scope": "live-session",
+        "source": null,
+        "status": "unsupported",
+        "units": "sequences"
+      }
+    }
+  },
+  "scenario": {
+    "batch": 512,
+    "checkpoint_interval_seconds": 30,
+    "context": 1024,
+    "host_budget": "768MiB",
+    "max_active": 4,
+    "max_segment_seconds": 600,
+    "max_tokens": 512,
+    "scenario_max_tokens": null,
+    "scenario_requests_json": "/home/neon/Documents/CODE LOCAL/forge/RAMforge/artifacts/endurance/r1018-full/scenario_requests.json",
+    "source_request_count": 256,
+    "source_requests_json": "/home/neon/Documents/CODE LOCAL/forge/RAMforge/docs/handoff/R10_17C4_SOAK_WORKLOAD.json",
+    "template_count": 32,
+    "ubatch": 512
+  },
+  "schema_version": 1,
+  "snapshots": [
+    {
+      "checksum": 1515558111874185382,
+      "generation": 1,
+      "hit": false,
+      "journal_sequence": 11,
+      "operations": 1,
+      "previous_generation": null,
+      "schema_version": 1
+    },
+    {
+      "checksum": 10547550628623985115,
+      "generation": 2,
+      "hit": false,
+      "journal_sequence": 17,
+      "operations": 1,
+      "previous_generation": 1,
+      "schema_version": 1
+    },
+    {
+      "checksum": 15904618340954777471,
+      "generation": 3,
+      "hit": false,
+      "journal_sequence": 23,
+      "operations": 1,
+      "previous_generation": 2,
+      "schema_version": 1
+    },
+    {
+      "checksum": 18238756598695589425,
+      "generation": 4,
+      "hit": false,
+      "journal_sequence": 35,
+      "operations": 3,
+      "previous_generation": 3,
+      "schema_version": 1
+    },
+    {
+      "checksum": 12929414033335926509,
+      "generation": 5,
+      "hit": false,
+      "journal_sequence": 41,
+      "operations": 3,
+      "previous_generation": 4,
+      "schema_version": 1
+    },
+    {
+      "checksum": 13737598040128260970,
+      "generation": 6,
+      "hit": false,
+      "journal_sequence": 47,
+      "operations": 3,
+      "previous_generation": 5,
+      "schema_version": 1
+    },
+    {
+      "checksum": 10910593644211036694,
+      "generation": 7,
+      "hit": false,
+      "journal_sequence": 55,
+      "operations": 4,
+      "previous_generation": 6,
+      "schema_version": 1
+    },
+    {
+      "checksum": 15513550413941464144,
+      "generation": 8,
+      "hit": false,
+      "journal_sequence": 61,
+      "operations": 4,
+      "previous_generation": 7,
+      "schema_version": 1
+    },
+    {
+      "checksum": 14637849504221030128,
+      "generation": 9,
+      "hit": false,
+      "journal_sequence": 67,
+      "operations": 4,
+      "previous_generation": 8,
+      "schema_version": 1
+    },
+    {
+      "checksum": 2427722556784486429,
+      "generation": 10,
+      "hit": false,
+      "journal_sequence": 85,
+      "operations": 5,
+      "previous_generation": 9,
+      "schema_version": 1
+    },
+    {
+      "checksum": 7059972126925095367,
+      "generation": 11,
+      "hit": false,
+      "journal_sequence": 91,
+      "operations": 5,
+      "previous_generation": 10,
+      "schema_version": 1
+    },
+    {
+      "checksum": 2125195172758542471,
+      "generation": 12,
+      "hit": false,
+      "journal_sequence": 103,
+      "operations": 7,
+      "previous_generation": 11,
+      "schema_version": 1
+    },
+    {
+      "checksum": 2291563011225911320,
+      "generation": 13,
+      "hit": false,
+      "journal_sequence": 109,
+      "operations": 7,
+      "previous_generation": 12,
+      "schema_version": 1
+    },
+    {
+      "checksum": 9783437084146033818,
+      "generation": 14,
+      "hit": false,
+      "journal_sequence": 115,
+      "operations": 7,
+      "previous_generation": 13,
+      "schema_version": 1
+    },
+    {
+      "checksum": 2843256956304923458,
+      "generation": 15,
+      "hit": false,
+      "journal_sequence": 123,
+      "operations": 8,
+      "previous_generation": 14,
+      "schema_version": 1
+    },
+    {
+      "checksum": 2044970600706419490,
+      "generation": 16,
+      "hit": false,
+      "journal_sequence": 129,
+      "operations": 8,
+      "previous_generation": 15,
+      "schema_version": 1
+    },
+    {
+      "checksum": 5741818703618878224,
+      "generation": 17,
+      "hit": false,
+      "journal_sequence": 135,
+      "operations": 8,
+      "previous_generation": 16,
+      "schema_version": 1
+    },
+    {
+      "checksum": 9536947850034740691,
+      "generation": 18,
+      "hit": false,
+      "journal_sequence": 152,
+      "operations": 9,
+      "previous_generation": 17,
+      "schema_version": 1
+    },
+    {
+      "checksum": 15496775762012626302,
+      "generation": 19,
+      "hit": false,
+      "journal_sequence": 152,
+      "operations": 9,
+      "previous_generation": 18,
+      "schema_version": 1
+    },
+    {
+      "checksum": 14988662607640419708,
+      "generation": 20,
+      "hit": false,
+      "journal_sequence": 158,
+      "operations": 9,
+      "previous_generation": 19,
+      "schema_version": 1
+    },
+    {
+      "checksum": 15524697850271022164,
+      "generation": 21,
+      "hit": false,
+      "journal_sequence": 158,
+      "operations": 9,
+      "previous_generation": 20,
+      "schema_version": 1
+    }
+  ],
+  "started_unix_ms": 1797385571619,
+  "status": "completed",
+  "stopped_unix_ms": 1797392784835,
+  "target_seconds": 7200
+}
