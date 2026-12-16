@@ -137,3 +137,4 @@ vgcore.*
 *.key
 id_*
 artifacts/soak/
+artifacts/endurance/

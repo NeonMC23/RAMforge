@@ -1378,6 +1378,53 @@ enum SoakCommands {
 
 fn soak_default_drain_grace_seconds() -> u64 { 300 }
 
+#[derive(Subcommand)]
+enum EnduranceCommands {
+    /// Run the R10.18 supervised adaptive endurance scenario
+    Run {
+        model: PathBuf,
+        /// Existing mixed workload JSON (used as the template source)
+        #[arg(long, value_name = "PATH")]
+        requests_json: PathBuf,
+        /// Campaign evidence directory (must not already contain a campaign)
+        #[arg(long, value_name = "PATH")]
+        dir: PathBuf,
+        #[arg(long, default_value_t = 7200)]
+        target_seconds: u64,
+        #[arg(long, default_value_t = 600)]
+        max_segment_seconds: u64,
+        #[arg(long, default_value_t = 30)]
+        checkpoint_interval_seconds: u64,
+        #[arg(long, default_value_t = 32)]
+        template_count: usize,
+        /// Optional cap applied to each request's max_tokens for reduced smoke runs
+        #[arg(long)]
+        scenario_max_tokens: Option<u32>,
+        #[arg(long, default_value_t = 1024)]
+        context: u32,
+        #[arg(long, default_value_t = 512)]
+        batch: u32,
+        #[arg(long, default_value_t = 512)]
+        ubatch: u32,
+        #[arg(long, default_value_t = 512)]
+        max_tokens: u32,
+        #[arg(long, default_value = "768MiB")]
+        host_budget: String,
+        #[arg(long, default_value_t = 4)]
+        max_active: u64,
+        #[arg(long)]
+        confirm: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Verify a completed R10.18 endurance campaign
+    Verify {
+        experiment: PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
 #[derive(serde::Serialize, serde::Deserialize)]
 struct SoakManifest {
     schema_version: u32,
@@ -3111,6 +3158,11 @@ enum Commands {
         #[command(subcommand)]
         command: SoakCommands,
     },
+    /// R10.18 supervised adaptive endurance campaign
+    Endurance {
+        #[command(subcommand)]
+        command: EnduranceCommands,
+    },
     /// R8 residency capability, planning and real transfer diagnostics
     Residency {
         #[command(subcommand)]
@@ -4431,6 +4483,12 @@ fn main() {
         }
         Commands::Soak { command } => {
             if let Err(error) = run_soak(command) {
+                eprintln!("Error: {error}");
+                std::process::exit(1);
+            }
+        }
+        Commands::Endurance { command } => {
+            if let Err(error) = run_endurance(command) {
                 eprintln!("Error: {error}");
                 std::process::exit(1);
             }
@@ -21938,6 +21996,2179 @@ fn run_soak(command: SoakCommands) -> anyhow::Result<()> {
     }
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
+struct EnduranceManifest {
+    schema_version: u32,
+    campaign_id: String,
+    status: String,
+    model: String,
+    source_requests_json: String,
+    scenario_requests_json: String,
+    adaptation_requests_json: String,
+    source_request_count: usize,
+    template_count: usize,
+    scenario_max_tokens: Option<u32>,
+    dir: String,
+    state_path: String,
+    journal_path: String,
+    config_path: String,
+    feedback_state_path: String,
+    memory_path: String,
+    campaign_report_path: String,
+    checkpoints_path: String,
+    reports_dir: String,
+    target_seconds: u64,
+    started_unix_ms: u64,
+    stopped_unix_ms: Option<u64>,
+    elapsed_seconds: Option<u64>,
+    max_segment_seconds: u64,
+    checkpoint_interval_seconds: u64,
+    context: u32,
+    batch: u32,
+    ubatch: u32,
+    max_tokens: u32,
+    host_budget: String,
+    max_active: u64,
+    initial_configuration_version: u64,
+    pid: u32,
+    error: Option<String>,
+}
+
+fn endurance_manifest_path(experiment: &std::path::Path) -> PathBuf {
+    experiment.join("manifest.json")
+}
+fn endurance_write_manifest(
+    experiment: &std::path::Path,
+    manifest: &EnduranceManifest,
+) -> anyhow::Result<()> {
+    soak_atomic_write(
+        &endurance_manifest_path(experiment),
+        &serde_json::to_vec_pretty(manifest)?,
+    )
+}
+fn endurance_append_checkpoint(
+    path: &std::path::Path,
+    value: &serde_json::Value,
+) -> anyhow::Result<()> {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)?;
+        }
+    }
+    use std::io::Write;
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)?;
+    writeln!(file, "{}", serde_json::to_string(value)?)?;
+    file.flush()?;
+    Ok(())
+}
+fn endurance_event_plan(target_seconds: u64) -> Vec<(&'static str, u64)> {
+    [
+        ("adaptation-1", 20u64),
+        ("transition-1", 34),
+        ("fault-after-intent", 48),
+        ("adaptation-2", 62),
+        ("transition-2", 76),
+        ("fault-after-admission", 88),
+        ("registry-snapshot-fault", 94),
+    ]
+    .into_iter()
+    .map(|(kind, percent)| (kind, target_seconds.saturating_mul(percent) / 100))
+    .collect()
+}
+fn endurance_run_child_files(
+    exe: &std::path::Path,
+    args: &[String],
+    stdout_path: &std::path::Path,
+    stderr_path: &std::path::Path,
+) -> anyhow::Result<(u32, std::process::ExitStatus)> {
+    if let Some(parent) = stdout_path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    if let Some(parent) = stderr_path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let stdout = std::fs::File::create(stdout_path)?;
+    let stderr = std::fs::File::create(stderr_path)?;
+    let mut child = std::process::Command::new(exe)
+        .args(args)
+        .stdout(stdout)
+        .stderr(stderr)
+        .spawn()
+        .map_err(|error| anyhow::anyhow!("spawn endurance child: {error}"))?;
+    let pid = child.id();
+    let status = child
+        .wait()
+        .map_err(|error| anyhow::anyhow!("wait endurance child: {error}"))?;
+    Ok((pid, status))
+}
+fn endurance_run_json_child(
+    exe: &std::path::Path,
+    args: &[String],
+    stdout_path: &std::path::Path,
+    stderr_path: &std::path::Path,
+) -> anyhow::Result<(serde_json::Value, Vec<u8>)> {
+    if let Some(parent) = stdout_path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    if let Some(parent) = stderr_path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let output = std::process::Command::new(exe)
+        .args(args)
+        .output()
+        .map_err(|error| anyhow::anyhow!("run endurance child: {error}"))?;
+    soak_atomic_write(stdout_path, &output.stdout)?;
+    soak_atomic_write(stderr_path, &output.stderr)?;
+    if !output.status.success() {
+        return Err(anyhow::anyhow!(
+            "endurance child {:?} failed (exit {:?}): {}",
+            args.first().cloned().unwrap_or_default(),
+            output.status.code(),
+            String::from_utf8_lossy(&output.stderr)
+        ));
+    }
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout)
+        .map_err(|error| anyhow::anyhow!("parse endurance child JSON: {error}"))?;
+    Ok((value, output.stderr))
+}
+fn endurance_validate_report(
+    report_path: &std::path::Path,
+    expected_configuration_version: u64,
+    requested_duration_seconds: u64,
+) -> Result<serde_json::Value, String> {
+    let text = std::fs::read_to_string(report_path)
+        .map_err(|error| format!("read continuous report {}: {error}", report_path.display()))?;
+    if text.trim().is_empty() {
+        return Err(format!("continuous report {} is empty", report_path.display()));
+    }
+    let report: serde_json::Value =
+        serde_json::from_str(&text).map_err(|error| format!("parse continuous report: {error}"))?;
+    let mut problems = Vec::new();
+    if report["state"].as_str() != Some("completed") {
+        problems.push(format!("state={}", report["state"]));
+    }
+    if report["drained"].as_bool() != Some(true) {
+        problems.push("drained_not_true".to_string());
+    }
+    if report["duration_reached"].as_bool() != Some(true) {
+        problems.push("duration_reached_not_true".to_string());
+    }
+    let expected_target_ms = requested_duration_seconds.saturating_mul(1000);
+    if report["target_duration_ms"].as_u64() != Some(expected_target_ms) {
+        problems.push(format!(
+            "target_duration_ms={} expected={}",
+            report["target_duration_ms"], expected_target_ms
+        ));
+    }
+    if report["configuration_version"].as_u64() != Some(expected_configuration_version) {
+        problems.push(format!(
+            "configuration_version={} expected={expected_configuration_version}",
+            report["configuration_version"]
+        ));
+    }
+    let wall_ns = report["totals"]["wall_ns"].as_u64().unwrap_or(0);
+    if wall_ns < requested_duration_seconds.saturating_mul(1_000_000_000) {
+        problems.push(format!(
+            "wall_ns={wall_ns} below target {} ns",
+            requested_duration_seconds.saturating_mul(1_000_000_000)
+        ));
+    }
+    let submitted = report["totals"]["submitted"].as_u64().unwrap_or(0);
+    let completed = report["totals"]["completed"].as_u64().unwrap_or(0);
+    let failed = report["totals"]["failed"].as_u64().unwrap_or(u64::MAX);
+    let rejected = report["totals"]["rejected"].as_u64().unwrap_or(u64::MAX);
+    let cancelled = report["totals"]["cancelled"].as_u64().unwrap_or(u64::MAX);
+    if submitted == 0 || completed != submitted {
+        problems.push(format!("submitted={submitted} completed={completed}"));
+    }
+    if failed != 0 || rejected != 0 || cancelled != 0 {
+        problems.push(format!(
+            "failed={failed} rejected={rejected} cancelled={cancelled}"
+        ));
+    }
+    let ledger = report["reconciliation"]["ledger_active_bytes"]
+        .as_u64()
+        .unwrap_or(u64::MAX);
+    let sequences = report["reconciliation"]["sequences_remaining"]
+        .as_u64()
+        .unwrap_or(u64::MAX);
+    if ledger != 0 || sequences != 0 {
+        problems.push(format!("ledger={ledger} sequences={sequences}"));
+    }
+    if report["reconciliation"]["status"].as_str() != Some("reconciled") {
+        problems.push(format!(
+            "reconciliation_status={}",
+            report["reconciliation"]["status"]
+        ));
+    }
+    let outcomes = report["outcomes"]
+        .as_array()
+        .cloned()
+        .unwrap_or_else(|| {
+            problems.push("outcomes_missing".to_string());
+            Vec::new()
+        });
+    if outcomes.is_empty() {
+        problems.push("outcomes_empty".to_string());
+    }
+    let expected_identity = format!("runtime-config-v{expected_configuration_version}");
+    for outcome in &outcomes {
+        if outcome["state"].as_str() != Some("completed") {
+            problems.push(format!(
+                "request={} state={}",
+                outcome["request_id"], outcome["state"]
+            ));
+            break;
+        }
+        if outcome["configuration_version"].as_u64() != Some(expected_configuration_version)
+            || outcome["request_configuration_version"].as_u64()
+                != Some(expected_configuration_version)
+            || outcome["configuration_identity"].as_str() != Some(expected_identity.as_str())
+        {
+            problems.push(format!(
+                "request={} attribution mismatch",
+                outcome["request_id"]
+            ));
+            break;
+        }
+        if !outcome["error"].is_null() {
+            problems.push(format!(
+                "request={} error={}",
+                outcome["request_id"], outcome["error"]
+            ));
+            break;
+        }
+    }
+    if report["session_id"].as_str().unwrap_or("").is_empty() {
+        problems.push("session_id_missing".to_string());
+    }
+    if problems.is_empty() {
+        Ok(report)
+    } else {
+        Err(problems.join(","))
+    }
+}
+
+struct EnduranceExecutor {
+    exe: PathBuf,
+    host_budget: String,
+    runtime_config: String,
+    duration_seconds: u64,
+    report_path: PathBuf,
+    stderr_path: PathBuf,
+    checkpoints_path: PathBuf,
+    campaign_started_unix_ms: u64,
+    checkpoint_interval_seconds: u64,
+    phase_label: String,
+    expected_configuration_version: u64,
+    last_checkpoint_unix_ms: u64,
+}
+
+impl ramforge_runtime::runtime_intel::WorkloadExecutor for EnduranceExecutor {
+    fn execute(
+        &mut self,
+        workload: &ramforge_runtime::runtime_intel::SupervisedWorkload,
+    ) -> Result<ramforge_runtime::runtime_intel::WorkloadExecutionResult, String> {
+        let execution = workload
+            .execution
+            .as_ref()
+            .ok_or_else(|| "endurance workload has no execution descriptor".to_string())?;
+        if let Some(parent) = self.report_path.parent() {
+            std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+        }
+        if let Some(parent) = self.stderr_path.parent() {
+            std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+        }
+        let _ = std::fs::remove_file(&self.report_path);
+        let stdout = std::fs::File::create(&self.report_path)
+            .map_err(|error| format!("create endurance report: {error}"))?;
+        let stderr = std::fs::File::create(&self.stderr_path)
+            .map_err(|error| format!("create endurance stderr: {error}"))?;
+        let mut command = std::process::Command::new(&self.exe);
+        command.args([
+            "schedule",
+            "continuous",
+            &execution.model_path,
+            "--context",
+            &execution.context.to_string(),
+            "--batch",
+            &execution.batch.to_string(),
+            "--ubatch",
+            &execution.ubatch.to_string(),
+            "--max-active",
+            "4",
+            "--max-queue",
+            "512",
+            "--max-batch-tokens",
+            "512",
+            "--max-prefill-tokens",
+            "128",
+            "--max-iterations",
+            "1000000",
+            "--duration-seconds",
+            &self.duration_seconds.to_string(),
+            "--max-tokens",
+            &execution.max_tokens.to_string(),
+            "--host-budget",
+            &self.host_budget,
+            "--headroom",
+            "32MiB",
+            "--requests-json",
+            &execution.requests_json,
+            "--runtime-config",
+            &self.runtime_config,
+            "--confirm",
+            "--json",
+        ]);
+        let mut child = command
+            .stdout(stdout)
+            .stderr(stderr)
+            .spawn()
+            .map_err(|error| format!("spawn continuous child: {error}"))?;
+        let child_pid = child.id();
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break status,
+                Ok(None) => {
+                    let now = soak_now_ms();
+                    if now.saturating_sub(self.last_checkpoint_unix_ms)
+                        >= self.checkpoint_interval_seconds.max(1).saturating_mul(1000)
+                    {
+                        self.last_checkpoint_unix_ms = now;
+                        let checkpoint = serde_json::json!({
+                            "kind": "child",
+                            "at_unix_ms": now,
+                            "campaign_elapsed_seconds": now.saturating_sub(self.campaign_started_unix_ms) / 1000,
+                            "phase": self.phase_label,
+                            "workload_id": workload.workload_id,
+                            "configuration_version": self.expected_configuration_version,
+                            "child_pid": child_pid,
+                            "process": soak_process_stats(child_pid),
+                            "child_cpu_ticks": soak_process_cpu_ticks(child_pid),
+                        });
+                        let _ = endurance_append_checkpoint(&self.checkpoints_path, &checkpoint);
+                    }
+                    std::thread::sleep(std::time::Duration::from_secs(1));
+                }
+                Err(error) => return Err(format!("poll continuous child: {error}")),
+            }
+        };
+        if !status.success() {
+            let stderr_tail = std::fs::read_to_string(&self.stderr_path)
+                .unwrap_or_default()
+                .chars()
+                .rev()
+                .take(4000)
+                .collect::<String>()
+                .chars()
+                .rev()
+                .collect::<String>();
+            return Err(format!(
+                "continuous child failed (exit {:?}): {stderr_tail}",
+                status.code()
+            ));
+        }
+        let report_text = std::fs::read_to_string(&self.report_path)
+            .map_err(|error| format!("read continuous child report: {error}"))?;
+        let report: serde_json::Value = serde_json::from_str(&report_text)
+            .map_err(|error| format!("parse continuous child report: {error}"))?;
+        let state = match report["state"].as_str() {
+            Some("completed") => ramforge_runtime::runtime_intel::WorkloadState::Completed,
+            Some("cancelled") => ramforge_runtime::runtime_intel::WorkloadState::Cancelled,
+            Some("failed") | Some("rejected") => {
+                ramforge_runtime::runtime_intel::WorkloadState::Failed
+            }
+            _ => ramforge_runtime::runtime_intel::WorkloadState::RecoveryRequired,
+        };
+        let generated_tokens = report["totals"]["generated_tokens"]
+            .as_u64()
+            .ok_or_else(|| "continuous report missing generated_tokens".to_string())?;
+        let completed = report["totals"]["completed"]
+            .as_u64()
+            .ok_or_else(|| "continuous report missing completed".to_string())?;
+        let failed = report["totals"]["failed"]
+            .as_u64()
+            .ok_or_else(|| "continuous report missing failed".to_string())?;
+        let ledger_active_bytes = report["reconciliation"]["ledger_active_bytes"]
+            .as_u64()
+            .ok_or_else(|| "continuous report missing ledger_active_bytes".to_string())?;
+        let sequences_remaining = report["reconciliation"]["sequences_remaining"]
+            .as_u64()
+            .ok_or_else(|| "continuous report missing sequences_remaining".to_string())?;
+        Ok(ramforge_runtime::runtime_intel::WorkloadExecutionResult {
+            session_id: report["session_id"].as_str().map(|value| value.to_string()),
+            state,
+            generated_tokens,
+            completed,
+            failed,
+            ledger_active_bytes,
+            sequences_remaining,
+            detail: format!(
+                "configuration_version={} wall_ns={} replenished_requests={} reconciliation={}",
+                report["configuration_version"],
+                report["totals"]["wall_ns"],
+                report["replenished_requests"],
+                report["reconciliation"]["status"]
+            ),
+        })
+    }
+}
+
+fn endurance_build_workload_file(
+    dir: &std::path::Path,
+    manifest: &EnduranceManifest,
+    workload_id: &str,
+) -> anyhow::Result<PathBuf> {
+    let path = dir.join("workloads").join(format!("{workload_id}.json"));
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let value = serde_json::json!([{
+        "workload_id": workload_id,
+        "execution_kind": "continuous",
+        "model_path": manifest.model,
+        "requests_json": manifest.scenario_requests_json,
+        "context": manifest.context,
+        "batch": manifest.batch,
+        "ubatch": manifest.ubatch,
+        "max_tokens": manifest.max_tokens,
+        "priority": 1,
+        "weight": 4,
+        "estimated_host_bytes": 8388608,
+        "estimated_vram_bytes": 0,
+        "headroom_bytes": 33554432
+    }]);
+    soak_atomic_write(&path, &serde_json::to_vec_pretty(&value)?)?;
+    Ok(path)
+}
+fn endurance_commit_transition(
+    manifest: &EnduranceManifest,
+    label: &str,
+) -> Result<serde_json::Value, String> {
+    let state = PathBuf::from(&manifest.state_path);
+    let journal = PathBuf::from(&manifest.journal_path);
+    let config = PathBuf::from(&manifest.config_path);
+    let store = ramforge_runtime::runtime_intel::ConfigStore::new(config);
+    let target = store.load()?;
+    let mut supervisor = ramforge_runtime::runtime_intel::RuntimeSupervisor::load(
+        &state,
+        &journal,
+        ramforge_runtime::runtime_intel::DEFAULT_JOURNAL_CAPACITY,
+    )?;
+    let unresolved = supervisor.unresolved_workloads();
+    if !unresolved.is_empty() {
+        return Err(format!(
+            "cannot transition with unresolved workloads: {unresolved:?}"
+        ));
+    }
+    let old_session = supervisor.snapshot().active_session_id.clone();
+    let old_version = supervisor.snapshot().configuration_version;
+    if target.version <= old_version {
+        return Err(format!(
+            "transition target version {} is not newer than supervisor version {old_version}",
+            target.version
+        ));
+    }
+    supervisor.pause_admission()?;
+    let new_session = format!(
+        "endurance-{label}-v{}-{}",
+        target.version,
+        soak_now_ms()
+    );
+    supervisor.commit_session_transition(&target, &new_session)?;
+    supervisor.resume_admission()?;
+    let snapshot = supervisor.snapshot().clone();
+    drop(supervisor);
+    Ok(serde_json::json!({
+        "label": label,
+        "old_session": old_session,
+        "old_version": old_version,
+        "new_session": new_session,
+        "new_version": target.version,
+        "session_generation": snapshot.session_generation,
+    }))
+}
+fn endurance_snapshot_and_reconcile(
+    manifest: &EnduranceManifest,
+    label: &str,
+) -> anyhow::Result<serde_json::Value> {
+    let exe = std::env::current_exe().map_err(|error| anyhow::anyhow!(error))?;
+    let events_dir = PathBuf::from(&manifest.dir).join("events");
+    let snapshot_stdout = events_dir.join(format!("snapshot-{label}.json"));
+    let snapshot_stderr = events_dir.join(format!("snapshot-{label}.stderr.log"));
+    let snapshot_args = vec![
+        "supervisor".to_string(),
+        "operations-snapshot".to_string(),
+        "--journal".to_string(),
+        manifest.journal_path.clone(),
+        "--json".to_string(),
+    ];
+    let (snapshot, _) =
+        endurance_run_json_child(&exe, &snapshot_args, &snapshot_stdout, &snapshot_stderr)?;
+    let reconcile_stdout = events_dir.join(format!("reconcile-{label}.json"));
+    let reconcile_stderr = events_dir.join(format!("reconcile-{label}.stderr.log"));
+    let reconcile_args = vec![
+        "supervisor".to_string(),
+        "reconcile".to_string(),
+        "--config".to_string(),
+        manifest.config_path.clone(),
+        "--journal".to_string(),
+        manifest.journal_path.clone(),
+        "--json".to_string(),
+    ];
+    let (reconcile, _) =
+        endurance_run_json_child(&exe, &reconcile_args, &reconcile_stdout, &reconcile_stderr)?;
+    if reconcile["consistent"].as_bool() != Some(true) {
+        return Err(anyhow::anyhow!(
+            "reconcile inconsistent at {label}: {reconcile}"
+        ));
+    }
+    Ok(serde_json::json!({
+        "label": label,
+        "snapshot": snapshot,
+        "reconcile": reconcile,
+    }))
+}
+
+fn endurance_handle_adaptation(
+    dir: &std::path::Path,
+    manifest: &EnduranceManifest,
+    label: &str,
+) -> anyhow::Result<serde_json::Value> {
+    let exe = std::env::current_exe()?;
+    let events_dir = dir.join("events");
+    let store = ramforge_runtime::runtime_intel::ConfigStore::new(PathBuf::from(&manifest.config_path));
+    let base = store
+        .load()
+        .map_err(|error| anyhow::anyhow!(error))?;
+    let baseline_path = events_dir.join(format!("{label}-baseline.json"));
+    let baseline_stderr = events_dir.join(format!("{label}-baseline.stderr.log"));
+    let baseline_args = vec![
+        "schedule".to_string(),
+        "continuous".to_string(),
+        manifest.model.clone(),
+        "--context".to_string(),
+        "512".to_string(),
+        "--batch".to_string(),
+        "512".to_string(),
+        "--ubatch".to_string(),
+        "512".to_string(),
+        "--max-queue".to_string(),
+        "512".to_string(),
+        "--max-tokens".to_string(),
+        "2".to_string(),
+        "--host-budget".to_string(),
+        manifest.host_budget.clone(),
+        "--headroom".to_string(),
+        "32MiB".to_string(),
+        "--requests-json".to_string(),
+        manifest.adaptation_requests_json.clone(),
+        "--runtime-config".to_string(),
+        manifest.config_path.clone(),
+        "--confirm".to_string(),
+        "--json".to_string(),
+    ];
+    let (baseline, _) =
+        endurance_run_json_child(&exe, &baseline_args, &baseline_path, &baseline_stderr)?;
+    if baseline["configuration_version"].as_u64() != Some(base.version) {
+        return Err(anyhow::anyhow!(
+            "adaptation baseline version {} does not match active version {}",
+            baseline["configuration_version"],
+            base.version
+        ));
+    }
+    let new_prefill = if base.config.max_prefill_tokens == 128 {
+        64
+    } else {
+        128
+    };
+    let bundle_path = events_dir.join(format!("{label}-bundle.json"));
+    let bundle = serde_json::json!({
+        "schema_version": 1,
+        "proposal_id": format!("r1018-{label}-v{}", base.version),
+        "operation_id": format!("r1018-{label}-v{}-{}", base.version, soak_now_ms()),
+        "base_version": base.version,
+        "workload_scope": "r10.18-endurance",
+        "authorization": "r10.18-scenario",
+        "reversible": true,
+        "expiry_unix_ms": null,
+        "changes": [{
+            "parameter": "prefill_budget_tokens",
+            "from": base.config.max_prefill_tokens,
+            "to": new_prefill,
+            "min_value": 1,
+            "max_value": 4096,
+            "confidence_bps": 9000,
+            "evidence_count": 6,
+            "stale": false,
+            "resource_delta_host_bytes": 0,
+            "resource_delta_vram_bytes": 0
+        }]
+    });
+    soak_atomic_write(&bundle_path, &serde_json::to_vec_pretty(&bundle)?)?;
+    let closed_path = events_dir.join(format!("{label}-closed-loop.json"));
+    let closed_stderr = events_dir.join(format!("{label}-closed-loop.stderr.log"));
+    let closed_args = vec![
+        "optimize-continuous".to_string(),
+        "closed-loop".to_string(),
+        manifest.model.clone(),
+        "--requests-json".to_string(),
+        manifest.adaptation_requests_json.clone(),
+        "--baseline".to_string(),
+        baseline_path.to_string_lossy().to_string(),
+        "--config".to_string(),
+        manifest.config_path.clone(),
+        "--bundle".to_string(),
+        bundle_path.to_string_lossy().to_string(),
+        "--journal".to_string(),
+        manifest.journal_path.clone(),
+        "--state".to_string(),
+        manifest.feedback_state_path.clone(),
+        "--memory".to_string(),
+        manifest.memory_path.clone(),
+        "--host-budget".to_string(),
+        manifest.host_budget.clone(),
+        "--headroom".to_string(),
+        "32MiB".to_string(),
+        "--max-tokens".to_string(),
+        "2".to_string(),
+        "--confirm".to_string(),
+        "--json".to_string(),
+    ];
+    let (closed, _) =
+        endurance_run_json_child(&exe, &closed_args, &closed_path, &closed_stderr)?;
+    let after = store
+        .load()
+        .map_err(|error| anyhow::anyhow!(error))?;
+    if after.version <= base.version {
+        return Err(anyhow::anyhow!(
+            "adaptation closed-loop did not advance config version ({} -> {})",
+            base.version,
+            after.version
+        ));
+    }
+    let transition = endurance_commit_transition(manifest, label)
+        .map_err(|error| anyhow::anyhow!(error))?;
+    let reconciliation = endurance_snapshot_and_reconcile(manifest, label)
+        .map_err(|error| anyhow::anyhow!(error))?;
+    Ok(serde_json::json!({
+        "kind": "adaptation",
+        "label": label,
+        "base_version": base.version,
+        "base_max_prefill_tokens": base.config.max_prefill_tokens,
+        "candidate_max_prefill_tokens": new_prefill,
+        "baseline_path": baseline_path,
+        "closed_loop_path": closed_path,
+        "bundle_path": bundle_path,
+        "active_version_after": after.version,
+        "active_max_prefill_tokens_after": after.config.max_prefill_tokens,
+        "decision_verdict": closed["decision"]["verdict"],
+        "applied_state": closed["applied"]["state"],
+        "candidate_observation_version": closed["candidate"]["configuration_version"],
+        "rollback_present": !closed["rollback"].is_null(),
+        "transition": transition,
+        "reconciliation": reconciliation,
+    }))
+}
+fn endurance_handle_transition(
+    manifest: &EnduranceManifest,
+    label: &str,
+) -> anyhow::Result<serde_json::Value> {
+    let store = ramforge_runtime::runtime_intel::ConfigStore::new(PathBuf::from(&manifest.config_path));
+    let active = store
+        .load()
+        .map_err(|error| anyhow::anyhow!(error))?;
+    let next_prefill = if active.config.max_prefill_tokens == 128 {
+        256
+    } else {
+        128
+    };
+    let target = ramforge_runtime::runtime_intel::restore_config_version(
+        &PathBuf::from(&manifest.config_path),
+        active.version.saturating_add(1),
+        ramforge_runtime::runtime_intel::AdaptationConfig {
+            max_active: active.config.max_active,
+            max_batch_tokens: active.config.max_batch_tokens,
+            max_prefill_tokens: next_prefill,
+            policy: active.config.policy.clone(),
+        },
+    )
+    .map_err(|error| anyhow::anyhow!(error))?;
+    let transition = endurance_commit_transition(manifest, label)
+        .map_err(|error| anyhow::anyhow!(error))?;
+    let reconciliation = endurance_snapshot_and_reconcile(manifest, label)
+        .map_err(|error| anyhow::anyhow!(error))?;
+    Ok(serde_json::json!({
+        "kind": "transition",
+        "label": label,
+        "old_version": active.version,
+        "new_version": target.version,
+        "new_max_prefill_tokens": target.config.max_prefill_tokens,
+        "transition": transition,
+        "reconciliation": reconciliation,
+    }))
+}
+fn endurance_handle_fault(
+    dir: &std::path::Path,
+    manifest: &EnduranceManifest,
+    label: &str,
+    fault_window: &str,
+    workload_id: &str,
+) -> anyhow::Result<serde_json::Value> {
+    let exe = std::env::current_exe()?;
+    let events_dir = dir.join("events");
+    let workload_file = endurance_build_workload_file(dir, manifest, workload_id)?;
+    let fault_stdout = events_dir.join(format!("{label}-fault.stdout.log"));
+    let fault_stderr = events_dir.join(format!("{label}-fault.stderr.log"));
+    let fault_args = vec![
+        "supervisor".to_string(),
+        "fault-inject".to_string(),
+        "--state".to_string(),
+        manifest.state_path.clone(),
+        "--journal".to_string(),
+        manifest.journal_path.clone(),
+        "--workloads".to_string(),
+        workload_file.to_string_lossy().to_string(),
+        "--host-budget".to_string(),
+        manifest.host_budget.clone(),
+        "--max-active".to_string(),
+        "1".to_string(),
+        "--window".to_string(),
+        fault_window.to_string(),
+        "--seed".to_string(),
+        "0".to_string(),
+        "--confirm".to_string(),
+    ];
+    let (fault_pid, fault_status) =
+        endurance_run_child_files(&exe, &fault_args, &fault_stdout, &fault_stderr)?;
+    if fault_status.code() != Some(137) {
+        return Err(anyhow::anyhow!(
+            "fault worker for {label} did not exit 137: {:?}",
+            fault_status.code()
+        ));
+    }
+    let metadata_path = PathBuf::from(format!("{}.fault.json", manifest.state_path));
+    let fault_metadata: serde_json::Value = std::fs::read(&metadata_path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or(serde_json::Value::Null);
+    let recover_path = events_dir.join(format!("{label}-recover.json"));
+    let recover_stderr = events_dir.join(format!("{label}-recover.stderr.log"));
+    let recover_args = vec![
+        "supervisor".to_string(),
+        "recover".to_string(),
+        "--state".to_string(),
+        manifest.state_path.clone(),
+        "--journal".to_string(),
+        manifest.journal_path.clone(),
+        "--json".to_string(),
+    ];
+    let (recovery, _) =
+        endurance_run_json_child(&exe, &recover_args, &recover_path, &recover_stderr)?;
+    if recovery["replayed_operations"].as_u64() != Some(0) {
+        return Err(anyhow::anyhow!(
+            "fault recovery replayed operations for {label}: {recovery}"
+        ));
+    }
+    let classification = recovery["classifications"]
+        .as_array()
+        .and_then(|items| {
+            items
+                .iter()
+                .find(|item| item["workload_id"].as_str() == Some(workload_id))
+        })
+        .cloned()
+        .ok_or_else(|| {
+            anyhow::anyhow!("fault recovery did not classify {workload_id}: {recovery}")
+        })?;
+    if classification["classification"].as_str() != Some("unknown-outcome")
+        || classification["terminal_state"].as_str() != Some("recovery_required")
+        || classification["replayed"].as_bool() != Some(false)
+    {
+        return Err(anyhow::anyhow!(
+            "unexpected recovery classification for {workload_id}: {classification}"
+        ));
+    }
+    let authorize_path = events_dir.join(format!("{label}-authorize.json"));
+    let authorize_stderr = events_dir.join(format!("{label}-authorize.stderr.log"));
+    let authorize_args = vec![
+        "supervisor".to_string(),
+        "recovery-authorize".to_string(),
+        "--state".to_string(),
+        manifest.state_path.clone(),
+        "--journal".to_string(),
+        manifest.journal_path.clone(),
+        "--workload".to_string(),
+        workload_id.to_string(),
+        "--mode".to_string(),
+        "restart-from-beginning".to_string(),
+        "--authorization".to_string(),
+        "r10.18-authorized-recovery".to_string(),
+        "--confirm".to_string(),
+        "--json".to_string(),
+    ];
+    let (authorization, _) =
+        endurance_run_json_child(&exe, &authorize_args, &authorize_path, &authorize_stderr)?;
+    if authorization["applied"].as_bool() != Some(true) {
+        return Err(anyhow::anyhow!(
+            "recovery authorization was not applied for {workload_id}: {authorization}"
+        ));
+    }
+    Ok(serde_json::json!({
+        "kind": "fault_recovery",
+        "label": label,
+        "fault_window": fault_window,
+        "workload_id": workload_id,
+        "fault_worker_pid": fault_pid,
+        "fault_exit_code": 137,
+        "fault_metadata": fault_metadata,
+        "recovery_path": recover_path,
+        "recovery_state": recovery["state"],
+        "replayed_operations": recovery["replayed_operations"],
+        "classification": classification,
+        "authorization_path": authorize_path,
+        "authorization": authorization,
+    }))
+}
+fn endurance_handle_snapshot_fault(
+    dir: &std::path::Path,
+    manifest: &EnduranceManifest,
+    label: &str,
+) -> anyhow::Result<serde_json::Value> {
+    let exe = std::env::current_exe()?;
+    let events_dir = dir.join("events");
+    let fault_stdout = events_dir.join(format!("{label}-fault.stdout.log"));
+    let fault_stderr = events_dir.join(format!("{label}-fault.stderr.log"));
+    let fault_args = vec![
+        "supervisor".to_string(),
+        "operations-snapshot".to_string(),
+        "--journal".to_string(),
+        manifest.journal_path.clone(),
+        "--fault-window".to_string(),
+        "registry-before-manifest".to_string(),
+        "--json".to_string(),
+    ];
+    let (fault_pid, fault_status) =
+        endurance_run_child_files(&exe, &fault_args, &fault_stdout, &fault_stderr)?;
+    if fault_status.code() != Some(137) {
+        return Err(anyhow::anyhow!(
+            "registry snapshot fault did not exit 137: {:?}",
+            fault_status.code()
+        ));
+    }
+    let fallback_path = events_dir.join(format!("{label}-fallback-operations.json"));
+    let fallback_stderr = events_dir.join(format!("{label}-fallback-operations.stderr.log"));
+    let fallback_args = vec![
+        "supervisor".to_string(),
+        "operations".to_string(),
+        "--journal".to_string(),
+        manifest.journal_path.clone(),
+        "--json".to_string(),
+    ];
+    let (fallback, _) =
+        endurance_run_json_child(&exe, &fallback_args, &fallback_path, &fallback_stderr)?;
+    if !fallback["problems"].as_array().is_some_and(|items| items.is_empty())
+        || !fallback["snapshot_error"].is_null()
+    {
+        return Err(anyhow::anyhow!(
+            "registry snapshot fallback failed: {fallback}"
+        ));
+    }
+    let recovery = endurance_snapshot_and_reconcile(manifest, label)
+        .map_err(|error| anyhow::anyhow!(error))?;
+    Ok(serde_json::json!({
+        "kind": "registry_snapshot_fault",
+        "label": label,
+        "fault_worker_pid": fault_pid,
+        "fault_window": "registry-before-manifest",
+        "fault_exit_code": 137,
+        "fallback_operations_path": fallback_path,
+        "fallback_problems_empty": true,
+        "fallback_snapshot_error_null": true,
+        "snapshot_generation": fallback["snapshot_generation"],
+        "recovery": recovery,
+    }))
+}
+#[allow(clippy::too_many_arguments)]
+fn endurance_execute_chunk(
+    dir: &std::path::Path,
+    manifest: &EnduranceManifest,
+    workload_id: &str,
+    register_workload: bool,
+    duration_seconds: u64,
+    expected_configuration_version: u64,
+    phase_label: &str,
+    authorized_restart: bool,
+) -> anyhow::Result<serde_json::Value> {
+    let state = PathBuf::from(&manifest.state_path);
+    let journal = PathBuf::from(&manifest.journal_path);
+    let report_path = dir.join("reports").join(format!("{workload_id}.json"));
+    let stderr_path = dir
+        .join("reports")
+        .join(format!("{workload_id}.stderr.log"));
+    let workload_file = dir.join("workloads").join(format!("{workload_id}.json"));
+    let exe = std::env::current_exe()?;
+    let tick_value = {
+        let mut supervisor = ramforge_runtime::runtime_intel::RuntimeSupervisor::load(
+            &state,
+            &journal,
+            ramforge_runtime::runtime_intel::DEFAULT_JOURNAL_CAPACITY,
+        )
+        .map_err(|error| anyhow::anyhow!(error))?;
+        if register_workload {
+            let workloads = load_supervisor_workloads(&workload_file)?;
+            supervisor
+                .register_workloads(workloads)
+                .map_err(|error| anyhow::anyhow!(error))?;
+        }
+        let mut executor = EnduranceExecutor {
+            exe,
+            host_budget: manifest.host_budget.clone(),
+            runtime_config: manifest.config_path.clone(),
+            duration_seconds,
+            report_path: report_path.clone(),
+            stderr_path,
+            checkpoints_path: PathBuf::from(&manifest.checkpoints_path),
+            campaign_started_unix_ms: manifest.started_unix_ms,
+            checkpoint_interval_seconds: manifest.checkpoint_interval_seconds,
+            phase_label: phase_label.to_string(),
+            expected_configuration_version,
+            last_checkpoint_unix_ms: soak_now_ms(),
+        };
+        let tick = supervisor
+            .tick(Some(&mut executor))
+            .map_err(|error| anyhow::anyhow!(error))?;
+        if !tick.completed.iter().any(|id| id == workload_id) || !tick.failed.is_empty() {
+            return Err(anyhow::anyhow!(
+                "endurance tick did not cleanly complete {workload_id}: completed={:?} failed={:?} deferred={:?}",
+                tick.completed,
+                tick.failed,
+                tick.deferred
+            ));
+        }
+        serde_json::to_value(&tick)?
+    };
+    let report = endurance_validate_report(
+        &report_path,
+        expected_configuration_version,
+        duration_seconds,
+    )
+    .map_err(|error| anyhow::anyhow!("epoch {workload_id} report invalid: {error}"))?;
+    let snapshot = ramforge_runtime::runtime_intel::load_snapshot(&state)
+        .map_err(|error| anyhow::anyhow!(error))?
+        .ok_or_else(|| anyhow::anyhow!("supervisor snapshot missing after {workload_id}"))?;
+    let workload = snapshot
+        .workloads
+        .iter()
+        .find(|workload| workload.workload_id == workload_id)
+        .ok_or_else(|| anyhow::anyhow!("workload {workload_id} missing from snapshot"))?;
+    if workload.state != ramforge_runtime::runtime_intel::WorkloadState::Completed
+        || workload.served_tokens == 0
+        || workload.error.is_some()
+        || workload.recovery_required
+    {
+        return Err(anyhow::anyhow!(
+            "workload {workload_id} did not finish cleanly: state={} served_tokens={} error={:?} recovery_required={}",
+            workload.state.label(),
+            workload.served_tokens,
+            workload.error,
+            workload.recovery_required
+        ));
+    }
+    let outcomes = report["outcomes"].as_array().cloned().unwrap_or_default();
+    let record = serde_json::json!({
+        "workload_id": workload_id,
+        "phase": phase_label,
+        "report_path": report_path,
+        "requested_duration_seconds": duration_seconds,
+        "expected_configuration_version": expected_configuration_version,
+        "configuration_version": report["configuration_version"],
+        "session_id": report["session_id"],
+        "state": report["state"],
+        "drained": report["drained"],
+        "duration_reached": report["duration_reached"],
+        "target_duration_ms": report["target_duration_ms"],
+        "wall_ns": report["totals"]["wall_ns"],
+        "submitted": report["totals"]["submitted"],
+        "completed": report["totals"]["completed"],
+        "failed": report["totals"]["failed"],
+        "rejected": report["totals"]["rejected"],
+        "cancelled": report["totals"]["cancelled"],
+        "generated_tokens": report["totals"]["generated_tokens"],
+        "replenished_requests": report["replenished_requests"],
+        "ledger_active_bytes": report["reconciliation"]["ledger_active_bytes"],
+        "sequences_remaining": report["reconciliation"]["sequences_remaining"],
+        "outcome_count": outcomes.len(),
+        "all_outcomes_attributed": true,
+        "authorized_restart": authorized_restart,
+        "supervisor_workload": {
+            "workload_id": workload.workload_id,
+            "state": workload.state.label(),
+            "served_tokens": workload.served_tokens,
+            "attempts": workload.attempts,
+            "operation_id": workload.operation_id,
+            "recovery_required": workload.recovery_required,
+            "output_exposed": workload.output_exposed,
+            "recovery_decision": workload.recovery_decision,
+            "outcome": workload.outcome,
+            "provenance": workload.provenance,
+        },
+        "tick": tick_value,
+    });
+    Ok(record)
+}
+
+fn endurance_report_skeleton(manifest: &EnduranceManifest) -> serde_json::Value {
+    serde_json::json!({
+        "schema_version": 1,
+        "campaign_id": manifest.campaign_id,
+        "target_seconds": manifest.target_seconds,
+        "started_unix_ms": manifest.started_unix_ms,
+        "scenario": {
+            "source_requests_json": manifest.source_requests_json,
+            "scenario_requests_json": manifest.scenario_requests_json,
+            "source_request_count": manifest.source_request_count,
+            "template_count": manifest.template_count,
+            "scenario_max_tokens": manifest.scenario_max_tokens,
+            "max_segment_seconds": manifest.max_segment_seconds,
+            "checkpoint_interval_seconds": manifest.checkpoint_interval_seconds,
+            "context": manifest.context,
+            "batch": manifest.batch,
+            "ubatch": manifest.ubatch,
+            "max_tokens": manifest.max_tokens,
+            "host_budget": manifest.host_budget,
+            "max_active": manifest.max_active,
+        },
+        "plan": endurance_event_plan(manifest.target_seconds).into_iter().map(|(kind, at)| serde_json::json!({"kind": kind, "at_seconds": at})).collect::<Vec<_>>(),
+        "events": [],
+        "epochs": [],
+        "snapshots": [],
+        "reconciliations": [],
+        "status": "running",
+    })
+}
+fn endurance_write_report(
+    dir: &std::path::Path,
+    manifest: &EnduranceManifest,
+    report: &serde_json::Value,
+) -> anyhow::Result<()> {
+    let _ = manifest;
+    soak_atomic_write(
+        &dir.join("campaign-report.json"),
+        &serde_json::to_vec_pretty(report)?,
+    )
+}
+fn endurance_boundary_checkpoint(
+    manifest: &EnduranceManifest,
+    phase: &str,
+    workload_id: Option<&str>,
+    configuration_version: Option<u64>,
+    extra: serde_json::Value,
+) -> anyhow::Result<()> {
+    let now = soak_now_ms();
+    let mut value = serde_json::json!({
+        "kind": "boundary",
+        "at_unix_ms": now,
+        "campaign_elapsed_seconds": now.saturating_sub(manifest.started_unix_ms) / 1000,
+        "phase": phase,
+        "workload_id": workload_id,
+        "configuration_version": configuration_version,
+    });
+    if let (Some(target), Some(extra_obj)) = (value.as_object_mut(), extra.as_object()) {
+        for (key, entry) in extra_obj {
+            target.insert(key.clone(), entry.clone());
+        }
+    }
+    endurance_append_checkpoint(&PathBuf::from(&manifest.checkpoints_path), &value)?;
+    Ok(())
+}
+
+fn run_endurance(command: EnduranceCommands) -> anyhow::Result<()> {
+    match command {
+        EnduranceCommands::Run {
+            model,
+            requests_json,
+            dir,
+            target_seconds,
+            max_segment_seconds,
+            checkpoint_interval_seconds,
+            template_count,
+            scenario_max_tokens,
+            context,
+            batch,
+            ubatch,
+            max_tokens,
+            host_budget,
+            max_active,
+            confirm,
+            json,
+        } => {
+            if !confirm {
+                return Err(anyhow::anyhow!("endurance run requires --confirm"));
+            }
+            if target_seconds < 60 {
+                return Err(anyhow::anyhow!(
+                    "endurance target_seconds must be at least 60 to schedule the scenario events"
+                ));
+            }
+            if max_segment_seconds == 0 || checkpoint_interval_seconds == 0 {
+                return Err(anyhow::anyhow!(
+                    "segment and checkpoint intervals must be positive"
+                ));
+            }
+            if template_count == 0 || template_count > 256 {
+                return Err(anyhow::anyhow!(
+                    "template_count must be in 1..=256"
+                ));
+            }
+            if max_active == 0 || max_active > 64 {
+                return Err(anyhow::anyhow!("max_active must be in 1..=64"));
+            }
+            if !model.exists() {
+                return Err(anyhow::anyhow!("model does not exist: {}", model.display()));
+            }
+            if !requests_json.exists() {
+                return Err(anyhow::anyhow!(
+                    "requests JSON does not exist: {}",
+                    requests_json.display()
+                ));
+            }
+            // Validate host budget syntax early.
+            let _host = parse_memory_size(&host_budget)
+                .map_err(|error| anyhow::anyhow!("invalid --host-budget: {error}"))?;
+            let model = std::fs::canonicalize(&model).unwrap_or(model);
+            let requests_json = std::fs::canonicalize(&requests_json).unwrap_or(requests_json);
+            if dir.join("manifest.json").exists() {
+                return Err(anyhow::anyhow!(
+                    "endurance directory already contains a campaign manifest: {}",
+                    dir.display()
+                ));
+            }
+            std::fs::create_dir_all(&dir)?;
+            let dir = std::fs::canonicalize(&dir).unwrap_or(dir);
+            for sub in ["events", "reports", "workloads"] {
+                std::fs::create_dir_all(dir.join(sub))?;
+            }
+            let now = soak_now_ms();
+            let campaign_id = format!("r1018-{now}");
+            // Build the bounded template pool from the supplied mixed workload.
+            let source_text = std::fs::read_to_string(&requests_json)?;
+            let mut source_values: Vec<serde_json::Value> = serde_json::from_str(&source_text)
+                .map_err(|error| anyhow::anyhow!("parse source workload: {error}"))?;
+            if source_values.is_empty() {
+                return Err(anyhow::anyhow!("source workload is empty"));
+            }
+            let source_count = source_values.len();
+            source_values.truncate(template_count.min(source_values.len()));
+            if let Some(cap) = scenario_max_tokens {
+                for item in source_values.iter_mut() {
+                    let current = item["max_tokens"].as_u64().unwrap_or(u64::from(max_tokens));
+                    let capped = current.min(u64::from(cap)).max(1);
+                    item["max_tokens"] = serde_json::json!(capped);
+                }
+            }
+            let scenario_requests_json = dir.join("scenario_requests.json");
+            soak_atomic_write(
+                &scenario_requests_json,
+                &serde_json::to_vec_pretty(&source_values)?,
+            )?;
+            let adaptation_requests_json = dir.join("adaptation_requests.json");
+            let adaptation_requests = serde_json::json!([
+                {"prompt": "The capital of France is", "max_tokens": 2, "seed": 1, "temperature": 0.0},
+                {"prompt": "2 + 2 =", "max_tokens": 2, "seed": 2, "temperature": 0.0}
+            ]);
+            soak_atomic_write(
+                &adaptation_requests_json,
+                &serde_json::to_vec_pretty(&adaptation_requests)?,
+            )?;
+            let state_path = dir.join("state.json");
+            let journal_path = dir.join("journal.jsonl");
+            let config_path = dir.join("config.json");
+            let feedback_state_path = dir.join("feedback-state.json");
+            let memory_path = dir.join("experiment-memory.json");
+            let checkpoints_path = dir.join("checkpoints.jsonl");
+            let campaign_report_path = dir.join("campaign-report.json");
+            // Initial durable configuration version 1 and supervisor state.
+            ramforge_runtime::runtime_intel::restore_config_version(
+                &config_path,
+                1,
+                ramforge_runtime::runtime_intel::AdaptationConfig {
+                    max_active,
+                    max_batch_tokens: u64::from(batch),
+                    max_prefill_tokens: 128,
+                    policy: "balanced".to_string(),
+                },
+            )
+            .map_err(|error| anyhow::anyhow!(error))?;
+            {
+                let mut supervisor = ramforge_runtime::runtime_intel::RuntimeSupervisor::start(
+                    &state_path,
+                    &journal_path,
+                    supervisor_policy(_host, 0, 1),
+                    ramforge_runtime::runtime_intel::DEFAULT_JOURNAL_CAPACITY,
+                )
+                .map_err(|error| anyhow::anyhow!(error))?;
+                supervisor
+                    .adopt_initial_configuration(1)
+                    .map_err(|error| anyhow::anyhow!(error))?;
+            }
+            let manifest = EnduranceManifest {
+                schema_version: 1,
+                campaign_id: campaign_id.clone(),
+                status: "running".to_string(),
+                model: model.to_string_lossy().to_string(),
+                source_requests_json: requests_json.to_string_lossy().to_string(),
+                scenario_requests_json: scenario_requests_json.to_string_lossy().to_string(),
+                adaptation_requests_json: adaptation_requests_json.to_string_lossy().to_string(),
+                source_request_count: source_count,
+                template_count: template_count.min(source_count),
+                scenario_max_tokens,
+                dir: dir.to_string_lossy().to_string(),
+                state_path: state_path.to_string_lossy().to_string(),
+                journal_path: journal_path.to_string_lossy().to_string(),
+                config_path: config_path.to_string_lossy().to_string(),
+                feedback_state_path: feedback_state_path.to_string_lossy().to_string(),
+                memory_path: memory_path.to_string_lossy().to_string(),
+                campaign_report_path: campaign_report_path.to_string_lossy().to_string(),
+                checkpoints_path: checkpoints_path.to_string_lossy().to_string(),
+                reports_dir: dir.join("reports").to_string_lossy().to_string(),
+                target_seconds,
+                started_unix_ms: now,
+                stopped_unix_ms: None,
+                elapsed_seconds: None,
+                max_segment_seconds,
+                checkpoint_interval_seconds,
+                context,
+                batch,
+                ubatch,
+                max_tokens,
+                host_budget: host_budget.clone(),
+                max_active,
+                initial_configuration_version: 1,
+                pid: std::process::id(),
+                error: None,
+            };
+            endurance_write_manifest(&dir, &manifest)?;
+            {
+                let mut report = endurance_report_skeleton(&manifest);
+                endurance_write_report(&dir, &manifest, &report)?;
+                endurance_boundary_checkpoint(
+                    &manifest,
+                    "campaign-started",
+                    None,
+                    Some(1),
+                    serde_json::json!({"status": "running"}),
+                )?;
+                let result = (|| -> anyhow::Result<serde_json::Value> {
+                    let exe = std::env::current_exe()?;
+                    let plan = endurance_event_plan(target_seconds);
+                    let mut event_idx = 0usize;
+                    let mut epoch_counter = 0u64;
+                    let mut pending_fault_workload: Option<String> = None;
+                    let mut pending_fault_label: Option<String> = None;
+                    loop {
+                        let elapsed_seconds =
+                            soak_now_ms().saturating_sub(manifest.started_unix_ms) / 1000;
+                        while event_idx < plan.len()
+                            && elapsed_seconds >= plan[event_idx].1
+                        {
+                            let (kind, at_seconds) = plan[event_idx];
+                            let event_value = match kind {
+                                "adaptation-1" | "adaptation-2" => {
+                                    let label = kind;
+                                    let mut value = endurance_handle_adaptation(&dir, &manifest, label)?;
+                                    value["at_seconds"] = serde_json::json!(at_seconds);
+                                    value["campaign_elapsed_seconds"] = serde_json::json!(
+                                        soak_now_ms().saturating_sub(manifest.started_unix_ms) / 1000
+                                    );
+                                    value
+                                }
+                                "transition-1" | "transition-2" => {
+                                    let label = kind;
+                                    let mut value = endurance_handle_transition(&manifest, label)?;
+                                    value["at_seconds"] = serde_json::json!(at_seconds);
+                                    value["campaign_elapsed_seconds"] = serde_json::json!(
+                                        soak_now_ms().saturating_sub(manifest.started_unix_ms) / 1000
+                                    );
+                                    value
+                                }
+                                "fault-after-intent" | "fault-after-admission" => {
+                                    let label = kind;
+                                    let window = if kind == "fault-after-intent" {
+                                        "after-intent"
+                                    } else {
+                                        "after-admission"
+                                    };
+                                    let workload_id = format!("fault-{kind}");
+                                    let mut value = endurance_handle_fault(
+                                        &dir,
+                                        &manifest,
+                                        label,
+                                        window,
+                                        &workload_id,
+                                    )?;
+                                    value["at_seconds"] = serde_json::json!(at_seconds);
+                                    value["campaign_elapsed_seconds"] = serde_json::json!(
+                                        soak_now_ms().saturating_sub(manifest.started_unix_ms) / 1000
+                                    );
+                                    pending_fault_workload = Some(workload_id);
+                                    pending_fault_label = Some(label.to_string());
+                                    value
+                                }
+                                "registry-snapshot-fault" => {
+                                    let mut value = endurance_handle_snapshot_fault(
+                                        &dir,
+                                        &manifest,
+                                        kind,
+                                    )?;
+                                    value["at_seconds"] = serde_json::json!(at_seconds);
+                                    value["campaign_elapsed_seconds"] = serde_json::json!(
+                                        soak_now_ms().saturating_sub(manifest.started_unix_ms) / 1000
+                                    );
+                                    value
+                                }
+                                other => return Err(anyhow::anyhow!("unknown endurance event {other}")),
+                            };
+                            if let Some(events) = report["events"].as_array_mut() {
+                                events.push(event_value.clone());
+                            }
+                            if let Some(reconcile) = event_value
+                                .get("reconciliation")
+                                .and_then(|value| value.get("reconcile"))
+                                .cloned()
+                            {
+                                if let Some(entries) = report["reconciliations"].as_array_mut() {
+                                    entries.push(reconcile);
+                                }
+                            }
+                            if let Some(entries) = report["snapshots"].as_array_mut() {
+                                if let Some(snapshot) = event_value
+                                    .get("reconciliation")
+                                    .and_then(|value| value.get("snapshot"))
+                                    .cloned()
+                                {
+                                    entries.push(snapshot.clone());
+                                }
+                                if let Some(snapshot) = event_value
+                                    .get("recovery")
+                                    .and_then(|value| value.get("snapshot"))
+                                    .cloned()
+                                {
+                                    entries.push(snapshot.clone());
+                                }
+                            }
+                            endurance_write_report(&dir, &manifest, &report)?;
+                            endurance_boundary_checkpoint(
+                                &manifest,
+                                kind,
+                                None,
+                                None,
+                                serde_json::json!({"event_recorded": true}),
+                            )?;
+                            event_idx = event_idx.saturating_add(1);
+                            let elapsed_now =
+                                soak_now_ms().saturating_sub(manifest.started_unix_ms) / 1000;
+                            if elapsed_now > elapsed_seconds {
+                                // Re-evaluate due events on the next while check.
+                            }
+                        }
+                        let elapsed_now =
+                            soak_now_ms().saturating_sub(manifest.started_unix_ms) / 1000;
+                        if elapsed_now >= target_seconds && pending_fault_workload.is_none() {
+                            break;
+                        }
+                        if event_idx < plan.len() && elapsed_now >= plan[event_idx].1 {
+                            continue;
+                        }
+                        let next_at = if event_idx < plan.len() {
+                            plan[event_idx].1
+                        } else {
+                            target_seconds
+                        };
+                        let remaining = target_seconds.saturating_sub(elapsed_now);
+                        let until_next = next_at.saturating_sub(elapsed_now);
+                        let chunk_seconds = if pending_fault_workload.is_some() {
+                            let base = if until_next > 0 {
+                                until_next
+                            } else if remaining > 0 {
+                                remaining
+                            } else {
+                                1
+                            };
+                            max_segment_seconds.min(base.max(1)).max(1)
+                        } else {
+                            let base = if until_next > 0 {
+                                until_next
+                            } else if remaining > 0 {
+                                remaining
+                            } else {
+                                0
+                            };
+                            if base == 0 {
+                                // No work left and no pending retry; finish.
+                                break;
+                            }
+                            max_segment_seconds.min(base).max(1)
+                        };
+                        let expected_version = ramforge_runtime::runtime_intel::ConfigStore::new(
+                            PathBuf::from(&manifest.config_path),
+                        )
+                        .load()
+                        .map_err(|error| anyhow::anyhow!(error))?
+                        .version;
+                        if let Some(workload_id) = pending_fault_workload.take() {
+                            let phase_label = pending_fault_label.take().unwrap_or_else(|| {
+                                format!("retry-{workload_id}")
+                            });
+                            let record = endurance_execute_chunk(
+                                &dir,
+                                &manifest,
+                                &workload_id,
+                                false,
+                                chunk_seconds,
+                                expected_version,
+                                &phase_label,
+                                true,
+                            )?;
+                            let reconciliation = endurance_snapshot_and_reconcile(
+                                &manifest,
+                                &format!("{workload_id}-retry"),
+                            )
+                            .map_err(|error| anyhow::anyhow!(error))?;
+                            if let Some(entries) = report["snapshots"].as_array_mut() {
+                                entries.push(reconciliation["snapshot"].clone());
+                            }
+                            if let Some(entries) = report["reconciliations"].as_array_mut() {
+                                entries.push(reconciliation["reconcile"].clone());
+                            }
+                            if let Some(epochs) = report["epochs"].as_array_mut() {
+                                epochs.push(record.clone());
+                            }
+                            endurance_write_report(&dir, &manifest, &report)?;
+                            endurance_boundary_checkpoint(
+                                &manifest,
+                                "epoch-completed",
+                                Some(&workload_id),
+                                Some(expected_version),
+                                serde_json::json!({
+                                    "authorized_restart": true,
+                                    "session_id": record["session_id"],
+                                    "wall_ns": record["wall_ns"],
+                                }),
+                            )?;
+                        } else {
+                            let workload_id = format!("epoch-{epoch_counter:03}");
+                            epoch_counter = epoch_counter.saturating_add(1);
+                            let workload_file =
+                                endurance_build_workload_file(&dir, &manifest, &workload_id)?;
+                            let phase_label = format!("epoch-{epoch_counter:03}");
+                            let record = endurance_execute_chunk(
+                                &dir,
+                                &manifest,
+                                &workload_id,
+                                true,
+                                chunk_seconds,
+                                expected_version,
+                                &phase_label,
+                                false,
+                            )?;
+                            let _ = workload_file;
+                            let snapshot = endurance_snapshot_and_reconcile(
+                                &manifest,
+                                &workload_id,
+                            )
+                            .map_err(|error| anyhow::anyhow!(error))?;
+                            if let Some(entries) = report["snapshots"].as_array_mut() {
+                                entries.push(snapshot["snapshot"].clone());
+                            }
+                            if let Some(entries) = report["reconciliations"].as_array_mut() {
+                                entries.push(snapshot["reconcile"].clone());
+                            }
+                            if let Some(epochs) = report["epochs"].as_array_mut() {
+                                epochs.push(record.clone());
+                            }
+                            endurance_write_report(&dir, &manifest, &report)?;
+                            endurance_boundary_checkpoint(
+                                &manifest,
+                                "epoch-completed",
+                                Some(&workload_id),
+                                Some(expected_version),
+                                serde_json::json!({
+                                    "authorized_restart": false,
+                                    "session_id": record["session_id"],
+                                    "wall_ns": record["wall_ns"],
+                                }),
+                            )?;
+                        }
+                    }
+                    if event_idx != plan.len() {
+                        return Err(anyhow::anyhow!(
+                            "not all scenario events executed: {event_idx}/{}",
+                            plan.len()
+                        ));
+                    }
+                    let final_snapshot = endurance_snapshot_and_reconcile(&manifest, "final")
+                        .map_err(|error| anyhow::anyhow!(error))?;
+                    if let Some(entries) = report["snapshots"].as_array_mut() {
+                        entries.push(final_snapshot["snapshot"].clone());
+                    }
+                    if let Some(entries) = report["reconciliations"].as_array_mut() {
+                        entries.push(final_snapshot["reconcile"].clone());
+                    }
+                    // Capture final supervisor shutdown state.
+                    let snapshot_before_shutdown =
+                        ramforge_runtime::runtime_intel::load_snapshot(&state_path)
+                            .map_err(|error| anyhow::anyhow!(error))?
+                            .ok_or_else(|| anyhow::anyhow!("final supervisor snapshot missing"))?;
+                    {
+                        let mut supervisor = ramforge_runtime::runtime_intel::RuntimeSupervisor::load(
+                            &state_path,
+                            &journal_path,
+                            ramforge_runtime::runtime_intel::DEFAULT_JOURNAL_CAPACITY,
+                        )
+                        .map_err(|error| anyhow::anyhow!(error))?;
+                        if !supervisor.unresolved_workloads().is_empty() {
+                            return Err(anyhow::anyhow!(
+                                "unresolved workloads before shutdown: {:?}",
+                                supervisor.unresolved_workloads()
+                            ));
+                        }
+                        supervisor
+                            .shutdown(true)
+                            .map_err(|error| anyhow::anyhow!(error))?;
+                    }
+                    let snapshot_after_shutdown =
+                        ramforge_runtime::runtime_intel::load_snapshot(&state_path)
+                            .map_err(|error| anyhow::anyhow!(error))?
+                            .ok_or_else(|| anyhow::anyhow!("final supervisor snapshot missing"))?;
+                    let operations_path = dir.join("events").join("final-operations.json");
+                    let operations_stderr = dir.join("events").join("final-operations.stderr.log");
+                    let operations_args = vec![
+                        "supervisor".to_string(),
+                        "operations".to_string(),
+                        "--journal".to_string(),
+                        manifest.journal_path.clone(),
+                        "--json".to_string(),
+                    ];
+                    let (operations, _) = endurance_run_json_child(
+                        &exe,
+                        &operations_args,
+                        &operations_path,
+                        &operations_stderr,
+                    )?;
+                    let runtime_status_path = dir.join("events").join("final-runtime-status.json");
+                    let runtime_status_stderr =
+                        dir.join("events").join("final-runtime-status.stderr.log");
+                    let runtime_status_args = vec![
+                        "supervisor".to_string(),
+                        "runtime-status".to_string(),
+                        "--state".to_string(),
+                        manifest.state_path.clone(),
+                        "--journal".to_string(),
+                        manifest.journal_path.clone(),
+                        "--config".to_string(),
+                        manifest.config_path.clone(),
+                        "--feedback-state".to_string(),
+                        manifest.feedback_state_path.clone(),
+                        "--json".to_string(),
+                    ];
+                    let (runtime_status, _) = endurance_run_json_child(
+                        &exe,
+                        &runtime_status_args,
+                        &runtime_status_path,
+                        &runtime_status_stderr,
+                    )?;
+                    let journal = ramforge_runtime::runtime_intel::DurableJournal::open(
+                        &journal_path,
+                        ramforge_runtime::runtime_intel::DEFAULT_JOURNAL_CAPACITY,
+                    )
+                    .map_err(|error| anyhow::anyhow!(error))?;
+                    let checkpoints = std::fs::read_to_string(&checkpoints_path)
+                        .map(|text| text.lines().filter(|line| !line.trim().is_empty()).count())
+                        .unwrap_or(0);
+                    let final_elapsed_seconds =
+                        soak_now_ms().saturating_sub(manifest.started_unix_ms) / 1000;
+                    report["status"] = serde_json::json!("completed");
+                    report["stopped_unix_ms"] = serde_json::json!(soak_now_ms());
+                    report["elapsed_seconds"] = serde_json::json!(final_elapsed_seconds);
+                    report["final_snapshot"] = serde_json::to_value(&snapshot_after_shutdown)?;
+                    report["pre_shutdown_snapshot_workloads"] =
+                        serde_json::to_value(&snapshot_before_shutdown.workloads)?;
+                    report["journal_health"] = serde_json::to_value(journal.health())?;
+                    report["operations"] = serde_json::json!({
+                        "path": operations_path,
+                        "snapshot_generation": operations["snapshot_generation"],
+                        "snapshot_sequence": operations["snapshot_sequence"],
+                        "journal_sequence": operations["journal_sequence"],
+                        "replayed_records": operations["replayed_records"],
+                        "snapshot_error": operations["snapshot_error"],
+                        "problems": operations["problems"],
+                        "operations_count": operations["operations"].as_array().map(|items| items.len()).unwrap_or(0),
+                        "active_count": operations["active"].as_array().map(|items| items.len()).unwrap_or(0),
+                    });
+                    report["runtime_status_path"] = serde_json::json!(runtime_status_path);
+                    report["runtime_status_summary"] = serde_json::json!({
+                        "session": runtime_status["session"],
+                        "journal_health": runtime_status["journal_health"],
+                        "operation_registry": runtime_status["operation_registry"],
+                        "system_memory": runtime_status["system_memory"],
+                        "unsupported_metrics": runtime_status["unsupported_metrics"],
+                    });
+                    report["checkpoint_count"] = serde_json::json!(checkpoints);
+                    report["final_configuration_version"] = serde_json::json!(
+                        ramforge_runtime::runtime_intel::ConfigStore::new(PathBuf::from(
+                            &manifest.config_path,
+                        ))
+                        .load()
+                        .map(|value| value.version)
+                        .unwrap_or(0)
+                    );
+                    report["initial_event_plan"] = serde_json::to_value(&plan)?;
+                    endurance_write_report(&dir, &manifest, &report)?;
+                    Ok(report)
+                })();
+                match result {
+                    Ok(final_report) => {
+                        let mut finished_manifest = manifest;
+                        finished_manifest.status = "completed".to_string();
+                        finished_manifest.stopped_unix_ms = Some(soak_now_ms());
+                        finished_manifest.elapsed_seconds = Some(
+                            finished_manifest
+                                .stopped_unix_ms
+                                .unwrap_or_else(soak_now_ms)
+                                .saturating_sub(finished_manifest.started_unix_ms)
+                                / 1000,
+                        );
+                        endurance_write_manifest(&dir, &finished_manifest)?;
+                        if json {
+                            println!(
+                                "{}",
+                                serde_json::to_string_pretty(&serde_json::json!({
+                                    "campaign_id": finished_manifest.campaign_id,
+                                    "path": finished_manifest.dir,
+                                    "target_seconds": finished_manifest.target_seconds,
+                                    "elapsed_seconds": finished_manifest.elapsed_seconds,
+                                    "epochs": final_report["epochs"].as_array().map(|items| items.len()).unwrap_or(0),
+                                    "events": final_report["events"].as_array().map(|items| items.len()).unwrap_or(0),
+                                }))?
+                            );
+                        } else {
+                            println!(
+                                "endurance campaign completed: id={} path={} elapsed={}s target={}s",
+                                finished_manifest.campaign_id,
+                                finished_manifest.dir,
+                                finished_manifest.elapsed_seconds.unwrap_or(0),
+                                finished_manifest.target_seconds
+                            );
+                        }
+                        Ok(())
+                    }
+                    Err(error) => {
+                        let mut failed_manifest = manifest;
+                        failed_manifest.status = "failed".to_string();
+                        failed_manifest.stopped_unix_ms = Some(soak_now_ms());
+                        failed_manifest.error = Some(error.to_string());
+                        let _ = endurance_write_manifest(&dir, &failed_manifest);
+                        Err(error)
+                    }
+                }
+            }
+        }
+        EnduranceCommands::Verify { experiment, json } => {
+            let manifest_text = std::fs::read_to_string(endurance_manifest_path(&experiment))
+                .map_err(|error| anyhow::anyhow!("read endurance manifest: {error}"))?;
+            let manifest: EnduranceManifest = serde_json::from_str(&manifest_text)
+                .map_err(|error| anyhow::anyhow!("parse endurance manifest: {error}"))?;
+            let result = endurance_evaluate_verification(&experiment, &manifest);
+            soak_atomic_write(
+                &experiment.join("verify.json"),
+                &serde_json::to_vec_pretty(&result)?,
+            )?;
+            let passed = result["passed"].as_bool().unwrap_or(false);
+            if json {
+                println!("{}", serde_json::to_string_pretty(&result)?);
+            } else {
+                println!(
+                    "endurance verify: id={} elapsed={}s target={}s passed={} reasons={:?}",
+                    result["campaign_id"],
+                    result["elapsed_seconds"],
+                    result["target_seconds"],
+                    passed,
+                    result["reasons"]
+                );
+            }
+            if !passed {
+                let reasons = result["reasons"]
+                    .as_array()
+                    .map(|items| {
+                        items
+                            .iter()
+                            .filter_map(|value| value.as_str())
+                            .collect::<Vec<_>>()
+                            .join(",")
+                    })
+                    .unwrap_or_default();
+                return Err(anyhow::anyhow!("endurance verification failed: {reasons}"));
+            }
+            Ok(())
+        }
+    }
+}
+
+fn endurance_evaluate_verification(
+    experiment: &std::path::Path,
+    manifest: &EnduranceManifest,
+) -> serde_json::Value {
+    let now = soak_now_ms();
+    let stopped = manifest.stopped_unix_ms.unwrap_or(now);
+    let elapsed_seconds = stopped.saturating_sub(manifest.started_unix_ms) / 1000;
+    let mut reasons = Vec::<String>::new();
+    if manifest.status != "completed" {
+        reasons.push(format!("manifest_status_{}", manifest.status));
+    }
+    if elapsed_seconds < manifest.target_seconds {
+        reasons.push("duration_shortfall".to_string());
+    }
+    if manifest.error.is_some() {
+        reasons.push("manifest_error_present".to_string());
+    }
+    let report_path = if manifest.campaign_report_path.is_empty() {
+        experiment.join("campaign-report.json")
+    } else {
+        PathBuf::from(&manifest.campaign_report_path)
+    };
+    let report: serde_json::Value = match std::fs::read_to_string(&report_path)
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+    {
+        Some(value) => value,
+        None => {
+            reasons.push("campaign_report_missing_or_invalid".to_string());
+            return serde_json::json!({
+                "campaign_id": manifest.campaign_id,
+                "passed": false,
+                "elapsed_seconds": elapsed_seconds,
+                "target_seconds": manifest.target_seconds,
+                "reasons": reasons,
+            });
+        }
+    };
+    let events = report["events"].as_array().cloned().unwrap_or_default();
+    let epochs = report["epochs"].as_array().cloned().unwrap_or_default();
+    let expected_plan = endurance_event_plan(manifest.target_seconds);
+    for (kind, at_seconds) in expected_plan {
+        if !events.iter().any(|event| {
+            event["label"].as_str() == Some(kind)
+                && event["at_seconds"].as_u64() == Some(at_seconds)
+        }) {
+            reasons.push(format!("missing_event_{kind}"));
+        }
+    }
+    let mut total_submitted = 0u64;
+    let mut total_completed = 0u64;
+    let mut total_replenished = 0u64;
+    let mut total_tokens = 0u64;
+    let mut all_outcomes_attributed = true;
+    let mut session_ids = std::collections::BTreeSet::new();
+    for (index, epoch) in epochs.iter().enumerate() {
+        let report_path = epoch["report_path"].as_str().map(PathBuf::from);
+        let expected_version = epoch["expected_configuration_version"].as_u64().unwrap_or(0);
+        let requested = epoch["requested_duration_seconds"].as_u64().unwrap_or(0);
+        let Some(report_path) = report_path else {
+            reasons.push(format!("epoch_{index}_report_path_missing"));
+            all_outcomes_attributed = false;
+            continue;
+        };
+        match endurance_validate_report(&report_path, expected_version, requested) {
+            Ok(raw) => {
+                if raw["configuration_version"].as_u64() != Some(expected_version) {
+                    all_outcomes_attributed = false;
+                }
+                total_submitted = total_submitted
+                    .saturating_add(raw["totals"]["submitted"].as_u64().unwrap_or(0));
+                total_completed = total_completed
+                    .saturating_add(raw["totals"]["completed"].as_u64().unwrap_or(0));
+                total_replenished = total_replenished
+                    .saturating_add(raw["replenished_requests"].as_u64().unwrap_or(0));
+                total_tokens = total_tokens
+                    .saturating_add(raw["totals"]["generated_tokens"].as_u64().unwrap_or(0));
+                if let Some(session_id) = raw["session_id"].as_str() {
+                    if !session_ids.insert(session_id.to_string()) {
+                        reasons.push(format!("duplicate_session_id_{session_id}"));
+                    }
+                } else {
+                    reasons.push(format!("epoch_{index}_session_id_missing"));
+                }
+            }
+            Err(error) => {
+                all_outcomes_attributed = false;
+                reasons.push(format!("epoch_{index}_report:{error}"));
+            }
+        }
+    }
+    if epochs.is_empty() {
+        reasons.push("no_epochs_completed".to_string());
+    }
+    if total_submitted == 0 || total_completed != total_submitted {
+        reasons.push("request_totals_incomplete".to_string());
+    }
+    if total_replenished == 0 {
+        reasons.push("no_replenished_requests_observed".to_string());
+    }
+    if !all_outcomes_attributed {
+        reasons.push("request_configuration_attribution_failed".to_string());
+    }
+    // Event-specific raw evidence checks.
+    let adaptation_events = events
+        .iter()
+        .filter(|event| event["kind"].as_str() == Some("adaptation"))
+        .collect::<Vec<_>>();
+    if adaptation_events.len() < 2 {
+        reasons.push("insufficient_adaptation_events".to_string());
+    }
+    for event in &adaptation_events {
+        let base = event["base_version"].as_u64().unwrap_or(0);
+        let after = event["active_version_after"].as_u64().unwrap_or(0);
+        if after <= base {
+            reasons.push(format!("adaptation_{}_version_not_advanced", event["label"]));
+        }
+        if let Some(path) = event["baseline_path"].as_str() {
+            match std::fs::read_to_string(path)
+                .ok()
+                .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+            {
+                Some(raw) if raw["configuration_version"].as_u64() == Some(base) => {}
+                _ => reasons.push(format!("adaptation_{}_baseline_evidence_invalid", event["label"])),
+            }
+        } else {
+            reasons.push(format!("adaptation_{}_baseline_path_missing", event["label"]));
+        }
+        if let Some(path) = event["closed_loop_path"].as_str() {
+            match std::fs::read_to_string(path)
+                .ok()
+                .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+            {
+                Some(raw) if raw["decision"]["verdict"].is_string() => {}
+                _ => reasons.push(format!("adaptation_{}_closed_loop_evidence_invalid", event["label"])),
+            }
+        } else {
+            reasons.push(format!("adaptation_{}_closed_loop_path_missing", event["label"]));
+        }
+    }
+    let transition_events = events
+        .iter()
+        .filter(|event| event["kind"].as_str() == Some("transition"))
+        .collect::<Vec<_>>();
+    if transition_events.len() < 2 {
+        reasons.push("insufficient_transition_events".to_string());
+    }
+    for event in &transition_events {
+        let old = event["old_version"].as_u64().unwrap_or(u64::MAX);
+        let new = event["new_version"].as_u64().unwrap_or(0);
+        if new <= old {
+            reasons.push(format!("transition_{}_version_not_advanced", event["label"]));
+        }
+    }
+    let fault_events = events
+        .iter()
+        .filter(|event| event["kind"].as_str() == Some("fault_recovery"))
+        .collect::<Vec<_>>();
+    if fault_events.len() < 2 {
+        reasons.push("insufficient_fault_recovery_events".to_string());
+    }
+    for event in &fault_events {
+        let workload_id = event["workload_id"].as_str().unwrap_or("");
+        if event["fault_exit_code"].as_u64() != Some(137) {
+            reasons.push(format!("fault_{}_exit_code_not_137", event["label"]));
+        }
+        if event["replayed_operations"].as_u64() != Some(0) {
+            reasons.push(format!("fault_{}_replayed_operations_nonzero", event["label"]));
+        }
+        if let Some(path) = event["recovery_path"].as_str() {
+            match std::fs::read_to_string(path)
+                .ok()
+                .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+            {
+                Some(raw) => {
+                    if raw["replayed_operations"].as_u64() != Some(0) {
+                        reasons.push(format!("fault_{}_recovery_raw_replayed", event["label"]));
+                    }
+                    let class = raw["classifications"].as_array().and_then(|items| {
+                        items.iter().find(|item| item["workload_id"].as_str() == Some(workload_id))
+                    });
+                    match class {
+                        Some(item)
+                            if item["classification"].as_str() == Some("unknown-outcome")
+                                && item["terminal_state"].as_str() == Some("recovery_required")
+                                && item["replayed"].as_bool() == Some(false) => {}
+                        _ => reasons.push(format!("fault_{}_recovery_classification_invalid", event["label"])),
+                    }
+                }
+                None => reasons.push(format!("fault_{}_recovery_raw_invalid", event["label"])),
+            }
+        } else {
+            reasons.push(format!("fault_{}_recovery_path_missing", event["label"]));
+        }
+        if let Some(path) = event["authorization_path"].as_str() {
+            match std::fs::read_to_string(path)
+                .ok()
+                .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+            {
+                Some(raw) => {
+                    if raw["applied"].as_bool() != Some(true)
+                        || raw["authorization"].as_str() != Some("r10.18-authorized-recovery")
+                    {
+                        reasons.push(format!("fault_{}_authorization_invalid", event["label"]));
+                    }
+                }
+                None => reasons.push(format!("fault_{}_authorization_raw_invalid", event["label"])),
+            }
+        } else {
+            reasons.push(format!("fault_{}_authorization_path_missing", event["label"]));
+        }
+        let retry_present = epochs.iter().any(|epoch| {
+            epoch["workload_id"].as_str() == Some(workload_id)
+                && epoch["authorized_restart"].as_bool() == Some(true)
+                && epoch["state"].as_str() == Some("completed")
+        });
+        if !retry_present {
+            reasons.push(format!("fault_{}_authorized_retry_missing", event["label"]));
+        }
+    }
+    let snapshot_fault_events = events
+        .iter()
+        .filter(|event| event["kind"].as_str() == Some("registry_snapshot_fault"))
+        .collect::<Vec<_>>();
+    if snapshot_fault_events.is_empty() {
+        reasons.push("missing_registry_snapshot_fault_event".to_string());
+    }
+    for event in &snapshot_fault_events {
+        if event["fault_exit_code"].as_u64() != Some(137) {
+            reasons.push(format!("snapshot_fault_{}_exit_code_not_137", event["label"]));
+        }
+        if event["fallback_problems_empty"].as_bool() != Some(true)
+            || event["fallback_snapshot_error_null"].as_bool() != Some(true)
+        {
+            reasons.push(format!("snapshot_fault_{}_fallback_invalid", event["label"]));
+        }
+    }
+    // Final persisted supervisor/journal/configuration checks.
+    let state_path = PathBuf::from(&manifest.state_path);
+    let journal_path = PathBuf::from(&manifest.journal_path);
+    let config_path = PathBuf::from(&manifest.config_path);
+    let mut journal_records = 0u64;
+    let mut completed_counts = std::collections::BTreeMap::<String, usize>::new();
+    let mut recovery_authorized = std::collections::BTreeSet::<String>::new();
+    let mut final_state_ok = true;
+    let mut cleanup_ok = true;
+    if let Ok(journal) = ramforge_runtime::runtime_intel::DurableJournal::open(
+        &journal_path,
+        ramforge_runtime::runtime_intel::DEFAULT_JOURNAL_CAPACITY,
+    ) {
+        let health = journal.health();
+        journal_records = health.records;
+        if health.degraded()
+            || health.corrupt_records != 0
+            || health.trailing_incomplete != 0
+            || health.duplicate_records != 0
+            || health.out_of_order_records != 0
+        {
+            reasons.push("journal_degraded".to_string());
+        }
+        for record in journal.records() {
+            match record.kind {
+                ramforge_runtime::runtime_intel::JournalKind::WorkloadCompleted => {
+                    if let Some(id) = record.workload_id.as_ref() {
+                        *completed_counts.entry(id.clone()).or_insert(0) += 1;
+                    }
+                }
+                ramforge_runtime::runtime_intel::JournalKind::WorkloadRecoveryAuthorized => {
+                    if let Some(id) = record.workload_id.as_ref() {
+                        recovery_authorized.insert(id.clone());
+                    }
+                }
+                _ => {}
+            }
+        }
+    } else {
+        reasons.push("journal_open_failed".to_string());
+        final_state_ok = false;
+    }
+    if let Ok(Some(snapshot)) = ramforge_runtime::runtime_intel::load_snapshot(&state_path) {
+        if !snapshot.clean_shutdown
+            || snapshot.state != ramforge_runtime::runtime_intel::SupervisorState::Stopped
+            || !snapshot.pending_recovery.is_empty()
+        {
+            final_state_ok = false;
+            reasons.push("supervisor_shutdown_state_invalid".to_string());
+        }
+        if snapshot.workloads.is_empty() {
+            final_state_ok = false;
+            reasons.push("supervisor_has_no_workloads".to_string());
+        }
+        let active = ramforge_runtime::runtime_intel::ConfigStore::new(config_path.clone())
+            .load()
+            .ok();
+        if let Some(active) = active.as_ref() {
+            if snapshot.configuration_version != active.version {
+                reasons.push(format!(
+                    "supervisor_configuration_version_mismatch:{}!={}",
+                    snapshot.configuration_version, active.version
+                ));
+            }
+        } else {
+            reasons.push("active_configuration_unreadable".to_string());
+        }
+        for workload in &snapshot.workloads {
+            if workload.state != ramforge_runtime::runtime_intel::WorkloadState::Completed
+                || workload.served_tokens == 0
+                || workload.error.is_some()
+                || workload.recovery_required
+            {
+                final_state_ok = false;
+                reasons.push(format!("workload_{}_not_completed_cleanly", workload.workload_id));
+            }
+            if let Some(outcome) = workload.outcome.as_ref() {
+                if outcome.ledger_active_bytes != 0 || outcome.sequences_remaining != 0 {
+                    cleanup_ok = false;
+                }
+            } else {
+                cleanup_ok = false;
+            }
+            if completed_counts.get(&workload.workload_id).copied() != Some(1) {
+                reasons.push(format!(
+                    "workload_{}_completed_record_count={:?}",
+                    workload.workload_id,
+                    completed_counts.get(&workload.workload_id)
+                ));
+            }
+        }
+        if completed_counts.len() != snapshot.workloads.len() {
+            reasons.push("journal_completed_set_differs_from_snapshot".to_string());
+        }
+        for event in &fault_events {
+            if let Some(id) = event["workload_id"].as_str() {
+                if !recovery_authorized.contains(id) {
+                    reasons.push(format!("fault_{id}_authorization_journal_missing"));
+                }
+            }
+        }
+        if let Ok(Some(registry_snapshot)) =
+            ramforge_runtime::runtime_intel::load_registry_snapshot(&journal_path)
+        {
+            if registry_snapshot.generation < 2 {
+                reasons.push("registry_snapshot_generation_too_low".to_string());
+            }
+        } else {
+            reasons.push("registry_snapshot_missing_or_invalid".to_string());
+        }
+        let journal = ramforge_runtime::runtime_intel::DurableJournal::open(
+            &journal_path,
+            ramforge_runtime::runtime_intel::DEFAULT_JOURNAL_CAPACITY,
+        )
+        .ok();
+        if let Some(journal) = journal {
+            let snapshot_for_registry =
+                ramforge_runtime::runtime_intel::load_registry_snapshot(&journal_path)
+                    .ok()
+                    .flatten();
+            let registry =
+                ramforge_runtime::runtime_intel::GlobalOperationRegistry::from_snapshot_and_journal(
+                    snapshot_for_registry.as_ref(),
+                    journal.records(),
+                );
+            let registry_problems = registry.verify();
+            if !registry_problems.is_empty() {
+                reasons.push(format!("registry_problems:{registry_problems:?}"));
+            }
+            if !registry.active().is_empty() {
+                reasons.push("active_operations_remaining".to_string());
+            }
+            let mut recorded_versions = Vec::new();
+            for operation in registry.operations.values() {
+                if let Some(detail) = operation.detail.as_deref() {
+                    if let Some(value) = detail.split("applied_version=").nth(1) {
+                        if let Some(token) = value.split_whitespace().next() {
+                            if let Ok(version) = token.parse::<u64>() {
+                                recorded_versions.push(version);
+                            }
+                        }
+                    }
+                }
+            }
+            if let Ok(active) = ramforge_runtime::runtime_intel::ConfigStore::new(config_path)
+                .load()
+            {
+                let missing = (1..=active.version)
+                    .filter(|version| !recorded_versions.contains(version))
+                    .collect::<Vec<_>>();
+                if !missing.is_empty() {
+                    reasons.push(format!("missing_operation_versions:{missing:?}"));
+                }
+            }
+        } else {
+            reasons.push("journal_open_failed_for_registry".to_string());
+        }
+    } else {
+        final_state_ok = false;
+        reasons.push("supervisor_snapshot_missing_or_invalid".to_string());
+    }
+    if !cleanup_ok {
+        reasons.push("resource_cleanup_failed".to_string());
+    }
+    // Checkpoint evidence.
+    let mut checkpoint_count = 0usize;
+    let mut max_checkpoint_elapsed = 0u64;
+    if let Ok(text) = std::fs::read_to_string(&manifest.checkpoints_path) {
+        for line in text.lines().filter(|line| !line.trim().is_empty()) {
+            if let Ok(value) = serde_json::from_str::<serde_json::Value>(line) {
+                checkpoint_count += 1;
+                max_checkpoint_elapsed = max_checkpoint_elapsed.max(
+                    value["campaign_elapsed_seconds"].as_u64().unwrap_or(0),
+                );
+            }
+        }
+    }
+    if checkpoint_count < 2 {
+        reasons.push("insufficient_checkpoints".to_string());
+    }
+    if max_checkpoint_elapsed < manifest.target_seconds {
+        reasons.push("final_checkpoint_before_target".to_string());
+    }
+    let duration_ok = elapsed_seconds >= manifest.target_seconds;
+    let passed = duration_ok && reasons.is_empty();
+    serde_json::json!({
+        "campaign_id": manifest.campaign_id,
+        "passed": passed,
+        "duration_ok": duration_ok,
+        "elapsed_seconds": elapsed_seconds,
+        "target_seconds": manifest.target_seconds,
+        "epochs": epochs.len(),
+        "events": events.len(),
+        "adaptation_events": adaptation_events.len(),
+        "transition_events": transition_events.len(),
+        "fault_recovery_events": fault_events.len(),
+        "registry_snapshot_fault_events": snapshot_fault_events.len(),
+        "submitted": total_submitted,
+        "completed": total_completed,
+        "replenished_requests": total_replenished,
+        "generated_tokens": total_tokens,
+        "all_outcomes_attributed": all_outcomes_attributed,
+        "journal_records": journal_records,
+        "completed_workload_records": completed_counts.len(),
+        "checkpoint_count": checkpoint_count,
+        "max_checkpoint_elapsed_seconds": max_checkpoint_elapsed,
+        "final_state_ok": final_state_ok,
+        "cleanup_ok": cleanup_ok,
+        "reasons": reasons,
+        "checked_at_unix_ms": now,
+    })
+}
+
+
 fn run_optimize(command: OptimizeCommands) -> anyhow::Result<()> {
     match command {
         OptimizeCommands::Bundle {
@@ -28040,6 +30271,101 @@ mod tests {
         );
         assert_eq!(resolve_adaptive_draft_tokens(8, true, None, 128), 8);
         assert_eq!(resolve_adaptive_draft_tokens(0, true, None, 8), 7);
+    }
+
+    #[test]
+    fn endurance_event_plan_is_ordered_and_scales_with_target() {
+        let plan = super::endurance_event_plan(7200);
+        let expected = [
+            ("adaptation-1", 1440),
+            ("transition-1", 2448),
+            ("fault-after-intent", 3456),
+            ("adaptation-2", 4464),
+            ("transition-2", 5472),
+            ("fault-after-admission", 6336),
+            ("registry-snapshot-fault", 6768),
+        ];
+        assert_eq!(plan, expected);
+        let smoke = super::endurance_event_plan(180);
+        assert_eq!(smoke.len(), expected.len());
+        assert!(smoke.windows(2).all(|pair| pair[0].1 < pair[1].1));
+        assert!(smoke.last().unwrap().1 < 180);
+    }
+
+    fn endurance_report_fixture(version: u64, elapsed_ns: u64) -> serde_json::Value {
+        serde_json::json!({
+            "state": "completed",
+            "configuration_version": version,
+            "session_id": "continuous-test",
+            "drained": true,
+            "duration_reached": true,
+            "target_duration_ms": 1000,
+            "replenished_requests": 1,
+            "totals": {
+                "wall_ns": elapsed_ns,
+                "submitted": 2,
+                "completed": 2,
+                "failed": 0,
+                "rejected": 0,
+                "cancelled": 0,
+                "generated_tokens": 12
+            },
+            "reconciliation": {
+                "status": "reconciled",
+                "ledger_active_bytes": 0,
+                "sequences_remaining": 0
+            },
+            "outcomes": [
+                {
+                    "request_id": 1,
+                    "state": "completed",
+                    "configuration_version": version,
+                    "request_configuration_version": version,
+                    "configuration_identity": format!("runtime-config-v{version}"),
+                    "error": null
+                },
+                {
+                    "request_id": 2,
+                    "state": "completed",
+                    "configuration_version": version,
+                    "request_configuration_version": version,
+                    "configuration_identity": format!("runtime-config-v{version}"),
+                    "error": null
+                }
+            ]
+        })
+    }
+
+    #[test]
+    fn endurance_report_validation_requires_duration_drain_and_attribution() {
+        let path = std::env::temp_dir().join(format!(
+            "ramforge-endurance-report-{}.json",
+            std::process::id()
+        ));
+        std::fs::write(&path, serde_json::to_vec(&endurance_report_fixture(3, 1_000_000_000)).unwrap())
+            .unwrap();
+        assert!(super::endurance_validate_report(&path, 3, 1).is_ok());
+        assert!(super::endurance_validate_report(&path, 4, 1)
+            .unwrap_err()
+            .contains("configuration_version=3 expected=4"));
+        std::fs::write(&path, serde_json::to_vec(&endurance_report_fixture(3, 999_000_000)).unwrap())
+            .unwrap();
+        assert!(super::endurance_validate_report(&path, 3, 1)
+            .unwrap_err()
+            .contains("wall_ns="));
+        let mut unattributed = endurance_report_fixture(3, 2_000_000_000);
+        unattributed["outcomes"][1]["request_configuration_version"] = serde_json::json!(2);
+        std::fs::write(&path, serde_json::to_vec(&unattributed).unwrap()).unwrap();
+        assert!(super::endurance_validate_report(&path, 3, 1)
+            .unwrap_err()
+            .contains("attribution mismatch"));
+        let mut dirty = endurance_report_fixture(3, 2_000_000_000);
+        dirty["reconciliation"]["ledger_active_bytes"] = serde_json::json!(64);
+        std::fs::write(&path, serde_json::to_vec(&dirty).unwrap()).unwrap();
+        assert!(super::endurance_validate_report(&path, 3, 1)
+            .unwrap_err()
+            .contains("ledger=64"));
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]
