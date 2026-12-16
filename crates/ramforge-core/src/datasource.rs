@@ -496,6 +496,21 @@ impl GgufDataSource {
         offset: u64,
         length: u64,
     ) -> Result<Vec<u8>, DataSourceError> {
+        let mut buffer = Vec::new();
+        self.read_tensor_range_into(desc, offset, length, &mut buffer)?;
+        Ok(buffer)
+    }
+
+    /// Read a byte range within a tensor by descriptor into a caller-owned
+    /// buffer, reusing its capacity when possible. Tensor and physical read
+    /// profiling stay identical to `read_tensor_range_by_descriptor`.
+    pub fn read_tensor_range_into(
+        &self,
+        desc: &TensorDescriptor,
+        offset: u64,
+        length: u64,
+        buffer: &mut Vec<u8>,
+    ) -> Result<(), DataSourceError> {
         let byte_length = desc.byte_length.ok_or_else(|| {
             DataSourceError::UnknownByteLength(desc.name.clone(), desc.ggml_type.name())
         })?;
@@ -528,7 +543,7 @@ impl GgufDataSource {
         })?;
         self.validate_bounds_at(file_offset, length, desc)?;
 
-        let result = self.read_range(file_offset, length);
+        let result = self.read_range_into(file_offset, length, buffer);
         let bytes = result.as_ref().map(|_| length).unwrap_or(0);
         self.record_tensor_read(&desc.name, bytes, result.is_err());
         result
@@ -1035,6 +1050,28 @@ mod tests {
         assert_eq!(profile.read_buffer_reuses, 2);
         assert_eq!(profile.read_buffer_growths, 0);
         assert_eq!(buffer.len(), 48);
+    }
+
+    #[test]
+    fn test_tensor_range_into_reuses_buffer_without_changing_bytes() {
+        let tmp = create_test_gguf_with_data();
+        let ds = GgufDataSource::open(tmp.path()).unwrap();
+        ds.set_profiling(true);
+        let b = ds.get_descriptor("b.weight").unwrap();
+        let mut buffer = Vec::new();
+        ds.read_tensor_range_into(b, 4, 16, &mut buffer).unwrap();
+        let first = buffer.clone();
+        ds.read_tensor_range_into(b, 4, 16, &mut buffer).unwrap();
+        assert_eq!(buffer, first);
+        assert_eq!(first.len(), 16);
+        assert_eq!(f32::from_le_bytes(first[0..4].try_into().unwrap()), 6.0);
+        assert_eq!(f32::from_le_bytes(first[12..16].try_into().unwrap()), 9.0);
+        let profile = ds.io_profile();
+        assert_eq!(profile.logical_tensor_reads, 2);
+        assert_eq!(profile.logical_tensor_bytes, 32);
+        assert_eq!(profile.read_buffer_reuses, 1);
+        assert_eq!(profile.read_buffer_growths, 1);
+        assert!(ds.read_tensor_range_into(b, 28, 8, &mut buffer).is_err());
     }
 
     #[test]

@@ -116,6 +116,7 @@ pub mod speculative;
 pub mod staging_plan;
 pub mod streaming_model;
 pub mod streaming_overlap;
+pub mod weight_streaming;
 pub mod support;
 pub mod telemetry;
 pub mod validation;
@@ -130,6 +131,13 @@ pub use crate::execution::{
 };
 pub use crate::streaming_overlap::{
     run_forward_overlap, OverlapForwardReport, OVERLAP_MODEL_SCHEMA_VERSION,
+};
+pub use crate::weight_streaming::{
+    resolve_weight_unit, weight_tier_boundaries, ResidentWeightSegment, ResidentWeightUnit,
+    WeightLoadReport, WeightReadMember, WeightReadPlan, WeightReadRange, WeightResidencyEntry,
+    WeightResidencyState, WeightSegment, WeightStreamingConfig, WeightStreamingError,
+    WeightStreamingManager, WeightStreamingSnapshot, WeightStreamingStats, WeightTier,
+    WeightTierBoundary, WeightUnitId, WeightUnitPlan, WEIGHT_STREAMING_SCHEMA_VERSION,
 };
 pub use crate::forgecore::{
     ForgeCoreAdapterError, ForgeCoreContextConfiguration, ForgeCoreContextOptions,
