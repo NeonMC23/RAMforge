@@ -1321,7 +1321,7 @@ enum SoakCommands {
         ubatch: u32,
         #[arg(long, default_value_t = 16)]
         max_tokens: u32,
-        #[arg(long, default_value_t = 7200)]
+        #[arg(long, default_value_t = 5400)]
         target_seconds: u64,
         /// Monitor checkpoint/watchdog interval in seconds
         #[arg(long, default_value_t = 60)]

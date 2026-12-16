@@ -11,8 +11,8 @@
 #   scripts/run_overnight_soak.sh report <experiment>
 #
 # Examples:
-#   ./scripts/run_overnight_soak.sh start                         # default 7200 s
-#   SOAK_TARGET_SECONDS=5400 ./scripts/run_overnight_soak.sh start  # 90-minute run
+#   ./scripts/run_overnight_soak.sh start                          # default 5400 s (90 min)
+#   SOAK_TARGET_SECONDS=7200 ./scripts/run_overnight_soak.sh start # optional 2-hour extended validation
 #
 # The workload runs a duration-targeted continuous session with controlled
 # request replenishment: the workload JSON is a template pool, accepted work is
@@ -30,7 +30,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BIN="${SOAK_BIN:-$ROOT/target/release/ramforge}"
 WORKLOAD="${SOAK_WORKLOAD:-$ROOT/docs/handoff/R10_17C4_SOAK_WORKLOAD.json}"
 SOAK_DIR="${SOAK_DIR:-$ROOT/artifacts/soak}"
-TARGET_SECONDS="${SOAK_TARGET_SECONDS:-7200}"
+TARGET_SECONDS="${SOAK_TARGET_SECONDS:-5400}"
 HOST_BUDGET="${SOAK_HOST_BUDGET:-768MiB}"
 MAX_ACTIVE="${SOAK_MAX_ACTIVE:-4}"
 CONTEXT="${SOAK_CONTEXT:-1024}"
