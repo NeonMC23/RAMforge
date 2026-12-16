@@ -1,0 +1,397 @@
+{
+  "schema_version": 1,
+  "input": {
+    "model_path": "/mnt/ssd-2tb/models/DeepSeek-Coder-V2-Lite-Instruct-Q4_K_M/DeepSeek-Coder-V2-Lite-Instruct-Q4_K_M.gguf",
+    "prompt": "The capital of France is",
+    "context": 256,
+    "threads": 4,
+    "max_tokens": 2,
+    "trials": 3,
+    "no_repack": true,
+    "no_prefetch": true,
+    "cache": {
+      "max_bytes": 67108864,
+      "max_entries": 8,
+      "max_snapshot_bytes": 33554432,
+      "min_prefix_tokens": 1,
+      "eviction_policy": "evict_unreferenced_lru"
+    }
+  },
+  "prompt_tokens": [
+    100000,
+    549,
+    6077,
+    280,
+    7239,
+    317
+  ],
+  "context_key": {
+    "model_id": "/mnt/ssd-2tb/models/DeepSeek-Coder-V2-Lite-Instruct-Q4_K_M/DeepSeek-Coder-V2-Lite-Instruct-Q4_K_M.gguf",
+    "model_size_bytes": 10360420352,
+    "n_params": 15706484224,
+    "vocab_size": 102400,
+    "layer_count": 27,
+    "embedding_length": 2048,
+    "head_count": 16,
+    "kv_head_count": 16,
+    "context_length": 256,
+    "n_seq_max": 1,
+    "kv_type_k": "f16",
+    "kv_type_v": "f16",
+    "kv_unified": false,
+    "flash_attn": "auto"
+  },
+  "store": {
+    "schema_version": 1,
+    "entry_id": 1,
+    "context_key": {
+      "model_id": "/mnt/ssd-2tb/models/DeepSeek-Coder-V2-Lite-Instruct-Q4_K_M/DeepSeek-Coder-V2-Lite-Instruct-Q4_K_M.gguf",
+      "model_size_bytes": 10360420352,
+      "n_params": 15706484224,
+      "vocab_size": 102400,
+      "layer_count": 27,
+      "embedding_length": 2048,
+      "head_count": 16,
+      "kv_head_count": 16,
+      "context_length": 256,
+      "n_seq_max": 1,
+      "kv_type_k": "f16",
+      "kv_type_v": "f16",
+      "kv_unified": false,
+      "flash_attn": "auto"
+    },
+    "prefix_tokens": 5,
+    "bytes": 1383132
+  },
+  "restore": {
+    "schema_version": 1,
+    "entry_id": 1,
+    "context_key": {
+      "model_id": "/mnt/ssd-2tb/models/DeepSeek-Coder-V2-Lite-Instruct-Q4_K_M/DeepSeek-Coder-V2-Lite-Instruct-Q4_K_M.gguf",
+      "model_size_bytes": 10360420352,
+      "n_params": 15706484224,
+      "vocab_size": 102400,
+      "layer_count": 27,
+      "embedding_length": 2048,
+      "head_count": 16,
+      "kv_head_count": 16,
+      "context_length": 256,
+      "n_seq_max": 1,
+      "kv_type_k": "f16",
+      "kv_type_v": "f16",
+      "kv_unified": false,
+      "flash_attn": "auto"
+    },
+    "restored_tokens": 5,
+    "imported_bytes": 1383132
+  },
+  "comparison": {
+    "prompt_tokens": 6,
+    "prefix_tokens_reused": 5,
+    "state_bytes": 1383132,
+    "trials": 3,
+    "baseline_full_prompt_ns": 235800281,
+    "baseline_full_prompt_ns_samples": [
+      235800281,
+      273757505,
+      235439656
+    ],
+    "baseline_full_greedy_ns": 73737628,
+    "baseline_full_greedy_tokens": [
+      8913,
+      13
+    ],
+    "baseline_split_prefix_ns": 219526896,
+    "baseline_split_last_token_ns": 64440267,
+    "baseline_split_prompt_ns": 283970313,
+    "baseline_split_prompt_ns_samples": [
+      283970313,
+      299813932,
+      261603019
+    ],
+    "baseline_split_greedy_ns": 72998016,
+    "baseline_split_greedy_tokens": [
+      8913,
+      13
+    ],
+    "restore_import_ns": 3111563,
+    "restore_import_ns_samples": [
+      4875856,
+      3111563,
+      2144918
+    ],
+    "cached_last_token_decode_ns": 99110257,
+    "cached_prompt_path_ns": 102221820,
+    "cached_prompt_path_ns_samples": [
+      111785110,
+      102221820,
+      73851781
+    ],
+    "cached_greedy_ns": 86880730,
+    "cached_greedy_tokens": [
+      8913,
+      13
+    ],
+    "max_abs_logit_diff_vs_full_prompt": 0.5008788,
+    "max_abs_logit_diff_vs_split_baseline": 0.0,
+    "greedy_tokens_equal_full_baseline": true,
+    "greedy_tokens_equal_split_baseline": true,
+    "observed_restore_speedup_vs_split_baseline": 2.7779813840137066,
+    "notes": [
+      "one untimed warmup decode precedes timed trials; reported values are medians of the configured trials with per-trial samples retained",
+      "strict equivalence baseline decodes the same prefix then final prompt token without caching; the cached path imports the native KV snapshot and decodes only the final prompt token",
+      "full-prompt single-batch baseline logits are reported separately because native batch/kernel ordering can produce numeric differences from split prefill on some architectures",
+      "host observation only; snapshot export and model load are excluded from cached prompt path timing and OS page cache is uncontrolled",
+      "not a sustained throughput benchmark or a claim of long-context/native-attention paging"
+    ]
+  },
+  "cache_stats_before_shutdown": {
+    "max_bytes": 67108864,
+    "max_entries": 8,
+    "max_snapshot_bytes": 33554432,
+    "entries": 1,
+    "resident_bytes": 1383132,
+    "reserved_export_bytes": 0,
+    "bytes_charged": 1383132,
+    "peak_entries": 1,
+    "peak_bytes_charged": 1383132,
+    "active_leases": 0,
+    "peak_active_leases": 1,
+    "pending_exports": 0,
+    "stores_attempted": 1,
+    "stores_succeeded": 1,
+    "stores_failed": 0,
+    "store_replacements": 0,
+    "store_size_mismatches": 0,
+    "lookups": 3,
+    "lookup_hits": 3,
+    "lookup_misses": 0,
+    "restores_attempted": 3,
+    "restores_succeeded": 3,
+    "restores_failed": 0,
+    "restored_tokens": 15,
+    "evictions": 0,
+    "evicted_bytes": 0,
+    "explicit_releases": 0,
+    "released_bytes": 0,
+    "capacity_rejections": 0,
+    "budget_rejections": 0,
+    "shutdowns": 0
+  },
+  "cache_snapshot_before_shutdown": {
+    "schema_version": 1,
+    "config": {
+      "max_bytes": 67108864,
+      "max_entries": 8,
+      "max_snapshot_bytes": 33554432,
+      "min_prefix_tokens": 1,
+      "eviction_policy": "evict_unreferenced_lru"
+    },
+    "stats": {
+      "max_bytes": 67108864,
+      "max_entries": 8,
+      "max_snapshot_bytes": 33554432,
+      "entries": 1,
+      "resident_bytes": 1383132,
+      "reserved_export_bytes": 0,
+      "bytes_charged": 1383132,
+      "peak_entries": 1,
+      "peak_bytes_charged": 1383132,
+      "active_leases": 0,
+      "peak_active_leases": 1,
+      "pending_exports": 0,
+      "stores_attempted": 1,
+      "stores_succeeded": 1,
+      "stores_failed": 0,
+      "store_replacements": 0,
+      "store_size_mismatches": 0,
+      "lookups": 3,
+      "lookup_hits": 3,
+      "lookup_misses": 0,
+      "restores_attempted": 3,
+      "restores_succeeded": 3,
+      "restores_failed": 0,
+      "restored_tokens": 15,
+      "evictions": 0,
+      "evicted_bytes": 0,
+      "explicit_releases": 0,
+      "released_bytes": 0,
+      "capacity_rejections": 0,
+      "budget_rejections": 0,
+      "shutdowns": 0
+    },
+    "entries": [
+      {
+        "entry_id": 1,
+        "context_key": {
+          "model_id": "/mnt/ssd-2tb/models/DeepSeek-Coder-V2-Lite-Instruct-Q4_K_M/DeepSeek-Coder-V2-Lite-Instruct-Q4_K_M.gguf",
+          "model_size_bytes": 10360420352,
+          "n_params": 15706484224,
+          "vocab_size": 102400,
+          "layer_count": 27,
+          "embedding_length": 2048,
+          "head_count": 16,
+          "kv_head_count": 16,
+          "context_length": 256,
+          "n_seq_max": 1,
+          "kv_type_k": "f16",
+          "kv_type_v": "f16",
+          "kv_unified": false,
+          "flash_attn": "auto"
+        },
+        "tokens": [
+          100000,
+          549,
+          6077,
+          280,
+          7239
+        ],
+        "bytes": 1383132,
+        "pin_count": 0,
+        "last_used_tick": 4
+      }
+    ],
+    "budget": {
+      "schema_version": 1,
+      "total_bytes": 67108864,
+      "used_bytes": 1383132,
+      "peak_used_bytes": 1383132,
+      "available_bytes": 65725732,
+      "used_bps": 206,
+      "pressure": "normal",
+      "allocation_count": 1,
+      "categories": [
+        {
+          "category": "model_weights",
+          "bytes": 0
+        },
+        {
+          "category": "experts",
+          "bytes": 0
+        },
+        {
+          "category": "staging",
+          "bytes": 0
+        },
+        {
+          "category": "kv_cache",
+          "bytes": 1383132
+        },
+        {
+          "category": "other",
+          "bytes": 0
+        }
+      ]
+    },
+    "shutdown": false
+  },
+  "accounting_before_shutdown": {
+    "schema_version": 1,
+    "ok": true,
+    "expected_entries": 1,
+    "expected_pending": 0,
+    "expected_bytes": 1383132,
+    "tracked_bytes": 1383132,
+    "budget_charge_names": 1,
+    "budget_bytes": 1383132,
+    "issues": []
+  },
+  "shutdown": {
+    "schema_version": 1,
+    "entries_released": 1,
+    "pending_exports_released": 0,
+    "bytes_released": 1383132,
+    "budget_used_before": 1383132,
+    "budget_used_after": 0,
+    "shutdown_complete": true,
+    "repeated": false
+  },
+  "accounting_after_shutdown": {
+    "schema_version": 1,
+    "ok": true,
+    "expected_entries": 0,
+    "expected_pending": 0,
+    "expected_bytes": 0,
+    "tracked_bytes": 0,
+    "budget_charge_names": 0,
+    "budget_bytes": 0,
+    "issues": []
+  },
+  "budget_before_cleanup": {
+    "schema_version": 1,
+    "total_bytes": 67108864,
+    "used_bytes": 1383132,
+    "peak_used_bytes": 1383132,
+    "available_bytes": 65725732,
+    "used_bps": 206,
+    "pressure": "normal",
+    "allocation_count": 1,
+    "categories": [
+      {
+        "category": "model_weights",
+        "bytes": 0
+      },
+      {
+        "category": "experts",
+        "bytes": 0
+      },
+      {
+        "category": "staging",
+        "bytes": 0
+      },
+      {
+        "category": "kv_cache",
+        "bytes": 1383132
+      },
+      {
+        "category": "other",
+        "bytes": 0
+      }
+    ]
+  },
+  "budget_after_shutdown": {
+    "schema_version": 1,
+    "total_bytes": 67108864,
+    "used_bytes": 0,
+    "peak_used_bytes": 1383132,
+    "available_bytes": 67108864,
+    "used_bps": 0,
+    "pressure": "normal",
+    "allocation_count": 0,
+    "categories": [
+      {
+        "category": "model_weights",
+        "bytes": 0
+      },
+      {
+        "category": "experts",
+        "bytes": 0
+      },
+      {
+        "category": "staging",
+        "bytes": 0
+      },
+      {
+        "category": "kv_cache",
+        "bytes": 0
+      },
+      {
+        "category": "other",
+        "bytes": 0
+      }
+    ]
+  },
+  "verification_passed": true,
+  "verification_notes": [
+    "forgeCORE model metadata: layers=27 kv_heads=16 vocab=102400 params=15706484224 size=10360420352 bytes",
+    "native sequence state was exported by forgeCORE, charged to SharedMemoryBudget (kv:native_state:*), restored into a fresh context, and released on shutdown",
+    "cached greedy continuation must match both baselines exactly and cached last-token logits must match the split-prefill baseline within 1e-5"
+  ],
+  "failure_events": [],
+  "wall_ns": 6691466084,
+  "notes": [
+    "native KV state snapshot cache validation; snapshots are native serialized KV cells, not R11.5 paged KV blocks",
+    "RAMforge MemoryBudget tracks cache snapshot bytes only; native context/model/KV allocations remain native-owned",
+    "no GPU/VRAM KV transfer, native paged attention, or long-context inference claim is made"
+  ]
+}

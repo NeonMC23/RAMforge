@@ -487,6 +487,42 @@ enum KvCommands {
         #[arg(long)]
         json: bool,
     },
+    /// Validate native KV sequence-state snapshot restore on a real model
+    NativeStateBench {
+        /// Path to the GGUF model file
+        model: PathBuf,
+        #[arg(long, default_value = "The capital of France is")]
+        prompt: String,
+        #[arg(long, default_value_t = 256)]
+        context: u32,
+        /// CPU threads (0 = physical cores)
+        #[arg(long, default_value_t = 0)]
+        threads: u32,
+        #[arg(long, default_value_t = 4)]
+        max_tokens: u32,
+        /// Timed warm trials per prompt path (1..=10)
+        #[arg(long, default_value_t = 3)]
+        trials: u32,
+        /// Shared memory budget for cached native KV state snapshots
+        #[arg(long, default_value = "64MiB")]
+        ram: String,
+        #[arg(long, default_value_t = 8)]
+        max_entries: u32,
+        /// Maximum single snapshot bytes (default: --ram)
+        #[arg(long, default_value = "32MiB")]
+        max_snapshot: String,
+        #[arg(long, default_value_t = 4)]
+        min_prefix_tokens: u32,
+        /// reject or evict-unreferenced-lru
+        #[arg(long, default_value = "evict-unreferenced-lru")]
+        eviction_policy: String,
+        #[arg(long)]
+        no_repack: bool,
+        #[arg(long)]
+        no_prefetch: bool,
+        #[arg(long)]
+        json: bool,
+    },
     /// Show persisted KV allocation, quality and reuse evidence
     History {
         #[arg(long, value_name = "PATH")]
@@ -17709,6 +17745,129 @@ fn run_kv(command: KvCommands) -> anyhow::Result<()> {
             if !report.verification_passed {
                 return Err(anyhow::anyhow!(
                     "paged KV benchmark verification failed: {:?}",
+                    report.failure_events
+                ));
+            }
+            Ok(())
+        }
+        KvCommands::NativeStateBench {
+            model,
+            prompt,
+            context,
+            threads,
+            max_tokens,
+            trials,
+            ram,
+            max_entries,
+            max_snapshot,
+            min_prefix_tokens,
+            eviction_policy,
+            no_repack,
+            no_prefetch,
+            json,
+        } => {
+            let budget_bytes = parse_memory_size(&ram)
+                .map_err(|error| anyhow::anyhow!("invalid --ram: {error}"))?;
+            let max_snapshot_bytes = parse_memory_size(&max_snapshot)
+                .map_err(|error| anyhow::anyhow!("invalid --max-snapshot: {error}"))?;
+            let threads = resolve_thread_count(threads)?;
+            let eviction_policy = ramforge_runtime::KvEvictionPolicy::parse(&eviction_policy)
+                .ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "unknown --eviction-policy '{eviction_policy}'; expected reject or evict-unreferenced-lru"
+                    )
+                })?;
+            let cache = ramforge_runtime::NativeKvStateConfig {
+                max_bytes: budget_bytes,
+                max_entries,
+                max_snapshot_bytes,
+                min_prefix_tokens,
+                eviction_policy,
+            };
+            let input = ramforge_runtime::NativeKvStateBenchmarkInput {
+                model_path: model.to_string_lossy().into_owned(),
+                prompt,
+                context,
+                threads,
+                max_tokens,
+                trials,
+                no_repack,
+                no_prefetch,
+                cache,
+            };
+            let report = ramforge_runtime::run_native_kv_state_benchmark(&input)
+                .map_err(|error| anyhow::anyhow!(error))?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                let comparison = &report.comparison;
+                println!(
+                    "Native KV state cache ({}, host serialized native KV state; not native paged attention): verified={} model={} prompt_tokens={} prefix_reused={} state_bytes={} trials={} wall={:.3}ms",
+                    report.schema_version,
+                    report.verification_passed,
+                    report.input.model_path,
+                    report.prompt_tokens.len(),
+                    comparison.prefix_tokens_reused,
+                    format_bytes(comparison.state_bytes),
+                    comparison.trials,
+                    report.wall_ns as f64 / 1e6
+                );
+                println!(
+                    "  timing: full_prompt={:.3}ms split_prefix={:.3}ms split_last={:.3}ms split_prompt={:.3}ms restore_import={:.3}ms cached_last_token={:.3}ms cached_prompt_path={:.3}ms observed_restore_speedup_vs_split={:?}",
+                    comparison.baseline_full_prompt_ns as f64 / 1e6,
+                    comparison.baseline_split_prefix_ns as f64 / 1e6,
+                    comparison.baseline_split_last_token_ns as f64 / 1e6,
+                    comparison.baseline_split_prompt_ns as f64 / 1e6,
+                    comparison.restore_import_ns as f64 / 1e6,
+                    comparison.cached_last_token_decode_ns as f64 / 1e6,
+                    comparison.cached_prompt_path_ns as f64 / 1e6,
+                    comparison.observed_restore_speedup_vs_split_baseline
+                );
+                println!(
+                    "  equivalence: logit_diff_vs_full={:e} logit_diff_vs_split={:e} greedy_equal_full={} greedy_equal_split={} full_greedy={:?} split_greedy={:?} cached_greedy={:?}",
+                    comparison.max_abs_logit_diff_vs_full_prompt,
+                    comparison.max_abs_logit_diff_vs_split_baseline,
+                    comparison.greedy_tokens_equal_full_baseline,
+                    comparison.greedy_tokens_equal_split_baseline,
+                    comparison.baseline_full_greedy_tokens,
+                    comparison.baseline_split_greedy_tokens,
+                    comparison.cached_greedy_tokens
+                );
+                let stats = &report.cache_stats_before_shutdown;
+                println!(
+                    "  cache: entries={} resident_bytes={} peak_bytes={} stores_ok={} stores_failed={} lookups={} hits={} restores_ok={} restores_failed={} active_leases={}",
+                    stats.entries,
+                    format_bytes(stats.resident_bytes),
+                    format_bytes(stats.peak_bytes_charged),
+                    stats.stores_succeeded,
+                    stats.stores_failed,
+                    stats.lookups,
+                    stats.lookup_hits,
+                    stats.restores_succeeded,
+                    stats.restores_failed,
+                    stats.active_leases
+                );
+                println!(
+                    "  cleanup: accounting_before={} accounting_after={} shutdown_entries={} shutdown_bytes={} budget_after={}",
+                    report.accounting_before_shutdown.ok,
+                    report.accounting_after_shutdown.ok,
+                    report.shutdown.entries_released,
+                    format_bytes(report.shutdown.bytes_released),
+                    format_bytes(report.budget_after_shutdown.used_bytes)
+                );
+                for event in &report.failure_events {
+                    println!("  failure: {event}");
+                }
+                for note in &report.verification_notes {
+                    println!("  verified: {note}");
+                }
+                for note in &report.notes {
+                    println!("  note: {note}");
+                }
+            }
+            if !report.verification_passed {
+                return Err(anyhow::anyhow!(
+                    "native KV state cache verification failed: {:?}",
                     report.failure_events
                 ));
             }

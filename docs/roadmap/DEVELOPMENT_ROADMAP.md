@@ -86,6 +86,7 @@ direction is not merely "run a model", but:
 | R9 — Oversized I/O | partially implemented | Legacy CPU out-of-core execution and evidence; ForgeCore streaming and VRAM paths blocked |
 | R10 — Adaptive Runtime & Intelligent Resource Orchestration | partially implemented | R10.0–R10.18 complete: continuous execution, autonomous optimization/verification/rollback, crash recovery, supervisor drain/session replacement, unified runtime status, verified 5400 s soak and verified 7200 s supervised adaptive endurance campaign; R10 as a whole remains partial because exact continuation, shared native streaming/cancellation, multi-GPU/MoE and optional live telemetry (R10-H-51) remain open or blocked |
 | R11.5 — Paged KV cache & context memory engine | implemented (host-side) | Bounded host paged KV manager integrated with `SharedMemoryBudget`; block tables, prefix sharing/COW/retention, eviction policies, rollback/cleanup and synthetic + real-model pressure evidence. Native attention integration, GPU/VRAM KV residency/transfer and long-context inference are not implemented; R11.4 identifier is occupied by the forgeCORE expert-boundary milestone |
+| R11.6 — Native KV state cache & context checkpointing | implemented (host snapshot orchestration) | Bounded native serialized KV sequence-state cache over forgeCORE `seq_state_size`/`export_seq_state`/`import_seq_state`, integrated with `SharedMemoryBudget` (`kv:native_state:*`) and `InferenceService::generate`; real Qwen2.5-1.5B and DeepSeek-Coder-V2-Lite restore/equivalence/cleanup evidence. Native paged KV, GPU/VRAM KV transfer, dense weight streaming and dynamic streamed-expert binding remain blocked on forgeCORE public contracts; no native paged attention is claimed |
 
 ## 2.2 Current test and evidence baseline
 
@@ -5837,20 +5838,25 @@ falsely assigning it to R9/R10.
 - R11.4: `docs/research/R11_4_EXPERT_BOUNDARY/`
 - R11.5: `docs/research/R11_5_PAGED_KV_CACHE/`,
   `docs/research/R11_5_PAGED_KV_CACHE/FORGECORE_PAGED_KV_CONTRACT.md`
+- R11.6: `docs/research/R11_6_NATIVE_KV_STATE_CACHE/`,
+  `docs/research/R11_6_NATIVE_KV_STATE_CACHE/FORGECORE_CAPABILITY_AND_BLOCKERS.md`
 - Unified runtime handoff:
   `docs/handoff/R7_R8_R9_UNIFIED_RUNTIME_2026-12-06.md`
 
-Current verification baseline (R11.5 paged KV cache, 2026-12-16):
+Current verification baseline (R11.6 native KV state cache, 2026-12-16):
 
 ```text
 cargo test --workspace
-1200 passed; 0 failed; 91 ignored
+1211 passed; 0 failed; 94 ignored
 ```
 
-The R11.5 host-side paged KV engine and its synthetic/real-model pressure
-evidence are documented in `docs/research/R11_5_PAGED_KV_CACHE/README.md`;
-native attention integration, GPU/VRAM KV/transfer and long-context inference
-remain unimplemented and blocked on the forgeCORE contract in that directory.
+R11.6 adds a bounded native KV sequence-state snapshot cache under
+`SharedMemoryBudget` and integrates restore with `InferenceService`; see
+`docs/research/R11_6_NATIVE_KV_STATE_CACHE/README.md` and the capability/blocker
+audit alongside it. R11.5's host paged KV engine and pressure evidence remain in
+`docs/research/R11_5_PAGED_KV_CACHE/`. Native paged attention, GPU/VRAM KV
+residency/transfer, dense weight streaming and dynamic streamed-expert
+consumption remain unimplemented and blocked on forgeCORE public contracts.
 
 R7/R8 real hardware tests and transfer measurements are recorded in their
 correction handoffs. R9 has genuine legacy CPU out-of-core evidence; ForgeCore
