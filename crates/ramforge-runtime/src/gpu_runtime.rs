@@ -83,9 +83,10 @@ impl From<GpuError> for GpuAdapterError {
             | GpuError::SizeMismatch(message)
             | GpuError::NotHostAccessible(message)
             | GpuError::NotDeviceAccessible(message) => Self::InvalidArgument(message),
-            GpuError::Cuda(message) | GpuError::Internal(message) | GpuError::NotReady(message) => {
-                Self::Internal(message)
-            }
+            GpuError::Cuda(message)
+            | GpuError::Internal(message)
+            | GpuError::NotReady(message)
+            | GpuError::Io(message) => Self::Internal(message),
             GpuError::CancellationUnsupported(message) => Self::Unsupported(message),
             GpuError::AlreadyReleased(message) => Self::InvalidArgument(message),
             GpuError::InvalidState(message) => Self::InvalidState(message),

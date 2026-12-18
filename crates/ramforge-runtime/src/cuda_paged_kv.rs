@@ -138,9 +138,10 @@ impl From<GpuError> for CudaPagedKvError {
             GpuError::Misaligned(message) | GpuError::SizeMismatch(message) => {
                 Self::InvalidLayout(message)
             }
-            GpuError::Cuda(message) | GpuError::Internal(message) | GpuError::NotReady(message) => {
-                Self::Native(message)
-            }
+            GpuError::Cuda(message)
+            | GpuError::Internal(message)
+            | GpuError::NotReady(message)
+            | GpuError::Io(message) => Self::Native(message),
             GpuError::CancellationUnsupported(message) => Self::Unsupported(message),
             GpuError::NotHostAccessible(message)
             | GpuError::NotDeviceAccessible(message)
