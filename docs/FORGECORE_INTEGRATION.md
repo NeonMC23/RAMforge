@@ -189,13 +189,22 @@ GGUF path (`FORGE_TEST_MODEL`, `FORGE_GPTNEOX_MODEL`,
   is never inferred from `deferred=true`, a successful release request, zero
   logical owners or a missing active resource entry. Blocks stay
   `pending-release` and charged until the completion reports `Destroyed` and
-  owner buffers are quiescent. Model-level fork/COW use public forgeCORE R14
-  APIs plus the public `Memory::copy_seq` cell-position metadata sync required
-  by native `paged_kv_set_sequence` for committed prefixes; this does not copy
-  K/V payload bytes. COW preparation is transactional but synchronous with
-  targeted waits and does not provide `Send + Sync` completion handles or full
-  real-model COW decode proof; a narrow Qwen2.5-1.5B RTX 3050 fork/one-token
-  auto-COW parity test is recorded in
+  owner buffers are quiescent; forced context-drop finalization likewise
+  retains unresolved pending blocks. Model-level fork binds and validates the
+  destination placeholder before syncing the source at the same future
+  generation, so stale destination metadata fails typed without mutating the
+  source; later failures roll back the proven placeholder and surface rollback
+  errors. Model-level fork/COW use public forgeCORE R14 APIs plus the public
+  `Memory::copy_seq` cell-position metadata sync required by native
+  `paged_kv_set_sequence` for committed prefixes; this does not copy K/V
+  payload bytes. COW preparation is transactional but synchronous with
+  targeted waits, rolls spare blocks back on allocation/native-sync failure
+  and aligns manager generation if an unexpected native COW result requires a
+  restore; it does not provide `Send + Sync` completion handles or full
+  real-model COW decode proof. A narrow Qwen2.5-1.5B RTX 3050 fork/one-token
+  auto-COW parity test plus deterministic failure-injection/rollback tests
+  (with hardware async-copy/`Failed` completion injection still unavailable)
+  are recorded in
   `docs/research/R12_4_CUDA_PAGED_KV/M3_R14_OWNERSHIP_AND_COW.md`.
 - M2 budget coordination keeps `SharedMemoryBudget`/`MemoryBudget` (host) and
   `DeviceMemoryBudget` (RAMforge-owned GPU blocks) as separate authorities.

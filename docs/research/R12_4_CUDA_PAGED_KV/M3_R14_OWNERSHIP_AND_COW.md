@@ -119,7 +119,8 @@ Ownership/lifetime guarantees:
 - increments `blocks_copied_total`/`copy_bytes_total` and returns
   `CudaPagedKvCopyReport`;
 - on failure rolls the provisional destination back through the normal release
-  completion path; no host-staging fallback exists.
+  completion path and surfaces any rollback failure alongside the copy error;
+  no host-staging fallback exists.
 - `copy_block_for_cow` is retained as a compatibility wrapper returning the
   same native D2D evidence. Service `cuda_paged_kv_copy_block` returns
   `CudaPagedKvCopyReport`; `cuda_paged_kv_reserve_block` reserves a spare.
@@ -139,19 +140,25 @@ R14 requires the destination native committed-token count to equal its
 `seq_pos_max()+1`, while a fresh destination has no KV cells. RAMforge therefore
 performs, using only public APIs:
 
-1. an unchanged-table metadata rebind of the source with the manager's committed
-   token count so forgeCORE's mirror and native state agree (advances source
-   table generation by one);
-2. a placeholder destination bind with the source table and generation at
-   committed 0;
+1. computes the next sequence generation and binds a placeholder destination
+   table at that future generation with the source table and zero committed
+   tokens; if this destination validation fails (for example because stale
+   native destination cells exist), the typed error is returned directly and
+   the source sequence has not been mutated or synced;
+2. rebinds the unchanged source table at that same next generation with the
+   manager's committed token count so forgeCORE's mirror and native state
+   agree, then queries the native source table to verify generation, block ids
+   and committed tokens;
 3. public `Memory::copy_seq(source, destination)`, which clones only native
    cell position/sequence metadata and shares paged blocks (no K/V payload
    copy in paged mode);
-4. `gpu_paged_kv_fork_sequence(source, destination, source_generation + 1,
-   source_generation)` which commits forgeCORE retentions/refcounts and native
+4. `gpu_paged_kv_fork_sequence(source, destination, next_generation + 1,
+   next_generation)` which commits forgeCORE retentions/refcounts and native
    table generation;
-5. rollback of the placeholder (unbind + `remove_range`) and provisional cells
-   on any failure, before mirroring managers owners/sequence.
+5. rollback of the proven placeholder (unbind + `remove_range`) on any later
+   failure, surfacing any rollback error alongside the original error, before
+   mirroring manager owners/sequence. Unbinding an absent destination is never
+   attempted as placeholder cleanup.
 
 This is an integration workaround around R14's native cell-position invariant,
 not a modification of forgeCORE.
@@ -177,10 +184,16 @@ not a modification of forgeCORE.
 6. mirrors owners (removes sequence from source, adds to destination), mapped
    state, assignment generation, sequence generation/table and counters with no
    fallible manager step after native success;
-7. rolls provisional blocks back on allocation/native failure. Budget failure
-   occurs before native sync and leaves sequence generation/table unchanged.
-   Adapter-level stale generation, missing destination and mapped destination
-   requests are also validated to leave mapping unchanged.
+7. rolls provisional blocks back on allocation/native failure, including after
+   a successful spare allocation when source native sync fails, leaving the
+   original mapping/generation and shared ownership unchanged; adapter-level
+   stale generation, missing destination and mapped destination requests are
+   also validated to leave mapping unchanged. If native unexpectedly returns a
+   mismatched COW result, the manager restores the original table only when
+   native actually changed it, aligns its sequence generation after a
+   successful restore, and surfaces restore/rollback failures explicitly.
+   Cancel propagates pending-release drain failures instead of reporting a
+   clean cancellation with an unresolved pending completion.
 
 `InferenceService::cuda_paged_kv_decode_sequence` calls
 `prepare_cow_write` for every position in `committed..total_tokens` before native
@@ -202,12 +215,22 @@ Qwen2.5-1.5B-Instruct Q4_0 GGUF and RTX 3050 unless noted.
 | Command | Result |
 |---|---|
 | `cargo check --workspace --all-targets --locked` | passed; only pre-existing warnings |
-| `cargo test --workspace --locked --lib --tests -- --test-threads=1` | **1249 passed, 0 failed, 112 ignored** |
-| `cargo test -p ramforge-runtime --test cuda_paged_kv_m3_real --locked -- --ignored --nocapture --test-threads=1` | **3 passed, 0 failed** (4.36 s) |
-| `cargo test -p ramforge-runtime --test cuda_paged_kv_real --locked -- --ignored --nocapture --test-threads=1` | **13 passed, 0 failed** (23.12 s; tiny-qwen2moe test SKIPs without fixture env) |
-| `cargo test -p ramforge-cli --test cuda_paged_status --locked -- --ignored --nocapture --test-threads=1` | **1 passed, 0 failed** (0.75 s) |
+| `cargo test --workspace --locked --lib --tests -- --test-threads=1` | **1249 passed, 0 failed, 114 ignored** |
+| `cargo test --workspace --locked --lib --tests` (default parallel) | **1249 passed, 0 failed, 114 ignored** |
+| `cargo test -p ramforge-runtime --test cuda_paged_kv_m3_real --locked -- --ignored --nocapture --test-threads=1` | **5 passed, 0 failed** (5.78 s) |
+| `cargo test -p ramforge-runtime --test cuda_paged_kv_real --locked -- --ignored --nocapture --test-threads=1` | **13 passed, 0 failed** (33.06 s; tiny-qwen2moe fixture executed with `FORGE_TINY_QWEN2MOE` set, no skip) |
+| `cargo test -p ramforge-runtime --test native_kv_state_real --locked -- --ignored --nocapture --test-threads=1` | **3 passed, 0 failed** (13.61 s, R11.6) |
+| `cargo test -p ramforge-runtime --test native_streaming_execution_real --locked -- --ignored --nocapture --test-threads=1` | **1 passed, 0 failed** (34.66 s, R11.7) |
+| `cargo test -p ramforge-cli --test cuda_paged_status --locked -- --ignored --nocapture --test-threads=1` | **1 passed, 0 failed** (0.90 s) |
 | `cargo test -p ramforge-runtime --doc --locked` | 0 doc tests, passed |
 | `cargo clippy --workspace --all-targets --locked` | no warnings in M3 changed code; pre-existing workspace warnings remain |
+
+Audit note: the previously timing-sensitive
+`async_streaming::tests::concurrent_loads_complete_and_duplicate_requests_coalesce`
+test now holds a worker with the existing deterministic test hook until the
+duplicate request is submitted, removing its race with an already-completed
+first load. Both serial and default-parallel full-workspace runs pass after
+that fix.
 
 M3 real test coverage (`crates/ramforge-runtime/tests/cuda_paged_kv_m3_real.rs`):
 
@@ -247,6 +270,24 @@ M3 real test coverage (`crates/ramforge-runtime/tests/cuda_paged_kv_m3_real.rs`)
     copy with zero host staging, releases spare, waits pending releases, sees
     empty shared diagnostics and `cow_capability.supported=true`; finish both
     sequences and cleanup complete with zero budget; unload clean.
+- `cuda_paged_kv_m3_fork_and_cow_failure_rollback_without_manager_mutation`:
+  - deterministic native-sync failure injected after a provisional COW
+    destination allocation (deliberately desynchronized manager committed-token
+    mirror rejected by native `set_sequence`) returns a typed error, rolls back
+    the destination and budget to the baseline, preserves sequence mapping and
+    generation, leaves shared blocks unchanged and restores consistency;
+  - stale native destination cells on an unmanaged slot reject fork placeholder
+    binding with typed `StaleGeneration` instead of a spurious placeholder
+    rollback/internal error, leave the source snapshot unchanged and create no
+    destination manager sequence/budget delta; context/runtime teardown returns
+    to zero owned bytes/leases/operations.
+- `cuda_paged_kv_m3_finalize_after_context_drop_waits_for_destroyed_completion`:
+  - a deferred-release block with a native operation lease survives context
+    drop: `finalize_after_context_drop` retains the pending record and charged
+    VRAM reservation while completion is not `Destroyed`;
+  - dropping the last native operation retention lets forgeCORE complete
+    destruction; only then does `finalize_after_context_drop` drop owner
+    buffers, finalize the ledger and report zero residue.
 
 Records: `results/m3_rtx3050_tests.log` and
 `results/m3_cpu_tests_summary.log`.
@@ -270,6 +311,14 @@ Records: `results/m3_rtx3050_tests.log` and
 - Native model/context/compute VRAM remains outside RAMforge's
   `DeviceMemoryBudget`; only RAMforge-owned paged-KV block reservations are in
   that ledger.
+- forgeCORE exposes no CUDA fault-injection hook. Deterministic manager/adapter
+  failure tests cover native-sync rejection after spare allocation, stale
+  destination placeholder-bind rejection, pending completion retention across
+  context drop, lease-forced deferred release/timeouts and rollback/error
+  propagation; a hardware asynchronous D2D transfer failure or a native
+  `NativeStreamingReleaseState::Failed` completion cannot be injected through
+  the public API and remains a validation gap (the failed-completion path is
+  reviewed to remain charged, un-reused and error-surfaced, never finalized).
 - Broader validation and any future asynchronous/overlapped COW or kernel
   cancellation contract remain later milestones. forgeCORE R14 remains at
   `52dd15a...`; RAMforge changed no forgeCORE files.

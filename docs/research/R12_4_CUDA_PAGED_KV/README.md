@@ -422,7 +422,12 @@ For CPU-only validation set `FORGE_LLAMA_BUILD_DIR=build` and use
 ## 8. Remaining gaps / next milestone
 
 M3 now consumes R14's public GPU block-copy/COW/fork/shared-block and
-per-resource deferred-release completion APIs. Remaining gaps/non-claims:
+per-resource deferred-release completion APIs. Deterministic manager/adapter
+failure-injection tests cover native-sync failure after COW spare allocation,
+stale destination placeholder bind, deferred-release timeout/quiescence and
+context-drop completion retention; forgeCORE exposes no hardware CUDA copy
+fault-injection or `Failed` release-completion injection hook, so those remain
+validation gaps. Remaining gaps/non-claims:
 
 - Quantized KV, MLA/SWA/PLE/multi-position paged attention, mixed CPU/CUDA
   paged placement, async COW commit scheduling, in-flight kernel cancellation

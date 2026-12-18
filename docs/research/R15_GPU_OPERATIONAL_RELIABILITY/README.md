@@ -252,8 +252,9 @@ are typed; service server error kinds add `operational` and
 - CPU workspace in a clean detached worktree at code revision `cfb07dc`
   (`cargo test --workspace --locked -- --test-threads=1`): **1249 passed,
   0 failed, 109 ignored**. (Default parallel execution exposed a pre-existing
-  timing-sensitive `async_streaming` coalescing test; the test passes alone and
-  the full workspace passes deterministically single-threaded.)
+  timing-sensitive `async_streaming` coalescing test; during the later M3 audit
+  that test was made deterministic with the existing worker-hold hook, and both
+  serial and default-parallel full-workspace runs then passed.)
 - R11.6 Qwen native KV state regression: **3/3 passed** (logit diff `0`,
   restored prefix tokens 4, state bytes 115,432, clean shutdown).
 - R11.7 DeepSeek-Coder-V2-Lite CPU streaming regression: **1/1 passed**;
@@ -296,6 +297,14 @@ are typed; service server error kinds add `operational` and
   `evaluated=false`, loaded CUDA library
   `/var/tmp/forge-toolchain/native-r1211/build-cuda/bin/libggml-cuda.so.0.25.1`
   SHA-256 `64c614...`; non-ignored missing-model test rejects without init.
+- Post-R15 M3 audit revalidation on the same pin/native artifacts kept R15
+  behavior green: workspace serial and default-parallel both **1249 passed,
+  0 failed, 114 ignored**, `cuda_paged_kv_real` **13/13** with the
+  `tiny-qwen2moe` CUDA fixture actually executed, M3 real **5/5**, R11.6
+  **3/3**, R11.7 **1/1**, and CLI read-only status **1/1**. No R15 state,
+  admission or cleanup policy was weakened; M3 added rollback/error hardening
+  and deterministic failure-injection coverage documented in
+  `../R12_4_CUDA_PAGED_KV/M3_R14_OWNERSHIP_AND_COW.md`.
 - M1/M2 regressions remain green: real Qwen M1 benchmark tokens
   `[12095, 11, 323, 279]`, remap diff `0.0`, corruption diff `5.921073`, cleanup
   complete/budget 0; M2 benchmark tokens match baseline, reused blocks
