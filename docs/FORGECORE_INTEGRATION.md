@@ -68,7 +68,7 @@ generated ABI constants, or raw `forge_sys` symbols.
 | Expert boundary (contract version 1) | `Model::{expert_info, expert_tensors}`, `ExpertTensorInfo`/`ExpertPlacement`, `Context::{bind_expert_slices, unbind_expert_slices, unbind_all_experts, expert_bindings, set_expert_demand_handler, clear_expert_demand_handler, expert_boundary_events, take_expert_boundary_events, clear_expert_boundary_events, expert_boundary_summary, expert_lifecycle_state}`, `ExpertDemandHandler`, demand/release request/outcome and lifecycle types; CPU host-slab static placement only, callbacks synchronous on the decode thread, shared tensors classified but not bindable, no GPU/VRAM/async-overlap/prefetch claim |
 | CUDA staging (advanced/backend-specific) | `Context` staged-layer/pending/standby/pool/invalidation methods and `forge_core::staging`; requires a matching CUDA native build and returns explicit errors when unsupported |
 | R12.0 GPU runtime adapter | `forge_core::{GpuRuntime, GpuDeviceInfo, GpuBuffer, GpuStreamKind, GpuMemoryAccess, GpuError}` via `ramforge-runtime::gpu_runtime::R12GpuRuntime`; safe owner-thread runtime/device selection, reports, loaded-library inspection and explicit paged-KV procedure probing |
-| R12.4 CUDA paged-KV (model-level, M1/M2/R15/M3) | `forge_core::{GpuPagedKvLayout, GpuPagedKvBlockDescriptor, GpuPagedKvCowDestination, GpuPagedKvCopyOperation, NativeStreamingReleaseCompletion}` and `Context::gpu_paged_kv_*` via `ForgeCoreContextOptions::paged_kv` and `ForgeCoreSession` forwarding methods; RAMforge `CudaPagedKvManager` owns block-pool policy, reuse/eviction, shared-owner tracking, assignment generations, VRAM reservations and cleanup while forgeCORE owns native resources/generations/leases/observations. M3 consumes R14 `gpu_paged_kv_release_block_with_completion`, `gpu_paged_kv_release_completion`, `gpu_paged_kv_copy_block`, `gpu_paged_kv_fork_sequence`, `gpu_paged_kv_cow_prepare_write` and `gpu_paged_kv_shared_blocks`; release finalization requires exact completion `Destroyed` plus owner-buffer quiescence. Model-level fork/COW synchronize the unchanged sequence table via public `gpu_paged_kv_bind_sequence` and clone native cell metadata for fork via public `Context::memory()`/`Memory::copy_seq` (no K/V payload copy) to satisfy R14 native committed-token invariants. No direct `forge-sys`/ggml access or host-staged copy fallback. |
+| R12.4 CUDA paged-KV (model-level, M1/M2/R15/M3) | `forge_core::{GpuPagedKvLayout, GpuPagedKvBlockDescriptor, GpuPagedKvCowDestination, GpuPagedKvCopyOperation, NativeStreamingReleaseCompletion}` and `Context::gpu_paged_kv_*` via `ForgeCoreContextOptions::paged_kv` and `ForgeCoreSession` forwarding methods; RAMforge `CudaPagedKvManager` owns block-pool policy, reuse/eviction, shared-owner tracking, assignment generations, VRAM reservations and cleanup while forgeCORE owns native resources/generations/leases/observations. M3 consumes R14 `gpu_paged_kv_release_block_with_completion`, `gpu_paged_kv_release_completion`, `gpu_paged_kv_copy_block`, `gpu_paged_kv_fork_sequence`, `gpu_paged_kv_cow_prepare_write` and `gpu_paged_kv_shared_blocks`; release finalization requires exact completion `Destroyed` plus owner-buffer quiescence. Model-level fork/COW synchronize the unchanged sequence table via public `gpu_paged_kv_bind_sequence` and clone native cell metadata for fork via public `Context::memory()`/`Memory::copy_seq` (no K/V payload copy) to satisfy R14 native committed-token invariants. M3.1 admission planning separately estimates logical page growth and deduplicated COW spare-block demand from live shared/immutable ownership, reports both in admission decisions/rejections and adds `cow_spare_capacity_insufficient`; manager/budget allocation remains authoritative. No direct `forge-sys`/ggml access or host-staged copy fallback. |
 | R15 GPU operational orchestration | RAMforge `gpu_runtime::discover_r12_gpu` (read-only forgeCORE device/driver discovery, no initialize/probe), `gpu_operational` (operational state model, bounded transitions/faults/recovery outcomes, capability/readiness assessment, cleanup orchestration), `gpu_admission` (pure typed preflight/admission and counters), `inference_service` operational status/preflight/recovery APIs and CLI `kv cuda-paged-status`. Uses only public forgeCORE device/runtime/paged-KV observations; forgeCORE retains device init, native registry/leases/generations/synchronization/cleanup ownership. M3 adds pending-release completion, shared-block and COW diagnostics without changing R15 state/admission policy. |
 | Error translation | forgeCORE `Error` and `ResidencyError` are translated into RAMforge's `ForgeCoreAdapterError` domain at the adapter boundary; RAMforge does not parse native internals or depend on private error strings |
 
@@ -206,6 +206,22 @@ GGUF path (`FORGE_TEST_MODEL`, `FORGE_GPTNEOX_MODEL`,
   (with hardware async-copy/`Failed` completion injection still unavailable)
   are recorded in
   `docs/research/R12_4_CUDA_PAGED_KV/M3_R14_OWNERSHIP_AND_COW.md`.
+- M3.1 adds pure COW-aware decode admission over the existing manager snapshot
+  and `DeviceMemoryBudget`: logical page growth and unique shared/immutable
+  page COW destinations are counted separately, deduplicated by physical block
+  id, combined after reusable-free-block application, and checked against
+  available/pending capacity. Decisions/rejections expose
+  `logical_blocks_required`, `logical_new_blocks`, `cow_blocks_required`,
+  `planned_physical_new_blocks`, `planned_physical_blocks_total`, reusable and
+  pending-release diagnostics; COW-specific shortages return
+  `cow_spare_capacity_insufficient`. Admission remains read-only/no
+  reservation, concurrency is enforced by the existing manager/budget mutex at
+  allocation time, and changed ownership/capacity after planning is rejected or
+  rolled back by the authoritative manager boundary. Explicit low-level
+  prepare/copy operations are not admission-gated. Automated RTX 3050 evidence
+  and limitations are in
+  `docs/research/R12_4_CUDA_PAGED_KV/M31_COW_AWARE_ADMISSION.md`; manual
+  validation is **NOT TESTED**.
 - M2 budget coordination keeps `SharedMemoryBudget`/`MemoryBudget` (host) and
   `DeviceMemoryBudget` (RAMforge-owned GPU blocks) as separate authorities.
   `BudgetCoordinator` only snapshots/attaches them side by side with explicit

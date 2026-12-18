@@ -14,15 +14,20 @@ reuse/eviction, deferred-release quiescence, separate host/device budget
 coordination, diagnostics/CLI and explicit COW rejection at the R12.4 pin.
 M3 now integrates forgeCORE R14 per-resource deferred-release completion,
 native D2D copy, sequence fork/shared ownership and transactional synchronous
-COW preparation. This is a correctness/lifecycle milestone, not a performance
-claim.
+COW preparation. M3.1 adds COW-aware admission planning so shared/immutable
+pages touched by a decode write reserve COW spare-block demand in the admission
+capacity calculation while retaining the manager allocation boundary as the
+authoritative check. This is a correctness/lifecycle milestone, not a
+performance claim.
 
 > R15 continuation: operational state/readiness, admission/preflight, failure
 > isolation, cleanup/recovery orchestration and read-only CLI status are
 > documented separately in
 > [`../R15_GPU_OPERATIONAL_RELIABILITY/README.md`](../R15_GPU_OPERATIONAL_RELIABILITY/README.md).
 > M3 R14 ownership/copy/fork/COW integration and RTX 3050 evidence are in
-> [`M3_R14_OWNERSHIP_AND_COW.md`](M3_R14_OWNERSHIP_AND_COW.md). The M1/M2
+> [`M3_R14_OWNERSHIP_AND_COW.md`](M3_R14_OWNERSHIP_AND_COW.md); COW-aware
+> admission accounting (M3.1) is in
+> [`M31_COW_AWARE_ADMISSION.md`](M31_COW_AWARE_ADMISSION.md). The M1/M2
 > evidence below is historical at the R12.4 pin `c7d80731...`; the current
 > repository dependency pin is forgeCORE R14 `52dd15a...` with `native-r1211`.
 > M2 rejection statements below describe that historical pin, not the current
@@ -427,7 +432,13 @@ failure-injection tests cover native-sync failure after COW spare allocation,
 stale destination placeholder bind, deferred-release timeout/quiescence and
 context-drop completion retention; forgeCORE exposes no hardware CUDA copy
 fault-injection or `Failed` release-completion injection hook, so those remain
-validation gaps. Remaining gaps/non-claims:
+validation gaps. M3.1 makes decode admission account separately for logical
+page growth and deduplicated COW spare destinations from live shared/immutable
+ownership (with `cow_spare_capacity_insufficient` diagnostics), while the
+manager/budget boundary remains authoritative and low-level explicit prepare,
+copy and direct manager calls remain manager-boundary enforced rather than
+admission-gated. Manual validation for M3.1 is **NOT TESTED** (automated
+hardware evidence only). Remaining gaps/non-claims:
 
 - Quantized KV, MLA/SWA/PLE/multi-position paged attention, mixed CPU/CUDA
   paged placement, async COW commit scheduling, in-flight kernel cancellation

@@ -1014,7 +1014,8 @@ runtime initialization), or `InferenceService::with_cuda_paged_kv`; see
 `docs/research/R12_4_CUDA_PAGED_KV/M3_R14_OWNERSHIP_AND_COW.md` (M3 R14
 deferred-release completion, native D2D copy, fork/shared ownership and
 transactional synchronous COW, with deterministic rollback/failure-injection
-coverage) and
+coverage), `docs/research/R12_4_CUDA_PAGED_KV/M31_COW_AWARE_ADMISSION.md`
+(M3.1 COW-aware admission planning and manager-boundary enforcement) and
 `docs/research/R15_GPU_OPERATIONAL_RELIABILITY/`. M1/M2 evidence remains
 recorded at the earlier `c7d80731...` pin. `scripts/test.sh` resolves `FORGE_LLAMA_DIR`
 (existing environment value, then a sibling `native/` tree, then

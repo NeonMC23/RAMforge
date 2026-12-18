@@ -1,0 +1,26 @@
+M3.1 RTX 3050 validation (forgeCORE R14 52dd15a949915c27042aa3f603487ee4bf8dffba, native-r1211)
+Model: /home/neon/Documents/CODE LOCAL/forge/models/qwen2.5-1.5b-instruct-q4_0/qwen2.5-1.5b-instruct-q4_0.gguf (1016227232 bytes)
+Hardware: NVIDIA GeForce RTX 3050 Laptop GPU, 3790 MiB total VRAM
+Tiny fixture: /home/neon/Documents/CODE LOCAL/forge/forgeCORE/crates/forge-core/tests/fixtures/gguf/tiny-qwen2moe.gguf
+
+$ cargo test -p ramforge-runtime --test cuda_paged_kv_m3_real --locked -- --ignored --nocapture --test-threads=1
+test cuda_paged_kv_m31_cow_aware_admission_and_manager_boundary_enforcement ... ok
+test cuda_paged_kv_m3_finalize_after_context_drop_waits_for_destroyed_completion ... ok
+test cuda_paged_kv_m3_fork_and_cow_failure_rollback_without_manager_mutation ... ok
+test cuda_paged_kv_m3_fork_cow_rollback_and_ownership_lifecycle ... ok
+test cuda_paged_kv_m3_release_completion_and_d2d_copy ... ok
+test cuda_paged_kv_m3_service_fork_auto_cow_copy_and_release ... ok
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 8.20s
+
+$ cargo test -p ramforge-runtime --test cuda_paged_kv_real --locked -- --ignored --nocapture --test-threads=1
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 29.80s
+cuda paged KV M2 Qwen OK: tokens_a=[12095, 11, 323, 279] tokens_b=[19846, 13, 576, 6722] reused=[1, 2, 3, 4] reused_counter=4 evicted=[5] failure_rejected=true cleanup=true
+cuda paged KV Qwen OK: tokens=[12095, 11, 323, 279] steps=5 remap=0.000000000 corruption=5.921073 reads=27216 writes=476 metadata=1161576 cleanup=true budget_after=0
+tiny-qwen2moe CUDA paged KV fixture lifecycle OK
+
+$ cargo test -p ramforge-cli --test cuda_paged_status --locked -- --ignored --nocapture --test-threads=1
+test cuda_paged_status_json_is_read_only_and_reports_uninitialized ... ok
+cuda paged KV read-only status CLI OK: state=uninitialized runtime_initialized=false admission_evaluated=false
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.86s
+
+Manual validation: NOT TESTED (no manual interactive run was performed; the above GPU evidence is automated real-GPU testing).

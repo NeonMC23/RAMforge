@@ -1,0 +1,19 @@
+M3.1 CPU validation (forgeCORE R14 52dd15a949915c27042aa3f603487ee4bf8dffba, native-r1211 build)
+
+$ cargo check --workspace --all-targets --locked
+passed; pre-existing warnings only
+
+$ cargo clippy --workspace --all-targets --locked
+exit 0; no warnings in changed M3.1 code; pre-existing workspace warnings remain
+
+$ cargo test --workspace --locked
+TOTAL across all test binaries (default parallel): 1255 passed; 0 failed; 115 ignored
+
+$ cargo test --workspace --locked --lib --tests -- --test-threads=1
+TOTAL across all test binaries: 1255 passed; 0 failed; 115 ignored
+
+$ cargo test -p ramforge-runtime --test native_kv_state_real --locked -- --ignored --nocapture --test-threads=1
+test result: ok. 3 passed; 0 failed; 0 ignored (R11.6 preserved; logit_diff_split=0e0, state_bytes=115432)
+
+$ cargo test -p ramforge-runtime --test native_streaming_execution_real --locked -- --ignored --nocapture --test-threads=1
+test result: ok. 1 passed; 0 failed; 0 ignored (R11.7 preserved; baseline/first/second=[8913], reused=5, budget 291117788 -> 0)

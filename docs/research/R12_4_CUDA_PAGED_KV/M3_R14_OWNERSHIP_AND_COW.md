@@ -7,7 +7,8 @@ stable public ownership/copy/fork/COW APIs of forgeCORE R14
 `52dd15a949915c27042aa3f603487ee4bf8dffba` without changing forgeCORE, adding
 a local `[patch]`, or treating `forge-sys`/ggml/llama.cpp as direct RAMforge
 dependencies. This is a correctness/lifecycle milestone, not a performance or
-full-model-coverage claim.
+full-model-coverage claim. Subsequent M3.1 COW-aware admission planning is
+documented in [`M31_COW_AWARE_ADMISSION.md`](M31_COW_AWARE_ADMISSION.md).
 
 > Historical M1/M2 evidence remains recorded in the R12.4 README and results
 > at the earlier `c7d80731...` pin. M2/R15 explicit COW rejection is superseded

@@ -103,8 +103,10 @@ status/diagnostics report readiness and operational state separately.
 evaluator plus bounded counters. Requests are typed
 `GpuPagedKvAdmissionRequest::{BeginSequence, DecodeSequence, AllocateBlocks}`;
 decisions carry accepted flag, operation, evaluated operational state/generation,
-reusable-free-block application, new blocks/bytes required, available bytes,
-pending-release bytes reserved, active sequences, rejection and notes.
+reusable-free-block application, logical blocks required/new logical blocks,
+COW spare blocks required, total planned physical new/total blocks, new
+blocks/bytes required, available bytes, pending-release bytes reserved/blocks,
+active sequences, rejection and notes.
 
 Evaluation gates, in order:
 
@@ -120,22 +122,34 @@ Evaluation gates, in order:
    `context_limit_exceeded`, `invalid_sequence`,
    `sequence_slot_unavailable`, `block_geometry_invalid`,
    `invalid_configuration`.
-6. Conservative capacity:
-   - desired new blocks = capacity blocks needed beyond existing sequence
-     blocks;
-   - only `reusable_free_blocks` (free and natively quiescent) reduce new
-     block demand;
+6. Conservative capacity (M3.1 COW-aware):
+   - logical growth = blocks needed for `committed + continuation` beyond
+     existing sequence blocks; existing mapped pages whose physical block is
+     shared by multiple sequence owners or natively immutable contribute one
+     COW destination each when touched by the planned continuation range;
+   - COW blocks are deduplicated by physical `block_id` across all planned
+     positions/pages; logical-growth pages are fresh private pages and need no
+     COW destination; logical growth and COW spare demand are reported
+     separately (`logical_new_blocks`, `cow_blocks_required`) and combined into
+     `planned_physical_new_blocks` / `planned_physical_blocks_total`;
+   - only `reusable_free_blocks` (free and natively quiescent) reduce total
+     physical new-block demand;
    - blocked-free blocks (leases/operations), mapped blocks and pending-release
      blocks are never assumed available;
    - required new bytes are compared with `DeviceMemoryBudget.available_bytes`;
      pending-release bytes remain charged and are excluded. Rejection is
-     `pending_release_reserved` when pending bytes could have covered the gap
-     only after native completion, otherwise `budget_insufficient`. Messages
-     include available/capacity/used/pending/reusable/blocked details.
+     `pending_release_reserved` when pending bytes could cover the gap only
+     after native completion, `cow_spare_capacity_insufficient` when COW spare
+     demand is the specific shortfall and logical-growth-only demand fits, or
+     `budget_insufficient` otherwise. Messages include
+     logical/COW/planned-physical demand, available/capacity/used/pending/
+     reusable/blocked details.
 7. Accepted decisions include notes that only the RAMforge device ledger and
    quiescent free blocks are considered; native model/context/compute
    allocations are not estimated as RAMforge facts, and the manager/ledger/table
-   revalidate at the actual reservation boundary.
+   revalidate at the actual reservation boundary. Admission remains read-only
+   planning (no reservation acquired); concurrency is serialized by the existing
+   manager/`DeviceMemoryBudget` mutex at the allocation boundary.
 
 Service operations (`begin_sequence`, `decode_sequence`, single-sequence
 `generate` begin/extension, probe initial capacity) call admission and record
@@ -305,6 +319,16 @@ are typed; service server error kinds add `operational` and
   admission or cleanup policy was weakened; M3 added rollback/error hardening
   and deterministic failure-injection coverage documented in
   `../R12_4_CUDA_PAGED_KV/M3_R14_OWNERSHIP_AND_COW.md`.
+- M3.1 COW-aware admission revalidation added: workspace serial and
+  default-parallel **1255 passed, 0 failed, 115 ignored**, `cuda_paged_kv_m3_real`
+  **6/6** (including the new real RTX 3050 COW-aware admission and
+  manager-boundary enforcement test), `cuda_paged_kv_real` **13/13** with tiny
+  fixture executed, CLI status **1/1**, R11.6 **3/3**, R11.7 **1/1**.
+  Deterministic unit tests cover deduplication, multiple shared blocks,
+  logical growth plus COW, reusable/pending capacity, read-only/no-reservation
+  decisions and barrier-synchronized concurrent budget competition. Details:
+  `../R12_4_CUDA_PAGED_KV/M31_COW_AWARE_ADMISSION.md`. Manual validation:
+  **NOT TESTED** (automated evidence only).
 - M1/M2 regressions remain green: real Qwen M1 benchmark tokens
   `[12095, 11, 323, 279]`, remap diff `0.0`, corruption diff `5.921073`, cleanup
   complete/budget 0; M2 benchmark tokens match baseline, reused blocks
