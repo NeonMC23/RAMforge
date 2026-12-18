@@ -20,7 +20,8 @@ use crate::budget_coordination::{
     BudgetCoordinationError, BudgetCoordinator, HostDeviceBudgetSnapshot,
 };
 use crate::cuda_paged_kv::{
-    layout_for_model, validate_model_preflight, CudaPagedKvAttachment, CudaPagedKvBlockObservationSnapshot,
+    layout_for_model, validate_model_metadata_binding, validate_model_preflight,
+    CudaPagedKvAttachment, CudaPagedKvBlockObservationSnapshot,
     CudaPagedKvCleanupReport, CudaPagedKvConfig, CudaPagedKvConsistencyCheck,
     CudaPagedKvCowCapability, CudaPagedKvCowReport, CudaPagedKvCopyReport, CudaPagedKvError,
     CudaPagedKvEvictionReport, CudaPagedKvManager, CudaPagedKvPendingReleaseReport,
@@ -2727,6 +2728,18 @@ impl InferenceService {
                         .to_string(),
                 ));
             }
+            if config.vram_headroom_bytes > capacity {
+                return Err(ServiceError::Configuration(format!(
+                    "CUDA paged-KV VRAM headroom {} exceeds effective capacity {} ({}); reduce --vram-headroom or provide a larger budget",
+                    config.vram_headroom_bytes,
+                    capacity,
+                    if config.vram_budget_bytes.is_some() {
+                        "configured vram_budget_bytes"
+                    } else {
+                        "observed device free bytes"
+                    }
+                )));
+            }
             let budget = Arc::new(
                 DeviceMemoryBudget::new(
                     format!(
@@ -4145,6 +4158,13 @@ impl InferenceService {
                     metadata.output_device_type
                 )));
             }
+            validate_model_metadata_binding(metadata, self.plan.architecture.as_ref())
+                .map_err(|error| match error {
+                    CudaPagedKvError::Unsupported(_) => {
+                        ServiceError::UnsupportedExecution(error.to_string())
+                    }
+                    other => ServiceError::Configuration(other.to_string()),
+                })?;
             layout_for_model(metadata, config).map_err(|error| match error {
                 CudaPagedKvError::Unsupported(_)
                 | CudaPagedKvError::DeviceUnavailable(_)

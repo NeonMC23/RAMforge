@@ -37,15 +37,103 @@ use forge_core::{
     NativeStreamingState,
 };
 
+use ramforge_core::MetadataValue;
+
 use crate::context_config::KvCacheType;
 use crate::device_budget::{DeviceBudgetError, DeviceBudgetSnapshot, DeviceMemoryBudget};
-use crate::forgecore::ForgeCoreSession;
+use crate::forgecore::{ForgeCoreModelMetadata, ForgeCoreSession};
 use crate::gpu_runtime::{
     GpuAdapterError, GpuDeviceSnapshot, R12GpuRuntime, R12GpuRuntimeReport, R12PagedKvProbeResult,
 };
+use crate::model_architecture::{inspect_architecture, ModelArchitecture};
 
 pub const CUDA_PAGED_KV_SCHEMA_VERSION: u32 = 1;
 pub const CUDA_PAGED_KV_CONTRACT_VERSION: u32 = 1;
+pub const CUDA_PAGED_KV_DIAGNOSTIC_SCHEMA_VERSION: u32 = 1;
+pub const CUDA_PAGED_KV_SUPPORTED_ARCHITECTURES: [&str; 3] = ["llama", "qwen2", "qwen2moe"];
+
+/// Structured, bounded classification for CUDA paged-KV model/config
+/// compatibility. It classifies failures without exposing raw native internals;
+/// the existing typed errors and human-readable detail remain unchanged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CudaPagedKvCompatibilityCode {
+    Supported,
+    InvalidBlockConfiguration,
+    InvalidVramConfiguration,
+    UnsupportedKvDtype,
+    ModelMetadataUnavailable,
+    ModelMetadataMismatch,
+    UnsupportedArchitecture,
+    UnsupportedAttentionLayout,
+    MissingGeometryMetadata,
+    InvalidHeadGeometry,
+    UnsupportedHeadDimension,
+    InvalidLayout,
+}
+
+impl CudaPagedKvCompatibilityCode {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Supported => "supported",
+            Self::InvalidBlockConfiguration => "invalid_block_configuration",
+            Self::InvalidVramConfiguration => "invalid_vram_configuration",
+            Self::UnsupportedKvDtype => "unsupported_kv_dtype",
+            Self::ModelMetadataUnavailable => "model_metadata_unavailable",
+            Self::ModelMetadataMismatch => "model_metadata_mismatch",
+            Self::UnsupportedArchitecture => "unsupported_architecture",
+            Self::UnsupportedAttentionLayout => "unsupported_attention_layout",
+            Self::MissingGeometryMetadata => "missing_geometry_metadata",
+            Self::InvalidHeadGeometry => "invalid_head_geometry",
+            Self::UnsupportedHeadDimension => "unsupported_head_dimension",
+            Self::InvalidLayout => "invalid_layout",
+        }
+    }
+}
+
+/// Bounded compatibility diagnostic included in read-only readiness reports.
+/// `detected_features` is limited to stable, known feature tags read from GGUF
+/// metadata; `detail` explains the failing condition and relevant config.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CudaPagedKvCompatibilityDiagnostic {
+    pub schema_version: u32,
+    pub code: CudaPagedKvCompatibilityCode,
+    pub architecture: Option<String>,
+    pub plan_architecture: Option<String>,
+    pub supported_architectures: Vec<String>,
+    pub detected_features: Vec<String>,
+    pub block_tokens: u32,
+    pub kv_type_k: String,
+    pub kv_type_v: String,
+    pub detail: String,
+}
+
+impl CudaPagedKvCompatibilityDiagnostic {
+    fn new(
+        code: CudaPagedKvCompatibilityCode,
+        architecture: Option<String>,
+        plan_architecture: Option<String>,
+        detected_features: Vec<String>,
+        config: &CudaPagedKvConfig,
+        detail: String,
+    ) -> Self {
+        Self {
+            schema_version: CUDA_PAGED_KV_DIAGNOSTIC_SCHEMA_VERSION,
+            code,
+            architecture,
+            plan_architecture,
+            supported_architectures: CUDA_PAGED_KV_SUPPORTED_ARCHITECTURES
+                .iter()
+                .map(|value| (*value).to_string())
+                .collect(),
+            detected_features,
+            block_tokens: config.block_tokens,
+            kv_type_k: config.kv_type_k.label().to_string(),
+            kv_type_v: config.kv_type_v.label().to_string(),
+            detail,
+        }
+    }
+}
 
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum CudaPagedKvError {
@@ -226,38 +314,63 @@ impl Default for CudaPagedKvConfig {
     }
 }
 
-impl CudaPagedKvConfig {
-    pub fn validate(&self) -> Result<(), CudaPagedKvError> {
-        if self.block_tokens == 0 {
-            return Err(CudaPagedKvError::InvalidConfiguration(
-                "block_tokens must be greater than zero".to_string(),
+fn config_validation_failure(
+    config: &CudaPagedKvConfig,
+) -> Option<(CudaPagedKvCompatibilityCode, String)> {
+    if config.block_tokens == 0 {
+        return Some((
+            CudaPagedKvCompatibilityCode::InvalidBlockConfiguration,
+            "block_tokens must be greater than zero".to_string(),
+        ));
+    }
+    if config.kv_type_k != config.kv_type_v {
+        return Some((
+            CudaPagedKvCompatibilityCode::UnsupportedKvDtype,
+            format!(
+                "model-level CUDA paged KV requires equal K/V formats; got {} / {}",
+                config.kv_type_k.label(),
+                config.kv_type_v.label()
+            ),
+        ));
+    }
+    if config.kv_type_k.is_quantized() {
+        return Some((
+            CudaPagedKvCompatibilityCode::UnsupportedKvDtype,
+            format!(
+                "quantized KV dtype {} is unsupported; CUDA paged KV supports F32/F16/BF16 only",
+                config.kv_type_k.label()
+            ),
+        ));
+    }
+    if let Some(capacity) = config.vram_budget_bytes {
+        if capacity == 0 {
+            return Some((
+                CudaPagedKvCompatibilityCode::InvalidVramConfiguration,
+                "vram_budget_bytes must be greater than zero when specified".to_string(),
             ));
         }
-        if self.kv_type_k != self.kv_type_v {
-            return Err(CudaPagedKvError::Unsupported(format!(
-                "model-level CUDA paged KV requires equal K/V formats; got {} / {}",
-                self.kv_type_k.label(),
-                self.kv_type_v.label()
-            )));
-        }
-        if self.kv_type_k.is_quantized() {
-            return Err(CudaPagedKvError::Unsupported(format!(
-                "quantized KV dtype {} is unsupported; CUDA paged KV supports F32/F16/BF16 only",
-                self.kv_type_k.label()
-            )));
-        }
-        if let Some(capacity) = self.vram_budget_bytes {
-            if capacity == 0 {
-                return Err(CudaPagedKvError::InvalidConfiguration(
-                    "vram_budget_bytes must be greater than zero when specified".to_string(),
-                ));
-            }
-            if self.vram_headroom_bytes > capacity {
-                return Err(CudaPagedKvError::InvalidConfiguration(format!(
+        if config.vram_headroom_bytes > capacity {
+            return Some((
+                CudaPagedKvCompatibilityCode::InvalidVramConfiguration,
+                format!(
                     "vram_headroom_bytes {} exceeds vram_budget_bytes {}",
-                    self.vram_headroom_bytes, capacity
-                )));
-            }
+                    config.vram_headroom_bytes, capacity
+                ),
+            ));
+        }
+    }
+    None
+}
+
+impl CudaPagedKvConfig {
+    pub fn validate(&self) -> Result<(), CudaPagedKvError> {
+        if let Some((code, detail)) = config_validation_failure(self) {
+            return Err(match code {
+                CudaPagedKvCompatibilityCode::UnsupportedKvDtype => {
+                    CudaPagedKvError::Unsupported(detail)
+                }
+                _ => CudaPagedKvError::InvalidConfiguration(detail),
+            });
         }
         Ok(())
     }
@@ -4398,52 +4511,536 @@ impl CudaPagedKvAttachment {
     }
 }
 
-/// Preflight GGUF architecture constraints before model load/session open.
-/// Native forgeCORE still validates the actual loaded model; this catches
-/// clearly unsupported architectures and MLA/PLE metadata early with a
-/// truthful typed reason.
-pub fn validate_model_preflight(
-    gguf: &ramforge_core::GgufModel,
-    plan_architecture: Option<&crate::model_architecture::ModelArchitecture>,
-    config: &CudaPagedKvConfig,
-) -> Result<(), CudaPagedKvError> {
-    config.validate()?;
-    let architecture = plan_architecture
-        .and_then(|info| info.architecture.clone())
-        .or_else(|| {
-            gguf.metadata
-                .get("general.architecture")
-                .and_then(|value| match value {
-                    ramforge_core::MetadataValue::String(text) => Some(text.clone()),
-                    _ => None,
-                })
-        })
-        .ok_or_else(|| {
-            CudaPagedKvError::Unsupported(
-                "model architecture metadata is unavailable; CUDA paged KV cannot prove a supported architecture"
-                    .to_string(),
-            )
-        })?;
-    if !matches!(architecture.as_str(), "llama" | "qwen2" | "qwen2moe") {
-        return Err(CudaPagedKvError::Unsupported(format!(
-            "architecture '{architecture}' is unsupported for CUDA paged KV; supported standard-attention architectures are llama, qwen2 and qwen2moe (MLA/SWA/PLE/multi-position layouts are rejected)"
-        )));
+fn metadata_effectively_present(value: &MetadataValue) -> bool {
+    match value {
+        MetadataValue::UInt8(v) => *v != 0,
+        MetadataValue::Int8(v) => *v != 0,
+        MetadataValue::UInt16(v) => *v != 0,
+        MetadataValue::Int16(v) => *v != 0,
+        MetadataValue::UInt32(v) => *v != 0,
+        MetadataValue::Int32(v) => *v != 0,
+        MetadataValue::UInt64(v) => *v != 0,
+        MetadataValue::Int64(v) => *v != 0,
+        MetadataValue::Float32(v) => *v != 0.0 && v.is_finite(),
+        MetadataValue::Float64(v) => *v != 0.0 && v.is_finite(),
+        MetadataValue::Bool(v) => *v,
+        MetadataValue::String(v) => !v.trim().is_empty(),
+        MetadataValue::Array(array) => array.values.iter().any(metadata_effectively_present),
     }
-    for suffix in [
-        ".attention.key_length_mla",
-        ".attention.value_length_mla",
-        ".attention.sliding_window",
-        ".ple.heads_per_ngram",
-        ".ple.layers",
-    ] {
-        let key = format!("{architecture}{suffix}");
-        if gguf.metadata.contains_key(&key) {
-            return Err(CudaPagedKvError::Unsupported(format!(
-                "model metadata key '{key}' selects an MLA/SWA/PLE layout unsupported by CUDA paged KV"
-            )));
+}
+
+fn architecture_metadata<'a>(
+    gguf: &'a ramforge_core::GgufModel,
+    architecture: Option<&str>,
+    suffix: &str,
+) -> Option<&'a MetadataValue> {
+    if let Some(architecture) = architecture {
+        return gguf.get_metadata(&format!("{architecture}.{suffix}"));
+    }
+    let needle = format!(".{suffix}");
+    gguf.metadata
+        .iter()
+        .find_map(|(key, value)| key.ends_with(&needle).then_some(value))
+}
+
+fn architecture_metadata_u64(
+    gguf: &ramforge_core::GgufModel,
+    architecture: Option<&str>,
+    suffix: &str,
+) -> Option<u64> {
+    architecture_metadata(gguf, architecture, suffix).and_then(MetadataValue::as_u64)
+}
+
+fn architecture_metadata_is_array(
+    gguf: &ramforge_core::GgufModel,
+    architecture: Option<&str>,
+    suffix: &str,
+) -> bool {
+    matches!(
+        architecture_metadata(gguf, architecture, suffix),
+        Some(MetadataValue::Array(_))
+    )
+}
+
+fn detect_model_features(
+    gguf: &ramforge_core::GgufModel,
+    architecture: Option<&str>,
+) -> Vec<String> {
+    let mut features = Vec::new();
+    let mut push_unique = |feature: &str| {
+        if !features.iter().any(|existing| existing == feature) {
+            features.push(feature.to_string());
+        }
+    };
+    let has_effective = |suffix: &str| {
+        architecture_metadata(gguf, architecture, suffix)
+            .is_some_and(metadata_effectively_present)
+    };
+
+    if ["attention.key_length_mla", "attention.value_length_mla", "attention.kv_lora_rank"]
+        .iter()
+        .any(|suffix| has_effective(suffix))
+    {
+        push_unique("mla");
+    }
+    if ["attention.sliding_window", "attention.sliding_window_pattern"]
+        .iter()
+        .any(|suffix| has_effective(suffix))
+    {
+        push_unique("sliding_window");
+    }
+    if ["ple.heads_per_ngram", "ple.layers"]
+        .iter()
+        .any(|suffix| has_effective(suffix))
+    {
+        push_unique("ple");
+    }
+    if has_effective("attention.logit_softcapping") {
+        push_unique("logit_softcapping");
+    }
+    if ["attention.max_alibi_bias", "attention.alibi"]
+        .iter()
+        .any(|suffix| has_effective(suffix))
+    {
+        push_unique("alibi");
+    }
+    if ["attention.head_count", "attention.head_count_kv"]
+        .iter()
+        .any(|suffix| architecture_metadata_is_array(gguf, architecture, suffix))
+    {
+        push_unique("heterogeneous_layer_geometry");
+    }
+
+    let info = gguf.info();
+    let derived_head_dim = info
+        .embedding_length
+        .zip(info.head_count)
+        .filter(|(embedding, heads)| *heads > 0 && embedding % heads == 0)
+        .map(|(embedding, heads)| embedding / heads);
+    let key_length = architecture_metadata_u64(gguf, architecture, "attention.key_length");
+    let value_length = architecture_metadata_u64(gguf, architecture, "attention.value_length");
+    let explicit_nonstandard = match (key_length, value_length, derived_head_dim) {
+        (Some(key), Some(value), Some(derived)) => key != derived || value != derived,
+        (Some(key), None, Some(derived)) => key != derived,
+        (None, Some(value), Some(derived)) => value != derived,
+        (Some(_), Some(_), None) => true,
+        _ => false,
+    };
+    if explicit_nonstandard {
+        push_unique("nonstandard_kv_head_dimensions");
+    }
+
+    if info.head_count.is_none() {
+        push_unique("missing_head_count_metadata");
+    }
+    if info.head_count_kv.is_none() {
+        push_unique("missing_kv_head_metadata");
+    }
+    if info.block_count.is_none()
+        || info.embedding_length.is_none()
+        || info.context_length.is_none()
+    {
+        push_unique("missing_geometry_metadata");
+    }
+    features
+}
+
+#[derive(Debug)]
+struct PreflightRejection {
+    code: CudaPagedKvCompatibilityCode,
+    detail: String,
+    architecture: Option<String>,
+    plan_architecture: Option<String>,
+    features: Vec<String>,
+}
+
+fn append_features(mut detail: String, features: &[String]) -> String {
+    if !features.is_empty() {
+        detail.push_str("; detected model/attention features: ");
+        detail.push_str(&features.join(", "));
+    }
+    detail
+}
+
+fn evaluate_model_preflight(
+    gguf: &ramforge_core::GgufModel,
+    plan_architecture: Option<&ModelArchitecture>,
+    config: &CudaPagedKvConfig,
+) -> Result<(String, Vec<String>), PreflightRejection> {
+    let plan_arch_name = plan_architecture.and_then(|value| value.architecture.clone());
+    let gguf_arch = gguf
+        .get_metadata("general.architecture")
+        .and_then(MetadataValue::as_string)
+        .map(str::to_string);
+    let features = detect_model_features(gguf, gguf_arch.as_deref());
+
+    let reject = |code: CudaPagedKvCompatibilityCode,
+                  detail: String,
+                  features: Vec<String>|
+     -> PreflightRejection {
+        PreflightRejection {
+            code,
+            detail,
+            architecture: gguf_arch.clone(),
+            plan_architecture: plan_arch_name.clone(),
+            features,
+        }
+    };
+
+    if let Some((code, detail)) = config_validation_failure(config) {
+        return Err(reject(code, detail, features));
+    }
+    let Some(architecture) = gguf_arch.clone() else {
+        return Err(reject(
+            CudaPagedKvCompatibilityCode::ModelMetadataUnavailable,
+            "model architecture metadata (general.architecture) is unavailable; CUDA paged KV cannot prove a supported architecture without trusting stale plan metadata"
+                .to_string(),
+            features,
+        ));
+    };
+    if let Some(plan_name) = plan_arch_name.as_deref() {
+        if plan_name != architecture {
+            return Err(reject(
+                CudaPagedKvCompatibilityCode::ModelMetadataMismatch,
+                format!(
+                    "runtime plan architecture '{plan_name}' does not match model GGUF architecture '{architecture}'"
+                ),
+                features,
+            ));
         }
     }
-    Ok(())
+    if !CUDA_PAGED_KV_SUPPORTED_ARCHITECTURES.contains(&architecture.as_str()) {
+        return Err(reject(
+            CudaPagedKvCompatibilityCode::UnsupportedArchitecture,
+            append_features(
+                format!(
+                    "architecture '{architecture}' is unsupported for CUDA paged KV; supported standard-attention architectures are llama, qwen2 and qwen2moe (MLA/SWA/PLE/multi-position/soft-capped layouts are rejected)"
+                ),
+                &features,
+            ),
+            features,
+        ));
+    }
+
+    if let Some(plan) = plan_architecture {
+        let gguf_architecture = inspect_architecture(gguf);
+        let mut mismatches = Vec::new();
+        fn compare_field(
+            label: &str,
+            plan_value: Option<u64>,
+            model_value: Option<u64>,
+            mismatches: &mut Vec<String>,
+        ) {
+            if let (Some(plan_value), Some(model_value)) = (plan_value, model_value) {
+                if plan_value != model_value {
+                    mismatches.push(format!(
+                        "{label}: plan={plan_value} model={model_value}"
+                    ));
+                }
+            }
+        }
+        compare_field(
+            "layer_count",
+            plan.layer_count,
+            gguf_architecture.layer_count,
+            &mut mismatches,
+        );
+        compare_field(
+            "head_count",
+            plan.head_count,
+            gguf_architecture.head_count,
+            &mut mismatches,
+        );
+        compare_field(
+            "head_count_kv",
+            plan.head_count_kv,
+            gguf_architecture.head_count_kv,
+            &mut mismatches,
+        );
+        compare_field(
+            "embedding_length",
+            plan.embedding_length,
+            gguf_architecture.embedding_length,
+            &mut mismatches,
+        );
+        compare_field(
+            "context_max",
+            plan.context_max,
+            gguf_architecture.context_max,
+            &mut mismatches,
+        );
+        if !mismatches.is_empty() {
+            return Err(reject(
+                CudaPagedKvCompatibilityCode::ModelMetadataMismatch,
+                format!(
+                    "runtime plan model geometry does not match GGUF metadata: {}",
+                    mismatches.join("; ")
+                ),
+                features,
+            ));
+        }
+    }
+
+    let unsupported_layout = features.iter().any(|feature| {
+        matches!(
+            feature.as_str(),
+            "mla"
+                | "sliding_window"
+                | "ple"
+                | "logit_softcapping"
+                | "alibi"
+                | "heterogeneous_layer_geometry"
+                | "nonstandard_kv_head_dimensions"
+        )
+    });
+    if unsupported_layout {
+        return Err(reject(
+            CudaPagedKvCompatibilityCode::UnsupportedAttentionLayout,
+            append_features(
+                format!(
+                    "architecture '{architecture}' selects an attention layout unsupported by CUDA paged KV (standard homogeneous single-attention without MLA/SWA/PLE/soft-cap/ALiBi/nonstandard K/V head dimensions is required)"
+                ),
+                &features,
+            ),
+            features,
+        ));
+    }
+
+    let info = gguf.info();
+    let missing_geometry = info.block_count.is_none()
+        || info.head_count.is_none()
+        || info.head_count_kv.is_none()
+        || info.embedding_length.is_none()
+        || info.context_length.is_none();
+    if missing_geometry
+        || features.iter().any(|feature| feature.starts_with("missing_"))
+    {
+        return Err(reject(
+            CudaPagedKvCompatibilityCode::MissingGeometryMetadata,
+            append_features(
+                format!(
+                    "model metadata for architecture '{architecture}' has incomplete geometry/context facts (layers, query/KV heads, embedding length and context length are required)"
+                ),
+                &features,
+            ),
+            features,
+        ));
+    }
+    let layers = info.block_count.unwrap_or(0);
+    let heads = info.head_count.unwrap_or(0);
+    let kv_heads = info.head_count_kv.unwrap_or(0);
+    let embedding = info.embedding_length.unwrap_or(0);
+    let context = info.context_length.unwrap_or(0);
+    if layers == 0 || heads == 0 || kv_heads == 0 || embedding == 0 || context == 0 {
+        return Err(reject(
+            CudaPagedKvCompatibilityCode::InvalidHeadGeometry,
+            format!(
+                "model metadata for architecture '{architecture}' has zero geometry/context: layers={layers}, heads={heads}, kv_heads={kv_heads}, embedding={embedding}, context={context}"
+            ),
+            features,
+        ));
+    }
+    if !heads.is_multiple_of(kv_heads) {
+        return Err(reject(
+            CudaPagedKvCompatibilityCode::InvalidHeadGeometry,
+            format!(
+                "architecture '{architecture}' GQA geometry requires head_count {heads} to be divisible by head_count_kv {kv_heads}"
+            ),
+            features,
+        ));
+    }
+    if !embedding.is_multiple_of(heads) {
+        return Err(reject(
+            CudaPagedKvCompatibilityCode::InvalidHeadGeometry,
+            format!(
+                "architecture '{architecture}' embedding_length {embedding} is not divisible by head_count {heads}"
+            ),
+            features,
+        ));
+    }
+    let head_dim = embedding / heads;
+    if head_dim == 0 {
+        return Err(reject(
+            CudaPagedKvCompatibilityCode::InvalidHeadGeometry,
+            format!("architecture '{architecture}' derived head_dim is zero"),
+            features,
+        ));
+    }
+    if head_dim > 256 {
+        return Err(reject(
+            CudaPagedKvCompatibilityCode::UnsupportedHeadDimension,
+            format!(
+                "architecture '{architecture}' head_dim {head_dim} exceeds the supported 1..=256 range"
+            ),
+            features,
+        ));
+    }
+    let to_u32 = |label: &str, value: u64| {
+        u32::try_from(value).map_err(|_| {
+            reject(
+                CudaPagedKvCompatibilityCode::InvalidLayout,
+                format!("architecture '{architecture}' {label} {value} exceeds u32 range"),
+                features.clone(),
+            )
+        })
+    };
+    let layout = GpuPagedKvLayout {
+        n_layer: to_u32("layer_count", layers)?,
+        n_head: to_u32("head_count", heads)?,
+        n_head_kv: to_u32("head_count_kv", kv_heads)?,
+        head_dim_k: to_u32("head_dim", head_dim)?,
+        head_dim_v: to_u32("head_dim", head_dim)?,
+        block_tokens: config.block_tokens,
+        dtype_k: kv_cache_type_to_dtype(config.kv_type_k)
+            .map_err(|error| reject(CudaPagedKvCompatibilityCode::UnsupportedKvDtype, error.to_string(), features.clone()))?,
+        dtype_v: kv_cache_type_to_dtype(config.kv_type_v)
+            .map_err(|error| reject(CudaPagedKvCompatibilityCode::UnsupportedKvDtype, error.to_string(), features.clone()))?,
+    };
+    if let Err(error) = layout.validate() {
+        return Err(reject(
+            CudaPagedKvCompatibilityCode::InvalidLayout,
+            format!("architecture '{architecture}' paged-KV layout validation failed: {error}"),
+            features,
+        ));
+    }
+    if u32::try_from(context).is_err() {
+        return Err(reject(
+            CudaPagedKvCompatibilityCode::InvalidLayout,
+            format!("architecture '{architecture}' context length {context} exceeds u32 range"),
+            features,
+        ));
+    }
+    Ok((architecture, features))
+}
+
+/// Structured model/config compatibility diagnosis from GGUF metadata and the
+/// pinned forgeCORE R14 paged-KV contract. It does not load the model or open a
+/// context; native open/probe remains authoritative for actual execution.
+pub fn diagnose_model_compatibility(
+    gguf: &ramforge_core::GgufModel,
+    plan_architecture: Option<&ModelArchitecture>,
+    config: &CudaPagedKvConfig,
+) -> CudaPagedKvCompatibilityDiagnostic {
+    let gguf_arch = gguf
+        .get_metadata("general.architecture")
+        .and_then(MetadataValue::as_string)
+        .map(str::to_string);
+    let plan_arch = plan_architecture.and_then(|value| value.architecture.clone());
+    match evaluate_model_preflight(gguf, plan_architecture, config) {
+        Ok((architecture, features)) => {
+            let info = gguf.info();
+            let layers = info.block_count.unwrap_or(0);
+            let heads = info.head_count.unwrap_or(0);
+            let kv_heads = info.head_count_kv.unwrap_or(0);
+            let embedding = info.embedding_length.unwrap_or(0);
+            let head_dim = embedding.checked_div(heads).unwrap_or(0);
+            let detail = format!(
+                "architecture '{architecture}' is compatible with CUDA paged-KV metadata checks: layers={layers}, heads={heads}/{kv_heads}, embedding={embedding}, head_dim={head_dim}, context_max={}, block_tokens={}, kv={}; native context open and runtime probe are still required before claiming execution",
+                info.context_length.unwrap_or(0),
+                config.block_tokens,
+                config.kv_type_k.label()
+            );
+            CudaPagedKvCompatibilityDiagnostic::new(
+                CudaPagedKvCompatibilityCode::Supported,
+                Some(architecture),
+                plan_arch,
+                features,
+                config,
+                detail,
+            )
+        }
+        Err(rejection) => {
+            let architecture = rejection.architecture.clone().or(gguf_arch);
+            CudaPagedKvCompatibilityDiagnostic::new(
+                rejection.code,
+                architecture,
+                rejection.plan_architecture.or(plan_arch),
+                rejection.features,
+                config,
+                rejection.detail,
+            )
+        }
+    }
+}
+
+/// Preflight GGUF architecture constraints before model load/session open.
+/// Native forgeCORE still validates the actual loaded model; this catches
+/// clearly unsupported architectures, plan/model metadata mismatches, layout
+/// features and impossible geometry early with typed errors.
+pub fn validate_model_preflight(
+    gguf: &ramforge_core::GgufModel,
+    plan_architecture: Option<&ModelArchitecture>,
+    config: &CudaPagedKvConfig,
+) -> Result<(), CudaPagedKvError> {
+    match evaluate_model_preflight(gguf, plan_architecture, config) {
+        Ok(_) => Ok(()),
+        Err(rejection) => Err(match rejection.code {
+            CudaPagedKvCompatibilityCode::InvalidBlockConfiguration
+            | CudaPagedKvCompatibilityCode::InvalidVramConfiguration
+            | CudaPagedKvCompatibilityCode::ModelMetadataMismatch => {
+                CudaPagedKvError::InvalidConfiguration(rejection.detail)
+            }
+            CudaPagedKvCompatibilityCode::MissingGeometryMetadata
+            | CudaPagedKvCompatibilityCode::InvalidHeadGeometry
+            | CudaPagedKvCompatibilityCode::InvalidLayout => {
+                CudaPagedKvError::InvalidLayout(rejection.detail)
+            }
+            _ => CudaPagedKvError::Unsupported(rejection.detail),
+        }),
+    }
+}
+
+/// Verify that the loaded native model metadata matches the validated runtime
+/// plan geometry before opening/using the paged-KV attachment. This rejects a
+/// stale plan describing a different model shape than the one actually loaded.
+pub fn validate_model_metadata_binding(
+    metadata: &ForgeCoreModelMetadata,
+    plan_architecture: Option<&ModelArchitecture>,
+) -> Result<(), CudaPagedKvError> {
+    let Some(plan) = plan_architecture else {
+        return Ok(());
+    };
+    let mut mismatches = Vec::new();
+    if let Some(expected) = plan.layer_count {
+        let actual = u64::from(metadata.layer_count);
+        if expected != actual {
+            mismatches.push(format!("layer_count plan={expected} loaded={actual}"));
+        }
+    }
+    if let Some(expected) = plan.head_count {
+        let actual = u64::from(metadata.head_count);
+        if expected != actual {
+            mismatches.push(format!("head_count plan={expected} loaded={actual}"));
+        }
+    }
+    if let Some(expected) = plan.head_count_kv {
+        let actual = u64::from(metadata.kv_head_count);
+        if expected != actual {
+            mismatches.push(format!("head_count_kv plan={expected} loaded={actual}"));
+        }
+    }
+    if let Some(expected) = plan.embedding_length {
+        let actual = u64::from(metadata.embedding_length);
+        if expected != actual {
+            mismatches.push(format!(
+                "embedding_length plan={expected} loaded={actual}"
+            ));
+        }
+    }
+    if let Some(expected) = plan.context_max {
+        let actual = u64::from(metadata.context_length);
+        if actual != 0 && expected != actual {
+            mismatches.push(format!("context_max plan={expected} loaded={actual}"));
+        }
+    }
+    if mismatches.is_empty() {
+        Ok(())
+    } else {
+        Err(CudaPagedKvError::InvalidConfiguration(format!(
+            "runtime plan/model metadata mismatch after native load: {}",
+            mismatches.join("; ")
+        )))
+    }
 }
 
 /// Validate a model-derived layout before opening a CUDA paged-KV session.
@@ -4601,6 +5198,18 @@ mod tests {
             "general.architecture".to_string(),
             ramforge_core::MetadataValue::String("qwen2".to_string()),
         );
+        for (key, value) in [
+            ("qwen2.block_count", 2u64),
+            ("qwen2.attention.head_count", 8),
+            ("qwen2.attention.head_count_kv", 2),
+            ("qwen2.embedding_length", 64),
+            ("qwen2.context_length", 128),
+        ] {
+            gguf.metadata.insert(
+                key.to_string(),
+                ramforge_core::MetadataValue::UInt64(value),
+            );
+        }
         let config = CudaPagedKvConfig::default();
         assert!(validate_model_preflight(&gguf, None, &config).is_ok());
 
@@ -4664,5 +5273,363 @@ mod tests {
         let derived = layout.validate().unwrap();
         assert_eq!(derived.block_bytes_k, 2 * 3 * 2 * 128 * 2);
         assert_eq!(derived.block_bytes_k + derived.block_bytes_v, 6_144);
+    }
+
+    fn diagnostic_gguf(
+        architecture: Option<&str>,
+        with_geometry: bool,
+        extras: &[(&str, ramforge_core::MetadataValue)],
+    ) -> ramforge_core::GgufModel {
+        let mut metadata = std::collections::BTreeMap::new();
+        if let Some(architecture) = architecture {
+            metadata.insert(
+                "general.architecture".to_string(),
+                ramforge_core::MetadataValue::String(architecture.to_string()),
+            );
+            if with_geometry {
+                for (suffix, value) in [
+                    ("block_count", 2u64),
+                    ("attention.head_count", 8),
+                    ("attention.head_count_kv", 2),
+                    ("embedding_length", 64),
+                    ("context_length", 128),
+                ] {
+                    metadata.insert(
+                        format!("{architecture}.{suffix}"),
+                        ramforge_core::MetadataValue::UInt64(value),
+                    );
+                }
+            }
+        }
+        for (key, value) in extras {
+            metadata.insert((*key).to_string(), value.clone());
+        }
+        ramforge_core::GgufModel {
+            path: std::path::PathBuf::from("/tmp/fake-diagnostic.gguf"),
+            file_size: 1024,
+            version: 3,
+            metadata,
+            tensors: Vec::new(),
+            alignment: 32,
+            data_start_offset: 0,
+        }
+    }
+
+    fn loaded_metadata(
+        layer_count: u32,
+        head_count: u32,
+        kv_head_count: u32,
+        embedding_length: u32,
+        context_length: u32,
+    ) -> ForgeCoreModelMetadata {
+        ForgeCoreModelMetadata {
+            n_params: 0,
+            vocab_size: 0,
+            size_bytes: 0,
+            context_length,
+            embedding_length,
+            layer_count,
+            head_count,
+            kv_head_count,
+            load_mode: forge_core::ModelLoadMode::Mmap,
+            use_extra_bufts: false,
+            effective_gpu_layers: layer_count,
+            gpu_transformer_layers: layer_count,
+            cpu_transformer_layers: 0,
+            output_device_type: "gpu".to_string(),
+            description: "test".to_string(),
+        }
+    }
+
+    #[test]
+    fn compatibility_diagnostic_classifies_supported_models_and_config() {
+        let config = CudaPagedKvConfig::default();
+        for architecture in CUDA_PAGED_KV_SUPPORTED_ARCHITECTURES {
+            let gguf = diagnostic_gguf(Some(architecture), true, &[]);
+            let plan = inspect_architecture(&gguf);
+            let diagnostic =
+                diagnose_model_compatibility(&gguf, Some(&plan), &config);
+            assert_eq!(
+                diagnostic.code,
+                CudaPagedKvCompatibilityCode::Supported,
+                "{architecture}: {diagnostic:?}"
+            );
+            assert_eq!(diagnostic.architecture.as_deref(), Some(architecture));
+            assert!(diagnostic.detected_features.is_empty());
+            assert_eq!(diagnostic.kv_type_k, "f16");
+            assert_eq!(diagnostic.block_tokens, 3);
+            assert!(validate_model_preflight(&gguf, Some(&plan), &config).is_ok());
+        }
+
+        let invalid_dtype = CudaPagedKvConfig {
+            kv_type_k: KvCacheType::Q8_0,
+            kv_type_v: KvCacheType::Q8_0,
+            ..Default::default()
+        };
+        let gguf = diagnostic_gguf(Some("qwen2"), true, &[]);
+        let diagnostic = diagnose_model_compatibility(&gguf, None, &invalid_dtype);
+        assert_eq!(
+            diagnostic.code,
+            CudaPagedKvCompatibilityCode::UnsupportedKvDtype
+        );
+        assert!(matches!(
+            validate_model_preflight(&gguf, None, &invalid_dtype),
+            Err(CudaPagedKvError::Unsupported(_))
+        ));
+
+        let invalid_block = CudaPagedKvConfig {
+            block_tokens: 0,
+            ..Default::default()
+        };
+        let diagnostic = diagnose_model_compatibility(&gguf, None, &invalid_block);
+        assert_eq!(
+            diagnostic.code,
+            CudaPagedKvCompatibilityCode::InvalidBlockConfiguration
+        );
+        let invalid_vram = CudaPagedKvConfig {
+            vram_budget_bytes: Some(1024),
+            vram_headroom_bytes: 2048,
+            ..Default::default()
+        };
+        let diagnostic = diagnose_model_compatibility(&gguf, None, &invalid_vram);
+        assert_eq!(
+            diagnostic.code,
+            CudaPagedKvCompatibilityCode::InvalidVramConfiguration
+        );
+    }
+
+    #[test]
+    fn compatibility_diagnostic_detects_layout_features_and_bad_geometry() {
+        let config = CudaPagedKvConfig::default();
+
+        let deepseek = diagnostic_gguf(
+            Some("deepseek2"),
+            true,
+            &[
+                (
+                    "deepseek2.attention.kv_lora_rank",
+                    ramforge_core::MetadataValue::UInt64(512),
+                ),
+                (
+                    "deepseek2.attention.key_length",
+                    ramforge_core::MetadataValue::UInt64(192),
+                ),
+                (
+                    "deepseek2.attention.value_length",
+                    ramforge_core::MetadataValue::UInt64(128),
+                ),
+            ],
+        );
+        let diagnostic = diagnose_model_compatibility(&deepseek, None, &config);
+        assert_eq!(
+            diagnostic.code,
+            CudaPagedKvCompatibilityCode::UnsupportedArchitecture
+        );
+        assert!(diagnostic.detected_features.iter().any(|f| f == "mla"));
+        assert!(diagnostic
+            .detected_features
+            .iter()
+            .any(|f| f == "nonstandard_kv_head_dimensions"));
+        assert!(diagnostic.detail.contains("deepseek2"));
+        assert!(matches!(
+            validate_model_preflight(&deepseek, None, &config),
+            Err(CudaPagedKvError::Unsupported(_))
+        ));
+
+        let lfm3 = diagnostic_gguf(
+            Some("lfm3"),
+            true,
+            &[
+                (
+                    "lfm3.attention.sliding_window",
+                    ramforge_core::MetadataValue::UInt64(256),
+                ),
+                (
+                    "lfm3.attention.head_count_kv",
+                    ramforge_core::MetadataValue::Array(ramforge_core::types::ArrayValue {
+                        element_type: ramforge_core::types::GgufValueType::UInt32,
+                        values: vec![
+                            ramforge_core::MetadataValue::UInt32(0),
+                            ramforge_core::MetadataValue::UInt32(4),
+                        ],
+                    }),
+                ),
+            ],
+        );
+        let diagnostic = diagnose_model_compatibility(&lfm3, None, &config);
+        assert_eq!(
+            diagnostic.code,
+            CudaPagedKvCompatibilityCode::UnsupportedArchitecture
+        );
+        assert!(diagnostic
+            .detected_features
+            .iter()
+            .any(|f| f == "sliding_window"));
+        assert!(diagnostic
+            .detected_features
+            .iter()
+            .any(|f| f == "heterogeneous_layer_geometry"));
+
+        for (key, value, expected_feature) in [
+            (
+                "qwen2.attention.logit_softcapping",
+                ramforge_core::MetadataValue::Float32(30.0),
+                "logit_softcapping",
+            ),
+            (
+                "qwen2.attention.max_alibi_bias",
+                ramforge_core::MetadataValue::Float32(8.0),
+                "alibi",
+            ),
+            (
+                "qwen2.attention.key_length",
+                ramforge_core::MetadataValue::UInt64(128),
+                "nonstandard_kv_head_dimensions",
+            ),
+            (
+                "qwen2.ple.heads_per_ngram",
+                ramforge_core::MetadataValue::UInt64(2),
+                "ple",
+            ),
+            (
+                "qwen2.attention.sliding_window",
+                ramforge_core::MetadataValue::UInt64(32),
+                "sliding_window",
+            ),
+        ] {
+            let gguf = diagnostic_gguf(Some("qwen2"), true, &[(key, value)]);
+            let diagnostic = diagnose_model_compatibility(&gguf, None, &config);
+            assert_eq!(
+                diagnostic.code,
+                CudaPagedKvCompatibilityCode::UnsupportedAttentionLayout,
+                "{key}: {diagnostic:?}"
+            );
+            assert!(
+                diagnostic
+                    .detected_features
+                    .iter()
+                    .any(|feature| feature == expected_feature),
+                "{key}: {:?}",
+                diagnostic.detected_features
+            );
+            assert!(matches!(
+                validate_model_preflight(&gguf, None, &config),
+                Err(CudaPagedKvError::Unsupported(_))
+            ));
+        }
+
+        // Zero-valued softcap/SWA metadata does not select an unsupported layout.
+        let zero_softcap = diagnostic_gguf(
+            Some("qwen2"),
+            true,
+            &[(
+                "qwen2.attention.logit_softcapping",
+                ramforge_core::MetadataValue::Float32(0.0),
+            )],
+        );
+        assert_eq!(
+            diagnose_model_compatibility(&zero_softcap, None, &config).code,
+            CudaPagedKvCompatibilityCode::Supported
+        );
+
+        let missing = diagnostic_gguf(Some("llama"), false, &[]);
+        let diagnostic = diagnose_model_compatibility(&missing, None, &config);
+        assert_eq!(
+            diagnostic.code,
+            CudaPagedKvCompatibilityCode::MissingGeometryMetadata
+        );
+        assert!(diagnostic.detected_features.iter().any(|f| f.starts_with("missing_")));
+        assert!(matches!(
+            validate_model_preflight(&missing, None, &config),
+            Err(CudaPagedKvError::InvalidLayout(_))
+        ));
+
+        let bad_heads = diagnostic_gguf(
+            Some("qwen2"),
+            true,
+            &[(
+                "qwen2.attention.head_count",
+                ramforge_core::MetadataValue::UInt64(7),
+            )],
+        );
+        assert_eq!(
+            diagnose_model_compatibility(&bad_heads, None, &config).code,
+            CudaPagedKvCompatibilityCode::InvalidHeadGeometry
+        );
+        let large_dim = diagnostic_gguf(
+            Some("qwen2"),
+            true,
+            &[
+                (
+                    "qwen2.attention.head_count",
+                    ramforge_core::MetadataValue::UInt64(2),
+                ),
+                (
+                    "qwen2.attention.head_count_kv",
+                    ramforge_core::MetadataValue::UInt64(2),
+                ),
+                (
+                    "qwen2.embedding_length",
+                    ramforge_core::MetadataValue::UInt64(2048),
+                ),
+            ],
+        );
+        let diagnostic = diagnose_model_compatibility(&large_dim, None, &config);
+        assert_eq!(
+            diagnostic.code,
+            CudaPagedKvCompatibilityCode::UnsupportedHeadDimension
+        );
+        assert!(diagnostic.detail.contains("head_dim 1024"));
+    }
+
+    #[test]
+    fn compatibility_diagnostic_rejects_plan_model_mismatch_and_stale_metadata() {
+        let config = CudaPagedKvConfig::default();
+        let gguf = diagnostic_gguf(Some("llama"), true, &[]);
+        let mut wrong_name = inspect_architecture(&gguf);
+        wrong_name.architecture = Some("qwen2".to_string());
+        let diagnostic = diagnose_model_compatibility(&gguf, Some(&wrong_name), &config);
+        assert_eq!(
+            diagnostic.code,
+            CudaPagedKvCompatibilityCode::ModelMetadataMismatch
+        );
+        assert!(diagnostic.detail.contains("runtime plan architecture"));
+        assert!(matches!(
+            validate_model_preflight(&gguf, Some(&wrong_name), &config),
+            Err(CudaPagedKvError::InvalidConfiguration(_))
+        ));
+
+        let mut wrong_geometry = inspect_architecture(&gguf);
+        wrong_geometry.layer_count = Some(4);
+        let diagnostic = diagnose_model_compatibility(&gguf, Some(&wrong_geometry), &config);
+        assert_eq!(
+            diagnostic.code,
+            CudaPagedKvCompatibilityCode::ModelMetadataMismatch
+        );
+        assert!(diagnostic.detail.contains("layer_count"));
+        assert!(matches!(
+            validate_model_preflight(&gguf, Some(&wrong_geometry), &config),
+            Err(CudaPagedKvError::InvalidConfiguration(_))
+        ));
+
+        let missing = diagnostic_gguf(None, false, &[]);
+        assert_eq!(
+            diagnose_model_compatibility(&missing, Some(&inspect_architecture(&gguf)), &config)
+                .code,
+            CudaPagedKvCompatibilityCode::ModelMetadataUnavailable
+        );
+
+        let plan = inspect_architecture(&gguf);
+        let loaded = loaded_metadata(2, 8, 2, 64, 128);
+        assert!(validate_model_metadata_binding(&loaded, Some(&plan)).is_ok());
+        let stale = loaded_metadata(3, 8, 2, 64, 128);
+        let error = validate_model_metadata_binding(&stale, Some(&plan))
+            .expect_err("stale layer count must be rejected");
+        assert!(matches!(error, CudaPagedKvError::InvalidConfiguration(_)));
+        assert!(error.to_string().contains("layer_count"));
+        let stale_context = loaded_metadata(2, 8, 2, 64, 256);
+        let error = validate_model_metadata_binding(&stale_context, Some(&plan))
+            .expect_err("stale context length must be rejected");
+        assert!(error.to_string().contains("context_max"));
     }
 }

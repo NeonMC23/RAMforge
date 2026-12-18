@@ -214,18 +214,21 @@ pub use crate::shared_budget::{
     SharedMemoryBudget, SHARED_BUDGET_SCHEMA_VERSION,
 };
 pub use crate::cuda_paged_kv::{
-    kv_cache_type_to_dtype, layout_for_model, validate_model_preflight, CudaPagedKvAttachment,
+    diagnose_model_compatibility, kv_cache_type_to_dtype, layout_for_model,
+    validate_model_metadata_binding, validate_model_preflight, CudaPagedKvAttachment,
     CudaPagedKvBlockObservationSnapshot, CudaPagedKvBlockSnapshot, CudaPagedKvBlockState,
-    CudaPagedKvCleanupReport, CudaPagedKvConfig, CudaPagedKvConsistencyCheck,
-    CudaPagedKvCopyObservationSnapshot, CudaPagedKvCopyReport, CudaPagedKvCowCapability,
-    CudaPagedKvCowReport, CudaPagedKvError, CudaPagedKvEvictionPolicy,
-    CudaPagedKvEvictionReport, CudaPagedKvEvictionSkip, CudaPagedKvLayoutSnapshot,
-    CudaPagedKvLogicalBlockBinding, CudaPagedKvManager, CudaPagedKvNativeStateSnapshot,
-    CudaPagedKvPendingReleaseReport, CudaPagedKvPoolCounters, CudaPagedKvPoolCounts,
-    CudaPagedKvReleaseCompletionSnapshot, CudaPagedKvSequenceReleaseReport,
-    CudaPagedKvSequenceSnapshot, CudaPagedKvSnapshot, LogitProbeReport, LogitProbeStep,
-    NativeStreamingObservationSnapshot, NativeStreamingStateSnapshot,
-    CUDA_PAGED_KV_CONTRACT_VERSION, CUDA_PAGED_KV_SCHEMA_VERSION,
+    CudaPagedKvCleanupReport, CudaPagedKvCompatibilityCode, CudaPagedKvCompatibilityDiagnostic,
+    CudaPagedKvConfig, CudaPagedKvConsistencyCheck, CudaPagedKvCopyObservationSnapshot,
+    CudaPagedKvCopyReport, CudaPagedKvCowCapability, CudaPagedKvCowReport, CudaPagedKvError,
+    CudaPagedKvEvictionPolicy, CudaPagedKvEvictionReport, CudaPagedKvEvictionSkip,
+    CudaPagedKvLayoutSnapshot, CudaPagedKvLogicalBlockBinding, CudaPagedKvManager,
+    CudaPagedKvNativeStateSnapshot, CudaPagedKvPendingReleaseReport, CudaPagedKvPoolCounters,
+    CudaPagedKvPoolCounts, CudaPagedKvReleaseCompletionSnapshot,
+    CudaPagedKvSequenceReleaseReport, CudaPagedKvSequenceSnapshot, CudaPagedKvSnapshot,
+    LogitProbeReport, LogitProbeStep, NativeStreamingObservationSnapshot,
+    NativeStreamingStateSnapshot, CUDA_PAGED_KV_CONTRACT_VERSION,
+    CUDA_PAGED_KV_DIAGNOSTIC_SCHEMA_VERSION, CUDA_PAGED_KV_SCHEMA_VERSION,
+    CUDA_PAGED_KV_SUPPORTED_ARCHITECTURES,
 };
 pub use crate::cuda_paged_kv_bench::{
     cuda_paged_kv_benchmark_plan, cuda_paged_kv_benchmark_plan_with_sequence_max,
@@ -254,12 +257,13 @@ pub use crate::gpu_admission::{
     GpuAdmissionState, GpuPagedKvAdmissionRequest, GPU_ADMISSION_SCHEMA_VERSION,
 };
 pub use crate::gpu_operational::{
-    inspect_cuda_paged_kv_readiness, orchestrate_paged_kv_cleanup, CudaPagedKvReadinessReport,
-    GpuCapabilityAssessment, GpuCleanupFailure, GpuCleanupStage, GpuDeviceReadiness,
-    GpuOperationalError, GpuOperationalFault, GpuOperationalSnapshot, GpuOperationalState,
-    GpuOperationalTracker, GpuOperationalTransition, GpuOperationalTrigger,
-    GpuReadinessInspectionError, GpuRecoveryOutcome, GPU_OPERATIONAL_HISTORY_CAPACITY,
-    GPU_OPERATIONAL_SCHEMA_VERSION,
+    assess_cuda_paged_kv_capacity, inspect_cuda_paged_kv_readiness,
+    orchestrate_paged_kv_cleanup, CudaPagedKvCapacityAssessment, CudaPagedKvCapacityCode,
+    CudaPagedKvReadinessReport, GpuCapabilityAssessment, GpuCleanupFailure, GpuCleanupStage,
+    GpuDeviceReadiness, GpuOperationalError, GpuOperationalFault, GpuOperationalSnapshot,
+    GpuOperationalState, GpuOperationalTracker, GpuOperationalTransition,
+    GpuOperationalTrigger, GpuReadinessInspectionError, GpuRecoveryOutcome,
+    GPU_OPERATIONAL_HISTORY_CAPACITY, GPU_OPERATIONAL_SCHEMA_VERSION,
 };
 pub use crate::gpu_runtime::{
     discover_r12_gpu, loaded_cuda_library_paths, GpuAdapterError, GpuDeviceCapabilitiesSnapshot,

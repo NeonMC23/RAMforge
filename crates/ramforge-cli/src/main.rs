@@ -18465,6 +18465,27 @@ fn run_kv(command: KvCommands) -> anyhow::Result<()> {
                     report.model_configuration_reason,
                     report.layout.as_ref().map(|layout| layout.total_block_bytes)
                 );
+                if let Some(diagnostic) = report.model_configuration_diagnostic.as_ref() {
+                    println!(
+                        "  model_diagnostic: code={} architecture={:?} plan_architecture={:?} features={:?} detail={}",
+                        diagnostic.code.label(),
+                        diagnostic.architecture,
+                        diagnostic.plan_architecture,
+                        diagnostic.detected_features,
+                        diagnostic.detail
+                    );
+                }
+                if let Some(capacity) = report.capacity_assessment.as_ref() {
+                    println!(
+                        "  capacity_assessment: code={} artifact_bytes={} device_total={:?} device_free={:?} effective_ledger={:?} detail={}",
+                        capacity.code.label(),
+                        capacity.artifact_bytes,
+                        capacity.device_total_bytes,
+                        capacity.device_free_bytes,
+                        capacity.effective_ledger_capacity_bytes,
+                        capacity.detail
+                    );
+                }
                 if let Some(discovery) = report.device_discovery.as_ref() {
                     println!(
                         "  device_discovery: driver_available={} driver_version={} cuda_devices={} selected={} selection_error={:?}",

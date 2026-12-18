@@ -13,8 +13,9 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::cuda_paged_kv::{
-    layout_for_model, validate_model_preflight, CudaPagedKvAttachment, CudaPagedKvCleanupReport,
-    CudaPagedKvConfig, CudaPagedKvLayoutSnapshot,
+    diagnose_model_compatibility, layout_for_model, validate_model_preflight,
+    CudaPagedKvAttachment, CudaPagedKvCleanupReport, CudaPagedKvCompatibilityCode,
+    CudaPagedKvCompatibilityDiagnostic, CudaPagedKvConfig, CudaPagedKvLayoutSnapshot,
 };
 use crate::forgecore::{ForgeCoreModelMetadata, ForgeCoreSession};
 use crate::gpu_runtime::{
@@ -1180,6 +1181,144 @@ pub enum GpuReadinessInspectionError {
     Configuration(String),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CudaPagedKvCapacityCode {
+    SufficientArtifactLowerBound,
+    InsufficientDeviceTotalForArtifactLowerBound,
+    InsufficientCurrentDeviceFreeForArtifactLowerBound,
+    DeviceUnavailable,
+    VramBudgetExceedsDeviceTotal,
+    VramLedgerCapacityZero,
+}
+
+impl CudaPagedKvCapacityCode {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::SufficientArtifactLowerBound => "sufficient_artifact_lower_bound",
+            Self::InsufficientDeviceTotalForArtifactLowerBound => {
+                "insufficient_device_total_for_artifact_lower_bound"
+            }
+            Self::InsufficientCurrentDeviceFreeForArtifactLowerBound => {
+                "insufficient_current_device_free_for_artifact_lower_bound"
+            }
+            Self::DeviceUnavailable => "device_unavailable",
+            Self::VramBudgetExceedsDeviceTotal => "vram_budget_exceeds_device_total",
+            Self::VramLedgerCapacityZero => "vram_ledger_capacity_zero",
+        }
+    }
+}
+
+/// Bounded read-only capacity assessment for a model artifact and the
+/// configured paged-KV ledger. The model file size is only a conservative
+/// weight-storage lower bound; compute buffers, alignment and other device
+/// allocations are not included, and readiness never initializes a runtime.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CudaPagedKvCapacityAssessment {
+    pub schema_version: u32,
+    pub code: CudaPagedKvCapacityCode,
+    pub artifact_bytes: u64,
+    pub device_total_bytes: Option<u64>,
+    pub device_free_bytes: Option<u64>,
+    pub configured_vram_budget_bytes: Option<u64>,
+    pub vram_headroom_bytes: u64,
+    pub effective_ledger_capacity_bytes: Option<u64>,
+    pub artifact_fits_device_total_lower_bound: Option<bool>,
+    pub artifact_fits_device_free_lower_bound: Option<bool>,
+    pub detail: String,
+}
+
+pub fn assess_cuda_paged_kv_capacity(
+    artifact_bytes: u64,
+    config: &CudaPagedKvConfig,
+    device: Option<&GpuDeviceSnapshot>,
+) -> CudaPagedKvCapacityAssessment {
+    let device_total = device.and_then(|value| (value.total_bytes > 0).then_some(value.total_bytes));
+    // Read-only device discovery does not initialize the device; some drivers
+    // report no usable current-free figure until initialization. Treat zero as
+    // unknown rather than fabricating a zero-capacity verdict.
+    let device_free = device.and_then(|value| (value.free_bytes > 0).then_some(value.free_bytes));
+    let fits_total = device_total.map(|total| artifact_bytes <= total);
+    let fits_free = device_free.map(|free| artifact_bytes <= free);
+    let effective_ledger = match config.vram_budget_bytes {
+        Some(capacity) => Some(capacity.saturating_sub(config.vram_headroom_bytes)),
+        None => device_free.map(|free| free.saturating_sub(config.vram_headroom_bytes)),
+    };
+    let budget_exceeds_total = matches!(
+        (config.vram_budget_bytes, device_total),
+        (Some(capacity), Some(total)) if capacity > total
+    );
+    let (code, detail) = if budget_exceeds_total {
+        (
+            CudaPagedKvCapacityCode::VramBudgetExceedsDeviceTotal,
+            format!(
+                "configured paged-KV VRAM budget {} exceeds selected device total {}",
+                config.vram_budget_bytes.unwrap_or(0),
+                device_total.unwrap_or(0)
+            ),
+        )
+    } else if device_total.is_none() {
+        (
+            CudaPagedKvCapacityCode::DeviceUnavailable,
+            "no selected CUDA device with a reported total capacity is available for a read-only capacity comparison"
+                .to_string(),
+        )
+    } else if fits_total == Some(false) {
+        (
+            CudaPagedKvCapacityCode::InsufficientDeviceTotalForArtifactLowerBound,
+            format!(
+                "model artifact lower bound {} exceeds selected device total {}; all-GPU paged-KV execution cannot fit without a larger device or smaller artifact",
+                artifact_bytes,
+                device_total.unwrap_or(0)
+            ),
+        )
+    } else if fits_free == Some(false) {
+        (
+            CudaPagedKvCapacityCode::InsufficientCurrentDeviceFreeForArtifactLowerBound,
+            format!(
+                "model artifact lower bound {} exceeds currently free device memory {} (total {}); free memory or use a smaller artifact before attempting a full-GPU load",
+                artifact_bytes,
+                device_free.unwrap_or(0),
+                device_total.unwrap_or(0)
+            ),
+        )
+    } else if effective_ledger == Some(0) {
+        (
+            CudaPagedKvCapacityCode::VramLedgerCapacityZero,
+            format!(
+                "effective paged-KV ledger capacity is zero after {} bytes of configured headroom",
+                config.vram_headroom_bytes
+            ),
+        )
+    } else {
+        (
+            CudaPagedKvCapacityCode::SufficientArtifactLowerBound,
+            format!(
+                "model artifact lower bound {} fits selected device total {}; current free memory is {} and effective paged-KV ledger capacity is {:?} (weights/compute/native allocations remain outside the ledger)",
+                artifact_bytes,
+                device_total.unwrap_or(0),
+                device_free
+                    .map(|value| value.to_string())
+                    .unwrap_or_else(|| "not reported by read-only discovery".to_string()),
+                effective_ledger
+            ),
+        )
+    };
+    CudaPagedKvCapacityAssessment {
+        schema_version: 1,
+        code,
+        artifact_bytes,
+        device_total_bytes: device_total,
+        device_free_bytes: device_free,
+        configured_vram_budget_bytes: config.vram_budget_bytes,
+        vram_headroom_bytes: config.vram_headroom_bytes,
+        effective_ledger_capacity_bytes: effective_ledger,
+        artifact_fits_device_total_lower_bound: fits_total,
+        artifact_fits_device_free_lower_bound: fits_free,
+        detail,
+    }
+}
+
 /// Read-only readiness and model/config compatibility report for operators.
 /// It discovers devices through forgeCORE without initializing a runtime,
 /// allocating resources or probing native paged-KV procedures. Live admission
@@ -1196,6 +1335,10 @@ pub struct CudaPagedKvReadinessReport {
     pub layout: Option<CudaPagedKvLayoutSnapshot>,
     pub model_configuration_capability: R12CapabilityState,
     pub model_configuration_reason: Option<String>,
+    #[serde(default)]
+    pub model_configuration_diagnostic: Option<CudaPagedKvCompatibilityDiagnostic>,
+    #[serde(default)]
+    pub capacity_assessment: Option<CudaPagedKvCapacityAssessment>,
     pub device_discovery: Option<R12GpuDiscoveryReport>,
     pub discovery_error: Option<String>,
     pub selected_cuda_device: Option<GpuDeviceSnapshot>,
@@ -1244,28 +1387,42 @@ pub fn inspect_cuda_paged_kv_readiness(
         output_device_type: String::new(),
         description: String::new(),
     };
-    let (model_configuration_capability, model_configuration_reason, layout) =
-        match validate_model_preflight(&gguf, Some(&architecture), config)
-            .and_then(|_| layout_for_model(&metadata, config))
-        {
-            Ok(layout) => match layout.validate() {
-                Ok(derived) => (
-                    R12CapabilityState::Supported,
-                    None,
-                    Some(CudaPagedKvLayoutSnapshot::from_layout(&layout, &derived)),
-                ),
+    let model_configuration_diagnostic =
+        Some(diagnose_model_compatibility(&gguf, Some(&architecture), config));
+    let (model_configuration_capability, model_configuration_reason, layout) = {
+        let diagnostic = model_configuration_diagnostic
+            .as_ref()
+            .expect("diagnostic constructed above");
+        if diagnostic.code != CudaPagedKvCompatibilityCode::Supported {
+            (
+                R12CapabilityState::Unsupported,
+                Some(diagnostic.detail.clone()),
+                None,
+            )
+        } else {
+            match validate_model_preflight(&gguf, Some(&architecture), config)
+                .and_then(|_| layout_for_model(&metadata, config))
+            {
+                Ok(layout) => match layout.validate() {
+                    Ok(derived) => (
+                        R12CapabilityState::Supported,
+                        None,
+                        Some(CudaPagedKvLayoutSnapshot::from_layout(&layout, &derived)),
+                    ),
+                    Err(error) => (
+                        R12CapabilityState::Unsupported,
+                        Some(error.to_string()),
+                        None,
+                    ),
+                },
                 Err(error) => (
                     R12CapabilityState::Unsupported,
                     Some(error.to_string()),
                     None,
                 ),
-            },
-            Err(error) => (
-                R12CapabilityState::Unsupported,
-                Some(error.to_string()),
-                None,
-            ),
-        };
+            }
+        }
+    };
     let effective_selector = selector.or(config.device_selector.as_deref());
     let (device_discovery, discovery_error, selected_cuda_device, device_readiness, native_paged_kv_capability, native_paged_kv_reason, paths, sha256) =
         match discover_r12_gpu(effective_selector) {
@@ -1304,6 +1461,11 @@ pub fn inspect_cuda_paged_kv_readiness(
                 )
             }
         };
+    let capacity_assessment = Some(assess_cuda_paged_kv_capacity(
+        gguf.file_size,
+        config,
+        selected_cuda_device.as_ref(),
+    ));
     Ok(CudaPagedKvReadinessReport {
         schema_version: GPU_OPERATIONAL_SCHEMA_VERSION,
         model_path: model_path.to_string_lossy().into_owned(),
@@ -1314,6 +1476,8 @@ pub fn inspect_cuda_paged_kv_readiness(
         layout,
         model_configuration_capability,
         model_configuration_reason,
+        model_configuration_diagnostic,
+        capacity_assessment,
         device_discovery,
         discovery_error,
         selected_cuda_device,
@@ -1333,6 +1497,8 @@ pub fn inspect_cuda_paged_kv_readiness(
             "Read-only inspection performs forgeCORE device discovery only; it does not initialize a device, open a runtime, allocate memory or probe native R12.4 paged-KV procedures."
                 .to_string(),
             "model_configuration and device readiness/capability are reported separately; discovery or a compatible model layout does not claim native R12.4 support."
+                .to_string(),
+            "capacity_assessment uses the model artifact byte size only as a conservative weight-storage lower bound; it excludes compute buffers, alignment and native allocations and is not an execution guarantee."
                 .to_string(),
             "No live operational state, budget ledger or block pool exists in this inspection process; live admission is intentionally not evaluated."
                 .to_string(),
@@ -1664,5 +1830,76 @@ mod tests {
             wrong_device.native_paged_kv_capability,
             R12CapabilityState::Unavailable
         );
+    }
+
+    #[test]
+    fn capacity_assessment_classifies_artifact_and_ledger_limits() {
+        let config = CudaPagedKvConfig::default();
+        let device = device("available", false, true, true);
+        let sufficient = assess_cuda_paged_kv_capacity(1024 * 1024 * 1024, &config, Some(&device));
+        assert_eq!(
+            sufficient.code,
+            CudaPagedKvCapacityCode::SufficientArtifactLowerBound
+        );
+        assert_eq!(sufficient.artifact_fits_device_total_lower_bound, Some(true));
+        assert_eq!(sufficient.artifact_fits_device_free_lower_bound, Some(true));
+        assert_eq!(
+            sufficient.effective_ledger_capacity_bytes,
+            Some(device.free_bytes - config.vram_headroom_bytes)
+        );
+
+        let exceeds_total =
+            assess_cuda_paged_kv_capacity(device.total_bytes + 1, &config, Some(&device));
+        assert_eq!(
+            exceeds_total.code,
+            CudaPagedKvCapacityCode::InsufficientDeviceTotalForArtifactLowerBound
+        );
+        assert_eq!(exceeds_total.artifact_fits_device_total_lower_bound, Some(false));
+
+        let exceeds_free =
+            assess_cuda_paged_kv_capacity(device.free_bytes + 1, &config, Some(&device));
+        assert_eq!(
+            exceeds_free.code,
+            CudaPagedKvCapacityCode::InsufficientCurrentDeviceFreeForArtifactLowerBound
+        );
+        assert_eq!(exceeds_free.artifact_fits_device_total_lower_bound, Some(true));
+        assert_eq!(exceeds_free.artifact_fits_device_free_lower_bound, Some(false));
+
+        let budget_too_large = CudaPagedKvConfig {
+            vram_budget_bytes: Some(device.total_bytes + 1),
+            vram_headroom_bytes: 0,
+            ..Default::default()
+        };
+        assert_eq!(
+            assess_cuda_paged_kv_capacity(1024, &budget_too_large, Some(&device)).code,
+            CudaPagedKvCapacityCode::VramBudgetExceedsDeviceTotal
+        );
+
+        let zero_ledger = CudaPagedKvConfig {
+            vram_headroom_bytes: device.free_bytes,
+            ..Default::default()
+        };
+        assert_eq!(
+            assess_cuda_paged_kv_capacity(1024, &zero_ledger, Some(&device)).code,
+            CudaPagedKvCapacityCode::VramLedgerCapacityZero
+        );
+
+        let no_device = assess_cuda_paged_kv_capacity(1024, &config, None);
+        assert_eq!(no_device.code, CudaPagedKvCapacityCode::DeviceUnavailable);
+        assert_eq!(no_device.artifact_fits_device_total_lower_bound, None);
+        assert_eq!(no_device.effective_ledger_capacity_bytes, None);
+
+        // Read-only discovery can report zero free bytes before initialization;
+        // that must be treated as unknown, not as a proven zero capacity.
+        let mut uninitialized = device;
+        uninitialized.free_bytes = 0;
+        let unknown_free = assess_cuda_paged_kv_capacity(1024, &config, Some(&uninitialized));
+        assert_eq!(
+            unknown_free.code,
+            CudaPagedKvCapacityCode::SufficientArtifactLowerBound
+        );
+        assert_eq!(unknown_free.device_free_bytes, None);
+        assert_eq!(unknown_free.artifact_fits_device_free_lower_bound, None);
+        assert_eq!(unknown_free.effective_ledger_capacity_bytes, None);
     }
 }
