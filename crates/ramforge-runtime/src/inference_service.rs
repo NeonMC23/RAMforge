@@ -5193,13 +5193,13 @@ impl Drop for InferenceService {
         // Never drop a live context while a pipeline transfer or pending slot
         // may still reference device memory.
         let _ = self.abort_staged_pipeline();
-        if self.cuda_paged_kv.is_some() {
-            if self.cleanup_cuda_paged_kv_attachment().is_err() {
-                if let Some(mut attachment) = self.cuda_paged_kv.take() {
-                    self.session = None;
-                    attachment.manager.finalize_after_context_drop();
-                    let _ = attachment.runtime.shutdown();
-                }
+        if self.cuda_paged_kv.is_some()
+            && self.cleanup_cuda_paged_kv_attachment().is_err()
+        {
+            if let Some(mut attachment) = self.cuda_paged_kv.take() {
+                self.session = None;
+                attachment.manager.finalize_after_context_drop();
+                let _ = attachment.runtime.shutdown();
             }
         }
     }

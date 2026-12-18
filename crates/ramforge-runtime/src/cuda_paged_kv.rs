@@ -1599,13 +1599,15 @@ pub fn layout_for_model(
             metadata.layer_count, metadata.head_count, metadata.kv_head_count
         )));
     }
-    if metadata.embedding_length == 0 || metadata.embedding_length % metadata.head_count != 0 {
+    if metadata.embedding_length == 0
+        || !metadata.embedding_length.is_multiple_of(metadata.head_count)
+    {
         return Err(CudaPagedKvError::InvalidLayout(format!(
             "embedding_length {} is not divisible by head_count {}",
             metadata.embedding_length, metadata.head_count
         )));
     }
-    if metadata.head_count % metadata.kv_head_count != 0 {
+    if !metadata.head_count.is_multiple_of(metadata.kv_head_count) {
         return Err(CudaPagedKvError::InvalidLayout(format!(
             "GQA geometry requires head_count {} divisible by kv_head_count {}",
             metadata.head_count, metadata.kv_head_count
