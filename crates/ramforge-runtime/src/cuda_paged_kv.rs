@@ -600,6 +600,10 @@ pub struct CudaPagedKvSequenceSnapshot {
     #[serde(default)]
     pub logical_mapping: Vec<CudaPagedKvLogicalBlockBinding>,
     #[serde(default)]
+    pub shared_block_count: u32,
+    #[serde(default)]
+    pub private_block_count: u32,
+    #[serde(default)]
     pub created_tick: u64,
     #[serde(default)]
     pub last_used_tick: u64,
@@ -716,6 +720,10 @@ pub struct CudaPagedKvPoolCounts {
     pub free_blocks: u32,
     pub reserved_blocks: u32,
     pub mapped_blocks: u32,
+    #[serde(default)]
+    pub shared_mapped_blocks: u32,
+    #[serde(default)]
+    pub private_mapped_blocks: u32,
     pub pending_release_blocks: u32,
     pub reusable_blocks: u32,
     pub blocked_free_blocks: u32,
@@ -740,6 +748,8 @@ pub struct CudaPagedKvPoolCounters {
     pub sequences_created_total: u64,
     pub sequences_completed_total: u64,
     pub sequences_cancelled_total: u64,
+    #[serde(default)]
+    pub sequences_unloaded_total: u64,
     pub allocation_failures_total: u64,
     pub budget_rejections_total: u64,
     pub reuse_rejections_total: u64,
@@ -1833,8 +1843,28 @@ impl CudaPagedKvManager {
         Ok(())
     }
 
+    fn sequence_block_ownership_counts(
+        blocks: &BTreeMap<u64, DeviceBlock>,
+        record: &DeviceSequence,
+    ) -> (u32, u32) {
+        let mut shared = 0u32;
+        let mut private = 0u32;
+        for binding in &record.blocks {
+            if let Some(block) = blocks.get(&binding.block_id) {
+                if block.owners.len() > 1 {
+                    shared = shared.saturating_add(1);
+                } else {
+                    private = private.saturating_add(1);
+                }
+            }
+        }
+        (shared, private)
+    }
+
     pub fn sequence_snapshot(&self, sequence: u32) -> Option<CudaPagedKvSequenceSnapshot> {
         let record = self.sequences.get(&sequence)?;
+        let (shared_block_count, private_block_count) =
+            Self::sequence_block_ownership_counts(&self.blocks, record);
         Some(CudaPagedKvSequenceSnapshot {
             sequence,
             managed_generation: record.generation,
@@ -1858,6 +1888,8 @@ impl CudaPagedKvManager {
                     assignment_generation: binding.assignment_generation,
                 })
                 .collect(),
+            shared_block_count,
+            private_block_count,
             created_tick: record.created_tick,
             last_used_tick: record.last_used_tick,
         })
@@ -2624,6 +2656,28 @@ impl CudaPagedKvManager {
         Ok(report)
     }
 
+    /// Explicitly unload a sequence: unbind it and release its private blocks
+    /// physically. Blocks still owned by sibling forks remain mapped/charged;
+    /// unique blocks are released through forgeCORE's completion contract and
+    /// any deferred release is drained before reporting success.
+    pub fn unload_sequence(
+        &mut self,
+        session: &mut ForgeCoreSession,
+        sequence: u32,
+    ) -> Result<CudaPagedKvSequenceReleaseReport, CudaPagedKvError> {
+        let mut report = self.unbind_sequence_core(session, sequence, false)?;
+        self.counters.sequences_unloaded_total =
+            self.counters.sequences_unloaded_total.saturating_add(1);
+        if let Err(error) = self.drain_pending_releases(session) {
+            report.errors.push(format!("drain pending releases: {error}"));
+            return Err(CudaPagedKvError::Native(format!(
+                "sequence {sequence} unloaded but pending-release drain failed: {}",
+                report.errors.join("; ")
+            )));
+        }
+        Ok(report)
+    }
+
     pub fn acquire_read_lease(
         &self,
         session: &ForgeCoreSession,
@@ -3073,7 +3127,14 @@ impl CudaPagedKvManager {
                     counts.reserved_blocks = counts.reserved_blocks.saturating_add(1)
                 }
                 CudaPagedKvBlockState::Mapped => {
-                    counts.mapped_blocks = counts.mapped_blocks.saturating_add(1)
+                    counts.mapped_blocks = counts.mapped_blocks.saturating_add(1);
+                    if block.owners.len() > 1 {
+                        counts.shared_mapped_blocks =
+                            counts.shared_mapped_blocks.saturating_add(1);
+                    } else {
+                        counts.private_mapped_blocks =
+                            counts.private_mapped_blocks.saturating_add(1);
+                    }
                 }
                 CudaPagedKvBlockState::PendingRelease => {
                     counts.pending_release_blocks =
@@ -3234,7 +3295,14 @@ impl CudaPagedKvManager {
                         pool_counts.reserved_blocks = pool_counts.reserved_blocks.saturating_add(1)
                     }
                     CudaPagedKvBlockState::Mapped => {
-                        pool_counts.mapped_blocks = pool_counts.mapped_blocks.saturating_add(1)
+                        pool_counts.mapped_blocks = pool_counts.mapped_blocks.saturating_add(1);
+                        if block.owners.len() > 1 {
+                            pool_counts.shared_mapped_blocks =
+                                pool_counts.shared_mapped_blocks.saturating_add(1);
+                        } else {
+                            pool_counts.private_mapped_blocks =
+                                pool_counts.private_mapped_blocks.saturating_add(1);
+                        }
                     }
                     CudaPagedKvBlockState::PendingRelease => {
                         pool_counts.pending_release_blocks =
@@ -3301,6 +3369,8 @@ impl CudaPagedKvManager {
             .sequences
             .iter()
             .map(|(sequence, record)| {
+                let (shared_block_count, private_block_count) =
+                    Self::sequence_block_ownership_counts(&self.blocks, record);
                 let mut snapshot = self.sequence_snapshot(*sequence).unwrap_or_else(|| {
                     CudaPagedKvSequenceSnapshot {
                         sequence: *sequence,
@@ -3313,6 +3383,8 @@ impl CudaPagedKvManager {
                         native_capacity_tokens: None,
                         native_block_ids: None,
                         logical_mapping: Vec::new(),
+                        shared_block_count,
+                        private_block_count,
                         created_tick: record.created_tick,
                         last_used_tick: record.last_used_tick,
                     }

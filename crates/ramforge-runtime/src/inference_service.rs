@@ -364,6 +364,10 @@ pub struct CudaPagedKvSequenceReply {
     pub committed_tokens: u32,
     pub capacity_tokens: u32,
     pub block_ids: Vec<u64>,
+    #[serde(default)]
+    pub shared_block_count: u32,
+    #[serde(default)]
+    pub private_block_count: u32,
     pub last_logits: Vec<f32>,
     pub argmax: u32,
 }
@@ -732,6 +736,8 @@ fn cuda_paged_kv_reply(
         committed_tokens: snapshot.managed_committed_tokens,
         capacity_tokens: snapshot.capacity_tokens,
         block_ids: snapshot.managed_block_ids,
+        shared_block_count: snapshot.shared_block_count,
+        private_block_count: snapshot.private_block_count,
         last_logits: logits.to_vec(),
         argmax: argmax(logits),
     })
@@ -2075,10 +2081,16 @@ impl InferenceService {
             }
         };
         if let Err(error) = attachment.manager.drain_pending_releases(session) {
-            self.cuda_paged_kv_operational.record_operation_error(
+            let original = error.to_string();
+            return Err(escalate_operation_failure(
+                &mut self.cuda_paged_kv_operational,
                 "finish_sequence.drain_pending",
-                &error.to_string(),
-            );
+                original.clone(),
+                "pending_release_drain_failed",
+                format!(
+                    "finish_sequence unbound sequence {sequence} but pending-release drain failed; accounting may be incomplete: {original}"
+                ),
+            ));
         }
         Ok(report)
     }
@@ -2132,6 +2144,64 @@ impl InferenceService {
                         original.clone(),
                         "sequence_cancel_failed",
                         format!("cancel_sequence failed with runtime-level error: {original}"),
+                    ))
+                }
+            }
+        }
+    }
+
+    /// Explicitly unload one sequence: unbind it and physically release its
+    /// unique blocks while blocks shared with sibling forks stay mapped and
+    /// charged. Pending deferred releases are drained before success; an
+    /// unresolved completion escalates rather than reporting clean unload.
+    #[allow(clippy::result_large_err)]
+    pub fn cuda_paged_kv_unload_sequence(
+        &mut self,
+        sequence: u32,
+    ) -> Result<CudaPagedKvSequenceReleaseReport, ServiceError> {
+        if self.state != ServiceState::Ready {
+            return Err(ServiceError::InvalidState {
+                expected: "ready".to_string(),
+                actual: self.state,
+            });
+        }
+        self.require_cuda_paged_kv_ready("unload_sequence")?;
+        let session = self
+            .session
+            .as_mut()
+            .ok_or_else(|| ServiceError::InvalidState {
+                expected: "session ready".to_string(),
+                actual: self.state,
+            })?;
+        let attachment = self.cuda_paged_kv.as_mut().ok_or_else(|| {
+            ServiceError::InvalidState {
+                expected: "CUDA paged-KV attachment".to_string(),
+                actual: self.state,
+            }
+        })?;
+        match attachment.manager.unload_sequence(session, sequence) {
+            Ok(report) => Ok(report),
+            Err(error) => {
+                let local = matches!(
+                    error,
+                    CudaPagedKvError::InvalidSequence(_)
+                        | CudaPagedKvError::BlockNotFound(_)
+                        | CudaPagedKvError::InvalidConfiguration(_)
+                        | CudaPagedKvError::Unsupported(_)
+                );
+                let original = error.to_string();
+                let mapped = cuda_paged_kv_service_error(error);
+                if local {
+                    self.cuda_paged_kv_operational
+                        .record_operation_error("unload_sequence", &original);
+                    Err(mapped)
+                } else {
+                    Err(escalate_operation_failure(
+                        &mut self.cuda_paged_kv_operational,
+                        "unload_sequence",
+                        original.clone(),
+                        "sequence_unload_failed",
+                        format!("unload_sequence failed with runtime-level error: {original}"),
                     ))
                 }
             }
