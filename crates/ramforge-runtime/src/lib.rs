@@ -249,7 +249,7 @@ pub use crate::device_budget::{
 };
 pub use crate::gpu_admission::{
     evaluate_gpu_paged_kv_admission, reject_admission_without_runtime, GpuAdmissionContext,
-    GpuAdmissionDecision, GpuAdmissionOperation, GpuAdmissionRejection,
+    GpuAdmissionCowBlock, GpuAdmissionDecision, GpuAdmissionOperation, GpuAdmissionRejection,
     GpuAdmissionRejectionCode, GpuAdmissionSequenceState, GpuAdmissionSnapshot,
     GpuAdmissionState, GpuPagedKvAdmissionRequest, GPU_ADMISSION_SCHEMA_VERSION,
 };

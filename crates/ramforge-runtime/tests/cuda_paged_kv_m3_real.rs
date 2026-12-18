@@ -10,8 +10,8 @@ use ramforge_runtime::{
     layout_for_model, CudaPagedKvBenchmarkInput, CudaPagedKvConfig, CudaPagedKvError,
     CudaPagedKvEvictionPolicy, CudaPagedKvManager, DeviceMemoryBudget, DeviceRegistry,
     DeviceSelection, ExecutionConfig, FlashAttentionMode, ForgeCoreContextOptions,
-    ForgeCoreModel, ForgeCoreModelOptions, InferenceService, KvCacheType, R12GpuRuntime,
-    SharedMemoryBudget,
+    ForgeCoreModel, ForgeCoreModelOptions, GpuAdmissionRejectionCode, GpuPagedKvAdmissionRequest,
+    InferenceService, KvCacheType, R12GpuRuntime, ServiceError, SharedMemoryBudget,
 };
 
 fn model_path() -> Option<PathBuf> {
@@ -908,4 +908,356 @@ fn cuda_paged_kv_m3_finalize_after_context_drop_waits_for_destroyed_completion()
     assert_eq!(stats.inflight_operations, 0);
     assert_eq!(stats.active_leases, 0);
     runtime.shutdown().expect("runtime shutdown");
+}
+
+#[test]
+#[ignore = "requires FORGE_PAGED_KV_MODEL/FORGE_TEST_MODEL, CUDA R14 native build and RTX 3050"]
+fn cuda_paged_kv_m31_cow_aware_admission_and_manager_boundary_enforcement() {
+    let Some(path) = model_path() else {
+        eprintln!("SKIP: model not set");
+        return;
+    };
+    let input = benchmark_input(&path);
+    let block_bytes = paged_block_bytes(&path, &input);
+    let plan = cuda_paged_kv_benchmark_plan_with_sequence_max(
+        &path,
+        &input,
+        FlashAttentionMode::Disabled,
+        true,
+        2,
+    )
+    .expect("paged plan");
+    let config = CudaPagedKvConfig {
+        block_tokens: input.block_tokens,
+        kv_type_k: input.kv_type,
+        kv_type_v: input.kv_type,
+        vram_budget_bytes: Some(block_bytes * 3),
+        vram_headroom_bytes: 0,
+        device_selector: Some("cuda:0".to_string()),
+        max_free_blocks: 0,
+        eviction_policy: CudaPagedKvEvictionPolicy::EvictFreeLru,
+    };
+    let mut service = InferenceService::new(plan)
+        .expect("service")
+        .with_cuda_paged_kv(config)
+        .expect("attach paged KV");
+    service.load().expect("load");
+    service.create_session().expect("session");
+    let reply0 = service
+        .cuda_paged_kv_begin_sequence(&[1, 2], Some(0), None)
+        .expect("begin seq0");
+    let seq0_blocks = reply0.block_ids.clone();
+    assert_eq!(seq0_blocks.len(), 1);
+    // Before fork, seq0's planned write is fully private: zero logical growth
+    // and zero COW demand, so it is accepted even with only spare capacity.
+    let pre_fork = service.cuda_paged_kv_preflight(
+        &GpuPagedKvAdmissionRequest::DecodeSequence {
+            sequence: 0,
+            continuation_tokens: 1,
+            device_selector: None,
+        },
+    );
+    assert!(pre_fork.accepted, "{pre_fork:?}");
+    assert_eq!(pre_fork.logical_new_blocks, 0);
+    assert_eq!(pre_fork.cow_blocks_required, 0);
+    assert_eq!(pre_fork.planned_physical_new_blocks, 0);
+    assert_eq!(pre_fork.new_blocks_required, 0);
+    assert_eq!(pre_fork.new_bytes_required, 0);
+    let fork = service
+        .cuda_paged_kv_fork_sequence(0, Some(1))
+        .expect("fork seq1 sharing seq0 prefix block");
+    assert_eq!(fork.managed_block_ids, seq0_blocks);
+    assert_eq!(fork.managed_committed_tokens, 2);
+    let token = reply0.argmax;
+
+    let before = service
+        .cuda_paged_kv_snapshot()
+        .expect("snapshot")
+        .expect("attached");
+    assert_eq!(before.budget.used_bytes, block_bytes);
+    assert_eq!(before.budget.available_bytes, block_bytes * 2);
+    assert!(before
+        .blocks
+        .iter()
+        .find(|block| block.block_id == seq0_blocks[0])
+        .is_some_and(|block| block.shared && block.owners == vec![0, 1]));
+    let seq0_before = before
+        .sequences
+        .iter()
+        .find(|sequence| sequence.sequence == 0)
+        .expect("seq0 snapshot")
+        .clone();
+    let seq1_before = before
+        .sequences
+        .iter()
+        .find(|sequence| sequence.sequence == 1)
+        .expect("seq1 snapshot")
+        .clone();
+    assert_eq!(
+        service.cuda_paged_kv_admission_snapshot().requests_total,
+        1
+    );
+
+    // Live admission context builder derives the COW-required shared page from
+    // the manager snapshot: committed 2 + continuation 1 stays in the existing
+    // page (no logical growth) but needs one private COW destination.
+    let accepted = service.cuda_paged_kv_preflight(
+        &GpuPagedKvAdmissionRequest::DecodeSequence {
+            sequence: 1,
+            continuation_tokens: 1,
+            device_selector: None,
+        },
+    );
+    assert!(accepted.accepted, "{accepted:?}");
+    assert_eq!(accepted.logical_blocks_required, 1);
+    assert_eq!(accepted.logical_new_blocks, 0);
+    assert_eq!(accepted.cow_blocks_required, 1);
+    assert_eq!(accepted.planned_physical_new_blocks, 1);
+    assert_eq!(accepted.planned_physical_blocks_total, 2);
+    assert_eq!(accepted.reusable_free_blocks_applied, 0);
+    assert_eq!(accepted.new_blocks_required, 1);
+    assert_eq!(accepted.new_bytes_required, block_bytes);
+    assert_eq!(accepted.available_bytes_at_evaluation, block_bytes * 2);
+    assert_eq!(accepted.reusable_free_blocks_available, 0);
+    assert_eq!(accepted.pending_release_blocks_at_evaluation, 0);
+    assert_eq!(accepted.blocked_free_blocks_at_evaluation, 0);
+    // Read-only preflight and accepted planning acquire no reservations.
+    assert_eq!(
+        service.cuda_paged_kv_admission_snapshot().requests_total,
+        1
+    );
+    let after_preflight = service
+        .cuda_paged_kv_snapshot()
+        .expect("snapshot")
+        .expect("attached");
+    assert_eq!(after_preflight.budget.used_bytes, block_bytes);
+    assert_eq!(
+        after_preflight
+            .sequences
+            .iter()
+            .find(|sequence| sequence.sequence == 1)
+            .expect("seq1"),
+        &seq1_before
+    );
+
+    // The accepted pre-fork seq0 decision had cow_blocks_required=0; fork
+    // changed actual COW demand to 1. After filling the spare slots, the
+    // manager's allocation boundary must revalidate that demand, reject the
+    // COW spare allocation and preserve mappings/generations/budget.
+    let spare_a = service
+        .cuda_paged_kv_reserve_block()
+        .expect("reserve spare a");
+    let spare_b = service
+        .cuda_paged_kv_reserve_block()
+        .expect("reserve spare b");
+    let full = service
+        .cuda_paged_kv_snapshot()
+        .expect("snapshot")
+        .expect("attached");
+    assert_eq!(full.budget.used_bytes, block_bytes * 3);
+    assert_eq!(full.budget.available_bytes, 0);
+    let boundary_error = service
+        .cuda_paged_kv_prepare_cow_write(0, &[2])
+        .expect_err("allocation boundary must reject COW without spare capacity");
+    let boundary_text = boundary_error.to_string().to_ascii_lowercase();
+    assert!(
+        boundary_text.contains("budget")
+            || boundary_text.contains("insufficient")
+            || boundary_text.contains("capacity"),
+        "unexpected boundary error: {boundary_error}"
+    );
+    let after_boundary = service
+        .cuda_paged_kv_snapshot()
+        .expect("snapshot")
+        .expect("attached");
+    assert_eq!(after_boundary.budget.used_bytes, block_bytes * 3);
+    assert_eq!(
+        after_boundary
+            .sequences
+            .iter()
+            .find(|sequence| sequence.sequence == 0)
+            .expect("seq0"),
+        &seq0_before
+    );
+    assert_eq!(
+        after_boundary
+            .sequences
+            .iter()
+            .find(|sequence| sequence.sequence == 1)
+            .expect("seq1"),
+        &seq1_before
+    );
+    assert!(after_boundary
+        .consistency
+        .as_ref()
+        .is_some_and(|check| check.ok));
+    assert!(after_boundary
+        .blocks
+        .iter()
+        .find(|block| block.block_id == seq0_blocks[0])
+        .is_some_and(|block| block.shared && block.owners == vec![0, 1]));
+
+    // With capacity full, COW-aware admission rejects with a COW-specific
+    // reason and planning diagnostics before any native write/allocation.
+    let rejected = service.cuda_paged_kv_preflight(
+        &GpuPagedKvAdmissionRequest::DecodeSequence {
+            sequence: 1,
+            continuation_tokens: 1,
+            device_selector: None,
+        },
+    );
+    assert!(!rejected.accepted);
+    let rejection = rejected.rejection.as_ref().expect("rejection");
+    assert_eq!(
+        rejection.code,
+        GpuAdmissionRejectionCode::CowSpareCapacityInsufficient
+    );
+    assert_eq!(rejected.logical_blocks_required, 1);
+    assert_eq!(rejected.logical_new_blocks, 0);
+    assert_eq!(rejected.cow_blocks_required, 1);
+    assert_eq!(rejected.planned_physical_new_blocks, 1);
+    assert_eq!(rejected.planned_physical_blocks_total, 2);
+    assert_eq!(rejected.new_blocks_required, 1);
+    assert_eq!(rejected.new_bytes_required, block_bytes);
+    assert_eq!(rejected.available_bytes_at_evaluation, 0);
+    assert_eq!(rejected.reusable_free_blocks_available, 0);
+    assert_eq!(rejected.pending_release_blocks_at_evaluation, 0);
+    assert_eq!(rejection.required_new_blocks, 1);
+    assert_eq!(rejection.logical_blocks_required, 1);
+    assert_eq!(rejection.logical_new_blocks, 0);
+    assert_eq!(rejection.cow_blocks_required, 1);
+    assert_eq!(rejection.planned_physical_new_blocks, 1);
+    assert_eq!(rejection.planned_physical_blocks_total, 2);
+    assert_eq!(rejection.available_bytes, Some(0));
+    assert_eq!(rejection.reusable_free_blocks_available, Some(0));
+    assert!(rejection
+        .message
+        .contains("cow_spare_capacity_insufficient"));
+
+    let admission_error = service
+        .cuda_paged_kv_decode_sequence(1, &[token])
+        .expect_err("COW-aware admission must reject without spare capacity");
+    assert!(
+        matches!(admission_error, ServiceError::AdmissionRejected(_)),
+        "{admission_error:?}"
+    );
+    let admission = service.cuda_paged_kv_admission_snapshot();
+    assert_eq!(admission.requests_total, 2);
+    assert_eq!(admission.accepted_total, 1);
+    assert_eq!(admission.rejected_total, 1);
+    assert_eq!(admission.boundary_rejections_total, 0);
+    assert_eq!(
+        admission
+            .rejection_counts
+            .get("cow_spare_capacity_insufficient"),
+        Some(&1)
+    );
+    let after_rejected_decode = service
+        .cuda_paged_kv_snapshot()
+        .expect("snapshot")
+        .expect("attached");
+    assert_eq!(after_rejected_decode.budget.used_bytes, block_bytes * 3);
+    assert_eq!(
+        after_rejected_decode
+            .sequences
+            .iter()
+            .find(|sequence| sequence.sequence == 1)
+            .expect("seq1"),
+        &seq1_before
+    );
+    assert!(after_rejected_decode
+        .consistency
+        .as_ref()
+        .is_some_and(|check| check.ok));
+
+    // Releasing the temporary reservations restores spare capacity (no pending
+    // release remains), so the same request is admitted and the subsequent
+    // decode executes COW through the real manager/native path.
+    assert!(!service
+        .cuda_paged_kv_release_block(spare_a)
+        .expect("release spare a")
+        .deferred);
+    assert!(!service
+        .cuda_paged_kv_release_block(spare_b)
+        .expect("release spare b")
+        .deferred);
+    let drained = service
+        .cuda_paged_kv_wait_pending_releases(std::time::Duration::from_secs(5))
+        .expect("wait pending releases");
+    assert_eq!(drained.pending, 0);
+    let restored = service
+        .cuda_paged_kv_snapshot()
+        .expect("snapshot")
+        .expect("attached");
+    assert_eq!(restored.budget.used_bytes, block_bytes);
+    assert_eq!(restored.budget.available_bytes, block_bytes * 2);
+
+    let reaccepted = service.cuda_paged_kv_preflight(
+        &GpuPagedKvAdmissionRequest::DecodeSequence {
+            sequence: 1,
+            continuation_tokens: 1,
+            device_selector: None,
+        },
+    );
+    assert!(reaccepted.accepted, "{reaccepted:?}");
+    assert_eq!(reaccepted.cow_blocks_required, 1);
+    assert_eq!(reaccepted.new_blocks_required, 1);
+    let decoded = service
+        .cuda_paged_kv_decode_sequence(1, &[token])
+        .expect("COW-aware admitted decode must succeed");
+    assert!(!decoded.last_logits.is_empty());
+    assert_ne!(decoded.block_ids, seq0_blocks);
+    let after_decode = service
+        .cuda_paged_kv_snapshot()
+        .expect("snapshot")
+        .expect("attached");
+    assert_eq!(after_decode.budget.used_bytes, block_bytes * 2);
+    assert!(after_decode
+        .consistency
+        .as_ref()
+        .is_some_and(|check| check.ok));
+    assert!(after_decode.blocks.iter().all(|block| !block.shared));
+    assert_eq!(
+        after_decode
+            .sequences
+            .iter()
+            .find(|sequence| sequence.sequence == 0)
+            .expect("seq0")
+            .managed_block_ids,
+        seq0_blocks
+    );
+    assert_eq!(
+        after_decode
+            .sequences
+            .iter()
+            .find(|sequence| sequence.sequence == 1)
+            .expect("seq1")
+            .managed_block_ids,
+        decoded.block_ids
+    );
+    assert!(after_decode.counters.cow_preparations_total >= 1);
+    assert!(after_decode.counters.cow_blocks_copied_total >= 1);
+    assert!(after_decode.counters.cow_bytes_copied_total >= block_bytes);
+    let admission = service.cuda_paged_kv_admission_snapshot();
+    assert_eq!(admission.requests_total, 3);
+    assert_eq!(admission.accepted_total, 2);
+    assert_eq!(admission.rejected_total, 1);
+    assert_eq!(admission.boundary_rejections_total, 0);
+
+    let finish0 = service
+        .cuda_paged_kv_finish_sequence(0)
+        .expect("finish seq0");
+    let finish1 = service
+        .cuda_paged_kv_finish_sequence(1)
+        .expect("finish seq1");
+    assert_eq!(finish0.shared_blocks_retained, 0);
+    assert_eq!(finish1.shared_blocks_retained, 0);
+    let cleanup = service
+        .cuda_paged_kv_cleanup()
+        .expect("cleanup")
+        .expect("cleanup report");
+    assert!(cleanup.complete, "{:?}", cleanup.errors);
+    assert_eq!(cleanup.budget_after.used_bytes, 0);
+    service.unload();
+    drop(service);
 }

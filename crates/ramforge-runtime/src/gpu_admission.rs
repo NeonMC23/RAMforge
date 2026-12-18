@@ -9,7 +9,7 @@
 //! reservation/table boundary, so admission never relies on a time-of-check
 //! capacity assumption for overcommit safety.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
@@ -79,12 +79,25 @@ impl GpuPagedKvAdmissionRequest {
     }
 }
 
+/// Existing sequence block binding that would require a COW destination if
+/// the planned write touches its logical page.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GpuAdmissionCowBlock {
+    pub logical_index: u32,
+    pub block_id: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GpuAdmissionSequenceState {
     pub sequence: u32,
     pub capacity_tokens: u32,
     pub committed_tokens: u32,
     pub blocks: u32,
+    /// Existing logical pages whose physical block is shared by more than one
+    /// sequence or natively immutable. Admission intersects these entries with
+    /// planned write positions and deduplicates by physical `block_id`.
+    #[serde(default)]
+    pub cow_blocks: Vec<GpuAdmissionCowBlock>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -128,6 +141,7 @@ pub enum GpuAdmissionRejectionCode {
     PoolCapacityExceeded,
     ManagedStateInconsistent,
     BudgetInsufficient,
+    CowSpareCapacityInsufficient,
     PendingReleaseReserved,
     BoundaryRevalidationFailed,
 }
@@ -146,6 +160,7 @@ impl GpuAdmissionRejectionCode {
             Self::PoolCapacityExceeded => "pool_capacity_exceeded",
             Self::ManagedStateInconsistent => "managed_state_inconsistent",
             Self::BudgetInsufficient => "budget_insufficient",
+            Self::CowSpareCapacityInsufficient => "cow_spare_capacity_insufficient",
             Self::PendingReleaseReserved => "pending_release_reserved",
             Self::BoundaryRevalidationFailed => "boundary_revalidation_failed",
         }
@@ -160,6 +175,16 @@ pub struct GpuAdmissionRejection {
     pub native_paged_kv_capability: Option<R12CapabilityState>,
     pub sequence: Option<u32>,
     pub required_new_blocks: u32,
+    #[serde(default)]
+    pub logical_blocks_required: u32,
+    #[serde(default)]
+    pub logical_new_blocks: u32,
+    #[serde(default)]
+    pub cow_blocks_required: u32,
+    #[serde(default)]
+    pub planned_physical_new_blocks: u32,
+    #[serde(default)]
+    pub planned_physical_blocks_total: u32,
     pub reusable_free_blocks_applied: u32,
     pub required_new_bytes: u64,
     pub available_bytes: Option<u64>,
@@ -170,6 +195,22 @@ pub struct GpuAdmissionRejection {
     pub sequence_limit: Option<u32>,
 }
 
+/// Derived physical block plan for one admission request. Logical page growth
+/// and COW spare destinations are counted separately, then combined into the
+/// physical demand that reusable/free capacity and the device budget must fit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct AdmissionBlockPlan {
+    logical_blocks_required: u32,
+    logical_new_blocks: u32,
+    cow_blocks_required: u32,
+    planned_physical_new_blocks: u32,
+    planned_physical_blocks_total: u32,
+    reusable_free_blocks_applied: u32,
+    new_blocks_required: u32,
+    required_new_bytes: u64,
+    logical_only_bytes: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GpuAdmissionDecision {
     pub schema_version: u32,
@@ -177,11 +218,27 @@ pub struct GpuAdmissionDecision {
     pub operation: GpuAdmissionOperation,
     pub evaluated_state: GpuOperationalState,
     pub lifecycle_generation: u64,
+    #[serde(default)]
+    pub logical_blocks_required: u32,
+    #[serde(default)]
+    pub logical_new_blocks: u32,
+    #[serde(default)]
+    pub cow_blocks_required: u32,
+    #[serde(default)]
+    pub planned_physical_new_blocks: u32,
+    #[serde(default)]
+    pub planned_physical_blocks_total: u32,
     pub reusable_free_blocks_applied: u32,
     pub new_blocks_required: u32,
     pub new_bytes_required: u64,
     pub available_bytes_at_evaluation: u64,
     pub pending_release_bytes_reserved: u64,
+    #[serde(default)]
+    pub reusable_free_blocks_available: u32,
+    #[serde(default)]
+    pub pending_release_blocks_at_evaluation: u32,
+    #[serde(default)]
+    pub blocked_free_blocks_at_evaluation: u32,
     pub active_sequences_at_evaluation: u32,
     pub rejection: Option<GpuAdmissionRejection>,
     pub notes: Vec<String>,
@@ -199,10 +256,15 @@ impl fmt::Display for GpuAdmissionDecision {
             ),
             None => write!(
                 formatter,
-                "admission accepted for {} (new_blocks_required={}, reusable_free_blocks_applied={})",
+                "admission accepted for {} (logical_blocks_required={}, logical_new_blocks={}, cow_blocks_required={}, planned_physical_new_blocks={}, reusable_free_blocks_applied={}, new_blocks_required={}, new_bytes_required={})",
                 self.operation.label(),
+                self.logical_blocks_required,
+                self.logical_new_blocks,
+                self.cow_blocks_required,
+                self.planned_physical_new_blocks,
+                self.reusable_free_blocks_applied,
                 self.new_blocks_required,
-                self.reusable_free_blocks_applied
+                self.new_bytes_required
             ),
         }
     }
@@ -222,15 +284,35 @@ impl GpuAdmissionDecision {
             operation,
             evaluated_state: context.operational_state,
             lifecycle_generation: context.operational_generation,
+            logical_blocks_required: 0,
+            logical_new_blocks: 0,
+            cow_blocks_required: 0,
+            planned_physical_new_blocks: 0,
+            planned_physical_blocks_total: 0,
             reusable_free_blocks_applied,
             new_blocks_required,
             new_bytes_required,
             available_bytes_at_evaluation: context.budget.available_bytes,
             pending_release_bytes_reserved: context.budget.pending_release_bytes,
+            reusable_free_blocks_available: context.reusable_free_blocks,
+            pending_release_blocks_at_evaluation: context.pending_release_blocks,
+            blocked_free_blocks_at_evaluation: context.blocked_free_blocks,
             active_sequences_at_evaluation: context.active_sequences.len() as u32,
             rejection: None,
             notes: default_notes(context),
         }
+    }
+
+    fn with_plan(mut self, plan: &AdmissionBlockPlan) -> Self {
+        self.logical_blocks_required = plan.logical_blocks_required;
+        self.logical_new_blocks = plan.logical_new_blocks;
+        self.cow_blocks_required = plan.cow_blocks_required;
+        self.planned_physical_new_blocks = plan.planned_physical_new_blocks;
+        self.planned_physical_blocks_total = plan.planned_physical_blocks_total;
+        self.reusable_free_blocks_applied = plan.reusable_free_blocks_applied;
+        self.new_blocks_required = plan.new_blocks_required;
+        self.new_bytes_required = plan.required_new_bytes;
+        self
     }
 
     fn reject(mut self, context: &GpuAdmissionContext, rejection: GpuAdmissionRejection) -> Self {
@@ -280,6 +362,42 @@ fn blocks_for_tokens(tokens: u32, block_tokens: u32) -> Option<u32> {
     }
 }
 
+/// Count unique physical blocks requiring a COW destination among the logical
+/// pages touched by a contiguous planned write range `[first_logical,
+/// last_logical]`. Only existing pages (`logical_index < state.blocks`) are
+/// considered; logical growth allocates fresh private blocks and never needs a
+/// COW spare. Multiple positions in one shared block share one destination.
+fn cow_blocks_for_logical_range(
+    state: &GpuAdmissionSequenceState,
+    first_logical: u32,
+    last_logical: u32,
+) -> u32 {
+    let mut block_ids = BTreeSet::new();
+    for cow in &state.cow_blocks {
+        if cow.logical_index >= state.blocks {
+            continue;
+        }
+        if cow.logical_index >= first_logical && cow.logical_index <= last_logical {
+            block_ids.insert(cow.block_id);
+        }
+    }
+    u32::try_from(block_ids.len()).unwrap_or(u32::MAX)
+}
+
+impl GpuAdmissionRejection {
+    fn with_plan(mut self, plan: &AdmissionBlockPlan) -> Self {
+        self.required_new_blocks = plan.new_blocks_required;
+        self.logical_blocks_required = plan.logical_blocks_required;
+        self.logical_new_blocks = plan.logical_new_blocks;
+        self.cow_blocks_required = plan.cow_blocks_required;
+        self.planned_physical_new_blocks = plan.planned_physical_new_blocks;
+        self.planned_physical_blocks_total = plan.planned_physical_blocks_total;
+        self.reusable_free_blocks_applied = plan.reusable_free_blocks_applied;
+        self.required_new_bytes = plan.required_new_bytes;
+        self
+    }
+}
+
 fn base_rejection(
     context: &GpuAdmissionContext,
     code: GpuAdmissionRejectionCode,
@@ -296,6 +414,11 @@ fn base_rejection(
         native_paged_kv_capability: Some(context.native_paged_kv_capability),
         sequence,
         required_new_blocks: new_blocks_required,
+        logical_blocks_required: 0,
+        logical_new_blocks: 0,
+        cow_blocks_required: 0,
+        planned_physical_new_blocks: 0,
+        planned_physical_blocks_total: 0,
         reusable_free_blocks_applied: reusable_applied,
         required_new_bytes,
         available_bytes: Some(context.budget.available_bytes),
@@ -512,7 +635,7 @@ pub fn evaluate_gpu_paged_kv_admission(
     }
 
     let active_count = u32::try_from(context.active_sequences.len()).unwrap_or(u32::MAX);
-    let (sequence, existing_blocks, required_blocks_total) = match request {
+    let (sequence, existing_blocks, required_blocks_total, cow_blocks_required) = match request {
         GpuPagedKvAdmissionRequest::BeginSequence {
             sequence,
             required_tokens,
@@ -628,7 +751,7 @@ pub fn evaluate_gpu_paged_kv_admission(
                     ),
                 );
             };
-            (*sequence, 0u32, blocks)
+            (*sequence, 0u32, blocks, 0u32)
         }
         GpuPagedKvAdmissionRequest::DecodeSequence {
             sequence,
@@ -712,7 +835,11 @@ pub fn evaluate_gpu_paged_kv_admission(
                     ),
                 );
             };
-            (Some(*sequence), state.blocks, blocks)
+            let first_logical = state.committed_tokens / context.block_tokens;
+            let last_logical = (total_tokens - 1) / context.block_tokens;
+            let cow_blocks_required =
+                cow_blocks_for_logical_range(state, first_logical, last_logical);
+            (Some(*sequence), state.blocks, blocks, cow_blocks_required)
         }
         GpuPagedKvAdmissionRequest::AllocateBlocks { blocks, .. } => {
             if *blocks == 0 {
@@ -729,13 +856,34 @@ pub fn evaluate_gpu_paged_kv_admission(
                     ),
                 );
             }
-            (None, 0u32, *blocks)
+            (None, 0u32, *blocks, 0u32)
         }
     };
 
-    let new_blocks_for_sequence = required_blocks_total.saturating_sub(existing_blocks);
-    let reusable_applied = new_blocks_for_sequence.min(context.reusable_free_blocks);
-    let new_blocks_required = new_blocks_for_sequence.saturating_sub(reusable_applied);
+    let logical_new_blocks = required_blocks_total.saturating_sub(existing_blocks);
+    let logical_blocks_required = existing_blocks.saturating_add(logical_new_blocks);
+    let planned_physical_new_blocks = logical_new_blocks.saturating_add(cow_blocks_required);
+    let planned_physical_blocks_total =
+        logical_blocks_required.saturating_add(cow_blocks_required);
+    let reusable_applied = planned_physical_new_blocks.min(context.reusable_free_blocks);
+    let new_blocks_required = planned_physical_new_blocks.saturating_sub(reusable_applied);
+    // Logical-growth-only demand is used only to classify a capacity rejection
+    // as specifically COW-spare-driven when logical growth alone would fit.
+    let logical_only_reusable = logical_new_blocks.min(context.reusable_free_blocks);
+    let logical_only_new_blocks = logical_new_blocks.saturating_sub(logical_only_reusable);
+    let logical_only_bytes = u64::from(logical_only_new_blocks)
+        .saturating_mul(context.block_bytes);
+    let mut plan = AdmissionBlockPlan {
+        logical_blocks_required,
+        logical_new_blocks,
+        cow_blocks_required,
+        planned_physical_new_blocks,
+        planned_physical_blocks_total,
+        reusable_free_blocks_applied: reusable_applied,
+        new_blocks_required,
+        required_new_bytes: 0,
+        logical_only_bytes,
+    };
     let Some(required_new_bytes) =
         u64::from(new_blocks_required).checked_mul(context.block_bytes)
     else {
@@ -746,19 +894,22 @@ pub fn evaluate_gpu_paged_kv_admission(
                 GpuAdmissionRejectionCode::PoolCapacityExceeded,
                 "required block byte total overflow".to_string(),
                 sequence,
-                0,
+                new_blocks_required,
                 reusable_applied,
                 0,
-            ),
+            )
+            .with_plan(&plan),
         );
     };
+    plan.required_new_bytes = required_new_bytes;
     let base = GpuAdmissionDecision::base(
         context,
         operation,
         reusable_applied,
         new_blocks_required,
         required_new_bytes,
-    );
+    )
+    .with_plan(&plan);
 
     // 5. Conservative device-budget gate: pending-release bytes are already in
     // `used_bytes` and are excluded from `available_bytes`; blocked free blocks
@@ -777,29 +928,43 @@ pub fn evaluate_gpu_paged_kv_admission(
                 new_blocks_required,
                 reusable_applied,
                 required_new_bytes,
-            ),
+            )
+            .with_plan(&plan),
         );
     }
     if required_new_bytes > context.budget.available_bytes {
         let pending = context.budget.pending_release_bytes;
-        let code = if pending > 0
+        let pending_could_cover = pending > 0
             && required_new_bytes
-                <= context.budget.available_bytes.saturating_add(pending)
-        {
+                <= context.budget.available_bytes.saturating_add(pending);
+        let code = if pending_could_cover {
             GpuAdmissionRejectionCode::PendingReleaseReserved
+        } else if cow_blocks_required > 0
+            && plan.logical_only_bytes <= context.budget.available_bytes
+        {
+            // Logical growth alone fits; the shortfall is specifically the
+            // additional COW spare-block demand on touched shared/immutable
+            // pages.
+            GpuAdmissionRejectionCode::CowSpareCapacityInsufficient
         } else {
             GpuAdmissionRejectionCode::BudgetInsufficient
         };
         let message = format!(
-            "device budget rejected {}: code={}, required_new_blocks={}, required_bytes={}, available_bytes={}, capacity_bytes={}, used_bytes={}, pending_release_bytes={}, reusable_free_blocks_available={}, reusable_free_blocks_applied={}, blocked_free_blocks={}, eviction_policy={}",
+            "device budget rejected {}: code={}, logical_blocks_required={}, logical_new_blocks={}, cow_blocks_required={}, planned_physical_new_blocks={}, planned_physical_blocks_total={}, required_new_blocks={}, required_bytes={}, available_bytes={}, capacity_bytes={}, used_bytes={}, pending_release_bytes={}, pending_release_blocks={}, reusable_free_blocks_available={}, reusable_free_blocks_applied={}, blocked_free_blocks={}, eviction_policy={}",
             operation.label(),
             code.label(),
+            plan.logical_blocks_required,
+            plan.logical_new_blocks,
+            plan.cow_blocks_required,
+            plan.planned_physical_new_blocks,
+            plan.planned_physical_blocks_total,
             new_blocks_required,
             required_new_bytes,
             context.budget.available_bytes,
             context.budget.effective_limit_bytes,
             context.budget.used_bytes,
             pending,
+            context.pending_release_blocks,
             context.reusable_free_blocks,
             reusable_applied,
             context.blocked_free_blocks,
@@ -815,7 +980,8 @@ pub fn evaluate_gpu_paged_kv_admission(
                 new_blocks_required,
                 reusable_applied,
                 required_new_bytes,
-            ),
+            )
+            .with_plan(&plan),
         );
     }
 
@@ -858,6 +1024,11 @@ pub fn reject_admission_without_runtime(
         native_paged_kv_capability: None,
         sequence: sequence_from_request(request),
         required_new_blocks: 0,
+        logical_blocks_required: 0,
+        logical_new_blocks: 0,
+        cow_blocks_required: 0,
+        planned_physical_new_blocks: 0,
+        planned_physical_blocks_total: 0,
         reusable_free_blocks_applied: 0,
         required_new_bytes: 0,
         available_bytes: None,
@@ -873,11 +1044,19 @@ pub fn reject_admission_without_runtime(
         operation,
         evaluated_state: operational_state,
         lifecycle_generation,
+        logical_blocks_required: 0,
+        logical_new_blocks: 0,
+        cow_blocks_required: 0,
+        planned_physical_new_blocks: 0,
+        planned_physical_blocks_total: 0,
         reusable_free_blocks_applied: 0,
         new_blocks_required: 0,
         new_bytes_required: 0,
         available_bytes_at_evaluation: 0,
         pending_release_bytes_reserved: 0,
+        reusable_free_blocks_available: 0,
+        pending_release_blocks_at_evaluation: 0,
+        blocked_free_blocks_at_evaluation: 0,
         active_sequences_at_evaluation: 0,
         rejection: Some(rejection),
         notes: vec![
@@ -993,6 +1172,7 @@ impl GpuAdmissionState {
 mod tests {
     use super::*;
     use crate::device_budget::DeviceMemoryBudget;
+    use std::sync::Arc;
     use crate::gpu_runtime::{
         GpuDeviceCapabilitiesSnapshot, GpuDeviceSnapshot, R12CapabilityState,
     };
@@ -1116,6 +1296,14 @@ mod tests {
         assert_eq!(decision.reusable_free_blocks_applied, 2);
         assert_eq!(decision.new_blocks_required, 2);
         assert_eq!(decision.new_bytes_required, 2 * BLOCK_BYTES);
+        assert_eq!(decision.logical_blocks_required, 4);
+        assert_eq!(decision.logical_new_blocks, 4);
+        assert_eq!(decision.cow_blocks_required, 0);
+        assert_eq!(decision.planned_physical_new_blocks, 4);
+        assert_eq!(decision.planned_physical_blocks_total, 4);
+        assert_eq!(decision.reusable_free_blocks_available, 2);
+        assert_eq!(decision.pending_release_blocks_at_evaluation, 0);
+        assert_eq!(decision.blocked_free_blocks_at_evaluation, 0);
         assert!(decision.notes.iter().any(|note| note.contains("reservation boundary")));
     }
 
@@ -1216,8 +1404,8 @@ mod tests {
 
         let mut full = context();
         full.active_sequences = vec![
-            GpuAdmissionSequenceState { sequence: 0, capacity_tokens: 3, committed_tokens: 3, blocks: 1 },
-            GpuAdmissionSequenceState { sequence: 1, capacity_tokens: 3, committed_tokens: 3, blocks: 1 },
+            GpuAdmissionSequenceState { sequence: 0, capacity_tokens: 3, committed_tokens: 3, blocks: 1, cow_blocks: Vec::new() },
+            GpuAdmissionSequenceState { sequence: 1, capacity_tokens: 3, committed_tokens: 3, blocks: 1, cow_blocks: Vec::new() },
         ];
         full.next_free_sequence_slot = None;
         let decision = evaluate_gpu_paged_kv_admission(&full, &begin(None, 3));
@@ -1249,11 +1437,14 @@ mod tests {
             capacity_tokens: 9,
             committed_tokens: 8,
             blocks: 3,
+            cow_blocks: Vec::new(),
         }];
         let decision = evaluate_gpu_paged_kv_admission(&ctx, &decode(0, 1));
         assert!(decision.accepted, "{decision:?}");
         assert_eq!(decision.new_blocks_required, 0);
         assert_eq!(decision.reusable_free_blocks_applied, 0);
+        assert_eq!(decision.cow_blocks_required, 0);
+        assert_eq!(decision.logical_new_blocks, 0);
 
         let mut ctx2 = ctx.clone();
         ctx2.reusable_free_blocks = 1;
@@ -1262,6 +1453,10 @@ mod tests {
         assert!(decision.accepted, "{decision:?}");
         assert_eq!(decision.reusable_free_blocks_applied, 1);
         assert_eq!(decision.new_blocks_required, 0);
+        assert_eq!(decision.logical_blocks_required, 4);
+        assert_eq!(decision.logical_new_blocks, 1);
+        assert_eq!(decision.cow_blocks_required, 0);
+        assert_eq!(decision.planned_physical_new_blocks, 1);
 
         let decision = evaluate_gpu_paged_kv_admission(&ctx, &decode(0, 57));
         assert_eq!(decision.rejection.unwrap().code, GpuAdmissionRejectionCode::ContextLimitExceeded);
@@ -1313,6 +1508,7 @@ mod tests {
             capacity_tokens: 3,
             committed_tokens: 3,
             blocks: 1,
+            cow_blocks: Vec::new(),
         }];
         let decision = evaluate_gpu_paged_kv_admission(&blocked, &decode(0, 3));
         let rejection = decision.rejection.expect("needs one new block");
@@ -1326,6 +1522,7 @@ mod tests {
             capacity_tokens: 3,
             committed_tokens: 3,
             blocks: 1,
+            cow_blocks: Vec::new(),
         }];
         let decision = evaluate_gpu_paged_kv_admission(&zero_tokens, &decode(0, 0));
         assert_eq!(
@@ -1394,5 +1591,259 @@ mod tests {
         assert!(snapshot.last_boundary_rejection.as_ref().is_some_and(|text| text.contains("reservation")));
         assert!(snapshot.last_decision.is_some());
         assert!(snapshot.notes.iter().any(|note| note.contains("authoritative")));
+    }
+
+    fn cow_block(logical_index: u32, block_id: u64) -> GpuAdmissionCowBlock {
+        GpuAdmissionCowBlock {
+            logical_index,
+            block_id,
+        }
+    }
+
+    fn sequence_state(
+        sequence: u32,
+        capacity_tokens: u32,
+        committed_tokens: u32,
+        blocks: u32,
+        cow_blocks: Vec<GpuAdmissionCowBlock>,
+    ) -> GpuAdmissionSequenceState {
+        GpuAdmissionSequenceState {
+            sequence,
+            capacity_tokens,
+            committed_tokens,
+            blocks,
+            cow_blocks,
+        }
+    }
+
+    #[test]
+    fn cow_demand_deduplicates_repeated_positions_and_duplicate_entries() {
+        let mut ctx = context();
+        ctx.active_sequences = vec![sequence_state(
+            0,
+            3,
+            1,
+            1,
+            vec![
+                cow_block(0, 10),
+                cow_block(0, 10),
+                cow_block(0, 10),
+            ],
+        )];
+        // Two continuation tokens (positions 1 and 2) both touch logical page
+        // 0; duplicate COW metadata for the same physical block is counted once.
+        let decision = evaluate_gpu_paged_kv_admission(&ctx, &decode(0, 2));
+        assert!(decision.accepted, "{decision:?}");
+        assert_eq!(decision.logical_blocks_required, 1);
+        assert_eq!(decision.logical_new_blocks, 0);
+        assert_eq!(decision.cow_blocks_required, 1);
+        assert_eq!(decision.planned_physical_new_blocks, 1);
+        assert_eq!(decision.planned_physical_blocks_total, 2);
+        assert_eq!(decision.new_blocks_required, 1);
+        assert_eq!(decision.new_bytes_required, BLOCK_BYTES);
+    }
+
+    #[test]
+    fn cow_demand_multiple_shared_blocks_and_logical_growth_are_separate() {
+        let mut ctx = context();
+        ctx.active_sequences = vec![sequence_state(
+            0,
+            6,
+            2,
+            2,
+            vec![cow_block(0, 10), cow_block(1, 11)],
+        )];
+        // committed 2 + 5 = 7 => 3 logical blocks (one new logical block);
+        // positions 2..7 touch shared logical pages 0 and 1 (two COW spares).
+        let decision = evaluate_gpu_paged_kv_admission(&ctx, &decode(0, 5));
+        assert!(decision.accepted, "{decision:?}");
+        assert_eq!(decision.logical_blocks_required, 3);
+        assert_eq!(decision.logical_new_blocks, 1);
+        assert_eq!(decision.cow_blocks_required, 2);
+        assert_eq!(decision.planned_physical_new_blocks, 3);
+        assert_eq!(decision.planned_physical_blocks_total, 5);
+        assert_eq!(decision.new_blocks_required, 3);
+        assert_eq!(decision.new_bytes_required, 3 * BLOCK_BYTES);
+    }
+
+    #[test]
+    fn suffices_for_logical_growth_and_cow_demand_or_rejects_cow_specifically() {
+        let mut ctx = context();
+        ctx.active_sequences = vec![sequence_state(0, 3, 2, 1, vec![cow_block(0, 10)])];
+        // committed 2 + 4 = 6 => 2 logical blocks: one new logical block plus
+        // one COW spare for shared page 0.
+        ctx.budget = budget(3, 1, 0); // one existing block charged; 2 available
+        let accepted = evaluate_gpu_paged_kv_admission(&ctx, &decode(0, 4));
+        assert!(accepted.accepted, "{accepted:?}");
+        assert_eq!(accepted.logical_blocks_required, 2);
+        assert_eq!(accepted.logical_new_blocks, 1);
+        assert_eq!(accepted.cow_blocks_required, 1);
+        assert_eq!(accepted.planned_physical_new_blocks, 2);
+        assert_eq!(accepted.planned_physical_blocks_total, 3);
+        assert_eq!(accepted.new_blocks_required, 2);
+        assert_eq!(accepted.new_bytes_required, 2 * BLOCK_BYTES);
+        assert_eq!(accepted.available_bytes_at_evaluation, 2 * BLOCK_BYTES);
+
+        let mut tight = ctx.clone();
+        tight.budget = budget(2, 1, 0); // only one block available
+        let rejected = evaluate_gpu_paged_kv_admission(&tight, &decode(0, 4));
+        assert!(!rejected.accepted);
+        let rejection = rejected.rejection.as_ref().expect("rejection detail");
+        assert_eq!(
+            rejection.code,
+            GpuAdmissionRejectionCode::CowSpareCapacityInsufficient
+        );
+        assert_eq!(rejected.logical_blocks_required, 2);
+        assert_eq!(rejected.logical_new_blocks, 1);
+        assert_eq!(rejected.cow_blocks_required, 1);
+        assert_eq!(rejected.planned_physical_new_blocks, 2);
+        assert_eq!(rejected.planned_physical_blocks_total, 3);
+        assert_eq!(rejected.new_blocks_required, 2);
+        assert_eq!(rejected.new_bytes_required, 2 * BLOCK_BYTES);
+        assert_eq!(rejection.required_new_blocks, 2);
+        assert_eq!(rejection.logical_blocks_required, 2);
+        assert_eq!(rejection.logical_new_blocks, 1);
+        assert_eq!(rejection.cow_blocks_required, 1);
+        assert_eq!(rejection.planned_physical_new_blocks, 2);
+        assert_eq!(rejection.planned_physical_blocks_total, 3);
+        assert_eq!(rejection.available_bytes, Some(BLOCK_BYTES));
+        assert_eq!(rejection.reusable_free_blocks_available, Some(0));
+        assert!(rejection.message.contains("cow_blocks_required=1"));
+        assert!(rejection.message.contains("cow_spare_capacity_insufficient"));
+    }
+
+    #[test]
+    fn cow_spare_demand_uses_reusable_blocks_and_respects_pending_release_bytes() {
+        let mut reusable = context();
+        reusable.active_sequences =
+            vec![sequence_state(0, 3, 2, 1, vec![cow_block(0, 10)])];
+        reusable.reusable_free_blocks = 1;
+        reusable.free_blocks = 1;
+        reusable.budget = budget(1, 1, 0); // full capacity, one reusable free block
+        let decision = evaluate_gpu_paged_kv_admission(&reusable, &decode(0, 1));
+        assert!(decision.accepted, "{decision:?}");
+        assert_eq!(decision.logical_new_blocks, 0);
+        assert_eq!(decision.cow_blocks_required, 1);
+        assert_eq!(decision.planned_physical_new_blocks, 1);
+        assert_eq!(decision.reusable_free_blocks_applied, 1);
+        assert_eq!(decision.new_blocks_required, 0);
+        assert_eq!(decision.new_bytes_required, 0);
+
+        let mut pending = context();
+        pending.active_sequences = vec![sequence_state(0, 3, 2, 1, vec![cow_block(0, 10)])];
+        pending.pending_release_blocks = 1;
+        pending.budget = budget(2, 1, 1); // 1 committed + 1 pending charged
+        let rejected = evaluate_gpu_paged_kv_admission(&pending, &decode(0, 1));
+        let rejection = rejected.rejection.as_ref().expect("pending detail");
+        assert_eq!(
+            rejection.code,
+            GpuAdmissionRejectionCode::PendingReleaseReserved
+        );
+        assert_eq!(rejected.logical_new_blocks, 0);
+        assert_eq!(rejected.cow_blocks_required, 1);
+        assert_eq!(rejected.planned_physical_new_blocks, 1);
+        assert_eq!(rejected.new_blocks_required, 1);
+        assert_eq!(rejected.new_bytes_required, BLOCK_BYTES);
+        assert_eq!(rejection.required_new_blocks, 1);
+        assert_eq!(rejection.pending_release_bytes, Some(BLOCK_BYTES));
+        assert_eq!(rejected.pending_release_bytes_reserved, BLOCK_BYTES);
+        assert_eq!(rejected.pending_release_blocks_at_evaluation, 1);
+        assert_eq!(rejected.available_bytes_at_evaluation, 0);
+        assert!(rejection.message.contains("cow_blocks_required=1"));
+        assert!(rejection.message.contains("pending_release_blocks=1"));
+    }
+
+    #[test]
+    fn rejected_or_abandoned_admission_acquires_no_budget_reservation() {
+        let budget = Arc::new(
+            DeviceMemoryBudget::new("cuda:0 test", BLOCK_BYTES, 0).expect("budget"),
+        );
+        let mut ctx = context();
+        ctx.budget = budget.snapshot().unwrap();
+        let before = budget.snapshot().unwrap();
+
+        let rejected = evaluate_gpu_paged_kv_admission(
+            &ctx,
+            &GpuPagedKvAdmissionRequest::AllocateBlocks {
+                blocks: 2,
+                device_selector: Some("cuda:0".to_string()),
+            },
+        );
+        assert!(!rejected.accepted);
+        assert_eq!(
+            rejected.rejection.as_ref().map(|rejection| rejection.code),
+            Some(GpuAdmissionRejectionCode::BudgetInsufficient)
+        );
+        assert_eq!(rejected.logical_blocks_required, 2);
+        assert_eq!(rejected.cow_blocks_required, 0);
+        assert_eq!(budget.snapshot().unwrap(), before);
+
+        let accepted = evaluate_gpu_paged_kv_admission(
+            &ctx,
+            &GpuPagedKvAdmissionRequest::AllocateBlocks {
+                blocks: 1,
+                device_selector: Some("cuda:0".to_string()),
+            },
+        );
+        assert!(accepted.accepted, "{accepted:?}");
+        assert_eq!(accepted.new_blocks_required, 1);
+        // Planning is read-only: abandoning/cancelling the accepted decision
+        // leaves no reservation or charge behind.
+        assert_eq!(budget.snapshot().unwrap(), before);
+        assert_eq!(before.reservation_count, 0);
+        assert_eq!(before.used_bytes, 0);
+    }
+
+    #[test]
+    fn concurrent_admissions_compete_atomically_in_existing_budget_ledger() {
+        let budget = Arc::new(
+            DeviceMemoryBudget::new("cuda:0 test", BLOCK_BYTES, 0).expect("budget"),
+        );
+        let mut ctx = context();
+        ctx.budget = budget.snapshot().unwrap();
+        let request = GpuPagedKvAdmissionRequest::AllocateBlocks {
+            blocks: 1,
+            device_selector: Some("cuda:0".to_string()),
+        };
+        let left = evaluate_gpu_paged_kv_admission(&ctx, &request);
+        let right = evaluate_gpu_paged_kv_admission(&ctx, &request);
+        assert!(left.accepted && right.accepted);
+        assert_eq!(budget.snapshot().unwrap().used_bytes, 0);
+
+        let barrier = Arc::new(std::sync::Barrier::new(2));
+        let results = std::thread::scope(|scope| {
+            let mut handles = Vec::new();
+            for worker in 0..2 {
+                let budget = Arc::clone(&budget);
+                let barrier = Arc::clone(&barrier);
+                handles.push(scope.spawn(move || {
+                    barrier.wait();
+                    budget.reserve(format!("concurrent:{worker}"), BLOCK_BYTES)
+                }));
+            }
+            handles
+                .into_iter()
+                .map(|handle| handle.join().expect("worker"))
+                .collect::<Vec<_>>()
+        });
+        let (winner, loser) = match results.as_slice() {
+            [Ok(id), Err(error)] => (*id, error),
+            [Err(error), Ok(id)] => (*id, error),
+            other => panic!("expected exactly one reservation winner: {other:?}"),
+        };
+        assert!(
+            loser.to_string().contains("insufficient")
+                || loser.to_string().contains("capacity"),
+            "{loser}"
+        );
+        let charged = budget.snapshot().unwrap();
+        assert_eq!(charged.used_bytes, BLOCK_BYTES);
+        assert_eq!(charged.reservation_count, 1);
+        // Roll back the winning reservation (failed/cancelled caller path).
+        assert_eq!(budget.cancel_reservation(winner).unwrap(), BLOCK_BYTES);
+        let final_snapshot = budget.snapshot().unwrap();
+        assert_eq!(final_snapshot.used_bytes, 0);
+        assert_eq!(final_snapshot.reservation_count, 0);
+        assert_eq!(final_snapshot.release_count, 1);
     }
 }

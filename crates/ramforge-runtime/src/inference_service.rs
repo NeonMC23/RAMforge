@@ -30,8 +30,8 @@ use crate::cuda_paged_kv::{
 use crate::device_budget::DeviceMemoryBudget;
 use crate::gpu_admission::{
     evaluate_gpu_paged_kv_admission, reject_admission_without_runtime, GpuAdmissionContext,
-    GpuAdmissionDecision, GpuAdmissionSequenceState, GpuAdmissionSnapshot, GpuAdmissionState,
-    GpuPagedKvAdmissionRequest,
+    GpuAdmissionCowBlock, GpuAdmissionDecision, GpuAdmissionSequenceState, GpuAdmissionSnapshot,
+    GpuAdmissionState, GpuPagedKvAdmissionRequest,
 };
 use crate::gpu_operational::{
     orchestrate_paged_kv_cleanup, GpuCapabilityAssessment, GpuOperationalError,
@@ -764,14 +764,40 @@ fn build_gpu_admission_context(
                 )
             })
         });
+    let blocks_by_id = snapshot
+        .blocks
+        .iter()
+        .map(|block| (block.block_id, block))
+        .collect::<HashMap<_, _>>();
     let active_sequences = snapshot
         .sequences
         .iter()
-        .map(|sequence| GpuAdmissionSequenceState {
-            sequence: sequence.sequence,
-            capacity_tokens: sequence.capacity_tokens,
-            committed_tokens: sequence.managed_committed_tokens,
-            blocks: u32::try_from(sequence.managed_block_ids.len()).unwrap_or(u32::MAX),
+        .map(|sequence| {
+            let mut cow_blocks = sequence
+                .logical_mapping
+                .iter()
+                .filter_map(|binding| {
+                    let block = blocks_by_id.get(&binding.block_id)?;
+                    let shared = block.owners.len() > 1;
+                    let natively_immutable = block
+                        .native_observation
+                        .as_ref()
+                        .is_some_and(|observation| observation.observation.immutable);
+                    (shared || natively_immutable).then_some(GpuAdmissionCowBlock {
+                        logical_index: binding.logical_index,
+                        block_id: binding.block_id,
+                    })
+                })
+                .collect::<Vec<_>>();
+            cow_blocks.sort_by_key(|block| (block.logical_index, block.block_id));
+            cow_blocks.dedup();
+            GpuAdmissionSequenceState {
+                sequence: sequence.sequence,
+                capacity_tokens: sequence.capacity_tokens,
+                committed_tokens: sequence.managed_committed_tokens,
+                blocks: u32::try_from(sequence.managed_block_ids.len()).unwrap_or(u32::MAX),
+                cow_blocks,
+            }
         })
         .collect::<Vec<_>>();
     let next_free_sequence_slot = attachment.manager.allocate_sequence_slot(session).ok();
