@@ -523,6 +523,42 @@ enum KvCommands {
         #[arg(long)]
         json: bool,
     },
+    /// Validate model-level CUDA paged-KV execution on a real model (R12.4)
+    CudaPagedBench {
+        /// Path to the GGUF model file
+        model: PathBuf,
+        #[arg(long, default_value = "The capital of France is")]
+        prompt: String,
+        #[arg(long, default_value_t = 128)]
+        context: u32,
+        #[arg(long, default_value_t = 16)]
+        batch_tokens: u32,
+        /// CPU threads (0 = physical cores)
+        #[arg(long, default_value_t = 0)]
+        threads: u32,
+        #[arg(long, default_value_t = 4)]
+        max_tokens: u32,
+        #[arg(long, default_value_t = 3)]
+        block_tokens: u32,
+        /// KV dtype (f32, f16, bf16; equal K/V; quantized rejected)
+        #[arg(long, default_value = "f16")]
+        kv_type: String,
+        /// R12.0 CUDA device selector (cuda:0, cuda, or name/UUID substring)
+        #[arg(long, default_value = "cuda:0")]
+        device: String,
+        /// Optional VRAM budget for RAMforge-owned paged-KV blocks; default observed free
+        #[arg(long)]
+        vram: Option<String>,
+        /// VRAM headroom reserved below the configured/observed capacity
+        #[arg(long, default_value = "128MiB")]
+        vram_headroom: String,
+        #[arg(long)]
+        no_repack: bool,
+        #[arg(long)]
+        no_prefetch: bool,
+        #[arg(long)]
+        json: bool,
+    },
     /// Show persisted KV allocation, quality and reuse evidence
     History {
         #[arg(long, value_name = "PATH")]
@@ -10036,6 +10072,7 @@ fn run_speculative_inference(
             op_offload: context_config.op_offload,
             trace_max_events: None,
             routing: None,
+            paged_kv: false,
         })
         .map_err(|error| anyhow::anyhow!(error))?;
     let mut target_session = target_session;
@@ -10057,6 +10094,7 @@ fn run_speculative_inference(
             op_offload: Some(true),
             trace_max_events: None,
             routing: None,
+            paged_kv: false,
         })
         .map_err(|error| anyhow::anyhow!(error))?;
     if tokenizer.vocab_size() != target_model.metadata().vocab_size as usize {
@@ -10877,6 +10915,7 @@ fn run_forgecore_inference(
             op_offload: context_config.op_offload,
             trace_max_events: graph_trace.then_some(graph_trace_events),
             routing: routing_options,
+            paged_kv: false,
         })
         .map_err(|error| anyhow::anyhow!(error))?;
     let effective_context = session.effective_context_configuration();
@@ -17917,6 +17956,193 @@ fn run_kv(command: KvCommands) -> anyhow::Result<()> {
             if !report.verification_passed {
                 return Err(anyhow::anyhow!(
                     "native KV state cache verification failed: {:?}",
+                    report.failure_events
+                ));
+            }
+            Ok(())
+        }
+        KvCommands::CudaPagedBench {
+            model,
+            prompt,
+            context,
+            batch_tokens,
+            threads,
+            max_tokens,
+            block_tokens,
+            kv_type,
+            device,
+            vram,
+            vram_headroom,
+            no_repack,
+            no_prefetch,
+            json,
+        } => {
+            let kv_type = ramforge_runtime::KvCacheType::parse(&kv_type)
+                .map_err(|error| anyhow::anyhow!(error))?;
+            let threads = resolve_thread_count(threads)?;
+            let vram_budget_bytes = vram
+                .as_deref()
+                .map(parse_memory_size)
+                .transpose()
+                .map_err(|error| anyhow::anyhow!("invalid --vram: {error}"))?;
+            let vram_headroom_bytes = parse_memory_size(&vram_headroom)
+                .map_err(|error| anyhow::anyhow!("invalid --vram-headroom: {error}"))?;
+            let input = ramforge_runtime::CudaPagedKvBenchmarkInput {
+                model_path: model.to_string_lossy().into_owned(),
+                prompt,
+                context,
+                batch_tokens,
+                threads,
+                max_tokens,
+                block_tokens,
+                kv_type,
+                device_selector: Some(device),
+                vram_budget_bytes,
+                vram_headroom_bytes,
+                no_repack,
+                no_prefetch,
+            };
+            let report = ramforge_runtime::run_cuda_paged_kv_benchmark(&input)
+                .map_err(|error| anyhow::anyhow!(error))?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                println!(
+                    "CUDA paged KV (native R12.4 model-level; real InferenceService decode; verified={}): model={} size={} architecture={:?} prompt_tokens={} generated={} block_tokens={} kv={} wall={:.3}ms",
+                    report.verification_passed,
+                    report.model.model_path,
+                    format_bytes(report.model.model_size_bytes),
+                    report.model.architecture.architecture,
+                    report.paged_generation.prompt_tokens,
+                    report.paged_generation.generated_tokens,
+                    report.input.block_tokens,
+                    report.input.kv_type.label(),
+                    report.wall_ns as f64 / 1e6
+                );
+                if let Some(layout) = report.model.layout.as_ref() {
+                    println!(
+                        "  layout: layers={} heads={}/{} head_dim={}x{} block_tokens={} dtype={}/{} block_bytes={}+{}({})",
+                        layout.n_layer,
+                        layout.n_head,
+                        layout.n_head_kv,
+                        layout.head_dim_k,
+                        layout.head_dim_v,
+                        layout.block_tokens,
+                        layout.dtype_k,
+                        layout.dtype_v,
+                        layout.block_bytes_k,
+                        layout.block_bytes_v,
+                        layout.total_block_bytes
+                    );
+                }
+                println!(
+                    "  outputs: baseline_tokens={:?} paged_tokens={:?} equal={} baseline_text={:?} paged_text={:?}",
+                    report.baseline_flash.token_ids,
+                    report.paged_generation.token_ids,
+                    report.generated_tokens_equal,
+                    report.baseline_flash.text,
+                    report.paged_generation.text
+                );
+                for step in &report.step_parity {
+                    println!(
+                        "  parity {}: argmax {}/{} equal={} top10_overlap={}/10 diff={:.6} baseline_spread={:.6} bound={:.6} within={}",
+                        step.label,
+                        step.baseline_flash_argmax,
+                        step.paged_argmax,
+                        step.argmax_equal,
+                        step.top10_overlap,
+                        step.max_abs_logit_diff,
+                        step.baseline_flash_vs_nonflash_spread,
+                        step.max_allowed_diff,
+                        step.within_bound
+                    );
+                }
+                println!(
+                    "  remap: max_diff={:.9} steps={} within_1e_5={}",
+                    report.remap.max_abs_diff,
+                    report.remap.steps,
+                    report.remap.within_1e_5
+                );
+                println!(
+                    "  corruption: block={:?} max_diff={:.6} above_1e_2={}",
+                    report.corruption.corrupted_block_id,
+                    report.corruption.max_abs_diff,
+                    report.corruption.above_1e_2
+                );
+                if let Some(native) = report.native_counters_before_cleanup.as_ref() {
+                    println!(
+                        "  native before cleanup: paged={} blocks={} mapped={} sequences={} reads={} writes={} metadata_bytes={} copied_bytes={} live={} inflight={}",
+                        native.native_attention_paged,
+                        native.registered_blocks,
+                        native.mapped_blocks,
+                        native.active_sequences,
+                        native.total_block_reads,
+                        native.total_token_writes,
+                        native.metadata_transfer_bytes,
+                        native.registry_copied_bytes,
+                        native.registry_live_resources,
+                        native.registry_inflight_operations
+                    );
+                }
+                if let Some(snapshot) = report.paged_normal_probe.paged_kv_snapshot_before_cleanup.as_ref() {
+                    println!(
+                        "  device budget during probe: reserved={} committed={} pending={} used={}/{} peak={}",
+                        format_bytes(snapshot.budget.reserved_bytes),
+                        format_bytes(snapshot.budget.committed_bytes),
+                        format_bytes(snapshot.budget.pending_release_bytes),
+                        format_bytes(snapshot.budget.used_bytes),
+                        format_bytes(snapshot.budget.effective_limit_bytes),
+                        format_bytes(snapshot.budget.peak_used_bytes)
+                    );
+                }
+                if let Some(cleanup) = report.final_cleanup.as_ref() {
+                    println!(
+                        "  cleanup: complete={} sequences_unbound={} blocks_released={} pending={} drained={} remaining_blocks={} remaining_sequences={} budget_after={} native_after={:?}",
+                        cleanup.complete,
+                        cleanup.sequences_unbound,
+                        cleanup.blocks_released,
+                        cleanup.pending_releases,
+                        cleanup.pending_releases_drained,
+                        cleanup.blocks_remaining,
+                        cleanup.sequences_remaining,
+                        format_bytes(cleanup.budget_after.used_bytes),
+                        cleanup.native_state_after.as_ref().map(|state| (state.registered_blocks, state.mapped_blocks, state.active_sequences, state.registry.copied_bytes))
+                    );
+                }
+                if let Some(runtime) = report.runtime_after_probes.as_ref() {
+                    println!(
+                        "  R12.0 runtime after probes: owned={} registered={} device={} inflight={} transfers={} bytes={}",
+                        format_bytes(runtime.stats.current_owned_bytes),
+                        format_bytes(runtime.stats.current_registered_bytes),
+                        format_bytes(runtime.stats.current_device_bytes),
+                        runtime.stats.inflight_operations,
+                        runtime.stats.transfer_requests,
+                        format_bytes(runtime.stats.transfer_bytes)
+                    );
+                }
+                if let Some(probe) = report.probe_result.as_ref() {
+                    println!(
+                        "  native probe: state={} contract={:?} library={:?} sha256={:?} error={:?}",
+                        probe.state.label(),
+                        probe.paged_kv_contract_version,
+                        probe.loaded_cuda_library_paths,
+                        probe.loaded_cuda_library_sha256,
+                        probe.error
+                    );
+                }
+                for event in &report.failure_events {
+                    println!("  failure: {event}");
+                }
+                for note in &report.verification_notes {
+                    println!("  verified: {note}");
+                }
+                for note in &report.notes {
+                    println!("  note: {note}");
+                }
+            }
+            if !report.verification_passed {
+                return Err(anyhow::anyhow!(
+                    "CUDA paged-KV verification failed: {:?}",
                     report.failure_events
                 ));
             }

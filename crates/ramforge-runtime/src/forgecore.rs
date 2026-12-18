@@ -15,10 +15,13 @@ use forge_core::{
     BatchBuilder, Context, ContextLifetimeState, ContextTraceOptions, DType, ExpertBindOutcome,
     ExpertBindingInfo, ExpertBoundaryEvent, ExpertBoundarySummary, ExpertDemandHandler,
     ExpertLifecycleState, ExpertRoutingObservation, ExpertRoutingOptions, ExpertRoutingSummary,
-    ExpertSlice, ExpertSliceId, ExpertTensorInfo, FlashAttnType, GpuLayers, Model,
-    ModelExpertInfo, ModelLifetimeState, ModelLoadMode, ModelOptions, NodeDispatchEvent,
-    NodeDispatchOptions, NodeDispatchSummary, PageReleaseResult, ResidencyError, SplitMode,
-    TensorMappingInfo, TraceEvent, TraceSummary,
+    ExpertSlice, ExpertSliceId, ExpertTensorInfo, FlashAttnType, GpuBuffer, GpuDeviceId, GpuError,
+    GpuLayers, GpuPagedKvBlockDescriptor, GpuPagedKvBlockObservation, GpuPagedKvLayout,
+    GpuPagedKvSequenceObservation, GpuPagedKvState, GpuRuntime, Model, ModelExpertInfo,
+    ModelLifetimeState, ModelLoadMode, ModelOptions, NativeStreamingLease,
+    NativeStreamingOperationLease, NativeStreamingReleaseOutcome, NativeStreamingResourceRef,
+    NodeDispatchEvent, NodeDispatchOptions, NodeDispatchSummary, PageReleaseResult, ResidencyError,
+    SplitMode, TensorMappingInfo, TraceEvent, TraceSummary,
 };
 
 use crate::context_config::{ContextConfig, FlashAttentionMode, KvCacheType};
@@ -44,6 +47,7 @@ pub enum ForgeCoreAdapterError {
     Logits(String),
     Residency(String),
     State(String),
+    Gpu(String),
 }
 
 impl fmt::Display for ForgeCoreAdapterError {
@@ -63,6 +67,7 @@ impl fmt::Display for ForgeCoreAdapterError {
             Self::Logits(message) => write!(formatter, "ForgeCore logits: {message}"),
             Self::Residency(message) => write!(formatter, "ForgeCore residency: {message}"),
             Self::State(message) => write!(formatter, "ForgeCore state: {message}"),
+            Self::Gpu(message) => write!(formatter, "ForgeCore GPU: {message}"),
         }
     }
 }
@@ -75,6 +80,10 @@ fn map_residency_error(error: ResidencyError) -> ForgeCoreAdapterError {
 
 fn map_expert_error(error: forge_core::Error) -> ForgeCoreAdapterError {
     ForgeCoreAdapterError::Residency(error.to_string())
+}
+
+fn map_gpu_error(error: GpuError) -> ForgeCoreAdapterError {
+    ForgeCoreAdapterError::Gpu(error.to_string())
 }
 
 /// Model-loading options exposed by the RAMforge adapter.
@@ -714,6 +723,7 @@ impl ForgeCoreModel {
         context_options.type_k = native_kv_type(options.kv_type_k);
         context_options.type_v = native_kv_type(options.kv_type_v);
         context_options.flash_attn = native_flash_attention(options.flash_attn);
+        context_options.paged_kv = options.paged_kv;
         context_options.trace = options
             .trace_max_events
             .map(|max_events| ContextTraceOptions { max_events });
@@ -774,6 +784,11 @@ pub struct ForgeCoreContextOptions {
     pub trace_max_events: Option<usize>,
     /// Opt-in read-only expert-routing observation. CPU model execution only.
     pub routing: Option<ExpertRoutingOptions>,
+    /// Opt-in forgeCORE R12.4 paged-KV context mode. When true the context
+    /// allocates no contiguous KV attention cache and requires explicit paged
+    /// block/sequence tables before decode. Default false preserves existing
+    /// contiguous-KV behavior.
+    pub paged_kv: bool,
 }
 
 impl Default for ForgeCoreContextOptions {
@@ -795,6 +810,7 @@ impl Default for ForgeCoreContextOptions {
             op_offload: None,
             trace_max_events: None,
             routing: None,
+            paged_kv: false,
         }
     }
 }
@@ -1385,6 +1401,133 @@ impl ForgeCoreSession {
         self.context.n_vocab()
     }
 
+    /// Open the forgeCORE R12.4 model-level CUDA paged-KV session on this
+    /// context. The context must have been opened with `paged_kv = true`.
+    pub fn gpu_paged_kv_open(
+        &mut self,
+        runtime: &GpuRuntime,
+        device: GpuDeviceId,
+        layout: GpuPagedKvLayout,
+    ) -> Result<(), ForgeCoreAdapterError> {
+        self.context
+            .gpu_paged_kv_open(runtime, device, layout)
+            .map_err(map_gpu_error)
+    }
+
+    pub fn gpu_paged_kv_register_block(
+        &mut self,
+        k_buffer: GpuBuffer,
+        v_buffer: GpuBuffer,
+        descriptor: GpuPagedKvBlockDescriptor,
+    ) -> Result<GpuPagedKvBlockObservation, ForgeCoreAdapterError> {
+        self.context
+            .gpu_paged_kv_register_block(k_buffer, v_buffer, descriptor)
+            .map_err(map_gpu_error)
+    }
+
+    pub fn gpu_paged_kv_bind_sequence(
+        &mut self,
+        sequence: u32,
+        generation: u64,
+        expected_generation: u64,
+        block_ids: &[u64],
+        committed_tokens: u32,
+    ) -> Result<GpuPagedKvSequenceObservation, ForgeCoreAdapterError> {
+        self.context
+            .gpu_paged_kv_bind_sequence(
+                sequence,
+                generation,
+                expected_generation,
+                block_ids,
+                committed_tokens,
+            )
+            .map_err(map_gpu_error)
+    }
+
+    pub fn gpu_paged_kv_unbind_sequence(
+        &mut self,
+        sequence: u32,
+        expected_generation: u64,
+    ) -> Result<(), ForgeCoreAdapterError> {
+        self.context
+            .gpu_paged_kv_unbind_sequence(sequence, expected_generation)
+            .map_err(map_gpu_error)
+    }
+
+    pub fn gpu_paged_kv_release_block(
+        &mut self,
+        resource_id: u64,
+        generation: u64,
+    ) -> Result<NativeStreamingReleaseOutcome, ForgeCoreAdapterError> {
+        self.context
+            .gpu_paged_kv_release_block(resource_id, generation)
+            .map_err(map_gpu_error)
+    }
+
+    pub fn gpu_paged_kv_resource_observation(
+        &self,
+        resource_id: u64,
+        generation: u64,
+    ) -> Result<GpuPagedKvBlockObservation, ForgeCoreAdapterError> {
+        self.context
+            .gpu_paged_kv_resource_observation(resource_id, generation)
+            .map_err(map_gpu_error)
+    }
+
+    pub fn gpu_paged_kv_resources(
+        &self,
+    ) -> Result<Vec<GpuPagedKvBlockObservation>, ForgeCoreAdapterError> {
+        self.context.gpu_paged_kv_resources().map_err(map_gpu_error)
+    }
+
+    pub fn gpu_paged_kv_sequence(
+        &self,
+        sequence: u32,
+    ) -> Result<GpuPagedKvSequenceObservation, ForgeCoreAdapterError> {
+        self.context
+            .gpu_paged_kv_sequence(sequence)
+            .map_err(map_gpu_error)
+    }
+
+    pub fn gpu_paged_kv_sequences(
+        &self,
+    ) -> Result<Vec<GpuPagedKvSequenceObservation>, ForgeCoreAdapterError> {
+        self.context.gpu_paged_kv_sequences().map_err(map_gpu_error)
+    }
+
+    pub fn gpu_paged_kv_state(&self) -> Result<GpuPagedKvState, ForgeCoreAdapterError> {
+        self.context.gpu_paged_kv_state().map_err(map_gpu_error)
+    }
+
+    pub fn gpu_paged_kv_acquire_read_lease(
+        &self,
+        resource_id: u64,
+        generation: u64,
+    ) -> Result<NativeStreamingLease, ForgeCoreAdapterError> {
+        self.context
+            .gpu_paged_kv_acquire_read_lease(resource_id, generation)
+            .map_err(map_gpu_error)
+    }
+
+    pub fn gpu_paged_kv_acquire_write_lease(
+        &self,
+        resource_id: u64,
+        generation: u64,
+    ) -> Result<NativeStreamingLease, ForgeCoreAdapterError> {
+        self.context
+            .gpu_paged_kv_acquire_write_lease(resource_id, generation)
+            .map_err(map_gpu_error)
+    }
+
+    pub fn gpu_paged_kv_acquire_operation_lease(
+        &self,
+        resources: &[NativeStreamingResourceRef],
+    ) -> Result<NativeStreamingOperationLease, ForgeCoreAdapterError> {
+        self.context
+            .gpu_paged_kv_acquire_operation_lease(resources)
+            .map_err(map_gpu_error)
+    }
+
     /// Build one token batch, decode it through ForgeCore, and copy the
     /// logits for the final token in the batch back to RAMforge.
     ///
@@ -1870,6 +2013,7 @@ mod tests {
         let options = ForgeCoreContextOptions::default();
         assert_eq!(options.n_ctx, None);
         assert_eq!(options.n_threads, 1);
+        assert!(!options.paged_kv);
         assert!(options.validate().is_ok());
     }
 

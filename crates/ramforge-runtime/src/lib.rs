@@ -23,6 +23,9 @@ pub mod benchmark_runner;
 pub mod capacity;
 pub mod context_config;
 pub mod cooperative;
+pub mod cuda_paged_kv;
+pub mod cuda_paged_kv_bench;
+pub mod device_budget;
 pub mod dense_residency;
 pub mod host_staging;
 pub mod hw_calibration;
@@ -39,6 +42,7 @@ pub mod execution_intel;
 pub mod execution_profile;
 pub mod forgecore;
 pub mod gpu_observability;
+pub mod gpu_runtime;
 pub mod graph_manifest;
 pub mod inference;
 pub mod inference_service;
@@ -205,6 +209,32 @@ pub use crate::native_execution_bench::{
 pub use crate::shared_budget::{
     BudgetCategory, BudgetCategoryUsage, SharedBudgetError, SharedBudgetSnapshot,
     SharedMemoryBudget, SHARED_BUDGET_SCHEMA_VERSION,
+};
+pub use crate::cuda_paged_kv::{
+    kv_cache_type_to_dtype, layout_for_model, validate_model_preflight, CudaPagedKvAttachment,
+    CudaPagedKvBlockObservationSnapshot, CudaPagedKvBlockSnapshot, CudaPagedKvCleanupReport,
+    CudaPagedKvConfig, CudaPagedKvError, CudaPagedKvLayoutSnapshot, CudaPagedKvManager,
+    CudaPagedKvNativeStateSnapshot, CudaPagedKvSequenceReleaseReport,
+    CudaPagedKvSequenceSnapshot, CudaPagedKvSnapshot, LogitProbeReport, LogitProbeStep,
+    NativeStreamingObservationSnapshot, NativeStreamingStateSnapshot,
+    CUDA_PAGED_KV_CONTRACT_VERSION, CUDA_PAGED_KV_SCHEMA_VERSION,
+};
+pub use crate::cuda_paged_kv_bench::{
+    cuda_paged_kv_benchmark_plan, run_cuda_paged_kv_benchmark, CudaPagedKvBenchError,
+    CudaPagedKvBenchmarkInput,
+    CudaPagedKvBenchmarkReport, CorruptionEvidence, HostBudgetEvidence, LogitProbeSummary,
+    ModelMetadataEvidence, NativeCounterEvidence, OutputEvidence, ProbeStepSummary, RemapEvidence,
+    StepParityEvidence, CUDA_PAGED_KV_BENCH_SCHEMA_VERSION,
+};
+pub use crate::device_budget::{
+    DeviceBudgetAccountingCheck, DeviceBudgetEntry, DeviceBudgetError, DeviceBudgetSnapshot,
+    DeviceMemoryBudget, DeviceReservationState, DEVICE_BUDGET_SCHEMA_VERSION,
+};
+pub use crate::gpu_runtime::{
+    loaded_cuda_library_paths, GpuAdapterError, GpuDeviceSnapshot, GpuMemorySnapshot,
+    GpuRuntimeStatsSnapshot, R12CapabilityState, R12GpuRuntime, R12GpuRuntimeReport,
+    R12PagedKvProbeResult, R12_4_NATIVE_UPSTREAM_PIN, R12_4_REFERENCE_CUDA_ARTIFACT_SHA256,
+    R12_GPU_ADAPTER_SCHEMA_VERSION, R12_NATIVE_REQUIRED_PROCS,
 };
 pub use crate::weight_streaming::{
     resolve_weight_unit, weight_tier_boundaries, ResidentWeightSegment, ResidentWeightUnit,

@@ -16,6 +16,13 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 use crate::context_config::{FlashAttentionMode, KvCacheType};
+use crate::cuda_paged_kv::{
+    layout_for_model, validate_model_preflight, CudaPagedKvAttachment, CudaPagedKvCleanupReport,
+    CudaPagedKvConfig, CudaPagedKvError, CudaPagedKvManager, CudaPagedKvSnapshot, LogitProbeReport,
+    LogitProbeStep,
+};
+use crate::device_budget::DeviceMemoryBudget;
+use crate::gpu_runtime::{R12CapabilityState, R12GpuRuntime, R12GpuRuntimeReport, R12PagedKvProbeResult};
 use crate::expert_boundary::{
     verify_bridge_model, ExpertBoundaryBridge, ExpertBoundaryStats, StaticExpertPlacementReport,
 };
@@ -47,7 +54,7 @@ use crate::ExpertRoutingOptions;
 use forge_core::{ExpertBindingInfo, ExpertLifecycleState};
 use ramforge_core::{discover_model_set, Tokenizer};
 
-pub const INFERENCE_SERVICE_API_VERSION: u32 = 7;
+pub const INFERENCE_SERVICE_API_VERSION: u32 = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -72,6 +79,21 @@ pub struct ServiceCapabilities {
     pub max_context_tokens: Option<u32>,
     pub execution_modes: Vec<String>,
     pub gpu_execution: bool,
+    /// R12 native artifact/procedure availability. A selectable CUDA device
+    /// does not prove any R12 native proc is present; this stays
+    /// `requires_probe` until an actual native probe/session reports a result.
+    #[serde(default)]
+    pub r12_native_artifact: R12CapabilityState,
+    #[serde(default)]
+    pub r12_cuda_dense_standalone: R12CapabilityState,
+    #[serde(default)]
+    pub r12_cuda_experts: R12CapabilityState,
+    #[serde(default)]
+    pub r12_cuda_paged_kv: R12CapabilityState,
+    #[serde(default)]
+    pub r12_support_reason: Option<String>,
+    #[serde(default)]
+    pub cuda_paged_kv_requested: bool,
     pub notes: Vec<String>,
 }
 
@@ -102,6 +124,23 @@ impl ServiceCapabilities {
                 .devices()
                 .iter()
                 .any(|device| !device.is_cpu() && device.selectable),
+            r12_native_artifact: if crate::DeviceRegistry::discover()
+                .devices()
+                .iter()
+                .any(|device| !device.is_cpu() && device.selectable)
+            {
+                R12CapabilityState::RequiresProbe
+            } else {
+                R12CapabilityState::Unavailable
+            },
+            r12_cuda_dense_standalone: R12CapabilityState::RequiresProbe,
+            r12_cuda_experts: R12CapabilityState::RequiresProbe,
+            r12_cuda_paged_kv: R12CapabilityState::RequiresProbe,
+            r12_support_reason: Some(
+                "generic CUDA selection does not prove R12.2-R12.4 native procedures; use an explicit native probe or selected session"
+                    .to_string(),
+            ),
+            cuda_paged_kv_requested: false,
             notes: vec![
                 "One session at a time; cancellation is checked between token decodes.".to_string(),
                 "No ownership or eviction authorization is exposed.".to_string(),
@@ -252,6 +291,16 @@ pub struct ServiceStatus {
     pub host_staging: HostStagingStatus,
     pub prefetch: PrefetchStatus,
     pub pipeline_pending: bool,
+    #[serde(default)]
+    pub cuda_paged_kv_requested: bool,
+    #[serde(default)]
+    pub cuda_paged_kv_attached: bool,
+    #[serde(default)]
+    pub cuda_paged_kv_device: Option<String>,
+    #[serde(default)]
+    pub cuda_paged_kv_budget: Option<crate::device_budget::DeviceBudgetSnapshot>,
+    #[serde(default)]
+    pub cuda_paged_kv_last_cleanup_complete: Option<bool>,
     pub model_instance_id: Option<u64>,
     pub context_id: Option<u64>,
     pub rss_bytes: Option<u64>,
@@ -536,6 +585,45 @@ impl std::fmt::Display for ServiceError {
 
 impl std::error::Error for ServiceError {}
 
+fn cuda_paged_kv_service_error(error: CudaPagedKvError) -> ServiceError {
+    match error {
+        CudaPagedKvError::InvalidConfiguration(_) => {
+            ServiceError::Configuration(format!("CUDA paged KV: {error}"))
+        }
+        CudaPagedKvError::Unsupported(_)
+        | CudaPagedKvError::DeviceUnavailable(_)
+        | CudaPagedKvError::UnsupportedCow(_) => {
+            ServiceError::UnsupportedExecution(format!("CUDA paged KV: {error}"))
+        }
+        CudaPagedKvError::InvalidLayout(_)
+        | CudaPagedKvError::InvalidSequence(_)
+        | CudaPagedKvError::StaleGeneration(_)
+        | CudaPagedKvError::BlockNotFound(_)
+        | CudaPagedKvError::BlockInUse(_)
+        | CudaPagedKvError::Busy(_)
+        | CudaPagedKvError::OutOfMemory(_)
+        | CudaPagedKvError::Budget(_)
+        | CudaPagedKvError::Native(_)
+        | CudaPagedKvError::Shutdown
+        | CudaPagedKvError::Internal(_) => {
+            ServiceError::Execution(format!("CUDA paged KV: {error}"))
+        }
+    }
+}
+
+fn cleanup_cuda_paged_kv_probe_error(
+    session: &mut ForgeCoreSession,
+    attachment: &mut CudaPagedKvAttachment,
+) -> String {
+    match attachment.manager.cleanup(session) {
+        Ok(report) => format!(
+            "cleanup complete={} blocks_remaining={} sequences_remaining={} errors={:?}",
+            report.complete, report.blocks_remaining, report.sequences_remaining, report.errors
+        ),
+        Err(error) => format!("cleanup failed: {error}"),
+    }
+}
+
 pub struct InferenceService {
     plan: RuntimePlan,
     state: ServiceState,
@@ -580,6 +668,9 @@ pub struct InferenceService {
     prefix_reuse: bool,
     prefix_cache: Option<PrefixCache>,
     native_kv_cache: Option<Arc<NativeKvStateCache>>,
+    cuda_paged_kv_config: Option<CudaPagedKvConfig>,
+    cuda_paged_kv: Option<CudaPagedKvAttachment>,
+    last_cuda_paged_kv_cleanup: Option<CudaPagedKvCleanupReport>,
     expert_boundary: Option<Arc<ExpertBoundaryBridge>>,
     /// Target weights exceed the resident window; used to seed adaptive K.
     storage_bound: bool,
@@ -705,6 +796,9 @@ impl InferenceService {
             prefix_reuse: false,
             prefix_cache: None,
             native_kv_cache: None,
+            cuda_paged_kv_config: None,
+            cuda_paged_kv: None,
+            last_cuda_paged_kv_cleanup: None,
             expert_boundary: None,
             storage_bound: false,
             multi_device_ids: Vec::new(),
@@ -719,7 +813,15 @@ impl InferenceService {
     }
 
     pub fn capabilities(&self) -> ServiceCapabilities {
-        ServiceCapabilities::for_plan(&self.plan)
+        let mut capabilities = ServiceCapabilities::for_plan(&self.plan);
+        capabilities.cuda_paged_kv_requested = self.cuda_paged_kv_config.is_some();
+        if self.cuda_paged_kv.is_some() {
+            capabilities.r12_cuda_paged_kv = R12CapabilityState::Supported;
+            capabilities.r12_support_reason = Some(
+                "model-level CUDA paged-KV session opened through forgeCORE R12.4".to_string(),
+            );
+        }
+        capabilities
     }
 
     pub fn state(&self) -> ServiceState {
@@ -859,6 +961,198 @@ impl InferenceService {
 
     pub fn native_kv_state_cache(&self) -> Option<&Arc<NativeKvStateCache>> {
         self.native_kv_cache.as_ref()
+    }
+
+    /// Opt into forgeCORE R12.4 model-level CUDA paged-KV execution.
+    ///
+    /// This is an explicit, fail-closed execution choice: without this
+    /// attachment the service keeps the existing contiguous-KV behavior
+    /// unchanged. R11.6 contiguous native KV snapshots cannot be combined with
+    /// this path; that conflict is rejected rather than silently resolved.
+    pub fn with_cuda_paged_kv(
+        mut self,
+        config: CudaPagedKvConfig,
+    ) -> Result<Self, ServiceError> {
+        config
+            .validate()
+            .map_err(cuda_paged_kv_service_error)?;
+        if self.native_kv_cache.is_some() {
+            return Err(ServiceError::Configuration(
+                "cannot combine R11.6 contiguous native KV snapshot cache with R12.4 CUDA paged KV"
+                    .to_string(),
+            ));
+        }
+        self.cuda_paged_kv_config = Some(config);
+        Ok(self)
+    }
+
+    pub fn cuda_paged_kv_config(&self) -> Option<&CudaPagedKvConfig> {
+        self.cuda_paged_kv_config.as_ref()
+    }
+
+    pub fn cuda_paged_kv_enabled(&self) -> bool {
+        self.cuda_paged_kv_config.is_some()
+    }
+
+    pub fn cuda_paged_kv_attached(&self) -> bool {
+        self.cuda_paged_kv.is_some()
+    }
+
+    pub fn cuda_paged_kv_snapshot(
+        &self,
+    ) -> Result<Option<CudaPagedKvSnapshot>, ServiceError> {
+        let Some(attachment) = self.cuda_paged_kv.as_ref() else {
+            return Ok(None);
+        };
+        attachment
+            .snapshot(self.session.as_ref())
+            .map(Some)
+            .map_err(cuda_paged_kv_service_error)
+    }
+
+    pub fn cuda_paged_kv_runtime_report(
+        &self,
+    ) -> Result<Option<R12GpuRuntimeReport>, ServiceError> {
+        let Some(attachment) = self.cuda_paged_kv.as_ref() else {
+            return Ok(None);
+        };
+        attachment
+            .runtime_report()
+            .map(Some)
+            .map_err(cuda_paged_kv_service_error)
+    }
+
+    /// Probe R12.4 native procedures only if an R12.0 runtime is already
+    /// attached. Without one, capability reporting remains `requires_probe`.
+    pub fn cuda_paged_kv_probe(&self) -> Option<R12PagedKvProbeResult> {
+        self.cuda_paged_kv.as_ref().map(|attachment| attachment.probe())
+    }
+
+    /// Explicitly unbind/release all paged-KV sequences/blocks, verify zero
+    /// native/budget residue and shut down the attached R12.0 runtime.
+    pub fn cuda_paged_kv_cleanup(
+        &mut self,
+    ) -> Result<Option<CudaPagedKvCleanupReport>, ServiceError> {
+        self.cleanup_cuda_paged_kv_attachment()
+    }
+
+    fn cleanup_cuda_paged_kv_attachment(
+        &mut self,
+    ) -> Result<Option<CudaPagedKvCleanupReport>, ServiceError> {
+        if self.cuda_paged_kv.is_none() {
+            return Ok(None);
+        }
+        let report = if let Some(session) = self.session.as_mut() {
+            let attachment = self
+                .cuda_paged_kv
+                .as_mut()
+                .expect("attachment checked above");
+            let report = attachment
+                .manager
+                .cleanup(session)
+                .map_err(cuda_paged_kv_service_error)?;
+            if !report.complete {
+                return Err(ServiceError::Execution(format!(
+                    "CUDA paged-KV cleanup incomplete: blocks_remaining={} sequences_remaining={} budget_used={} errors={:?}",
+                    report.blocks_remaining,
+                    report.sequences_remaining,
+                    report.budget_after.used_bytes,
+                    report.errors
+                )));
+            }
+            report
+        } else {
+            let attachment = self
+                .cuda_paged_kv
+                .as_mut()
+                .expect("attachment checked above");
+            attachment.manager.finalize_after_context_drop();
+            let runtime = &attachment.runtime;
+            runtime
+                .shutdown()
+                .map_err(|error| ServiceError::Execution(format!("shutdown R12 GPU runtime: {error}")))?;
+            self.cuda_paged_kv = None;
+            return Ok(None);
+        };
+        if let Some(attachment) = self.cuda_paged_kv.as_ref() {
+            attachment
+                .runtime
+                .shutdown()
+                .map_err(|error| {
+                    ServiceError::Execution(format!("shutdown R12 GPU runtime: {error}"))
+                })?;
+        }
+        self.cuda_paged_kv = None;
+        self.last_cuda_paged_kv_cleanup = Some(report.clone());
+        Ok(Some(report))
+    }
+
+    fn open_cuda_paged_kv_attachment(&mut self) -> Result<(), ServiceError> {
+        let Some(config) = self.cuda_paged_kv_config.clone() else {
+            return Ok(());
+        };
+        let layout = {
+            let model = self.model.as_ref().ok_or_else(|| {
+                ServiceError::InvalidState {
+                    expected: "model loaded".to_string(),
+                    actual: self.state,
+                }
+            })?;
+            layout_for_model(model.metadata(), &config).map_err(cuda_paged_kv_service_error)?
+        };
+        let runtime = R12GpuRuntime::open(config.device_selector.as_deref())
+            .map_err(|error| cuda_paged_kv_service_error(error.into()))?;
+        let observed = runtime
+            .device_memory()
+            .map_err(|error| cuda_paged_kv_service_error(error.into()))?;
+        let capacity = match config.vram_budget_bytes {
+            Some(capacity) => capacity,
+            None => observed.free_bytes,
+        };
+        if let Some(capacity) = config.vram_budget_bytes {
+            if capacity > runtime.device().total_bytes {
+                return Err(ServiceError::Configuration(format!(
+                    "configured CUDA paged-KV VRAM budget {capacity} exceeds device total {}",
+                    runtime.device().total_bytes
+                )));
+            }
+        }
+        if capacity == 0 {
+            return Err(ServiceError::Configuration(
+                "CUDA paged-KV effective VRAM capacity is zero (no free device memory or zero configured budget)"
+                    .to_string(),
+            ));
+        }
+        let budget = Arc::new(
+            DeviceMemoryBudget::new(
+                format!("cuda:{} {}", runtime.device().ordinal, runtime.device().name),
+                capacity,
+                config.vram_headroom_bytes,
+            )
+            .map_err(|error| cuda_paged_kv_service_error(error.into()))?,
+        );
+        let device_snapshot = runtime.device_snapshot();
+        let session = self.session.as_mut().ok_or_else(|| {
+            ServiceError::InvalidState {
+                expected: "session ready".to_string(),
+                actual: self.state,
+            }
+        })?;
+        session
+            .gpu_paged_kv_open(runtime.runtime(), runtime.device_id(), layout)
+            .map_err(|error| {
+                ServiceError::Execution(format!("open CUDA paged KV: {error}"))
+            })?;
+        let manager = CudaPagedKvManager::new(
+            runtime.runtime_arc(),
+            runtime.device_id(),
+            device_snapshot,
+            layout,
+            budget,
+        )
+        .map_err(cuda_paged_kv_service_error)?;
+        self.cuda_paged_kv = Some(CudaPagedKvAttachment { runtime, manager });
+        Ok(())
     }
 
     /// Attach a real native expert-boundary bridge. On session creation the
@@ -1774,6 +2068,23 @@ impl InferenceService {
             layer_devices: self.layer_devices.clone(),
             multi_device_ids: self.multi_device_ids.clone(),
             pipeline_pending: self.pending_pipeline.is_some(),
+            cuda_paged_kv_requested: self.cuda_paged_kv_config.is_some(),
+            cuda_paged_kv_attached: self.cuda_paged_kv.is_some(),
+            cuda_paged_kv_device: self.cuda_paged_kv.as_ref().map(|attachment| {
+                format!(
+                    "cuda:{} {}",
+                    attachment.runtime.device().ordinal,
+                    attachment.runtime.device().name
+                )
+            }),
+            cuda_paged_kv_budget: self
+                .cuda_paged_kv
+                .as_ref()
+                .and_then(|attachment| attachment.manager.budget().snapshot().ok()),
+            cuda_paged_kv_last_cleanup_complete: self
+                .last_cuda_paged_kv_cleanup
+                .as_ref()
+                .map(|report| report.complete),
             model_instance_id: model_id,
             context_id,
             rss_bytes: process_rss(),
@@ -1909,6 +2220,74 @@ impl InferenceService {
             discover_model_set(&path).map_err(|error| ServiceError::Model(error.to_string()))?;
         let gguf = model_set.merged_model();
         let tokenizer = Tokenizer::from_gguf(&gguf).map_err(ServiceError::Tokenizer)?;
+        if let Some(config) = self.cuda_paged_kv_config.as_ref() {
+            config
+                .validate()
+                .map_err(cuda_paged_kv_service_error)?;
+            if self.native_kv_cache.is_some() {
+                return Err(ServiceError::Configuration(
+                    "cannot combine R11.6 contiguous native KV snapshot cache with R12.4 CUDA paged KV"
+                        .to_string(),
+                ));
+            }
+            if self.draft_path.is_some() {
+                return Err(ServiceError::UnsupportedExecution(
+                    "CUDA paged KV cannot be combined with speculative draft-model decoding"
+                        .to_string(),
+                ));
+            }
+            if !self.multi_device_ids.is_empty() {
+                return Err(ServiceError::UnsupportedExecution(
+                    "CUDA paged KV requires a single CUDA device; multi-device split is unsupported"
+                        .to_string(),
+                ));
+            }
+            if !self.staging_request.layers.is_empty() || self.staging_request.auto {
+                return Err(ServiceError::UnsupportedExecution(
+                    "CUDA paged KV cannot be combined with static staged-layer requests"
+                        .to_string(),
+                ));
+            }
+            if self.expert_boundary.is_some() || self.routing_options.is_some() {
+                return Err(ServiceError::UnsupportedExecution(
+                    "CUDA paged KV cannot be combined with CPU-only expert-boundary/routing observation paths"
+                        .to_string(),
+                ));
+            }
+            if self.plan.effective.execution_mode != crate::runtime_plan::ExecutionMode::Gpu {
+                return Err(ServiceError::UnsupportedExecution(
+                    "CUDA paged KV requires a full GPU plan (all transformer layers and output on CUDA); CPU/hybrid placement is unsupported"
+                        .to_string(),
+                ));
+            }
+            if !self.plan.effective.offload_kqv {
+                return Err(ServiceError::UnsupportedExecution(
+                    "CUDA paged KV requires offload_kqv=true".to_string(),
+                ));
+            }
+            let plan_k = KvCacheType::parse(&self.plan.effective.kv_type_k)
+                .map_err(ServiceError::Configuration)?;
+            let plan_v = KvCacheType::parse(&self.plan.effective.kv_type_v)
+                .map_err(ServiceError::Configuration)?;
+            if plan_k != config.kv_type_k || plan_v != config.kv_type_v {
+                return Err(ServiceError::Configuration(format!(
+                    "CUDA paged-KV config dtype {}/{} does not match plan effective KV dtype {}/{}",
+                    config.kv_type_k.label(),
+                    config.kv_type_v.label(),
+                    plan_k.label(),
+                    plan_v.label()
+                )));
+            }
+            validate_model_preflight(&gguf, self.plan.architecture.as_ref(), config)
+                .map_err(|error| match error {
+                    CudaPagedKvError::Unsupported(_)
+                    | CudaPagedKvError::DeviceUnavailable(_)
+                    | CudaPagedKvError::UnsupportedCow(_) => {
+                        ServiceError::UnsupportedExecution(error.to_string())
+                    }
+                    other => ServiceError::Configuration(other.to_string()),
+                })?;
+        }
         let registry = crate::DeviceRegistry::discover();
         let requested_device =
             if self.plan.effective.execution_mode == crate::runtime_plan::ExecutionMode::Cpu {
@@ -2057,6 +2436,27 @@ impl InferenceService {
                 self.plan.effective.gpu_layers
             ));
         }
+        if let Some(config) = self.cuda_paged_kv_config.as_ref() {
+            let metadata = model.metadata();
+            if metadata.cpu_transformer_layers != 0
+                || metadata.output_device_type.eq_ignore_ascii_case("cpu")
+            {
+                return Err(ServiceError::UnsupportedExecution(format!(
+                    "CUDA paged KV requires all transformer layers and output on CUDA; native readback reports {}/{} transformer layers on GPU, output device '{}'",
+                    metadata.gpu_transformer_layers,
+                    metadata.layer_count,
+                    metadata.output_device_type
+                )));
+            }
+            layout_for_model(metadata, config).map_err(|error| match error {
+                CudaPagedKvError::Unsupported(_)
+                | CudaPagedKvError::DeviceUnavailable(_)
+                | CudaPagedKvError::UnsupportedCow(_) => {
+                    ServiceError::UnsupportedExecution(error.to_string())
+                }
+                other => ServiceError::Configuration(other.to_string()),
+            })?;
+        }
         let draft_model = if let Some(draft_path) = self.draft_path.as_ref() {
             let draft_set = discover_model_set(draft_path)
                 .map_err(|error| ServiceError::Model(error.to_string()))?;
@@ -2148,6 +2548,9 @@ impl InferenceService {
         // A pending double buffer owns device allocations and an in-flight
         // transfer; complete and discard it before dropping the context.
         let _ = self.abort_staged_pipeline();
+        // Never drop a context while RAMforge paged-KV owner records or
+        // mappings are still active.
+        let _ = self.cleanup_cuda_paged_kv_attachment()?;
         // Drop the previous context before opening the replacement so two
         // contexts are not held simultaneously during a benchmark reset.
         self.session = None;
@@ -2184,6 +2587,7 @@ impl InferenceService {
                 op_offload: Some(self.plan.effective.op_offload),
                 trace_max_events: None,
                 routing: self.routing_options,
+                paged_kv: self.cuda_paged_kv_config.is_some(),
             })
             .map_err(|error| ServiceError::Context(error.to_string()))?;
         if let Some(bridge) = self.expert_boundary.as_ref() {
@@ -2223,7 +2627,13 @@ impl InferenceService {
                 .map_err(|error| ServiceError::Execution(error.to_string()))?;
         }
         self.state = ServiceState::Ready;
+        if let Err(error) = self.open_cuda_paged_kv_attachment() {
+            self.session = None;
+            self.state = ServiceState::ModelLoaded;
+            return Err(error);
+        }
         if let Err(error) = self.stage_configured_layers() {
+            let _ = self.cleanup_cuda_paged_kv_attachment();
             self.session = None;
             self.state = ServiceState::ModelLoaded;
             return Err(error);
@@ -2246,6 +2656,7 @@ impl InferenceService {
                 op_offload: Some(true),
                 trace_max_events: None,
                 routing: None,
+                paged_kv: false,
             });
             match draft_session {
                 Ok(session) => self.draft_session = Some(session),
@@ -3518,6 +3929,9 @@ impl InferenceService {
     where
         F: FnMut(&str) -> Result<(), String>,
     {
+        if self.cuda_paged_kv_config.is_some() {
+            return self.generate_cuda_paged_kv(options, cancel, sink);
+        }
         if self.state != ServiceState::Ready {
             return Err(ServiceError::InvalidState {
                 expected: "ready".to_string(),
@@ -3835,6 +4249,689 @@ impl InferenceService {
         Ok(report)
     }
 
+
+    /// Decode a contiguous-KV probe and return owned logits for the prompt and
+    /// each explicitly supplied continuation token. Used for evidence only;
+    /// it never enables paged KV or falls back across modes.
+    pub fn contiguous_logit_probe(
+        &mut self,
+        prompt: &str,
+        continuation_tokens: &[u32],
+    ) -> Result<LogitProbeReport, ServiceError> {
+        if self.cuda_paged_kv_config.is_some() {
+            return Err(ServiceError::Configuration(
+                "contiguous logit probe cannot run on a CUDA paged-KV service".to_string(),
+            ));
+        }
+        if self.state != ServiceState::Ready {
+            return Err(ServiceError::InvalidState {
+                expected: "ready".to_string(),
+                actual: self.state,
+            });
+        }
+        if prompt.is_empty() {
+            return Err(ServiceError::Configuration("prompt is empty".to_string()));
+        }
+        let prompt_tokens = {
+            let tokenizer = self.tokenizer.as_ref().ok_or_else(|| {
+                ServiceError::InvalidState {
+                    expected: "tokenizer loaded".to_string(),
+                    actual: self.state,
+                }
+            })?;
+            tokenizer.encode(prompt, true)
+        };
+        if prompt_tokens.is_empty() {
+            return Err(ServiceError::Tokenizer(
+                "prompt tokenization produced no tokens".to_string(),
+            ));
+        }
+        let prompt_len = prompt_tokens.len();
+        let last_position = prompt_len
+            .checked_add(continuation_tokens.len())
+            .and_then(|value| value.checked_sub(1))
+            .ok_or_else(|| ServiceError::Configuration("probe token range overflow".to_string()))?;
+        let session = self
+            .session
+            .as_mut()
+            .ok_or_else(|| ServiceError::InvalidState {
+                expected: "session ready".to_string(),
+                actual: self.state,
+            })?;
+        if last_position >= session.context_length() as usize {
+            return Err(ServiceError::Configuration(format!(
+                "contiguous probe requires {} positions but context length is {}",
+                last_position + 1,
+                session.context_length()
+            )));
+        }
+        session.clear_kv();
+        let mut steps = Vec::with_capacity(continuation_tokens.len() + 1);
+        let logits = session
+            .decode_tokens(&prompt_tokens, 0)
+            .map_err(|error| ServiceError::Execution(error.to_string()))?;
+        session.synchronize();
+        steps.push(LogitProbeStep {
+            label: "prompt".to_string(),
+            position: (prompt_len - 1) as u32,
+            token_id: None,
+            logits: logits.values().to_vec(),
+        });
+        for (index, token) in continuation_tokens.iter().enumerate() {
+            let position = (prompt_len + index) as u32;
+            let logits = session
+                .decode_tokens(&[*token], position)
+                .map_err(|error| ServiceError::Execution(error.to_string()))?;
+            session.synchronize();
+            steps.push(LogitProbeStep {
+                label: format!("next{}", index + 1),
+                position,
+                token_id: Some(*token),
+                logits: logits.values().to_vec(),
+            });
+        }
+        Ok(LogitProbeReport {
+            schema_version: 1,
+            mode: "contiguous".to_string(),
+            prompt: prompt.to_string(),
+            prompt_tokens,
+            continuation_tokens: continuation_tokens.to_vec(),
+            steps,
+            reversed_physical_order: false,
+            corrupted_block_id: None,
+            paged_kv_snapshot_before_cleanup: None,
+            paged_kv_cleanup: None,
+            notes: vec![
+                "contiguous-KV probe; explicit sync after each decode".to_string(),
+            ],
+        })
+    }
+
+    /// CUDA paged-KV logit probe for real-model evidence. Supports a normal
+    /// lazy page-boundary run, reversed logical-to-physical block binding, and
+    /// an explicit external block-zero corruption step before the last
+    /// continuation token. Every path cleans up the sequence blocks afterward.
+    pub fn cuda_paged_kv_logit_probe(
+        &mut self,
+        prompt: &str,
+        continuation_tokens: &[u32],
+        reverse_physical_order: bool,
+        corrupt_before_last: bool,
+    ) -> Result<LogitProbeReport, ServiceError> {
+        if self.state != ServiceState::Ready {
+            return Err(ServiceError::InvalidState {
+                expected: "ready".to_string(),
+                actual: self.state,
+            });
+        }
+        if prompt.is_empty() {
+            return Err(ServiceError::Configuration("prompt is empty".to_string()));
+        }
+        if corrupt_before_last && continuation_tokens.is_empty() {
+            return Err(ServiceError::Configuration(
+                "corrupt_before_last requires at least one continuation token".to_string(),
+            ));
+        }
+        let prompt_tokens = {
+            let tokenizer = self.tokenizer.as_ref().ok_or_else(|| {
+                ServiceError::InvalidState {
+                    expected: "tokenizer loaded".to_string(),
+                    actual: self.state,
+                }
+            })?;
+            tokenizer.encode(prompt, true)
+        };
+        if prompt_tokens.is_empty() {
+            return Err(ServiceError::Tokenizer(
+                "prompt tokenization produced no tokens".to_string(),
+            ));
+        }
+        let prompt_len = prompt_tokens.len();
+        let total_tokens = prompt_len.saturating_add(continuation_tokens.len());
+        let session = self
+            .session
+            .as_mut()
+            .ok_or_else(|| ServiceError::InvalidState {
+                expected: "session ready".to_string(),
+                actual: self.state,
+            })?;
+        if total_tokens >= session.context_length() as usize {
+            return Err(ServiceError::Configuration(format!(
+                "paged probe requires {total_tokens} positions but context length is {}",
+                session.context_length()
+            )));
+        }
+        let attachment = self.cuda_paged_kv.as_mut().ok_or_else(|| {
+            ServiceError::InvalidState {
+                expected: "CUDA paged-KV attachment".to_string(),
+                actual: self.state,
+            }
+        })?;
+        if attachment.manager.sequence_count() > 0 || attachment.manager.block_count() > 0 {
+            match attachment.manager.cleanup(session) {
+                Ok(report) if report.complete => {
+                    self.last_cuda_paged_kv_cleanup = Some(report);
+                }
+                Ok(report) => {
+                    return Err(ServiceError::Execution(format!(
+                        "residual CUDA paged-KV state before probe: {}",
+                        report.errors.join("; ")
+                    )));
+                }
+                Err(error) => return Err(cuda_paged_kv_service_error(error)),
+            }
+        }
+        if reverse_physical_order {
+            let blocks_needed = total_tokens.div_ceil(
+                attachment.manager.layout().block_tokens as usize,
+            ) as u32;
+            let mut blocks = match attachment.manager.allocate_blocks(session, blocks_needed) {
+                Ok(blocks) => blocks,
+                Err(error) => {
+                    let suffix = cleanup_cuda_paged_kv_probe_error(session, attachment);
+                    return Err(ServiceError::Execution(format!(
+                        "{error}; {suffix}"
+                    )));
+                }
+            };
+            blocks.reverse();
+            if let Err(error) =
+                attachment
+                    .manager
+                    .bind_new_sequence(session, 0, &blocks, 0)
+            {
+                let suffix = cleanup_cuda_paged_kv_probe_error(session, attachment);
+                return Err(ServiceError::Execution(format!(
+                    "{error}; {suffix}"
+                )));
+            }
+        } else if let Err(error) =
+            attachment
+                .manager
+                .create_sequence(session, 0, prompt_len as u32, 0)
+        {
+            let suffix = cleanup_cuda_paged_kv_probe_error(session, attachment);
+            return Err(ServiceError::Execution(format!(
+                "{error}; {suffix}"
+            )));
+        }
+        let sequence_blocks = attachment
+            .manager
+            .sequence_snapshot(0)
+            .map(|sequence| sequence.managed_block_ids)
+            .unwrap_or_default();
+        let mut steps = Vec::with_capacity(continuation_tokens.len() + 1);
+        let mut logits = match session.decode_tokens(&prompt_tokens, 0) {
+            Ok(logits) => logits,
+            Err(error) => {
+                let suffix = cleanup_cuda_paged_kv_probe_error(session, attachment);
+                return Err(ServiceError::Execution(format!(
+                    "paged prompt decode failed: {error}; {suffix}"
+                )));
+            }
+        };
+        session.synchronize();
+        if let Err(error) = attachment
+            .manager
+            .note_committed_tokens(0, prompt_len as u32)
+        {
+            let suffix = cleanup_cuda_paged_kv_probe_error(session, attachment);
+            return Err(ServiceError::Execution(format!(
+                "{error}; {suffix}"
+            )));
+        }
+        steps.push(LogitProbeStep {
+            label: "prompt".to_string(),
+            position: (prompt_len - 1) as u32,
+            token_id: None,
+            logits: logits.values().to_vec(),
+        });
+        let mut committed = prompt_len as u32;
+        let last_index = continuation_tokens.len().saturating_sub(1);
+        let mut corrupted_block_id = None;
+        for (index, token) in continuation_tokens.iter().enumerate() {
+            if corrupt_before_last && index == last_index {
+                session.synchronize();
+                let block_id = match sequence_blocks.first().copied() {
+                    Some(block_id) => block_id,
+                    None => {
+                        let suffix = cleanup_cuda_paged_kv_probe_error(session, attachment);
+                        return Err(ServiceError::Execution(format!(
+                            "no block available for corruption step; {suffix}"
+                        )));
+                    }
+                };
+                if let Err(error) = attachment
+                    .manager
+                    .overwrite_block_with_zeros_for_evidence(block_id)
+                {
+                    let suffix = cleanup_cuda_paged_kv_probe_error(session, attachment);
+                    return Err(ServiceError::Execution(format!(
+                        "external block corruption failed: {error}; {suffix}"
+                    )));
+                }
+                corrupted_block_id = Some(block_id);
+            }
+            let required_tokens = committed.saturating_add(1);
+            if let Err(error) = attachment.manager.ensure_sequence_capacity(
+                session,
+                0,
+                required_tokens,
+                committed,
+            ) {
+                let suffix = cleanup_cuda_paged_kv_probe_error(session, attachment);
+                return Err(ServiceError::Execution(format!(
+                    "{error}; {suffix}"
+                )));
+            }
+            logits = match session.decode_tokens(&[*token], committed) {
+                Ok(logits) => logits,
+                Err(error) => {
+                    let suffix = cleanup_cuda_paged_kv_probe_error(session, attachment);
+                    return Err(ServiceError::Execution(format!(
+                        "paged decode failed at position {committed}: {error}; {suffix}"
+                    )));
+                }
+            };
+            session.synchronize();
+            if let Err(error) = attachment
+                .manager
+                .note_committed_tokens(0, required_tokens)
+            {
+                let suffix = cleanup_cuda_paged_kv_probe_error(session, attachment);
+                return Err(ServiceError::Execution(format!(
+                    "{error}; {suffix}"
+                )));
+            }
+            steps.push(LogitProbeStep {
+                label: format!("next{}", index + 1),
+                position: committed,
+                token_id: Some(*token),
+                logits: logits.values().to_vec(),
+            });
+            committed = required_tokens;
+        }
+        let snapshot = match attachment.manager.snapshot(Some(session)) {
+            Ok(snapshot) => snapshot,
+            Err(error) => {
+                let suffix = cleanup_cuda_paged_kv_probe_error(session, attachment);
+                return Err(ServiceError::Execution(format!(
+                    "paged-KV snapshot failed: {error}; {suffix}"
+                )));
+            }
+        };
+        let cleanup = match attachment.manager.cleanup(session) {
+            Ok(report) if report.complete => report,
+            Ok(report) => {
+                self.last_cuda_paged_kv_cleanup = Some(report.clone());
+                return Err(ServiceError::Execution(format!(
+                    "CUDA paged-KV cleanup incomplete after probe: blocks_remaining={} sequences_remaining={} errors={:?}",
+                    report.blocks_remaining, report.sequences_remaining, report.errors
+                )));
+            }
+            Err(error) => return Err(cuda_paged_kv_service_error(error)),
+        };
+        self.last_cuda_paged_kv_cleanup = Some(cleanup.clone());
+        Ok(LogitProbeReport {
+            schema_version: 1,
+            mode: "cuda_paged_kv".to_string(),
+            prompt: prompt.to_string(),
+            prompt_tokens,
+            continuation_tokens: continuation_tokens.to_vec(),
+            steps,
+            reversed_physical_order: reverse_physical_order,
+            corrupted_block_id,
+            paged_kv_snapshot_before_cleanup: Some(snapshot),
+            paged_kv_cleanup: Some(cleanup),
+            notes: vec![
+                "paged probe uses explicit forgeCORE R12.4 model-level CUDA paged KV".to_string(),
+                if reverse_physical_order {
+                    "physical block binding order was reversed before decode".to_string()
+                } else {
+                    "logical-physical block binding used lazy page-boundary extension".to_string()
+                },
+                if corrupt_before_last {
+                    "external block zero overwrite was applied through an explicit R12.0 transfer before the final decode"
+                        .to_string()
+                } else {
+                    "no external block corruption was applied".to_string()
+                },
+            ],
+        })
+    }
+
+    /// CUDA paged-KV generation path. It starts a fresh native paged sequence
+    /// for this request, extends the table only at page boundaries, decodes
+    /// through the normal forgeCORE context path, and always releases the
+    /// sequence/blocks before returning (including cancellation/error paths).
+    fn generate_cuda_paged_kv<F>(
+        &mut self,
+        options: &GenerationOptions,
+        cancel: &AtomicBool,
+        mut sink: F,
+    ) -> Result<GenerationReport, ServiceError>
+    where
+        F: FnMut(&str) -> Result<(), String>,
+    {
+        if self.state != ServiceState::Ready {
+            return Err(ServiceError::InvalidState {
+                expected: "ready".to_string(),
+                actual: self.state,
+            });
+        }
+        if options.prompt.is_empty() {
+            return Err(ServiceError::Configuration("prompt is empty".to_string()));
+        }
+        let tokenizer = self
+            .tokenizer
+            .as_ref()
+            .ok_or_else(|| ServiceError::InvalidState {
+                expected: "tokenizer loaded".to_string(),
+                actual: self.state,
+            })?;
+        let prompt_tokens = tokenizer.encode(&options.prompt, true);
+        if prompt_tokens.is_empty() {
+            return Err(ServiceError::Tokenizer(
+                "prompt tokenization produced no tokens".to_string(),
+            ));
+        }
+        let context_length = self
+            .session
+            .as_ref()
+            .map(ForgeCoreSession::context_length)
+            .ok_or_else(|| ServiceError::InvalidState {
+                expected: "session ready".to_string(),
+                actual: self.state,
+            })?;
+        if prompt_tokens.len() >= context_length as usize {
+            return Err(ServiceError::Configuration(format!(
+                "prompt has {} tokens but context length is {}",
+                prompt_tokens.len(),
+                context_length
+            )));
+        }
+        let prompt_len = prompt_tokens.len();
+        let eos = tokenizer.eos_id;
+        let mut decoder = tokenizer.decoder();
+        let session = self
+            .session
+            .as_mut()
+            .ok_or_else(|| ServiceError::InvalidState {
+                expected: "session ready".to_string(),
+                actual: self.state,
+            })?;
+        let attachment = self.cuda_paged_kv.as_mut().ok_or_else(|| {
+            ServiceError::InvalidState {
+                expected: "CUDA paged-KV attachment".to_string(),
+                actual: self.state,
+            }
+        })?;
+        // Start each request from a clean paged-KV state. Any incomplete
+        // previous request is drained through the same explicit cleanup path.
+        if attachment.manager.sequence_count() > 0 || attachment.manager.block_count() > 0 {
+            match attachment.manager.cleanup(session) {
+                Ok(report) if report.complete => {
+                    self.last_cuda_paged_kv_cleanup = Some(report);
+                }
+                Ok(report) => {
+                    self.state = ServiceState::Ready;
+                    return Err(ServiceError::Execution(format!(
+                        "residual CUDA paged-KV state before generation: {}",
+                        report.errors.join("; ")
+                    )));
+                }
+                Err(error) => {
+                    self.state = ServiceState::Ready;
+                    return Err(cuda_paged_kv_service_error(error));
+                }
+            }
+        }
+        if let Err(error) =
+            attachment
+                .manager
+                .create_sequence(session, 0, prompt_len as u32, 0)
+        {
+            let cleanup = attachment.manager.cleanup(session).ok();
+            if let Some(report) = cleanup {
+                self.last_cuda_paged_kv_cleanup = Some(report);
+            }
+            self.state = ServiceState::Ready;
+            return Err(cuda_paged_kv_service_error(error));
+        }
+        self.state = ServiceState::Generating;
+        let rss_before = process_rss();
+        let io_before = process_io();
+        let (minor_faults_before, major_faults_before) = process_faults();
+        let mut token_io = Vec::new();
+        let prompt_started = Instant::now();
+        let prompt_io_before = process_io();
+        let prompt_faults_before = process_faults();
+        let mut logits = match session.decode_tokens(&prompt_tokens, 0) {
+            Ok(logits) => logits,
+            Err(error) => {
+                let cleanup = attachment.manager.cleanup(session).ok();
+                if let Some(report) = cleanup {
+                    self.last_cuda_paged_kv_cleanup = Some(report);
+                }
+                self.state = ServiceState::Ready;
+                return Err(ServiceError::Execution(error.to_string()));
+            }
+        };
+        session.synchronize();
+        if let Err(error) = attachment
+            .manager
+            .note_committed_tokens(0, prompt_len as u32)
+        {
+            let cleanup = attachment.manager.cleanup(session).ok();
+            if let Some(report) = cleanup {
+                self.last_cuda_paged_kv_cleanup = Some(report);
+            }
+            self.state = ServiceState::Ready;
+            return Err(cuda_paged_kv_service_error(error));
+        }
+        let prompt_ns = duration_ns(prompt_started.elapsed());
+        token_io.push(token_io_sample(
+            TokenPhase::Prompt,
+            0,
+            prompt_started.elapsed(),
+            prompt_io_before,
+            process_io(),
+            prompt_faults_before,
+            process_faults(),
+        ));
+        let sampler = Sampler::new(options.temperature, options.top_k, options.top_p);
+        let mut token_ids = Vec::new();
+        let mut text = String::new();
+        let mut first_token: Option<Duration> = None;
+        let mut decode_started: Option<Instant> = None;
+        let mut stop_reason = if options.max_tokens == 0 {
+            "max_tokens"
+        } else {
+            "context_length"
+        };
+        let max_tokens = usize::try_from(options.max_tokens).unwrap_or(usize::MAX);
+        for _ in 0..max_tokens {
+            if cancel.load(Ordering::Relaxed) {
+                stop_reason = "cancelled";
+                break;
+            }
+            let current_length = prompt_len.saturating_add(token_ids.len());
+            if current_length >= context_length as usize {
+                stop_reason = "context_length";
+                break;
+            }
+            let next = sampler.sample(logits.values());
+            if Some(next) == eos {
+                stop_reason = "eos";
+                break;
+            }
+            token_ids.push(next);
+            if first_token.is_none() {
+                first_token = Some(prompt_started.elapsed());
+                decode_started = Some(Instant::now());
+            }
+            let piece = decoder.push(next);
+            if !piece.is_empty() {
+                text.push_str(&piece);
+                if let Err(error) = sink(&piece) {
+                    let cleanup = attachment.manager.cleanup(session).ok();
+                    if let Some(report) = cleanup {
+                        self.last_cuda_paged_kv_cleanup = Some(report);
+                    }
+                    self.state = ServiceState::Ready;
+                    return Err(ServiceError::Sink(error));
+                }
+            }
+            if token_ids.len() >= max_tokens {
+                stop_reason = "max_tokens";
+                break;
+            }
+            let next_position = prompt_len
+                .checked_add(token_ids.len())
+                .and_then(|length| length.checked_sub(1))
+                .ok_or_else(|| ServiceError::Execution("token position overflow".to_string()))?;
+            let next_position = u32::try_from(next_position)
+                .map_err(|_| ServiceError::Execution("token position exceeds u32".to_string()))?;
+            if cancel.load(Ordering::Relaxed) {
+                stop_reason = "cancelled";
+                break;
+            }
+            let required_tokens = next_position.saturating_add(1);
+            if let Err(error) = attachment.manager.ensure_sequence_capacity(
+                session,
+                0,
+                required_tokens,
+                next_position,
+            ) {
+                let cleanup = attachment.manager.cleanup(session).ok();
+                if let Some(report) = cleanup {
+                    self.last_cuda_paged_kv_cleanup = Some(report);
+                }
+                self.state = ServiceState::Ready;
+                return Err(cuda_paged_kv_service_error(error));
+            }
+            let decode_io_before = process_io();
+            let decode_faults_before = process_faults();
+            let decode_token_started = Instant::now();
+            logits = match session.decode_tokens(&[next], next_position) {
+                Ok(logits) => logits,
+                Err(error) => {
+                    let cleanup = attachment.manager.cleanup(session).ok();
+                    if let Some(report) = cleanup {
+                        self.last_cuda_paged_kv_cleanup = Some(report);
+                    }
+                    self.state = ServiceState::Ready;
+                    return Err(ServiceError::Execution(error.to_string()));
+                }
+            };
+            session.synchronize();
+            if let Err(error) = attachment
+                .manager
+                .note_committed_tokens(0, required_tokens)
+            {
+                let cleanup = attachment.manager.cleanup(session).ok();
+                if let Some(report) = cleanup {
+                    self.last_cuda_paged_kv_cleanup = Some(report);
+                }
+                self.state = ServiceState::Ready;
+                return Err(cuda_paged_kv_service_error(error));
+            }
+            token_io.push(token_io_sample(
+                TokenPhase::Decode,
+                token_ids.len() as u32,
+                decode_token_started.elapsed(),
+                decode_io_before,
+                process_io(),
+                decode_faults_before,
+                process_faults(),
+            ));
+        }
+        let cleanup = match attachment.manager.cleanup(session) {
+            Ok(report) if report.complete => report,
+            Ok(report) => {
+                self.last_cuda_paged_kv_cleanup = Some(report.clone());
+                self.state = ServiceState::Ready;
+                return Err(ServiceError::Execution(format!(
+                    "CUDA paged-KV cleanup incomplete after generation: blocks_remaining={} sequences_remaining={} budget_used={} errors={:?}",
+                    report.blocks_remaining,
+                    report.sequences_remaining,
+                    report.budget_after.used_bytes,
+                    report.errors
+                )));
+            }
+            Err(error) => {
+                self.state = ServiceState::Ready;
+                return Err(cuda_paged_kv_service_error(error));
+            }
+        };
+        self.last_cuda_paged_kv_cleanup = Some(cleanup);
+        text.push_str(&decoder.finish());
+        let total_ns = duration_ns(prompt_started.elapsed());
+        let decode_ns = decode_started.map(|started| duration_ns(started.elapsed()));
+        let generated = token_ids.len() as u64;
+        let decode_tokens = generated.saturating_sub(1);
+        let io_after = process_io();
+        let (minor_faults_after, major_faults_after) = process_faults();
+        let memory_split = process_memory_split();
+        let counter_delta =
+            |before: Option<u64>, after: Option<u64>| Some(after?.saturating_sub(before?));
+        let stats = GenerationStats {
+            prompt_tokens: prompt_len as u64,
+            prompt_reused_tokens: 0,
+            generated_tokens: generated,
+            prompt_processing_ns: prompt_ns,
+            time_to_first_token_ns: first_token.map(duration_ns),
+            decode_ns,
+            total_generation_ns: total_ns,
+            prompt_tokens_per_second: rate(prompt_len as u64, prompt_ns),
+            decode_tokens_per_second: decode_ns.map(|ns| rate(decode_tokens, ns)),
+            generation_tokens_per_second: rate(generated, total_ns),
+            stop_reason: stop_reason.to_string(),
+            rss_before_bytes: rss_before,
+            rss_after_bytes: process_rss(),
+            storage_read_bytes: counter_delta(
+                io_before.as_ref().map(|io| io.read_bytes),
+                io_after.as_ref().map(|io| io.read_bytes),
+            ),
+            rchar_bytes: counter_delta(
+                io_before.as_ref().map(|io| io.rchar_bytes),
+                io_after.as_ref().map(|io| io.rchar_bytes),
+            ),
+            read_syscalls: counter_delta(
+                io_before.as_ref().map(|io| io.read_syscalls),
+                io_after.as_ref().map(|io| io.read_syscalls),
+            ),
+            major_faults: counter_delta(major_faults_before, major_faults_after),
+            minor_faults: counter_delta(minor_faults_before, minor_faults_after),
+            pss_bytes: memory_split.map(|split| split.pss_bytes),
+            pss_file_bytes: memory_split.and_then(|split| split.pss_file_bytes),
+            pss_anon_bytes: memory_split.and_then(|split| split.pss_anon_bytes),
+            anonymous_bytes: memory_split.map(|split| split.anonymous_bytes),
+            swap_bytes: memory_split.map(|split| split.swap_bytes),
+            token_io,
+        };
+        let report = GenerationReport {
+            text,
+            token_ids,
+            stats,
+            effective_context_tokens: session.context_length(),
+            effective_batch_tokens: session.effective_batch_tokens(),
+            effective_ubatch_tokens: session.effective_ubatch_tokens(),
+            effective_threads: session.effective_threads(),
+            effective_sequence_max: session.effective_sequence_max(),
+            speculative: None,
+        };
+        // `session` and `attachment` borrows end here before mutating other
+        // service fields.
+        drop(decoder);
+        self.prefix_cache = None;
+        self.state = ServiceState::Ready;
+        if stop_reason == "cancelled" {
+            return Err(ServiceError::Cancelled);
+        }
+        Ok(report)
+    }
+
     /// Greedy speculative generation using the loaded target and draft.
     pub fn generate_speculative<F>(
         &mut self,
@@ -4069,6 +5166,16 @@ impl InferenceService {
     /// Drop the context and model; the service can be loaded again.
     pub fn unload(&mut self) {
         let _ = self.abort_staged_pipeline();
+        if let Err(error) = self.cleanup_cuda_paged_kv_attachment() {
+            self.errors.push(error.to_string());
+        }
+        if let Some(mut attachment) = self.cuda_paged_kv.take() {
+            // Cleanup failed before taking the runtime: drop the context first
+            // so native resources are gone before finalizing owner records.
+            self.session = None;
+            attachment.manager.finalize_after_context_drop();
+            let _ = attachment.runtime.shutdown();
+        }
         self.pinned_pool.clear();
         self.session = None;
         self.draft_session = None;
@@ -4086,6 +5193,15 @@ impl Drop for InferenceService {
         // Never drop a live context while a pipeline transfer or pending slot
         // may still reference device memory.
         let _ = self.abort_staged_pipeline();
+        if self.cuda_paged_kv.is_some() {
+            if self.cleanup_cuda_paged_kv_attachment().is_err() {
+                if let Some(mut attachment) = self.cuda_paged_kv.take() {
+                    self.session = None;
+                    attachment.manager.finalize_after_context_drop();
+                    let _ = attachment.runtime.shutdown();
+                }
+            }
+        }
     }
 }
 
@@ -4378,6 +5494,47 @@ mod tests {
             InferenceService::new(plan())
                 .expect("service")
                 .with_native_kv_cache(bad),
+            Err(ServiceError::Configuration(_))
+        ));
+    }
+
+    #[test]
+    fn cuda_paged_kv_builder_validates_config_and_rejects_conflicts() {
+        let service = InferenceService::new(plan()).expect("service");
+        assert!(!service.cuda_paged_kv_enabled());
+        let config = CudaPagedKvConfig::default();
+        let service = service
+            .with_cuda_paged_kv(config.clone())
+            .expect("paged config");
+        assert!(service.cuda_paged_kv_enabled());
+        assert!(service.capabilities().cuda_paged_kv_requested);
+        assert_eq!(
+            service.capabilities().r12_cuda_paged_kv,
+            R12CapabilityState::RequiresProbe
+        );
+        let bad = CudaPagedKvConfig {
+            kv_type_k: KvCacheType::Q8_0,
+            kv_type_v: KvCacheType::Q8_0,
+            ..Default::default()
+        };
+        assert!(matches!(
+            InferenceService::new(plan())
+                .expect("service")
+                .with_cuda_paged_kv(bad),
+            Err(ServiceError::UnsupportedExecution(_))
+        ));
+        let with_cache = InferenceService::new(plan())
+            .expect("service")
+            .with_native_kv_cache(NativeKvStateConfig {
+                max_bytes: 4096,
+                max_entries: 1,
+                max_snapshot_bytes: 4096,
+                min_prefix_tokens: 1,
+                eviction_policy: crate::paged_kv::KvEvictionPolicy::Reject,
+            })
+            .expect("native cache");
+        assert!(matches!(
+            with_cache.with_cuda_paged_kv(config),
             Err(ServiceError::Configuration(_))
         ));
     }
