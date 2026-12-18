@@ -2611,10 +2611,16 @@ impl CudaPagedKvManager {
         session: &mut ForgeCoreSession,
         sequence: u32,
     ) -> Result<CudaPagedKvSequenceReleaseReport, CudaPagedKvError> {
-        let report = self.unbind_sequence_core(session, sequence, false)?;
+        let mut report = self.unbind_sequence_core(session, sequence, false)?;
         self.counters.sequences_cancelled_total =
             self.counters.sequences_cancelled_total.saturating_add(1);
-        let _ = self.drain_pending_releases(session);
+        if let Err(error) = self.drain_pending_releases(session) {
+            report.errors.push(format!("drain pending releases: {error}"));
+            return Err(CudaPagedKvError::Native(format!(
+                "sequence {sequence} cancelled but pending-release drain failed: {}",
+                report.errors.join("; ")
+            )));
+        }
         Ok(report)
     }
 
@@ -3471,6 +3477,27 @@ impl CudaPagedKvManager {
         errors
     }
 
+    fn rollback_placeholder_error(
+        session: &mut ForgeCoreSession,
+        destination_sequence: u32,
+        placeholder_generation: u64,
+        primary: CudaPagedKvError,
+    ) -> CudaPagedKvError {
+        let rollback = Self::rollback_placeholder_sequence(
+            session,
+            destination_sequence,
+            placeholder_generation,
+        );
+        if rollback.is_empty() {
+            primary
+        } else {
+            CudaPagedKvError::Internal(format!(
+                "{primary}; fork placeholder rollback errors: {}",
+                rollback.join("; ")
+            ))
+        }
+    }
+
     /// Fork a sequence's block table and shared-prefix ownership into a new
     /// destination sequence through forgeCORE R14 `gpu_paged_kv_fork_sequence`.
     /// RAMforge tracks the additional sequence owner on every shared block;
@@ -3479,11 +3506,13 @@ impl CudaPagedKvManager {
     /// forgeCORE R14 native `paged_kv_set_sequence` validates that the
     /// destination sequence's committed token count matches its native KV cell
     /// positions. A fresh destination has no cells, so for committed prefixes
-    /// RAMforge first binds a placeholder table with the source generation and
-    /// clones the native cell metadata via public `Memory::copy_seq` (no K/V
-    /// payload copy; the paged blocks stay shared), then commits the shared
-    /// block table and ownership through `gpu_paged_kv_fork_sequence`. Any
-    /// failure rolls the placeholder back before returning.
+    /// RAMforge first validates/binds a placeholder destination at the next
+    /// source generation, then rebinds the unchanged source at that same
+    /// generation and clones native cell metadata via public `Memory::copy_seq`
+    /// (no K/V payload copy; paged blocks stay shared), then commits the shared
+    /// block table and ownership through `gpu_paged_kv_fork_sequence`. A
+    /// placeholder-bind failure leaves the source untouched without rollback;
+    /// later failures roll the proven placeholder back before returning.
     pub fn fork_sequence(
         &mut self,
         session: &mut ForgeCoreSession,
@@ -3507,24 +3536,20 @@ impl CudaPagedKvManager {
             )));
         }
         self.validate_sequence_owned(&source_record, source_sequence)?;
-        self.sync_native_sequence_state(session, source_sequence)?;
-        let source_record = self.sequences.get(&source_sequence).cloned().ok_or_else(|| {
-            CudaPagedKvError::Internal("source sequence disappeared during native sync".to_string())
-        })?;
-        let native_source = session
-            .gpu_paged_kv_sequence(source_sequence)
-            .map_err(|error| map_forge_gpu_error("query fork source sequence", error))?;
-        if native_source.generation != source_record.generation
-            || native_source.block_ids != source_record.block_ids()
-            || native_source.committed_tokens != source_record.committed_tokens
-        {
-            return Err(CudaPagedKvError::StaleGeneration(format!(
-                "source sequence {source_sequence} manager/native table identity is stale"
-            )));
-        }
 
         let source_block_ids = source_record.block_ids();
-        let placeholder_generation = source_record.generation;
+        // The source metadata rebind below advances the source generation by
+        // one; bind the placeholder at that future generation so a failure to
+        // bind the destination leaves the source completely untouched.
+        let placeholder_generation =
+            source_record
+                .generation
+                .checked_add(1)
+                .ok_or_else(|| {
+                    CudaPagedKvError::Internal(
+                        "source sequence generation overflow during fork".to_string(),
+                    )
+                })?;
         let destination_generation =
             placeholder_generation
                 .checked_add(1)
@@ -3533,10 +3558,8 @@ impl CudaPagedKvManager {
                 ))?;
 
         // Bind a placeholder destination table carrying zero committed tokens
-        // (its native cell metadata is still empty), then clone the source's
-        // native KV cell positions via public Memory::copy_seq. In external
-        // paged mode this copies only metadata and native block references;
-        // K/V payload bytes remain shared until COW.
+        // (its native cell metadata is still empty). If this validation fails,
+        // no placeholder was created and no rollback is required.
         if let Err(error) = session.gpu_paged_kv_bind_sequence(
             destination_sequence,
             placeholder_generation,
@@ -3544,34 +3567,85 @@ impl CudaPagedKvManager {
             &source_block_ids,
             0,
         ) {
-            let rollback = Self::rollback_placeholder_sequence(
+            return Err(map_forge_gpu_error(
+                "bind fork placeholder sequence",
+                error,
+            ));
+        }
+
+        if let Err(error) = self.sync_native_sequence_state(session, source_sequence) {
+            return Err(Self::rollback_placeholder_error(
                 session,
                 destination_sequence,
                 placeholder_generation,
-            );
-            let mapped = map_forge_gpu_error("bind fork placeholder sequence", error);
-            if rollback.is_empty() {
-                return Err(mapped);
-            }
-            return Err(CudaPagedKvError::Internal(format!(
-                "{mapped}; fork placeholder rollback errors: {}",
-                rollback.join("; ")
-            )));
+                error,
+            ));
         }
+        let source_record = match self.sequences.get(&source_sequence).cloned() {
+            Some(record) if record.generation == placeholder_generation => record,
+            Some(record) => {
+                let error = CudaPagedKvError::Internal(format!(
+                    "source sequence {source_sequence} generation {} after native sync did not match placeholder generation {placeholder_generation}",
+                    record.generation
+                ));
+                return Err(Self::rollback_placeholder_error(
+                    session,
+                    destination_sequence,
+                    placeholder_generation,
+                    error,
+                ));
+            }
+            None => {
+                let error = CudaPagedKvError::Internal(
+                    "source sequence disappeared during native sync".to_string(),
+                );
+                return Err(Self::rollback_placeholder_error(
+                    session,
+                    destination_sequence,
+                    placeholder_generation,
+                    error,
+                ));
+            }
+        };
+        let native_source = match session.gpu_paged_kv_sequence(source_sequence) {
+            Ok(observation) => observation,
+            Err(error) => {
+                let mapped = map_forge_gpu_error("query fork source sequence", error);
+                return Err(Self::rollback_placeholder_error(
+                    session,
+                    destination_sequence,
+                    placeholder_generation,
+                    mapped,
+                ));
+            }
+        };
+        if native_source.generation != source_record.generation
+            || native_source.block_ids != source_block_ids
+            || native_source.committed_tokens != source_record.committed_tokens
+        {
+            let error = CudaPagedKvError::StaleGeneration(format!(
+                "source sequence {source_sequence} manager/native table identity is stale"
+            ));
+            return Err(Self::rollback_placeholder_error(
+                session,
+                destination_sequence,
+                placeholder_generation,
+                error,
+            ));
+        }
+
+        // Clone the source's native KV cell positions via public
+        // Memory::copy_seq. In external paged mode this copies only metadata
+        // and native block references; K/V payload bytes remain shared until
+        // COW.
         if let Err(error) = session.copy_kv_sequence(source_sequence, destination_sequence) {
             let mapped = map_forge_gpu_error("copy fork native cell metadata", error);
-            let rollback = Self::rollback_placeholder_sequence(
+            return Err(Self::rollback_placeholder_error(
                 session,
                 destination_sequence,
                 placeholder_generation,
-            );
-            if rollback.is_empty() {
-                return Err(mapped);
-            }
-            return Err(CudaPagedKvError::Internal(format!(
-                "{mapped}; fork placeholder rollback errors: {}",
-                rollback.join("; ")
-            )));
+                mapped,
+            ));
         }
         let observation_result = session.gpu_paged_kv_fork_sequence(
             source_sequence,
@@ -3583,18 +3657,12 @@ impl CudaPagedKvManager {
             Ok(observation) => observation,
             Err(error) => {
                 let mapped = map_forge_gpu_error("fork paged-KV sequence", error);
-                let rollback = Self::rollback_placeholder_sequence(
+                return Err(Self::rollback_placeholder_error(
                     session,
                     destination_sequence,
                     placeholder_generation,
-                );
-                if rollback.is_empty() {
-                    return Err(mapped);
-                }
-                return Err(CudaPagedKvError::Internal(format!(
-                    "{mapped}; fork placeholder rollback errors: {}",
-                    rollback.join("; ")
-                )));
+                    mapped,
+                ));
             }
         };
         if observation.generation != destination_generation
@@ -3906,23 +3974,41 @@ impl CudaPagedKvManager {
             || native_report.sequence.block_ids != expected_block_ids
             || native_report.host_staging_bytes != 0
         {
-            // Native may have changed only if validation unexpectedly
-            // disagreed. Best-effort restore of the original table and
-            // rollback of provisional destinations.
-            let restore_generation = native_report
-                .sequence
-                .generation
-                .saturating_add(1);
-            let _ = session.gpu_paged_kv_bind_sequence(
-                sequence,
-                restore_generation,
-                native_report.sequence.generation,
-                &record.block_ids(),
-                record.committed_tokens,
-            );
+            // Native may have changed the table only if validation
+            // unexpectedly disagreed. Restore the original mapping only when
+            // native actually committed a different table; otherwise the
+            // synchronized original table is already intact. Keep the manager
+            // generation aligned with any successful restore and surface
+            // restore/rollback failures explicitly.
+            let native_table_unchanged = !native_report.changed
+                && native_report.sequence.generation == record.generation
+                && native_report.sequence.block_ids == record.block_ids()
+                && native_report.sequence.committed_tokens == record.committed_tokens;
+            let restore_status = if native_table_unchanged {
+                "not-needed (native table unchanged)".to_string()
+            } else {
+                match native_report.sequence.generation.checked_add(1) {
+                    Some(restore_generation) => match session.gpu_paged_kv_bind_sequence(
+                        sequence,
+                        restore_generation,
+                        native_report.sequence.generation,
+                        &record.block_ids(),
+                        record.committed_tokens,
+                    ) {
+                        Ok(_) => {
+                            if let Some(updated) = self.sequences.get_mut(&sequence) {
+                                updated.generation = restore_generation;
+                            }
+                            format!("restored_generation={restore_generation}")
+                        }
+                        Err(error) => format!("restore_failed={error}"),
+                    },
+                    None => "restore_failed=sequence generation overflow".to_string(),
+                }
+            };
             let rollback = self.rollback_reserved_blocks(session, &allocated);
             return Err(CudaPagedKvError::Internal(format!(
-                "forgeCORE COW result did not match manager preconditions (changed={}, expected_blocks={:?}, native_blocks={:?}, host_staging_bytes={}); rollback errors: {}",
+                "forgeCORE COW result did not match manager preconditions (changed={}, expected_blocks={:?}, native_blocks={:?}, host_staging_bytes={}); restore={restore_status}; rollback errors: {}",
                 native_report.changed,
                 expected_block_ids,
                 native_report.sequence.block_ids,
@@ -4174,12 +4260,21 @@ impl CudaPagedKvManager {
         let _ = stream.release();
         if operation_result.is_err() {
             // A failed direct copy must not leave a partially initialized
-            // reserved destination usable for sequence binding. Roll it back.
-            let _ = self.release_block_internal(
+            // reserved destination usable for sequence binding. Roll it back
+            // and surface any rollback failure alongside the original error.
+            if let Err(rollback_error) = self.release_block_internal(
                 session,
                 destination_block_id,
                 ReleaseReason::Rollback,
-            );
+            ) {
+                let original = operation_result
+                    .err()
+                    .map(|error| error.to_string())
+                    .unwrap_or_else(|| "direct copy failed".to_string());
+                return Err(CudaPagedKvError::Internal(format!(
+                    "{original}; rollback of destination block {destination_block_id} failed: {rollback_error}"
+                )));
+            }
         }
         operation_result
     }

@@ -746,3 +746,166 @@ fn cuda_paged_kv_m3_service_fork_auto_cow_copy_and_release() {
     service.unload();
     drop(service);
 }
+
+#[test]
+#[ignore = "requires FORGE_PAGED_KV_MODEL/FORGE_TEST_MODEL, CUDA R14 native build and RTX 3050"]
+fn cuda_paged_kv_m3_fork_and_cow_failure_rollback_without_manager_mutation() {
+    let Some(path) = model_path() else {
+        eprintln!("SKIP: model not set");
+        return;
+    };
+    let input = benchmark_input(&path);
+    let block_bytes = paged_block_bytes(&path, &input);
+    let (_model, mut session, runtime, mut manager) =
+        build_direct_session_and_manager(&path, &input, 4, Some(block_bytes * 6));
+    let seq0 = manager
+        .create_sequence(&mut session, 0, 5, 0)
+        .expect("create seq0");
+    let seq0_blocks = seq0.managed_block_ids.clone();
+    assert_eq!(seq0_blocks.len(), 2);
+    let logits = session
+        .decode_sequence_tokens(&[1, 2, 3], 0, 0)
+        .expect("decode seq0 prefix");
+    assert!(!logits.values().is_empty());
+    session.synchronize();
+    manager.note_committed_tokens(0, 3).expect("note seq0 tokens");
+    let seq1 = manager
+        .fork_sequence(&mut session, 0, 1)
+        .expect("fork seq0 -> seq1");
+    assert_eq!(seq1.managed_block_ids, seq0_blocks);
+    assert_eq!(seq1.managed_committed_tokens, 3);
+    assert_eq!(manager.native_shared_blocks(&session).unwrap().len(), 2);
+    let baseline_usage = manager.budget().snapshot().unwrap().used_bytes;
+    assert_eq!(baseline_usage, block_bytes * 2);
+
+    // Inject a deterministic native-sync failure after provisional COW
+    // destination allocation: the manager's committed-token mirror disagrees
+    // with native cells, so native set_sequence rejects the sync. Provisional
+    // destinations must be rolled back and the mapping/generation preserved.
+    manager
+        .note_committed_tokens(1, 2)
+        .expect("deliberately desynchronize manager committed mirror");
+    let before_failed_cow = manager.sequence_snapshot(1).expect("seq1 before");
+    let error = manager
+        .prepare_cow_write(&mut session, 1, &[0])
+        .expect_err("desynchronized native sync must fail COW preparation");
+    assert!(
+        matches!(
+            error,
+            CudaPagedKvError::InvalidConfiguration(_) | CudaPagedKvError::Native(_)
+        ),
+        "unexpected sync-failure classification: {error:?}"
+    );
+    assert_eq!(
+        manager.sequence_snapshot(1).expect("seq1 after"),
+        before_failed_cow
+    );
+    let failed_snapshot = manager.snapshot(Some(&session)).expect("failed COW snapshot");
+    assert_eq!(failed_snapshot.blocks.len(), 2);
+    assert_eq!(failed_snapshot.budget.used_bytes, baseline_usage);
+    assert_eq!(failed_snapshot.pool_counts.reserved_blocks, 0);
+    assert_eq!(manager.native_shared_blocks(&session).unwrap().len(), 2);
+    manager
+        .note_committed_tokens(1, 3)
+        .expect("restore committed mirror");
+    assert!(manager.verify_consistency(&session).expect("consistency").ok);
+
+    // Deterministic fork placeholder-bind failure: a native destination cell
+    // table exists for slot 3 at a stale generation while the manager does not
+    // own that slot. Binding the placeholder must fail with the typed native
+    // error, must not attempt a bogus placeholder rollback, and must leave the
+    // source sequence generation/table untouched (checked before any source
+    // sync would have advanced it).
+    let source_before_stale_fork = manager.sequence_snapshot(0).expect("seq0 source");
+    session
+        .copy_kv_sequence(0, 3)
+        .expect("create stale native destination cells for failure injection");
+    let stale = manager
+        .fork_sequence(&mut session, 0, 3)
+        .expect_err("stale native destination table must reject placeholder bind");
+    assert!(
+        matches!(stale, CudaPagedKvError::StaleGeneration(_)),
+        "stale destination bind must stay typed, got: {stale:?}"
+    );
+    assert_eq!(
+        manager.sequence_snapshot(0).expect("seq0 after stale fork"),
+        source_before_stale_fork
+    );
+    assert!(manager.sequence_snapshot(3).is_none());
+    assert_eq!(manager.sequence_count(), 2);
+    assert_eq!(manager.budget().snapshot().unwrap().used_bytes, baseline_usage);
+
+    // The injected stale native destination is intentionally left for context
+    // teardown in this negative test; drop manager/context and verify the R12
+    // runtime returns to zero live operations/owned bytes via public teardown.
+    drop(manager);
+    drop(session);
+    drop(_model);
+    let stats = runtime.runtime().stats().expect("runtime stats after drop");
+    assert_eq!(stats.current_owned_bytes, 0);
+    assert_eq!(stats.inflight_operations, 0);
+    assert_eq!(stats.active_leases, 0);
+    runtime.shutdown().expect("runtime shutdown");
+}
+
+#[test]
+#[ignore = "requires FORGE_PAGED_KV_MODEL/FORGE_TEST_MODEL, CUDA R14 native build and RTX 3050"]
+fn cuda_paged_kv_m3_finalize_after_context_drop_waits_for_destroyed_completion() {
+    let Some(path) = model_path() else {
+        eprintln!("SKIP: model not set");
+        return;
+    };
+    let input = benchmark_input(&path);
+    let block_bytes = paged_block_bytes(&path, &input);
+    let (_model, mut session, runtime, mut manager) =
+        build_direct_session_and_manager(&path, &input, 1, Some(block_bytes * 2));
+    let block_id = manager.allocate_block(&mut session).expect("allocate block");
+    let lease = manager
+        .acquire_operation_lease(&session, &[block_id])
+        .expect("operation lease");
+    let outcome = manager
+        .release_block(&mut session, block_id)
+        .expect("request deferred release");
+    assert!(outcome.deferred);
+    let pending = manager.snapshot(Some(&session)).expect("pending snapshot");
+    assert_eq!(pending.pool_counts.pending_release_blocks, 1);
+    assert_eq!(pending.budget.pending_release_bytes, block_bytes);
+    assert!(pending
+        .blocks
+        .iter()
+        .find(|block| block.block_id == block_id)
+        .and_then(|block| block.release_completion.as_ref())
+        .is_some_and(|completion| !completion.destroyed));
+
+    // Dropping the context while the operation lease is still alive cannot
+    // prove physical destruction: finalize_after_context_drop must retain the
+    // pending record and keep its reservation charged.
+    drop(session);
+    manager.finalize_after_context_drop();
+    assert_eq!(manager.block_count(), 1);
+    let retained = manager.snapshot(None).expect("retained snapshot");
+    assert_eq!(retained.budget.used_bytes, block_bytes);
+    assert_eq!(retained.budget.pending_release_bytes, block_bytes);
+    assert_eq!(retained.blocks.len(), 1);
+    assert_eq!(retained.blocks[0].state, "pending-release");
+    assert!(!retained.clean);
+
+    // Releasing the last native operation retention lets forgeCORE destroy the
+    // payload and report exact-generation completion Destroyed; only now can
+    // finalize_after_context_drop drop owners and finalize the VRAM ledger.
+    drop(lease);
+    manager.finalize_after_context_drop();
+    assert_eq!(manager.block_count(), 0);
+    let finalized = manager.snapshot(None).expect("finalized snapshot");
+    assert_eq!(finalized.budget.used_bytes, 0);
+    assert_eq!(finalized.budget.pending_release_bytes, 0);
+    assert!(finalized.blocks.is_empty());
+    assert!(finalized.clean);
+    assert_eq!(manager.counters().blocks_released_physical_total, 1);
+    drop(_model);
+    let stats = runtime.runtime().stats().expect("runtime stats after finalize");
+    assert_eq!(stats.current_owned_bytes, 0);
+    assert_eq!(stats.inflight_operations, 0);
+    assert_eq!(stats.active_leases, 0);
+    runtime.shutdown().expect("runtime shutdown");
+}
