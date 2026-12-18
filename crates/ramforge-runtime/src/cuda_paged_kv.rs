@@ -1,4 +1,4 @@
-//! RAMforge device-tier paged-KV pool/ownership manager for forgeCORE R12.4.
+//! RAMforge device-tier paged-KV pool/ownership manager for forgeCORE R14.
 //!
 //! RAMforge owns allocation policy, block-pool states and reuse/eviction,
 //! sequence ownership/mapping validation, assignment generations,
@@ -7,28 +7,33 @@
 //! table validation and native attention/store execution.
 //!
 //! Blocks move through explicit `free`, `reserved`, `mapped` and
-//! `pending-release` states. Each active sequence owns unique mutable blocks;
-//! mutable sharing is rejected. Normal sequence completion can retain a
-//! bounded free LRU pool (`max_free_blocks`); only free blocks that are
-//! natively quiescent (no sequence refs, leases, operations or owner views
-//! left over) can be reused or evicted. Deferred releases stay charged until
-//! the native owner view disappears and drain finalizes them.
-//!
-//! GPU prefix sharing and copy-on-write require a future native-safe GPU
-//! block-copy contract. They are explicitly rejected rather than emulated.
+//! `pending-release` states. Sequences may share read-only prefix blocks via
+//! forgeCORE R14 `fork_sequence`; writes to shared or immutable blocks require
+//! transactional `cow_prepare_write` through native D2D copies. Normal
+//! sequence completion can retain a bounded free LRU pool (`max_free_blocks`);
+//! only free blocks that are natively quiescent (no sequence refs, leases,
+//! operations or owner views left over) can be reused or evicted. Deferred
+//! releases stay charged until forgeCORE's exact per-resource completion
+//! reports `Destroyed` and the native owner view disappears; drain then
+//! finalizes them.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use forge_core::{
     GpuBuffer, GpuDeviceId, GpuError, GpuMemoryAccess, GpuPagedKvBlockDescriptor,
-    GpuPagedKvBlockObservation, GpuPagedKvLayout, GpuPagedKvLayoutDerived,
+    GpuPagedKvBlockObservation, GpuPagedKvCopyObservation, GpuPagedKvCopyState,
+    GpuPagedKvCowDestination, GpuPagedKvLayout, GpuPagedKvLayoutDerived,
     GpuPagedKvSequenceObservation, GpuPagedKvState, GpuRuntime, GpuRuntimeStats, GpuStreamKind,
-    GpuTransferRequest, NativeStreamingLease, NativeStreamingObservation,
-    NativeStreamingOperationLease, NativeStreamingReleaseOutcome, NativeStreamingResourceRef,
+    GpuTransferDirection, GpuTransferRequest, NativeStreamingLease,
+    CUDA_PAGED_KV_OWNERSHIP_CONTRACT_VERSION,
+    NativeStreamingObservation, NativeStreamingOperationLease,
+    NativeStreamingReleaseCompletion, NativeStreamingReleaseObservation,
+    NativeStreamingReleaseOutcome, NativeStreamingReleaseState, NativeStreamingResourceRef,
     NativeStreamingState,
 };
 
@@ -62,6 +67,10 @@ pub enum CudaPagedKvError {
     BlockInUse(String),
     #[error("CUDA paged-KV busy: {0}")]
     Busy(String),
+    #[error("CUDA paged-KV pending release timeout: {0}")]
+    PendingReleaseTimeout(String),
+    #[error("CUDA paged-KV copy failed: {0}")]
+    CopyFailed(String),
     #[error("CUDA paged-KV out of memory: {0}")]
     OutOfMemory(String),
     #[error("CUDA paged-KV device budget: {0}")]
@@ -389,6 +398,141 @@ impl From<&NativeStreamingObservation> for NativeStreamingObservationSnapshot {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CudaPagedKvReleaseCompletionSnapshot {
+    pub contract_version: u32,
+    pub resource_id: u64,
+    pub resource_generation: u64,
+    pub state: String,
+    pub release_requested: bool,
+    pub retired: bool,
+    pub destroyed: bool,
+    pub deferred: bool,
+    pub outstanding_operations: u32,
+    pub outstanding_read_leases: u32,
+    pub outstanding_write_leases: u32,
+    pub outstanding_retained_references: u32,
+}
+
+impl From<NativeStreamingReleaseObservation> for CudaPagedKvReleaseCompletionSnapshot {
+    fn from(value: NativeStreamingReleaseObservation) -> Self {
+        let state = match &value.state {
+            NativeStreamingReleaseState::Active => "active".to_string(),
+            NativeStreamingReleaseState::ReleaseRequested => "release_requested".to_string(),
+            NativeStreamingReleaseState::Destroyed => "destroyed".to_string(),
+            NativeStreamingReleaseState::Failed(message) => format!("failed:{message}"),
+        };
+        Self {
+            contract_version: value.contract_version,
+            resource_id: value.resource_id,
+            resource_generation: value.resource_generation,
+            state,
+            release_requested: value.release_requested,
+            retired: value.retired,
+            destroyed: value.destroyed,
+            deferred: value.deferred,
+            outstanding_operations: value.outstanding_operations,
+            outstanding_read_leases: value.outstanding_read_leases,
+            outstanding_write_leases: value.outstanding_write_leases,
+            outstanding_retained_references: value.outstanding_retained_references,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CudaPagedKvPendingReleaseReport {
+    pub schema_version: u32,
+    pub finalized: u32,
+    pub pending: u32,
+    pub pending_blocks: Vec<u64>,
+    pub pending_release_bytes: u64,
+    pub timed_out: bool,
+    pub completions: Vec<CudaPagedKvReleaseCompletionSnapshot>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CudaPagedKvCopyReport {
+    pub schema_version: u32,
+    pub contract_version: u32,
+    pub source_block_id: u64,
+    pub source_resource_id: u64,
+    pub source_resource_generation: u64,
+    pub destination_block_id: u64,
+    pub destination_resource_id: u64,
+    pub destination_resource_generation: u64,
+    pub k_bytes: u64,
+    pub v_bytes: u64,
+    pub total_bytes: u64,
+    pub async_d2d: bool,
+    pub k_direction: String,
+    pub v_direction: String,
+    pub host_staging_bytes: u64,
+    pub completed: bool,
+}
+
+fn transfer_direction_label(direction: GpuTransferDirection) -> String {
+    match direction {
+        GpuTransferDirection::HostToDevice => "host_to_device".to_string(),
+        GpuTransferDirection::DeviceToHost => "device_to_host".to_string(),
+        GpuTransferDirection::DeviceToDevice => "device_to_device".to_string(),
+        GpuTransferDirection::HostToHost => "host_to_host".to_string(),
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CudaPagedKvCopyObservationSnapshot {
+    pub contract_version: u32,
+    pub source_block_id: u64,
+    pub source_block_generation: u64,
+    pub source_resource_id: u64,
+    pub source_resource_generation: u64,
+    pub destination_block_id: u64,
+    pub destination_block_generation: u64,
+    pub destination_resource_id: u64,
+    pub destination_resource_generation: u64,
+    pub k_bytes: u64,
+    pub v_bytes: u64,
+    pub total_bytes: u64,
+    pub async_d2d: bool,
+    pub k_direction: String,
+    pub v_direction: String,
+    pub host_staging_bytes: u64,
+}
+
+impl From<GpuPagedKvCopyObservation> for CudaPagedKvCopyObservationSnapshot {
+    fn from(value: GpuPagedKvCopyObservation) -> Self {
+        Self {
+            contract_version: value.contract_version,
+            source_block_id: value.source_block_id,
+            source_block_generation: value.source_block_generation,
+            source_resource_id: value.source_resource_id,
+            source_resource_generation: value.source_resource_generation,
+            destination_block_id: value.destination_block_id,
+            destination_block_generation: value.destination_block_generation,
+            destination_resource_id: value.destination_resource_id,
+            destination_resource_generation: value.destination_resource_generation,
+            k_bytes: value.k_bytes,
+            v_bytes: value.v_bytes,
+            total_bytes: value.total_bytes,
+            async_d2d: value.async_d2d,
+            k_direction: transfer_direction_label(value.k_direction),
+            v_direction: transfer_direction_label(value.v_direction),
+            host_staging_bytes: value.host_staging_bytes,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CudaPagedKvCowReport {
+    pub schema_version: u32,
+    pub contract_version: u32,
+    pub changed: bool,
+    pub sequence: CudaPagedKvSequenceSnapshot,
+    pub copied_blocks: Vec<CudaPagedKvCopyObservationSnapshot>,
+    pub bytes_copied: u64,
+    pub host_staging_bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CudaPagedKvBlockObservationSnapshot {
     pub resource_id: u64,
     pub resource_generation: u64,
@@ -473,6 +617,10 @@ pub struct CudaPagedKvBlockSnapshot {
     pub k_bytes: u64,
     pub v_bytes: u64,
     pub sequence: Option<u32>,
+    #[serde(default)]
+    pub owners: Vec<u32>,
+    #[serde(default)]
+    pub shared: bool,
     pub state: String,
     pub reservation_state: String,
     #[serde(default)]
@@ -504,6 +652,8 @@ pub struct CudaPagedKvBlockSnapshot {
     #[serde(default)]
     pub owner_v_pending_operations: Option<u32>,
     pub deferred_release: bool,
+    #[serde(default)]
+    pub release_completion: Option<CudaPagedKvReleaseCompletionSnapshot>,
     pub native_observation: Option<CudaPagedKvBlockObservationSnapshot>,
 }
 
@@ -598,6 +748,22 @@ pub struct CudaPagedKvPoolCounters {
     pub last_allocation_rejection: Option<String>,
     pub last_reuse_rejection: Option<String>,
     pub last_eviction_rejection: Option<String>,
+    #[serde(default)]
+    pub release_completions_destroyed_total: u64,
+    #[serde(default)]
+    pub release_completion_timeouts_total: u64,
+    #[serde(default)]
+    pub blocks_copied_total: u64,
+    #[serde(default)]
+    pub copy_bytes_total: u64,
+    #[serde(default)]
+    pub sequences_forked_total: u64,
+    #[serde(default)]
+    pub cow_preparations_total: u64,
+    #[serde(default)]
+    pub cow_blocks_copied_total: u64,
+    #[serde(default)]
+    pub cow_bytes_copied_total: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -675,6 +841,8 @@ pub struct CudaPagedKvSequenceReleaseReport {
     pub free_blocks_after: u32,
     #[serde(default)]
     pub reusable_blocks_after: u32,
+    #[serde(default)]
+    pub shared_blocks_retained: u32,
     pub errors: Vec<String>,
 }
 
@@ -743,11 +911,13 @@ struct DeviceBlock {
     owner_k: GpuBuffer,
     owner_v: GpuBuffer,
     owner_sequence: Option<u32>,
+    owners: BTreeSet<u32>,
     last_owner_sequence: Option<u32>,
     state: CudaPagedKvBlockState,
     last_used_tick: u64,
     ever_mapped: bool,
     deferred_release: bool,
+    release_completion: Option<NativeStreamingReleaseCompletion>,
     reuse_rejection_reason: Option<String>,
 }
 
@@ -925,6 +1095,66 @@ impl CudaPagedKvManager {
         )))
     }
 
+    fn sync_block_primary_owner(block: &mut DeviceBlock) {
+        block.owner_sequence = if block.owners.len() == 1 {
+            block.owners.iter().next().copied()
+        } else {
+            None
+        };
+    }
+
+    fn owner_buffers_quiescent(&self, block: &DeviceBlock) -> bool {
+        match (block.owner_k.info(), block.owner_v.info()) {
+            (Ok(k), Ok(v)) => {
+                k.view_count == 0
+                    && v.view_count == 0
+                    && k.active_readers == 0
+                    && k.active_writers == 0
+                    && k.pending_operations == 0
+                    && v.active_readers == 0
+                    && v.active_writers == 0
+                    && v.pending_operations == 0
+            }
+            _ => false,
+        }
+    }
+
+    fn completion_snapshot(
+        completion: &NativeStreamingReleaseCompletion,
+    ) -> CudaPagedKvReleaseCompletionSnapshot {
+        CudaPagedKvReleaseCompletionSnapshot::from(completion.query())
+    }
+
+    fn pending_release_report_from_state(
+        &self,
+        finalized: u32,
+        timed_out: bool,
+    ) -> CudaPagedKvPendingReleaseReport {
+        let mut pending_blocks = Vec::new();
+        let mut pending_release_bytes = 0u64;
+        let mut completions = Vec::new();
+        for (block_id, block) in &self.blocks {
+            if block.state != CudaPagedKvBlockState::PendingRelease {
+                continue;
+            }
+            pending_blocks.push(*block_id);
+            pending_release_bytes = pending_release_bytes
+                .saturating_add(block.k_bytes.saturating_add(block.v_bytes));
+            if let Some(completion) = block.release_completion.as_ref() {
+                completions.push(Self::completion_snapshot(completion));
+            }
+        }
+        CudaPagedKvPendingReleaseReport {
+            schema_version: CUDA_PAGED_KV_SCHEMA_VERSION,
+            finalized,
+            pending: pending_blocks.len() as u32,
+            pending_blocks,
+            pending_release_bytes,
+            timed_out,
+            completions,
+        }
+    }
+
     fn owner_buffer_state(&self, block: &DeviceBlock) -> (Option<u32>, Option<u32>, Option<String>) {
         let k_info = block.owner_k.info();
         let v_info = block.owner_v.info();
@@ -1016,10 +1246,10 @@ impl CudaPagedKvManager {
         block: &DeviceBlock,
     ) -> (bool, Option<String>) {
         let mut reasons = Vec::new();
-        if block.owner_sequence.is_some() {
+        if !block.owners.is_empty() {
             reasons.push(format!(
-                "block is owned by sequence {}",
-                block.owner_sequence.unwrap_or(u32::MAX)
+                "block is owned by sequence(s) {:?}",
+                block.owners
             ));
         }
         match block.state {
@@ -1046,7 +1276,7 @@ impl CudaPagedKvManager {
             .blocks
             .values()
             .filter(|block| {
-                block.state == CudaPagedKvBlockState::Free && block.owner_sequence.is_none()
+                block.state == CudaPagedKvBlockState::Free && block.owners.is_empty()
             })
             .map(|block| (block.last_used_tick, block.block_id))
             .collect::<Vec<_>>();
@@ -1060,10 +1290,10 @@ impl CudaPagedKvManager {
         native_blocks: &BTreeMap<(u64, u64), CudaPagedKvBlockObservationSnapshot>,
     ) -> (bool, Option<String>) {
         let mut reasons = Vec::new();
-        if block.owner_sequence.is_some() {
+        if !block.owners.is_empty() {
             reasons.push(format!(
-                "block is owned by sequence {}",
-                block.owner_sequence.unwrap_or(u32::MAX)
+                "block is owned by sequence(s) {:?}",
+                block.owners
             ));
         }
         match block.state {
@@ -1135,7 +1365,10 @@ impl CudaPagedKvManager {
             if reusable {
                 if let Some(block) = self.blocks.get_mut(&block_id) {
                     block.state = CudaPagedKvBlockState::Reserved;
+                    block.owners.clear();
                     block.owner_sequence = None;
+                    block.deferred_release = false;
+                    block.release_completion = None;
                     block.reuse_rejection_reason = None;
                 }
                 return Ok(Some(block_id));
@@ -1380,11 +1613,13 @@ impl CudaPagedKvManager {
                 owner_k,
                 owner_v,
                 owner_sequence: None,
+                owners: BTreeSet::new(),
                 last_owner_sequence: None,
                 state: CudaPagedKvBlockState::Reserved,
                 last_used_tick: tick,
                 ever_mapped: false,
                 deferred_release: false,
+                release_completion: None,
                 reuse_rejection_reason: None,
             },
         );
@@ -1473,13 +1708,13 @@ impl CudaPagedKvManager {
             let block = self.blocks.get(block_id).ok_or_else(|| {
                 CudaPagedKvError::BlockNotFound(format!("block id {block_id} is not registered"))
             })?;
-            if block.owner_sequence.is_some()
+            if !block.owners.is_empty()
                 || block.state != CudaPagedKvBlockState::Reserved
             {
                 return Err(CudaPagedKvError::BlockInUse(format!(
-                    "block id {block_id} is not a reserved unowned block (state={}, owner={:?})",
+                    "block id {block_id} is not a reserved unowned block (state={}, owners={:?})",
                     block.state.label(),
-                    block.owner_sequence
+                    block.owners
                 )));
             }
             let (quiescent, reason) = self.block_native_quiescence(session, block);
@@ -1531,12 +1766,14 @@ impl CudaPagedKvManager {
                     self.counters.blocks_reused_total.saturating_add(1);
             }
             block.assignment_generation = assignment_generation;
-            block.owner_sequence = Some(sequence);
+            block.owners.insert(sequence);
+            Self::sync_block_primary_owner(block);
             block.last_owner_sequence = Some(sequence);
             block.state = CudaPagedKvBlockState::Mapped;
             block.last_used_tick = tick;
             block.ever_mapped = true;
             block.deferred_release = false;
+            block.release_completion = None;
             block.reuse_rejection_reason = None;
             self.counters.blocks_bound_total =
                 self.counters.blocks_bound_total.saturating_add(1);
@@ -1572,13 +1809,13 @@ impl CudaPagedKvManager {
                     binding.block_id
                 )));
             };
-            if block.owner_sequence != Some(sequence)
+            if !block.owners.contains(&sequence)
                 || block.state != CudaPagedKvBlockState::Mapped
             {
                 return Err(CudaPagedKvError::BlockInUse(format!(
-                    "sequence {sequence} lost unique ownership of block {} (owner={:?}, state={})",
+                    "sequence {sequence} lost ownership of block {} (owners={:?}, state={})",
                     binding.block_id,
-                    block.owner_sequence,
+                    block.owners,
                     block.state.label()
                 )));
             }
@@ -1887,9 +2124,10 @@ impl CudaPagedKvManager {
         let block = self.blocks.get(&block_id).ok_or_else(|| {
             CudaPagedKvError::BlockNotFound(format!("block id {block_id} is not registered"))
         })?;
-        if block.owner_sequence.is_some() || block.state == CudaPagedKvBlockState::Mapped {
+        if !block.owners.is_empty() || block.state == CudaPagedKvBlockState::Mapped {
             return Err(CudaPagedKvError::Busy(format!(
-                "block id {block_id} is referenced by a sequence mapping; unbind the sequence first"
+                "block id {block_id} is referenced by sequence owner(s) {:?}; unbind their tables first",
+                block.owners
             )));
         }
         if block.state == CudaPagedKvBlockState::PendingRelease {
@@ -1900,16 +2138,29 @@ impl CudaPagedKvManager {
         let resource_id = block.resource_id;
         let resource_generation = block.resource_generation;
         let reservation_id = block.reservation_id;
-        session.synchronize();
-        let outcome = session
-            .gpu_paged_kv_release_block(resource_id, resource_generation)
+        let (outcome, completion) = session
+            .gpu_paged_kv_release_block_with_completion(resource_id, resource_generation)
             .map_err(|error| map_forge_gpu_error(&format!("release block {block_id}"), error))?;
-        if outcome.deferred {
+        let observation = completion.query();
+        let completion_destroyed =
+            matches!(observation.state, NativeStreamingReleaseState::Destroyed);
+        let completion_failed = match &observation.state {
+            NativeStreamingReleaseState::Failed(message) => Some(message.clone()),
+            _ => None,
+        };
+        let owner_quiescent = self.owner_buffers_quiescent(block);
+        let must_wait = outcome.deferred
+            || !completion_destroyed
+            || completion_failed.is_some()
+            || !owner_quiescent;
+        if must_wait {
             let tick = self.next_tick();
             if let Some(block) = self.blocks.get_mut(&block_id) {
                 block.state = CudaPagedKvBlockState::PendingRelease;
                 block.deferred_release = true;
                 block.owner_sequence = None;
+                block.owners.clear();
+                block.release_completion = Some(completion);
                 block.last_used_tick = tick;
                 block.reuse_rejection_reason = Some("pending deferred release".to_string());
             }
@@ -1918,14 +2169,24 @@ impl CudaPagedKvManager {
                 .counters
                 .blocks_pending_release_deferred_total
                 .saturating_add(1);
+            if let Some(message) = completion_failed {
+                return Err(CudaPagedKvError::Native(format!(
+                    "forgeCORE release completion for block {block_id} failed: {message}"
+                )));
+            }
             return Ok(outcome);
         }
-        // Native resource is gone. Drop owner allocations before finalizing
-        // the VRAM reservation so the ledger never undercounts live owners.
+        // Native deferred-release completion reports Destroyed and owner
+        // buffers are quiescent. Drop owners before finalizing the budget.
+        self.counters.release_completions_destroyed_total = self
+            .counters
+            .release_completions_destroyed_total
+            .saturating_add(1);
         self.budget.mark_pending_release(reservation_id)?;
         let removed = self.blocks.remove(&block_id).ok_or_else(|| {
             CudaPagedKvError::Internal("block disappeared during release".to_string())
         })?;
+        drop(removed.release_completion);
         drop(removed.owner_k);
         drop(removed.owner_v);
         self.budget.finalize_release(reservation_id)?;
@@ -2069,7 +2330,7 @@ impl CudaPagedKvManager {
     /// view; only then are owners dropped and VRAM reservations finalized.
     pub fn drain_pending_releases(
         &mut self,
-        session: &mut ForgeCoreSession,
+        _session: &mut ForgeCoreSession,
     ) -> Result<u32, CudaPagedKvError> {
         let pending = self
             .blocks
@@ -2086,33 +2347,31 @@ impl CudaPagedKvManager {
         if pending.is_empty() {
             return Ok(0);
         }
-        session.synchronize();
         let mut finalized = 0u32;
         for (block_id, reservation_id, _bytes) in pending {
             let Some(block) = self.blocks.get(&block_id) else {
                 continue;
             };
-            let k_info = block.owner_k.info();
-            let v_info = block.owner_v.info();
-            let drained = match (k_info, v_info) {
-                (Ok(k), Ok(v)) => {
-                    k.view_count == 0
-                        && v.view_count == 0
-                        && k.active_readers == 0
-                        && k.active_writers == 0
-                        && k.pending_operations == 0
-                        && v.active_readers == 0
-                        && v.active_writers == 0
-                        && v.pending_operations == 0
-                }
-                _ => false,
+            let Some(completion) = block.release_completion.as_ref() else {
+                continue;
             };
-            if !drained {
+            let observation = completion.query();
+            if let NativeStreamingReleaseState::Failed(message) = &observation.state {
+                return Err(CudaPagedKvError::Native(format!(
+                    "pending release completion for block {block_id} failed: {message}"
+                )));
+            }
+            if !observation.destroyed || !self.owner_buffers_quiescent(block) {
                 continue;
             }
+            self.counters.release_completions_destroyed_total = self
+                .counters
+                .release_completions_destroyed_total
+                .saturating_add(1);
             let removed = self.blocks.remove(&block_id).ok_or_else(|| {
                 CudaPagedKvError::Internal("pending block disappeared during drain".to_string())
             })?;
+            drop(removed.release_completion);
             drop(removed.owner_k);
             drop(removed.owner_v);
             self.budget.finalize_release(reservation_id)?;
@@ -2129,6 +2388,75 @@ impl CudaPagedKvManager {
         Ok(finalized)
     }
 
+    /// Non-blocking snapshot of pending deferred releases and forgeCORE's
+    /// exact completion observations.
+    pub fn pending_release_report(&self, finalized: u32) -> CudaPagedKvPendingReleaseReport {
+        self.pending_release_report_from_state(finalized, false)
+    }
+
+    /// Wait with a bounded timeout for all pending deferred releases to report
+    /// `Destroyed` and finalize their VRAM reservations. Uses forgeCORE's
+    /// per-resource completion `wait_timeout` (targeted, no global sync).
+    pub fn wait_pending_releases(
+        &mut self,
+        session: &mut ForgeCoreSession,
+        timeout: Duration,
+    ) -> Result<CudaPagedKvPendingReleaseReport, CudaPagedKvError> {
+        let deadline = Instant::now() + timeout;
+        let mut finalized_total = 0u32;
+        loop {
+            let finalized = self.drain_pending_releases(session)?;
+            finalized_total = finalized_total.saturating_add(finalized);
+            let report = self.pending_release_report_from_state(finalized_total, false);
+            if report.pending == 0 {
+                return Ok(report);
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                self.counters.release_completion_timeouts_total = self
+                    .counters
+                    .release_completion_timeouts_total
+                    .saturating_add(1);
+                return Err(CudaPagedKvError::PendingReleaseTimeout(format!(
+                    "{} block(s) still pending release after {:?}: blocks={:?}",
+                    report.pending, timeout, report.pending_blocks
+                )));
+            }
+            let remaining = deadline.saturating_duration_since(now);
+            let first_pending = self
+                .blocks
+                .iter()
+                .filter(|(_, block)| block.state == CudaPagedKvBlockState::PendingRelease)
+                .map(|(block_id, block)| (*block_id, block.release_completion.as_ref()))
+                .find_map(|(block_id, completion)| completion.map(|c| (block_id, c)));
+            let Some((_block_id, completion)) = first_pending else {
+                continue;
+            };
+            match completion.wait_timeout(remaining) {
+                Ok(_) => continue,
+                Err(GpuError::NotReady(_)) => {
+                    let _ = self.drain_pending_releases(session)?;
+                    let report = self.pending_release_report_from_state(finalized_total, true);
+                    if report.pending > 0 {
+                        self.counters.release_completion_timeouts_total = self
+                            .counters
+                            .release_completion_timeouts_total
+                            .saturating_add(1);
+                    }
+                    return Err(CudaPagedKvError::PendingReleaseTimeout(format!(
+                        "{} block(s) still pending release after {:?}: blocks={:?}",
+                        report.pending, timeout, report.pending_blocks
+                    )));
+                }
+                Err(error) => {
+                    return Err(CudaPagedKvError::Native(format!(
+                        "completion wait failed: {error}"
+                    )))
+                }
+            }
+        }
+    }
+
     fn unbind_sequence_core(
         &mut self,
         session: &mut ForgeCoreSession,
@@ -2139,35 +2467,37 @@ impl CudaPagedKvManager {
             CudaPagedKvError::InvalidSequence(format!("sequence {sequence} is not bound"))
         })?;
         self.validate_sequence_owned(&record, sequence)?;
-        for binding in &record.blocks {
-            let refs = self
-                .sequences
-                .values()
-                .filter(|seq| seq.blocks.iter().any(|b| b.block_id == binding.block_id))
-                .count();
-            if refs > 1 {
-                return Err(CudaPagedKvError::UnsupportedCow(format!(
-                    "block id {} is shared by multiple sequences; GPU COW is unsupported",
-                    binding.block_id
-                )));
-            }
-        }
         session.synchronize();
         session
             .gpu_paged_kv_unbind_sequence(sequence, record.generation)
             .map_err(|error| map_forge_gpu_error(&format!("unbind sequence {sequence}"), error))?;
         self.sequences.remove(&sequence);
         let tick = self.next_tick();
+        let mut release_ids = Vec::new();
+        let mut shared_blocks_retained = 0u32;
         for binding in &record.blocks {
-            if let Some(block) = self.blocks.get_mut(&binding.block_id) {
-                block.owner_sequence = None;
-                block.last_owner_sequence = Some(sequence);
-                block.state = CudaPagedKvBlockState::Free;
+            let Some(block) = self.blocks.get_mut(&binding.block_id) else {
+                continue;
+            };
+            block.owners.remove(&sequence);
+            Self::sync_block_primary_owner(block);
+            block.last_owner_sequence = Some(sequence);
+            self.counters.blocks_unbound_total =
+                self.counters.blocks_unbound_total.saturating_add(1);
+            if block.owners.is_empty() {
                 block.last_used_tick = tick;
                 block.deferred_release = false;
+                block.release_completion = None;
                 block.reuse_rejection_reason = None;
-                self.counters.blocks_unbound_total =
-                    self.counters.blocks_unbound_total.saturating_add(1);
+                if retain_blocks {
+                    block.state = CudaPagedKvBlockState::Free;
+                } else {
+                    block.state = CudaPagedKvBlockState::Free;
+                    release_ids.push(binding.block_id);
+                }
+            } else {
+                block.last_used_tick = tick;
+                shared_blocks_retained = shared_blocks_retained.saturating_add(1);
             }
         }
         let mut report = CudaPagedKvSequenceReleaseReport {
@@ -2178,6 +2508,7 @@ impl CudaPagedKvManager {
             blocks_evicted: 0,
             free_blocks_after: 0,
             reusable_blocks_after: 0,
+            shared_blocks_retained,
             errors: Vec::new(),
         };
         if retain_blocks {
@@ -2190,9 +2521,6 @@ impl CudaPagedKvManager {
                 .count() as u32;
             let excess = free_blocks.saturating_sub(self.max_free_blocks);
             if excess > 0 {
-                // The retention bound is a pool invariant: trimming excess
-                // free blocks to max_free_blocks is always deterministic LRU
-                // regardless of the allocation-pressure eviction policy.
                 let eviction = self.evict_free_blocks_internal(session, Some(excess), false)?;
                 report.blocks_released = eviction.evicted_blocks.len() as u32;
                 report.blocks_evicted = eviction.evicted_blocks.len() as u32;
@@ -2214,10 +2542,10 @@ impl CudaPagedKvManager {
                 .count() as u32;
             report.blocks_returned_to_pool = report.free_blocks_after;
         } else {
-            for binding in &record.blocks {
+            for block_id in release_ids {
                 match self.release_block_internal(
                     session,
-                    binding.block_id,
+                    block_id,
                     ReleaseReason::SequenceRelease,
                 ) {
                     Ok(outcome) => {
@@ -2226,9 +2554,7 @@ impl CudaPagedKvManager {
                             report.pending_releases = report.pending_releases.saturating_add(1);
                         }
                     }
-                    Err(error) => report
-                        .errors
-                        .push(format!("block {}: {error}", binding.block_id)),
+                    Err(error) => report.errors.push(format!("block {block_id}: {error}")),
                 }
             }
             report.free_blocks_after = self
@@ -2461,22 +2787,31 @@ impl CudaPagedKvManager {
         }
         for (block_id, block) in &self.blocks {
             checked_blocks = checked_blocks.saturating_add(1);
-            if let Some(owner) = block.owner_sequence {
-                let Some(sequence) = self.sequences.get(&owner) else {
+            if !block.owners.is_empty() {
+                if block.state != CudaPagedKvBlockState::Mapped {
                     issues.push(format!(
-                        "block {block_id} is owned by missing sequence {owner}"
+                        "block {block_id} has sequence owner(s) {:?} but state {}",
+                        block.owners,
+                        block.state.label()
                     ));
-                    continue;
-                };
-                let matches = sequence
-                    .blocks
-                    .iter()
-                    .filter(|binding| binding.block_id == *block_id)
-                    .count();
-                if matches != 1 {
-                    issues.push(format!(
-                        "block {block_id} has {matches} bindings in owner sequence {owner}"
-                    ));
+                }
+                for owner in &block.owners {
+                    let Some(sequence) = self.sequences.get(owner) else {
+                        issues.push(format!(
+                            "block {block_id} is owned by missing sequence {owner}"
+                        ));
+                        continue;
+                    };
+                    let matches = sequence
+                        .blocks
+                        .iter()
+                        .filter(|binding| binding.block_id == *block_id)
+                        .count();
+                    if matches != 1 {
+                        issues.push(format!(
+                            "block {block_id} has {matches} bindings in owner sequence {owner}"
+                        ));
+                    }
                 }
             } else if block.state == CudaPagedKvBlockState::Mapped {
                 issues.push(format!("mapped block {block_id} has no owner sequence"));
@@ -2500,7 +2835,7 @@ impl CudaPagedKvManager {
                         ));
                     }
                     let expected_refs = match block.state {
-                        CudaPagedKvBlockState::Mapped => 1,
+                        CudaPagedKvBlockState::Mapped => block.owners.len() as u32,
                         _ => 0,
                     };
                     if native.sequence_refs != expected_refs {
@@ -2589,7 +2924,7 @@ impl CudaPagedKvManager {
             .filter(|(_, block)| {
                 block.state != CudaPagedKvBlockState::PendingRelease
                     && block.state != CudaPagedKvBlockState::Mapped
-                    && block.owner_sequence.is_none()
+                    && block.owners.is_empty()
             })
             .map(|(block_id, _)| *block_id)
             .collect::<Vec<_>>();
@@ -2661,10 +2996,22 @@ impl CudaPagedKvManager {
     }
 
     /// Drop any retained owner records and finalize the ledger after the
-    /// context has already been dropped and native resources are gone.
+    /// context has already been dropped and native resources are gone. Blocks
+    /// with a tracked release completion are only finalized when the exact
+    /// `(resource_id, resource_generation)` completion reports `Destroyed`;
+    /// records whose completion did not reach `Destroyed` are retained so the
+    /// ledger never treats an unproven release as finalized.
     pub fn finalize_after_context_drop(&mut self) {
         let block_ids = self.blocks.keys().copied().collect::<Vec<_>>();
         for block_id in block_ids {
+            let completion_destroyed = self
+                .blocks
+                .get(&block_id)
+                .and_then(|block| block.release_completion.as_ref())
+                .is_none_or(|completion| completion.query().destroyed);
+            if !completion_destroyed {
+                continue;
+            }
             if let Some(block) = self.blocks.remove(&block_id) {
                 drop(block.owner_k);
                 drop(block.owner_v);
@@ -2675,7 +3022,9 @@ impl CudaPagedKvManager {
                     .saturating_add(1);
             }
         }
-        self.sequences.clear();
+        if self.blocks.is_empty() {
+            self.sequences.clear();
+        }
     }
 
     fn native_state_snapshot(&self, state: &GpuPagedKvState) -> CudaPagedKvNativeStateSnapshot {
@@ -2854,8 +3203,8 @@ impl CudaPagedKvManager {
                                 "block is reserved for pending sequence binding".to_string()
                             }
                             CudaPagedKvBlockState::Mapped => format!(
-                                "block is owned by sequence {}",
-                                block.owner_sequence.unwrap_or(u32::MAX)
+                                "block is owned by sequence(s) {:?}",
+                                block.owners
                             ),
                             CudaPagedKvBlockState::PendingRelease => {
                                 "block is pending physical release".to_string()
@@ -2899,7 +3248,13 @@ impl CudaPagedKvManager {
                     reservation_id: block.reservation_id,
                     k_bytes: block.k_bytes,
                     v_bytes: block.v_bytes,
-                    sequence: block.owner_sequence,
+                    sequence: if block.owners.len() == 1 {
+                        block.owners.iter().next().copied()
+                    } else {
+                        None
+                    },
+                    owners: block.owners.iter().copied().collect(),
+                    shared: block.owners.len() > 1,
                     state: block.state.label().to_string(),
                     reservation_state: reservation_states
                         .get(&block.reservation_id)
@@ -2926,6 +3281,10 @@ impl CudaPagedKvManager {
                         .as_ref()
                         .map(|info| info.pending_operations),
                     deferred_release: block.state == CudaPagedKvBlockState::PendingRelease,
+                    release_completion: block
+                        .release_completion
+                        .as_ref()
+                        .map(Self::completion_snapshot),
                     native_observation: native_by_resource
                         .get(&(block.resource_id, block.resource_generation))
                         .cloned(),
@@ -3045,31 +3404,797 @@ impl CudaPagedKvManager {
             .map_err(|error| CudaPagedKvError::Native(format!("query paged-KV sequences: {error}")))
     }
 
-    /// R12.4 has no native GPU paged-KV block-copy/COW operation. This method
-    /// exposes the explicit unsupported capability instead of faking a copy.
+    /// Rebind the unchanged sequence table with the manager's current
+    /// committed-token count so forgeCORE's internal paged-KV store mirror and
+    /// native table are synchronized before fork/COW operations. This is a
+    /// metadata rebind with a new sequence generation; it does not copy KV
+    /// payload bytes or allocate blocks.
+    fn sync_native_sequence_state(
+        &mut self,
+        session: &mut ForgeCoreSession,
+        sequence: u32,
+    ) -> Result<(), CudaPagedKvError> {
+        let record = self.sequences.get(&sequence).cloned().ok_or_else(|| {
+            CudaPagedKvError::InvalidSequence(format!("sequence {sequence} is not bound"))
+        })?;
+        self.validate_sequence_owned(&record, sequence)?;
+        let next_generation = record
+            .generation
+            .checked_add(1)
+            .ok_or_else(|| CudaPagedKvError::Internal("sequence generation overflow".to_string()))?;
+        let block_ids = record.block_ids();
+        let observation = session
+            .gpu_paged_kv_bind_sequence(
+                sequence,
+                next_generation,
+                record.generation,
+                &block_ids,
+                record.committed_tokens,
+            )
+            .map_err(|error| map_forge_gpu_error("sync sequence native state", error))?;
+        if observation.block_ids != block_ids
+            || observation.committed_tokens != record.committed_tokens
+        {
+            return Err(CudaPagedKvError::Native(format!(
+                "native sequence {sequence} rebind returned unexpected table/committed tokens"
+            )));
+        }
+        let updated = self.sequences.get_mut(&sequence).ok_or_else(|| {
+            CudaPagedKvError::Internal("sequence disappeared during native sync".to_string())
+        })?;
+        updated.generation = observation.generation.max(next_generation);
+        updated.capacity_tokens = updated.capacity_tokens.max(observation.capacity_tokens);
+        Ok(())
+    }
+
+    /// Remove a provisional destination sequence table and its copied native
+    /// KV cell metadata after a failed fork. Used only for the placeholder
+    /// table created by RAMforge before `gpu_paged_kv_fork_sequence`.
+    fn rollback_placeholder_sequence(
+        session: &mut ForgeCoreSession,
+        destination_sequence: u32,
+        placeholder_generation: u64,
+    ) -> Vec<String> {
+        let mut errors = Vec::new();
+        if let Err(error) =
+            session.gpu_paged_kv_unbind_sequence(destination_sequence, placeholder_generation)
+        {
+            errors.push(format!(
+                "unbind placeholder sequence {destination_sequence}: {error}"
+            ));
+        }
+        if let Err(error) = session.remove_kv_range(destination_sequence, 0, None) {
+            errors.push(format!(
+                "clear placeholder native cells sequence {destination_sequence}: {error}"
+            ));
+        }
+        errors
+    }
+
+    /// Fork a sequence's block table and shared-prefix ownership into a new
+    /// destination sequence through forgeCORE R14 `gpu_paged_kv_fork_sequence`.
+    /// RAMforge tracks the additional sequence owner on every shared block;
+    /// no new block allocation or VRAM budget increase occurs.
+    ///
+    /// forgeCORE R14 native `paged_kv_set_sequence` validates that the
+    /// destination sequence's committed token count matches its native KV cell
+    /// positions. A fresh destination has no cells, so for committed prefixes
+    /// RAMforge first binds a placeholder table with the source generation and
+    /// clones the native cell metadata via public `Memory::copy_seq` (no K/V
+    /// payload copy; the paged blocks stay shared), then commits the shared
+    /// block table and ownership through `gpu_paged_kv_fork_sequence`. Any
+    /// failure rolls the placeholder back before returning.
+    pub fn fork_sequence(
+        &mut self,
+        session: &mut ForgeCoreSession,
+        source_sequence: u32,
+        destination_sequence: u32,
+    ) -> Result<CudaPagedKvSequenceSnapshot, CudaPagedKvError> {
+        self.validate_sequence_slot(session, destination_sequence)?;
+        if source_sequence == destination_sequence {
+            return Err(CudaPagedKvError::InvalidSequence(
+                "paged-KV fork source and destination sequence ids must differ".to_string(),
+            ));
+        }
+        let source_record = self.sequences.get(&source_sequence).cloned().ok_or_else(|| {
+            CudaPagedKvError::InvalidSequence(format!(
+                "source sequence {source_sequence} is not bound"
+            ))
+        })?;
+        if self.sequences.contains_key(&destination_sequence) {
+            return Err(CudaPagedKvError::InvalidSequence(format!(
+                "destination sequence {destination_sequence} is already bound"
+            )));
+        }
+        self.validate_sequence_owned(&source_record, source_sequence)?;
+        self.sync_native_sequence_state(session, source_sequence)?;
+        let source_record = self.sequences.get(&source_sequence).cloned().ok_or_else(|| {
+            CudaPagedKvError::Internal("source sequence disappeared during native sync".to_string())
+        })?;
+        let native_source = session
+            .gpu_paged_kv_sequence(source_sequence)
+            .map_err(|error| map_forge_gpu_error("query fork source sequence", error))?;
+        if native_source.generation != source_record.generation
+            || native_source.block_ids != source_record.block_ids()
+            || native_source.committed_tokens != source_record.committed_tokens
+        {
+            return Err(CudaPagedKvError::StaleGeneration(format!(
+                "source sequence {source_sequence} manager/native table identity is stale"
+            )));
+        }
+
+        let source_block_ids = source_record.block_ids();
+        let placeholder_generation = source_record.generation;
+        let destination_generation =
+            placeholder_generation
+                .checked_add(1)
+                .ok_or_else(|| CudaPagedKvError::Internal(
+                    "destination sequence generation overflow".to_string(),
+                ))?;
+
+        // Bind a placeholder destination table carrying zero committed tokens
+        // (its native cell metadata is still empty), then clone the source's
+        // native KV cell positions via public Memory::copy_seq. In external
+        // paged mode this copies only metadata and native block references;
+        // K/V payload bytes remain shared until COW.
+        if let Err(error) = session.gpu_paged_kv_bind_sequence(
+            destination_sequence,
+            placeholder_generation,
+            0,
+            &source_block_ids,
+            0,
+        ) {
+            let rollback = Self::rollback_placeholder_sequence(
+                session,
+                destination_sequence,
+                placeholder_generation,
+            );
+            let mapped = map_forge_gpu_error("bind fork placeholder sequence", error);
+            if rollback.is_empty() {
+                return Err(mapped);
+            }
+            return Err(CudaPagedKvError::Internal(format!(
+                "{mapped}; fork placeholder rollback errors: {}",
+                rollback.join("; ")
+            )));
+        }
+        if let Err(error) = session.copy_kv_sequence(source_sequence, destination_sequence) {
+            let mapped = map_forge_gpu_error("copy fork native cell metadata", error);
+            let rollback = Self::rollback_placeholder_sequence(
+                session,
+                destination_sequence,
+                placeholder_generation,
+            );
+            if rollback.is_empty() {
+                return Err(mapped);
+            }
+            return Err(CudaPagedKvError::Internal(format!(
+                "{mapped}; fork placeholder rollback errors: {}",
+                rollback.join("; ")
+            )));
+        }
+        let observation_result = session.gpu_paged_kv_fork_sequence(
+            source_sequence,
+            destination_sequence,
+            destination_generation,
+            placeholder_generation,
+        );
+        let observation = match observation_result {
+            Ok(observation) => observation,
+            Err(error) => {
+                let mapped = map_forge_gpu_error("fork paged-KV sequence", error);
+                let rollback = Self::rollback_placeholder_sequence(
+                    session,
+                    destination_sequence,
+                    placeholder_generation,
+                );
+                if rollback.is_empty() {
+                    return Err(mapped);
+                }
+                return Err(CudaPagedKvError::Internal(format!(
+                    "{mapped}; fork placeholder rollback errors: {}",
+                    rollback.join("; ")
+                )));
+            }
+        };
+        if observation.generation != destination_generation
+            || observation.block_ids != source_block_ids
+            || observation.committed_tokens != source_record.committed_tokens
+        {
+            let rollback = Self::rollback_placeholder_sequence(
+                session,
+                destination_sequence,
+                observation.generation,
+            );
+            return Err(CudaPagedKvError::Native(format!(
+                "forgeCORE fork sequence {source_sequence} -> {destination_sequence} returned an unexpected table (generation={}, expected={destination_generation}, committed={}, expected={}, blocks={:?}); rollback errors: {}",
+                observation.generation,
+                observation.committed_tokens,
+                source_record.committed_tokens,
+                observation.block_ids,
+                rollback.join("; ")
+            )));
+        }
+        let tick = self.next_tick();
+        for binding in &source_record.blocks {
+            let Some(block) = self.blocks.get_mut(&binding.block_id) else {
+                let rollback = Self::rollback_placeholder_sequence(
+                    session,
+                    destination_sequence,
+                    observation.generation,
+                );
+                return Err(CudaPagedKvError::Internal(format!(
+                    "source sequence {source_sequence} block {} disappeared during fork; rollback errors: {}",
+                    binding.block_id,
+                    rollback.join("; ")
+                )));
+            };
+            block.owners.insert(destination_sequence);
+            Self::sync_block_primary_owner(block);
+            block.last_used_tick = tick;
+        }
+        self.sequences.insert(
+            destination_sequence,
+            DeviceSequence {
+                generation: observation.generation,
+                blocks: source_record.blocks.clone(),
+                committed_tokens: observation.committed_tokens,
+                capacity_tokens: observation
+                    .capacity_tokens
+                    .max(source_record.capacity_tokens),
+                created_tick: tick,
+                last_used_tick: tick,
+            },
+        );
+        self.counters.sequences_created_total =
+            self.counters.sequences_created_total.saturating_add(1);
+        self.counters.sequences_forked_total =
+            self.counters.sequences_forked_total.saturating_add(1);
+        self.sequence_snapshot(destination_sequence).ok_or_else(|| {
+            CudaPagedKvError::Internal("forked sequence disappeared after binding".to_string())
+        })
+    }
+
+    /// Transactional COW-aware write preparation for one sequence. For each
+    /// touched position whose block is shared by multiple sequences (or
+    /// natively immutable), RAMforge reserves a fresh/reused block, validates
+    /// every manager precondition, asks forgeCORE R14 `cow_prepare_write` to
+    /// copy K/V D2D and atomically republish the native sequence table, then
+    /// mirrors the new block mapping, generations and ownership. On any
+    /// failure provisional blocks are rolled back and the original
+    /// sequence/native mapping remain unchanged.
+    pub fn prepare_cow_write(
+        &mut self,
+        session: &mut ForgeCoreSession,
+        sequence: u32,
+        positions: &[u32],
+    ) -> Result<CudaPagedKvCowReport, CudaPagedKvError> {
+        if positions.is_empty() {
+            return Err(CudaPagedKvError::InvalidConfiguration(
+                "COW write preparation requires at least one position".to_string(),
+            ));
+        }
+        let record = self.sequences.get(&sequence).cloned().ok_or_else(|| {
+            CudaPagedKvError::InvalidSequence(format!("sequence {sequence} is not bound"))
+        })?;
+        self.validate_sequence_owned(&record, sequence)?;
+        let positions_i32 = positions
+            .iter()
+            .map(|position| {
+                i32::try_from(*position).map_err(|_| {
+                    CudaPagedKvError::InvalidConfiguration(format!(
+                        "COW position {position} exceeds i32"
+                    ))
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut needed: BTreeMap<u64, SequenceBlockBinding> = BTreeMap::new();
+        for &position in positions {
+            if position >= record.capacity_tokens {
+                return Err(CudaPagedKvError::InvalidSequence(format!(
+                    "COW position {position} is outside sequence {sequence} capacity {}",
+                    record.capacity_tokens
+                )));
+            }
+            let logical_index = position / self.layout.block_tokens;
+            let binding = record.blocks.get(logical_index as usize).ok_or_else(|| {
+                CudaPagedKvError::InvalidSequence(format!(
+                    "COW position {position} maps to missing logical block {logical_index}"
+                ))
+            })?;
+            let block = self.blocks.get(&binding.block_id).ok_or_else(|| {
+                CudaPagedKvError::BlockNotFound(format!(
+                    "sequence {sequence} references missing block {}",
+                    binding.block_id
+                ))
+            })?;
+            let natively_immutable = session
+                .gpu_paged_kv_resource_observation(binding.resource_id, binding.resource_generation)
+                .map(|observation| observation.observation.immutable)
+                .unwrap_or(false);
+            if block.owners.len() > 1 || natively_immutable {
+                needed.insert(binding.block_id, binding.clone());
+            }
+        }
+        if needed.is_empty() {
+            let snapshot = self.sequence_snapshot(sequence).ok_or_else(|| {
+                CudaPagedKvError::Internal("sequence disappeared during COW no-op".to_string())
+            })?;
+            return Ok(CudaPagedKvCowReport {
+                schema_version: CUDA_PAGED_KV_SCHEMA_VERSION,
+                contract_version: CUDA_PAGED_KV_OWNERSHIP_CONTRACT_VERSION,
+                changed: false,
+                sequence: snapshot,
+                copied_blocks: Vec::new(),
+                bytes_copied: 0,
+                host_staging_bytes: 0,
+            });
+        }
+        let mut destinations = Vec::with_capacity(needed.len());
+        let mut allocated = Vec::with_capacity(needed.len());
+        let mut replacement = BTreeMap::new();
+        for source_block_id in needed.keys() {
+            let destination_block_id = match self.allocate_block(session) {
+                Ok(block_id) => block_id,
+                Err(error) => {
+                    let rollback = self.rollback_reserved_blocks(session, &allocated);
+                    if rollback.is_empty() {
+                        return Err(error);
+                    }
+                    return Err(CudaPagedKvError::Internal(format!(
+                        "{error}; COW provisional rollback errors: {}",
+                        rollback.join("; ")
+                    )));
+                }
+            };
+            allocated.push(destination_block_id);
+            let Some(destination) = self.blocks.get(&destination_block_id) else {
+                let error = CudaPagedKvError::Internal(format!(
+                    "allocated COW destination block {destination_block_id} disappeared"
+                ));
+                let rollback = self.rollback_reserved_blocks(session, &allocated);
+                if rollback.is_empty() {
+                    return Err(error);
+                }
+                return Err(CudaPagedKvError::Internal(format!(
+                    "{error}; COW provisional rollback errors: {}",
+                    rollback.join("; ")
+                )));
+            };
+            if destination.state != CudaPagedKvBlockState::Reserved
+                || !destination.owners.is_empty()
+            {
+                let error = CudaPagedKvError::Internal(format!(
+                    "COW destination block {destination_block_id} is not reserved and unowned (state={}, owners={:?})",
+                    destination.state.label(),
+                    destination.owners
+                ));
+                let rollback = self.rollback_reserved_blocks(session, &allocated);
+                if rollback.is_empty() {
+                    return Err(error);
+                }
+                return Err(CudaPagedKvError::Internal(format!(
+                    "{error}; COW provisional rollback errors: {}",
+                    rollback.join("; ")
+                )));
+            }
+            if destination.assignment_generation == u64::MAX {
+                let error = CudaPagedKvError::Internal(format!(
+                    "COW destination block {destination_block_id} assignment generation overflow"
+                ));
+                let rollback = self.rollback_reserved_blocks(session, &allocated);
+                if rollback.is_empty() {
+                    return Err(error);
+                }
+                return Err(CudaPagedKvError::Internal(format!(
+                    "{error}; COW provisional rollback errors: {}",
+                    rollback.join("; ")
+                )));
+            }
+            destinations.push(GpuPagedKvCowDestination::new(
+                *source_block_id,
+                destination.resource_id,
+                destination.resource_generation,
+            ));
+            replacement.insert(*source_block_id, destination_block_id);
+        }
+        if let Err(error) = self.sync_native_sequence_state(session, sequence) {
+            let rollback = self.rollback_reserved_blocks(session, &allocated);
+            if rollback.is_empty() {
+                return Err(error);
+            }
+            return Err(CudaPagedKvError::Internal(format!(
+                "{error}; COW provisional rollback errors: {}",
+                rollback.join("; ")
+            )));
+        }
+        let Some(record) = self.sequences.get(&sequence).cloned() else {
+            let error = CudaPagedKvError::Internal(
+                "sequence disappeared during COW native sync".to_string(),
+            );
+            let rollback = self.rollback_reserved_blocks(session, &allocated);
+            if rollback.is_empty() {
+                return Err(error);
+            }
+            return Err(CudaPagedKvError::Internal(format!(
+                "{error}; COW provisional rollback errors: {}",
+                rollback.join("; ")
+            )));
+        };
+        let mut expected_block_ids = record.block_ids();
+        for block_id in &mut expected_block_ids {
+            if let Some(replacement_id) = replacement.get(block_id) {
+                *block_id = *replacement_id;
+            }
+        }
+        // Precompute the complete post-COW sequence table before the native
+        // transaction so no fallible manager work remains after native commit.
+        let mut planned_blocks = Vec::with_capacity(record.blocks.len());
+        for binding in &record.blocks {
+            if let Some(destination_block_id) = replacement.get(&binding.block_id) {
+                let Some(destination) = self.blocks.get(destination_block_id) else {
+                    let error = CudaPagedKvError::Internal(format!(
+                        "COW destination block {destination_block_id} disappeared before commit planning"
+                    ));
+                    let rollback = self.rollback_reserved_blocks(session, &allocated);
+                    if rollback.is_empty() {
+                        return Err(error);
+                    }
+                    return Err(CudaPagedKvError::Internal(format!(
+                        "{error}; COW provisional rollback errors: {}",
+                        rollback.join("; ")
+                    )));
+                };
+                let Some(assignment_generation) =
+                    destination.assignment_generation.checked_add(1)
+                else {
+                    let error = CudaPagedKvError::Internal(format!(
+                        "block {destination_block_id} assignment generation overflow"
+                    ));
+                    let rollback = self.rollback_reserved_blocks(session, &allocated);
+                    if rollback.is_empty() {
+                        return Err(error);
+                    }
+                    return Err(CudaPagedKvError::Internal(format!(
+                        "{error}; COW provisional rollback errors: {}",
+                        rollback.join("; ")
+                    )));
+                };
+                planned_blocks.push(SequenceBlockBinding {
+                    logical_index: binding.logical_index,
+                    logical_start_position: binding.logical_start_position,
+                    block_id: *destination_block_id,
+                    block_generation: destination.block_generation,
+                    resource_id: destination.resource_id,
+                    resource_generation: destination.resource_generation,
+                    assignment_generation,
+                });
+            } else {
+                planned_blocks.push(binding.clone());
+            }
+        }
+        let mut stream = match self.runtime.create_stream(self.device, GpuStreamKind::Transfer) {
+            Ok(stream) => stream,
+            Err(error) => {
+                let _ = self.rollback_reserved_blocks(session, &allocated);
+                return Err(error.into());
+            }
+        };
+        let native_result = session.gpu_paged_kv_cow_prepare_write(
+            sequence,
+            &positions_i32,
+            &destinations,
+            record.generation,
+            &stream,
+        );
+        let _ = stream.release();
+        let native_report = match native_result {
+            Ok(report) => report,
+            Err(error) => {
+                let mapped = map_forge_gpu_error("prepare COW write", error);
+                let rollback = self.rollback_reserved_blocks(session, &allocated);
+                if rollback.is_empty() {
+                    return Err(mapped);
+                }
+                return Err(CudaPagedKvError::Internal(format!(
+                    "{mapped}; COW provisional rollback errors: {}",
+                    rollback.join("; ")
+                )));
+            }
+        };
+        if !native_report.changed
+            || native_report.sequence.block_ids != expected_block_ids
+            || native_report.host_staging_bytes != 0
+        {
+            // Native may have changed only if validation unexpectedly
+            // disagreed. Best-effort restore of the original table and
+            // rollback of provisional destinations.
+            let restore_generation = native_report
+                .sequence
+                .generation
+                .saturating_add(1);
+            let _ = session.gpu_paged_kv_bind_sequence(
+                sequence,
+                restore_generation,
+                native_report.sequence.generation,
+                &record.block_ids(),
+                record.committed_tokens,
+            );
+            let rollback = self.rollback_reserved_blocks(session, &allocated);
+            return Err(CudaPagedKvError::Internal(format!(
+                "forgeCORE COW result did not match manager preconditions (changed={}, expected_blocks={:?}, native_blocks={:?}, host_staging_bytes={}); rollback errors: {}",
+                native_report.changed,
+                expected_block_ids,
+                native_report.sequence.block_ids,
+                native_report.host_staging_bytes,
+                rollback.join("; ")
+            )));
+        }
+        // Native COW succeeded and all manager preconditions were validated
+        // before the call; mirror the mapping without any fallible step.
+        let tick = self.next_tick();
+        for binding in &record.blocks {
+            if let Some(destination_block_id) = replacement.get(&binding.block_id) {
+                let source_block = self
+                    .blocks
+                    .get_mut(&binding.block_id)
+                    .expect("prevalidated COW source block must exist");
+                source_block.owners.remove(&sequence);
+                Self::sync_block_primary_owner(source_block);
+                source_block.last_owner_sequence = Some(sequence);
+                source_block.last_used_tick = tick;
+                if source_block.owners.is_empty() {
+                    source_block.state = CudaPagedKvBlockState::Free;
+                    source_block.deferred_release = false;
+                    source_block.release_completion = None;
+                    source_block.reuse_rejection_reason = None;
+                }
+                let destination_block = self
+                    .blocks
+                    .get_mut(destination_block_id)
+                    .expect("prevalidated COW destination block must exist");
+                let previous_ever_mapped = destination_block.ever_mapped;
+                let assignment_generation = destination_block
+                    .assignment_generation
+                    .checked_add(1)
+                    .expect("prevalidated COW assignment generation must not overflow");
+                destination_block.assignment_generation = assignment_generation;
+                destination_block.owners.insert(sequence);
+                Self::sync_block_primary_owner(destination_block);
+                destination_block.last_owner_sequence = Some(sequence);
+                destination_block.state = CudaPagedKvBlockState::Mapped;
+                destination_block.last_used_tick = tick;
+                destination_block.ever_mapped = true;
+                destination_block.deferred_release = false;
+                destination_block.release_completion = None;
+                destination_block.reuse_rejection_reason = None;
+                if previous_ever_mapped {
+                    self.counters.blocks_reused_total =
+                        self.counters.blocks_reused_total.saturating_add(1);
+                }
+                self.counters.blocks_bound_total =
+                    self.counters.blocks_bound_total.saturating_add(1);
+            }
+        }
+        let updated_record = self
+            .sequences
+            .get_mut(&sequence)
+            .expect("prevalidated COW sequence must exist");
+        updated_record.generation = native_report.sequence.generation;
+        updated_record.blocks = planned_blocks;
+        updated_record.committed_tokens = native_report.sequence.committed_tokens;
+        updated_record.capacity_tokens = updated_record
+            .capacity_tokens
+            .max(native_report.sequence.capacity_tokens);
+        updated_record.last_used_tick = tick;
+        self.counters.cow_preparations_total =
+            self.counters.cow_preparations_total.saturating_add(1);
+        self.counters.cow_blocks_copied_total = self
+            .counters
+            .cow_blocks_copied_total
+            .saturating_add(native_report.copied_blocks.len() as u64);
+        self.counters.cow_bytes_copied_total = self
+            .counters
+            .cow_bytes_copied_total
+            .saturating_add(native_report.bytes_copied);
+        self.counters.blocks_copied_total = self
+            .counters
+            .blocks_copied_total
+            .saturating_add(native_report.copied_blocks.len() as u64);
+        self.counters.copy_bytes_total = self
+            .counters
+            .copy_bytes_total
+            .saturating_add(native_report.bytes_copied);
+        let snapshot = self
+            .sequence_snapshot(sequence)
+            .expect("prevalidated COW sequence snapshot must exist");
+        Ok(CudaPagedKvCowReport {
+            schema_version: CUDA_PAGED_KV_SCHEMA_VERSION,
+            contract_version: native_report.contract_version,
+            changed: true,
+            sequence: snapshot,
+            copied_blocks: native_report
+                .copied_blocks
+                .into_iter()
+                .map(CudaPagedKvCopyObservationSnapshot::from)
+                .collect(),
+            bytes_copied: native_report.bytes_copied,
+            host_staging_bytes: native_report.host_staging_bytes,
+        })
+    }
+
+    /// Native shared-block ownership observation from forgeCORE R14.
+    pub fn native_shared_blocks(
+        &self,
+        session: &ForgeCoreSession,
+    ) -> Result<Vec<GpuPagedKvBlockObservation>, CudaPagedKvError> {
+        session
+            .gpu_paged_kv_shared_blocks()
+            .map_err(|error| map_forge_gpu_error("query shared paged-KV blocks", error))
+    }
+
+    /// forgeCORE R14 provides save native D2D paged-KV block copy and
+    /// transactional COW preparation. RAMforge still owns allocation policy,
+    /// budget reservations and sequence metadata; no host staging fallback is
+    /// used.
     pub fn cow_capability(&self) -> CudaPagedKvCowCapability {
         CudaPagedKvCowCapability {
-            supported: false,
+            supported: true,
             required_native_contract:
-                "forgeCORE safe device-to-device paged-KV block copy (source/destination resource ids+generations, same layout/device/runtime, native D2D copy or kernel with synchronization, copy-byte counters, lease/operation tokens, rollback and explicit errors)"
+                "forgeCORE R14 CUDA_PAGED_KV_OWNERSHIP_CONTRACT_VERSION=1 (native D2D copy_block, fork_sequence, transactional cow_prepare_write, shared-block observations)"
                     .to_string(),
             reason:
-                "R12.4 exposes registration, remapping, leases and native store/attention but no GPU block-copy/COW operation; RAMforge does not perform hidden host staging copies"
+                "forgeCORE R14 native D2D copy/fork/COW is integrated through the safe adapter; COW preparation is transactional and synchronous with targeted completion waits, does not use host staging, and does not provide async commit scheduling"
                     .to_string(),
         }
     }
 
-    /// Explicitly reject a future COW copy request until forgeCORE exposes a
-    /// native-safe GPU block-copy contract.
+    /// Copy one registered source block's K and V allocations into a reserved,
+    /// unowned destination block through forgeCORE's native CUDA D2D path.
+    /// Uses targeted completion waits (no global device synchronization) and
+    /// zero host staging bytes.
+    pub fn copy_block(
+        &mut self,
+        session: &mut ForgeCoreSession,
+        source_block_id: u64,
+        destination_block_id: u64,
+    ) -> Result<CudaPagedKvCopyReport, CudaPagedKvError> {
+        if source_block_id == destination_block_id {
+            return Err(CudaPagedKvError::InvalidConfiguration(
+                "paged-KV copy source and destination block ids must differ".to_string(),
+            ));
+        }
+        let (source_resource_id, source_generation) = {
+            let source = self.blocks.get(&source_block_id).ok_or_else(|| {
+                CudaPagedKvError::BlockNotFound(format!(
+                    "source block id {source_block_id} is not registered"
+                ))
+            })?;
+            if source.state == CudaPagedKvBlockState::PendingRelease {
+                return Err(CudaPagedKvError::BlockInUse(format!(
+                    "source block id {source_block_id} is pending release"
+                )));
+            }
+            (source.resource_id, source.resource_generation)
+        };
+        let (destination_resource_id, destination_generation) = {
+            let destination = self.blocks.get(&destination_block_id).ok_or_else(|| {
+                CudaPagedKvError::BlockNotFound(format!(
+                    "destination block id {destination_block_id} is not registered"
+                ))
+            })?;
+            if destination.state != CudaPagedKvBlockState::Reserved
+                || !destination.owners.is_empty()
+            {
+                return Err(CudaPagedKvError::BlockInUse(format!(
+                    "destination block id {destination_block_id} must be reserved and unowned (state={}, owners={:?})",
+                    destination.state.label(),
+                    destination.owners
+                )));
+            }
+            (destination.resource_id, destination.resource_generation)
+        };
+        let mut stream = self
+            .runtime
+            .create_stream(self.device, GpuStreamKind::Transfer)?;
+        let operation_result: Result<CudaPagedKvCopyReport, CudaPagedKvError> = (|| {
+            let mut operation = session
+                .gpu_paged_kv_copy_block(
+                    source_resource_id,
+                    source_generation,
+                    destination_resource_id,
+                    destination_generation,
+                    &stream,
+                )
+                .map_err(|error| map_forge_gpu_error("copy paged-KV block", error))?;
+            let state = operation
+                .wait_timeout(Duration::from_secs(30))
+                .map_err(|error| match error {
+                    GpuError::NotReady(message) => CudaPagedKvError::CopyFailed(format!(
+                        "forgeCORE paged-KV D2D copy timed out: {message}"
+                    )),
+                    other => CudaPagedKvError::from(other),
+                })?;
+            if state != GpuPagedKvCopyState::Completed {
+                return Err(CudaPagedKvError::CopyFailed(format!(
+                    "forgeCORE paged-KV D2D copy ended in state {state:?}"
+                )));
+            }
+            let observation = operation.observation().clone();
+            if !observation.async_d2d
+                || observation.k_direction != GpuTransferDirection::DeviceToDevice
+                || observation.v_direction != GpuTransferDirection::DeviceToDevice
+                || observation.host_staging_bytes != 0
+            {
+                return Err(CudaPagedKvError::CopyFailed(format!(
+                    "forgeCORE copy observation is not async D2D with zero host staging: {observation:?}"
+                )));
+            }
+            let (k_report, v_report) = operation
+                .transfer_reports()
+                .map_err(CudaPagedKvError::from)?;
+            if !k_report.completed
+                || !v_report.completed
+                || k_report.direction != GpuTransferDirection::DeviceToDevice
+                || v_report.direction != GpuTransferDirection::DeviceToDevice
+                || !k_report.asynchronous
+                || !v_report.asynchronous
+            {
+                return Err(CudaPagedKvError::CopyFailed(
+                    "forgeCORE copy transfer reports did not confirm completed async D2D transfers"
+                        .to_string(),
+                ));
+            }
+            let report = CudaPagedKvCopyReport {
+                schema_version: CUDA_PAGED_KV_SCHEMA_VERSION,
+                contract_version: observation.contract_version,
+                source_block_id,
+                source_resource_id: observation.source_resource_id,
+                source_resource_generation: observation.source_resource_generation,
+                destination_block_id,
+                destination_resource_id: observation.destination_resource_id,
+                destination_resource_generation: observation.destination_resource_generation,
+                k_bytes: observation.k_bytes,
+                v_bytes: observation.v_bytes,
+                total_bytes: observation.total_bytes,
+                async_d2d: observation.async_d2d,
+                k_direction: transfer_direction_label(observation.k_direction),
+                v_direction: transfer_direction_label(observation.v_direction),
+                host_staging_bytes: observation.host_staging_bytes,
+                completed: true,
+            };
+            self.counters.blocks_copied_total =
+                self.counters.blocks_copied_total.saturating_add(1);
+            self.counters.copy_bytes_total = self
+                .counters
+                .copy_bytes_total
+                .saturating_add(report.total_bytes);
+            Ok(report)
+        })();
+        let _ = stream.release();
+        if operation_result.is_err() {
+            // A failed direct copy must not leave a partially initialized
+            // reserved destination usable for sequence binding. Roll it back.
+            let _ = self.release_block_internal(
+                session,
+                destination_block_id,
+                ReleaseReason::Rollback,
+            );
+        }
+        operation_result
+    }
+
+    /// Compatibility wrapper kept for existing M2 call sites; performs the
+    /// real forgeCORE native D2D copy and returns its report through
+    /// [`Self::copy_block`].
     pub fn copy_block_for_cow(
         &mut self,
-        _session: &mut ForgeCoreSession,
-        _source_block_id: u64,
-        _destination_block_id: u64,
+        session: &mut ForgeCoreSession,
+        source_block_id: u64,
+        destination_block_id: u64,
     ) -> Result<(), CudaPagedKvError> {
-        Err(CudaPagedKvError::UnsupportedCow(
-            self.cow_capability().required_native_contract,
-        ))
+        let _ = self.copy_block(session, source_block_id, destination_block_id)?;
+        Ok(())
     }
 }
 

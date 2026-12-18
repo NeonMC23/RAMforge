@@ -250,8 +250,9 @@ fn cuda_paged_kv_m2_qwen_benchmark_passes() {
     assert!(report.completion_and_reuse.reused_assignment_generations.iter().all(|g| *g >= 2));
     assert_eq!(report.eviction.explicit_eviction.evicted_blocks.len(), 1);
     assert!(report.eviction.consistency_ok);
-    assert!(!report.cow.capability.supported);
-    assert!(report.cow.copy_rejected);
+    assert!(report.cow.capability.supported);
+    assert!(report.cow.copy_supported);
+    assert!(!report.cow.copy_rejected);
     assert!(report.budget_failure.second_sequence_rejected);
     assert!(report.budget_failure.consistency_after_failure_ok);
     assert!(report.budget_failure.first_sequence_next_token_matches_baseline_a);
@@ -846,13 +847,11 @@ fn cuda_paged_kv_manager_reuse_lru_quiescence_and_deferred_release() {
     assert_eq!(drained.budget.pending_release_bytes, 0);
     assert!(drained.clean);
 
-    // COW is explicitly unsupported and rejected before any copy attempt.
+    // forgeCORE R14 advertises native D2D copy/COW support; dedicated M3
+    // tests exercise the actual copy/fork/COW paths.
     let capability = manager.cow_capability();
-    assert!(!capability.supported);
-    assert!(matches!(
-        manager.copy_block_for_cow(&mut session, 1, 2),
-        Err(CudaPagedKvError::UnsupportedCow(_))
-    ));
+    assert!(capability.supported);
+    assert!(capability.reason.contains("D2D"));
 
     let cleanup = manager.cleanup(&mut session).expect("cleanup");
     assert!(cleanup.complete, "{:?}", cleanup.errors);
@@ -943,10 +942,10 @@ fn cuda_paged_kv_manager_partial_failure_and_low_budget_rollback() {
     let consistency = manager.verify_consistency(&session).expect("consistency");
     assert!(consistency.ok, "{:?}", consistency.issues);
 
-    // Explicit COW request is rejected, not faked.
+    // Invalid same-block copy request is rejected explicitly.
     assert!(matches!(
         manager.copy_block_for_cow(&mut session, b0, b0),
-        Err(CudaPagedKvError::UnsupportedCow(_))
+        Err(CudaPagedKvError::InvalidConfiguration(_))
     ));
 
     let cleanup = manager.cleanup(&mut session).expect("cleanup");
@@ -1112,7 +1111,7 @@ fn cuda_paged_kv_service_multisequence_reuse_cancel_and_budget_failure() {
         .expect("diagnostics attachment");
     assert!(diagnostics.paged_kv.is_some());
     assert!(diagnostics.combined_budget.is_some());
-    assert!(diagnostics.cow_capability.is_some_and(|cow| !cow.supported));
+    assert!(diagnostics.cow_capability.is_some_and(|cow| cow.supported));
 
     // Interleave independent greedy decodes for the two sequences.
     let mut logits_a = reply0.last_logits.clone();
@@ -1259,11 +1258,9 @@ fn cuda_paged_kv_service_multisequence_reuse_cancel_and_budget_failure() {
     assert!(snapshot.clean);
     assert!(snapshot.counters.sequences_cancelled_total >= 2);
 
-    // Service-level COW rejection stays explicit.
-    assert!(matches!(
-        service.cuda_paged_kv_copy_block(1, 2),
-        Err(ServiceError::UnsupportedExecution(_))
-    ));
+    // After cancel/unbind the block ids are not live; a stale copy request is
+    // rejected explicitly rather than silently succeeding.
+    assert!(service.cuda_paged_kv_copy_block(1, 2).is_err());
 
     let cleanup = service
         .cuda_paged_kv_cleanup()

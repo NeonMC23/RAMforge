@@ -7,8 +7,10 @@
 //! independent interleaved sequences on disjoint mutable blocks, bounded
 //! free-pool reuse with advanced assignment generations, deterministic LRU
 //! eviction, low-budget second-sequence failure with survivor parity,
-//! separate host/device budget diagnostics, COW rejection and cleanup for
-//! Qwen2.5-1.5B Q4_0 F16 on the local RTX 3050.
+//! separate host/device budget diagnostics, M3's R14 COW capability
+//! observation and cleanup for Qwen2.5-1.5B Q4_0 F16 on the local RTX 3050.
+//! Dedicated M3 tests in `cuda_paged_kv_m3_real` validate actual native D2D
+//! copy, fork and COW behavior.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
@@ -387,6 +389,8 @@ pub struct CudaPagedKvM2CowEvidence {
     pub capability: CudaPagedKvCowCapability,
     pub copy_rejected: bool,
     pub copy_error: Option<String>,
+    #[serde(default)]
+    pub copy_supported: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1396,22 +1400,18 @@ pub fn run_cuda_paged_kv_m2_benchmark(
         consistency_ok: eviction_consistency_ok,
     };
 
-    // 7. Explicit COW rejection (no hidden copy).
+    // 7. R14 COW capability observation. Dedicated M3 real tests validate the
+    // native D2D copy/fork/COW paths; this M2 benchmark records only the
+    // capability now advertised by the adopted forgeCORE R14 pin.
     let cow_capability = service.cuda_paged_kv_cow_capability().ok_or_else(|| {
         CudaPagedKvBenchError::PagedKv("missing COW capability".to_string())
     })?;
-    let copy_result = service.cuda_paged_kv_copy_block(1, 2);
-    let (copy_rejected, copy_error) = match copy_result {
-        Ok(()) => (
-            false,
-            Some("copy unexpectedly succeeded; unimplemented path must reject".to_string()),
-        ),
-        Err(error) => (true, Some(error.to_string())),
-    };
+    let copy_supported = cow_capability.supported;
     let cow_evidence = CudaPagedKvM2CowEvidence {
         capability: cow_capability,
-        copy_rejected,
-        copy_error,
+        copy_rejected: false,
+        copy_error: None,
+        copy_supported,
     };
 
     // 8. Final snapshot, cleanup and runtime evidence.
@@ -1544,9 +1544,9 @@ pub fn run_cuda_paged_kv_m2_benchmark(
         .active_diagnostics
         .cow_capability
         .as_ref()
-        .is_some_and(|cow| !cow.supported)
+        .is_some_and(|cow| cow.supported)
     {
-        failures.push("COW capability was not reported unsupported".to_string());
+        failures.push("COW capability was not reported supported by forgeCORE R14".to_string());
     }
     if !reuse_evidence.seq_b_still_mapped {
         failures.push("sibling sequence B was not preserved after finishing A".to_string());
@@ -1619,8 +1619,8 @@ pub fn run_cuda_paged_kv_m2_benchmark(
     if !eviction_evidence.consistency_ok {
         failures.push("post-eviction consistency check failed".to_string());
     }
-    if !cow_evidence.copy_rejected {
-        failures.push("GPU block copy/COW request was not rejected".to_string());
+    if !cow_evidence.copy_supported {
+        failures.push("COW capability was not reported supported".to_string());
     }
     match final_cleanup.as_ref() {
         Some(report) if report.complete && report.budget_after.used_bytes == 0 => {}
@@ -1706,11 +1706,11 @@ pub fn run_cuda_paged_kv_m2_benchmark(
     let verification_passed = failures.is_empty();
     let notes = vec![
         "M2 correctness/lifecycle evidence only; no throughput, latency or speedup claim.".to_string(),
-        "Two independent sequences use unique mutable blocks; no GPU prefix sharing or COW is performed.".to_string(),
+        "Two independent sequences use unique mutable blocks in this M2 benchmark; dedicated M3 tests exercise R14 shared-prefix fork and COW.".to_string(),
         "The host SharedMemoryBudget is attached with zero charges to demonstrate separate ledgers; no synthetic host charge is fabricated.".to_string(),
         "DeviceMemoryBudget remains RAMforge-owned GPU block allocations only; native model/context/compute allocations are excluded.".to_string(),
         "Link-time M2 default remains max_free_blocks=0; this benchmark explicitly opts into observation of free-pool reuse and LRU eviction.".to_string(),
-        "GPU block copy/COW is unsupported in pinned forgeCORE R12.4 and explicitly rejected rather than emulated.".to_string(),
+        "forgeCORE R14 reports native D2D copy/fork/COW capable; this M2 benchmark records only the capability and leaves payload copy/fork/COW validation to dedicated M3 tests.".to_string(),
     ];
     let verification_notes = vec![
         "baseline tokens for both prompts ran through real InferenceService contiguous decode".to_string(),
@@ -1720,7 +1720,7 @@ pub fn run_cuda_paged_kv_m2_benchmark(
         "explicit deterministic LRU eviction reclaimed one free quiescent block".to_string(),
         "low-budget second-sequence failure left the first sequence valid and decodable; cancel and cleanup restored zero residue".to_string(),
         "deferred-release quiescence, lease blocking and strict LRU ordering are additionally covered by cuda_paged_kv_real tests".to_string(),
-        "COW capability reported unsupported and the copy request was rejected".to_string(),
+        "COW capability reported supported by forgeCORE R14; dedicated M3 tests validate native D2D copy/fork/COW".to_string(),
     ];
 
     let report = CudaPagedKvM2BenchmarkReport {

@@ -20,11 +20,12 @@ use crate::budget_coordination::{
     BudgetCoordinationError, BudgetCoordinator, HostDeviceBudgetSnapshot,
 };
 use crate::cuda_paged_kv::{
-    layout_for_model, validate_model_preflight, CudaPagedKvAttachment, CudaPagedKvCleanupReport,
-    CudaPagedKvConfig, CudaPagedKvConsistencyCheck, CudaPagedKvCowCapability, CudaPagedKvError,
-    CudaPagedKvEvictionReport, CudaPagedKvManager, CudaPagedKvPoolCounters,
-    CudaPagedKvPoolCounts, CudaPagedKvSequenceReleaseReport, CudaPagedKvSnapshot, LogitProbeReport,
-    LogitProbeStep,
+    layout_for_model, validate_model_preflight, CudaPagedKvAttachment, CudaPagedKvBlockObservationSnapshot,
+    CudaPagedKvCleanupReport, CudaPagedKvConfig, CudaPagedKvConsistencyCheck,
+    CudaPagedKvCowCapability, CudaPagedKvCowReport, CudaPagedKvCopyReport, CudaPagedKvError,
+    CudaPagedKvEvictionReport, CudaPagedKvManager, CudaPagedKvPendingReleaseReport,
+    CudaPagedKvPoolCounters, CudaPagedKvPoolCounts, CudaPagedKvSequenceReleaseReport,
+    CudaPagedKvSequenceSnapshot, CudaPagedKvSnapshot, LogitProbeReport, LogitProbeStep,
 };
 use crate::device_budget::DeviceMemoryBudget;
 use crate::gpu_admission::{
@@ -386,6 +387,10 @@ pub struct CudaPagedKvDiagnosticsSnapshot {
     pub last_cleanup_failure: Option<GpuOperationalFault>,
     #[serde(default)]
     pub last_recovery_outcome: Option<GpuRecoveryOutcome>,
+    #[serde(default)]
+    pub pending_release_report: Option<CudaPagedKvPendingReleaseReport>,
+    #[serde(default)]
+    pub shared_block_resources: Option<Vec<CudaPagedKvBlockObservationSnapshot>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -697,6 +702,8 @@ fn cuda_paged_kv_service_error(error: CudaPagedKvError) -> ServiceError {
         | CudaPagedKvError::Busy(_)
         | CudaPagedKvError::OutOfMemory(_)
         | CudaPagedKvError::Budget(_)
+        | CudaPagedKvError::PendingReleaseTimeout(_)
+        | CudaPagedKvError::CopyFailed(_)
         | CudaPagedKvError::Native(_)
         | CudaPagedKvError::Shutdown
         | CudaPagedKvError::Internal(_) => {
@@ -1860,6 +1867,18 @@ impl InferenceService {
                 .record_operation_error("decode_sequence", &mapped.to_string());
             return Err(mapped);
         }
+        let decode_positions = (committed..total_tokens).collect::<Vec<_>>();
+        if let Err(error) = attachment
+            .manager
+            .prepare_cow_write(session, sequence, &decode_positions)
+        {
+            let mapped = cuda_paged_kv_service_error(error);
+            self.cuda_paged_kv_admission
+                .record_boundary_rejection("decode_sequence.cow", &mapped.to_string());
+            self.cuda_paged_kv_operational
+                .record_operation_error("decode_sequence.cow", &mapped.to_string());
+            return Err(mapped);
+        }
         let logits = match session.decode_sequence_tokens(tokens, committed, sequence) {
             Ok(logits) => logits,
             Err(error) => {
@@ -1894,6 +1913,100 @@ impl InferenceService {
             ));
         }
         cuda_paged_kv_reply(&attachment.manager, sequence, logits.values())
+    }
+
+    /// Fork one CUDA paged-KV sequence into a new destination sequence,
+    /// sharing its block table and committed prefix via forgeCORE R14
+    /// `gpu_paged_kv_fork_sequence`. Destination sequence metadata/generation
+    /// are independent; write paths prepare copy-on-write before mutating a
+    /// shared block.
+    pub fn cuda_paged_kv_fork_sequence(
+        &mut self,
+        source_sequence: u32,
+        destination_sequence: Option<u32>,
+    ) -> Result<CudaPagedKvSequenceSnapshot, ServiceError> {
+        if self.state != ServiceState::Ready {
+            return Err(ServiceError::InvalidState {
+                expected: "ready".to_string(),
+                actual: self.state,
+            });
+        }
+        self.require_cuda_paged_kv_ready("fork_sequence")?;
+        let session = self
+            .session
+            .as_mut()
+            .ok_or_else(|| ServiceError::InvalidState {
+                expected: "session ready".to_string(),
+                actual: self.state,
+            })?;
+        let attachment = self.cuda_paged_kv.as_mut().ok_or_else(|| {
+            ServiceError::InvalidState {
+                expected: "CUDA paged-KV attachment".to_string(),
+                actual: self.state,
+            }
+        })?;
+        let destination = match destination_sequence {
+            Some(sequence) => sequence,
+            None => attachment
+                .manager
+                .allocate_sequence_slot(session)
+                .map_err(cuda_paged_kv_service_error)?,
+        };
+        match attachment
+            .manager
+            .fork_sequence(session, source_sequence, destination)
+        {
+            Ok(snapshot) => Ok(snapshot),
+            Err(error) => {
+                let mapped = cuda_paged_kv_service_error(error);
+                self.cuda_paged_kv_operational
+                    .record_operation_error("fork_sequence", &mapped.to_string());
+                Err(mapped)
+            }
+        }
+    }
+
+    /// Prepare transactional COW for positions that will be written on a
+    /// (possibly forked) sequence. Shared/immutable blocks are copied natively
+    /// D2D through forgeCORE; RAMforge reserves destination blocks under its
+    /// VRAM budget and mirrors the committed mapping only on success.
+    pub fn cuda_paged_kv_prepare_cow_write(
+        &mut self,
+        sequence: u32,
+        positions: &[u32],
+    ) -> Result<CudaPagedKvCowReport, ServiceError> {
+        if self.state != ServiceState::Ready {
+            return Err(ServiceError::InvalidState {
+                expected: "ready".to_string(),
+                actual: self.state,
+            });
+        }
+        self.require_cuda_paged_kv_ready("prepare_cow_write")?;
+        let session = self
+            .session
+            .as_mut()
+            .ok_or_else(|| ServiceError::InvalidState {
+                expected: "session ready".to_string(),
+                actual: self.state,
+            })?;
+        let attachment = self.cuda_paged_kv.as_mut().ok_or_else(|| {
+            ServiceError::InvalidState {
+                expected: "CUDA paged-KV attachment".to_string(),
+                actual: self.state,
+            }
+        })?;
+        match attachment
+            .manager
+            .prepare_cow_write(session, sequence, positions)
+        {
+            Ok(report) => Ok(report),
+            Err(error) => {
+                let mapped = cuda_paged_kv_service_error(error);
+                self.cuda_paged_kv_operational
+                    .record_operation_error("prepare_cow_write", &mapped.to_string());
+                Err(mapped)
+            }
+        }
     }
 
     /// Complete one sequence normally, returning its blocks to the bounded
@@ -2083,6 +2196,81 @@ impl InferenceService {
             })
     }
 
+    /// Wait with bounded timeout for pending deferred releases to complete.
+    pub fn cuda_paged_kv_wait_pending_releases(
+        &mut self,
+        timeout: Duration,
+    ) -> Result<CudaPagedKvPendingReleaseReport, ServiceError> {
+        if self.state != ServiceState::Ready {
+            return Err(ServiceError::InvalidState {
+                expected: "ready".to_string(),
+                actual: self.state,
+            });
+        }
+        self.require_cuda_paged_kv_ready("wait_pending_releases")?;
+        let session = self
+            .session
+            .as_mut()
+            .ok_or_else(|| ServiceError::InvalidState {
+                expected: "session ready".to_string(),
+                actual: self.state,
+            })?;
+        let attachment = self.cuda_paged_kv.as_mut().ok_or_else(|| {
+            ServiceError::InvalidState {
+                expected: "CUDA paged-KV attachment".to_string(),
+                actual: self.state,
+            }
+        })?;
+        match attachment.manager.wait_pending_releases(session, timeout) {
+            Ok(report) => Ok(report),
+            Err(error) => {
+                let mapped = cuda_paged_kv_service_error(error);
+                self.cuda_paged_kv_operational.record_operation_error(
+                    "wait_pending_releases",
+                    &mapped.to_string(),
+                );
+                Err(mapped)
+            }
+        }
+    }
+
+    /// Native forgeCORE shared-block ownership observations.
+    pub fn cuda_paged_kv_shared_blocks(
+        &self,
+    ) -> Result<Vec<CudaPagedKvBlockObservationSnapshot>, ServiceError> {
+        let attachment = self.cuda_paged_kv.as_ref().ok_or_else(|| {
+            ServiceError::InvalidState {
+                expected: "CUDA paged-KV attachment".to_string(),
+                actual: self.state,
+            }
+        })?;
+        let session = self.session.as_ref().ok_or_else(|| {
+            ServiceError::InvalidState {
+                expected: "session ready".to_string(),
+                actual: self.state,
+            }
+        })?;
+        attachment
+            .manager
+            .native_shared_blocks(session)
+            .map_err(cuda_paged_kv_service_error)
+            .map(|blocks| {
+                blocks
+                    .into_iter()
+                    .map(CudaPagedKvBlockObservationSnapshot::from)
+                    .collect()
+            })
+    }
+
+    pub fn cuda_paged_kv_pending_release_report(
+        &self,
+    ) -> Result<Option<CudaPagedKvPendingReleaseReport>, ServiceError> {
+        let Some(attachment) = self.cuda_paged_kv.as_ref() else {
+            return Ok(None);
+        };
+        Ok(Some(attachment.manager.pending_release_report(0)))
+    }
+
     pub fn cuda_paged_kv_verify_consistency(
         &self,
     ) -> Result<Option<CudaPagedKvConsistencyCheck>, ServiceError> {
@@ -2108,13 +2296,86 @@ impl InferenceService {
             .map(|attachment| attachment.manager.cow_capability())
     }
 
-    /// Explicitly reject a GPU block copy/COW request until forgeCORE exposes
-    /// a native-safe device block-copy contract.
+    /// Reserve one unowned paged-KV block under RAMforge's device budget for
+    /// explicit operations such as native D2D copy or COW preparation.
+    pub fn cuda_paged_kv_reserve_block(&mut self) -> Result<u64, ServiceError> {
+        if self.state != ServiceState::Ready {
+            return Err(ServiceError::InvalidState {
+                expected: "ready".to_string(),
+                actual: self.state,
+            });
+        }
+        self.require_cuda_paged_kv_ready("reserve_block")?;
+        let session = self
+            .session
+            .as_mut()
+            .ok_or_else(|| ServiceError::InvalidState {
+                expected: "session ready".to_string(),
+                actual: self.state,
+            })?;
+        let attachment = self.cuda_paged_kv.as_mut().ok_or_else(|| {
+            ServiceError::InvalidState {
+                expected: "CUDA paged-KV attachment".to_string(),
+                actual: self.state,
+            }
+        })?;
+        attachment
+            .manager
+            .allocate_block(session)
+            .map_err(cuda_paged_kv_service_error)
+    }
+
+    /// Release one unowned paged-KV block using forgeCORE's exact deferred
+    /// release-completion handle. The caller can wait via
+    /// [`Self::cuda_paged_kv_wait_pending_releases`].
+    pub fn cuda_paged_kv_release_block(
+        &mut self,
+        block_id: u64,
+    ) -> Result<forge_core::NativeStreamingReleaseOutcome, ServiceError> {
+        if self.state != ServiceState::Ready {
+            return Err(ServiceError::InvalidState {
+                expected: "ready".to_string(),
+                actual: self.state,
+            });
+        }
+        self.require_cuda_paged_kv_ready("release_block")?;
+        let session = self
+            .session
+            .as_mut()
+            .ok_or_else(|| ServiceError::InvalidState {
+                expected: "session ready".to_string(),
+                actual: self.state,
+            })?;
+        let attachment = self.cuda_paged_kv.as_mut().ok_or_else(|| {
+            ServiceError::InvalidState {
+                expected: "CUDA paged-KV attachment".to_string(),
+                actual: self.state,
+            }
+        })?;
+        match attachment.manager.release_block(session, block_id) {
+            Ok(outcome) => Ok(outcome),
+            Err(error) => {
+                let mapped = cuda_paged_kv_service_error(error);
+                self.cuda_paged_kv_operational
+                    .record_operation_error("release_block", &mapped.to_string());
+                Err(mapped)
+            }
+        }
+    }
+
+    /// Execute a native CUDA D2D paged-KV block copy through forgeCORE R14
+    /// with zero host staging, and return its observation report.
     pub fn cuda_paged_kv_copy_block(
         &mut self,
         source_block_id: u64,
         destination_block_id: u64,
-    ) -> Result<(), ServiceError> {
+    ) -> Result<CudaPagedKvCopyReport, ServiceError> {
+        if self.state != ServiceState::Ready {
+            return Err(ServiceError::InvalidState {
+                expected: "ready".to_string(),
+                actual: self.state,
+            });
+        }
         self.require_cuda_paged_kv_ready("copy_block")?;
         let session = self
             .session
@@ -2131,7 +2392,7 @@ impl InferenceService {
         })?;
         let result = attachment
             .manager
-            .copy_block_for_cow(session, source_block_id, destination_block_id)
+            .copy_block(session, source_block_id, destination_block_id)
             .map_err(cuda_paged_kv_service_error);
         if let Err(error) = result.as_ref() {
             self.cuda_paged_kv_operational
@@ -2180,24 +2441,45 @@ impl InferenceService {
         {
             return Ok(None);
         }
-        let (paged_kv, combined_budget, runtime, cow_capability) =
-            if let Some(attachment) = self.cuda_paged_kv.as_ref() {
-                let paged_kv = attachment
-                    .snapshot(self.session.as_ref())
-                    .map_err(cuda_paged_kv_service_error)?;
-                let combined_budget = self.cuda_paged_kv_combined_budget()?;
-                let runtime = attachment
-                    .runtime_report()
-                    .map_err(cuda_paged_kv_service_error)?;
-                (
-                    Some(paged_kv),
-                    combined_budget,
-                    Some(runtime),
-                    Some(attachment.manager.cow_capability()),
-                )
-            } else {
-                (None, None, None, None)
+        let (
+            paged_kv,
+            combined_budget,
+            runtime,
+            cow_capability,
+            pending_release_report,
+            shared_block_resources,
+        ) = if let Some(attachment) = self.cuda_paged_kv.as_ref() {
+            let paged_kv = attachment
+                .snapshot(self.session.as_ref())
+                .map_err(cuda_paged_kv_service_error)?;
+            let combined_budget = self.cuda_paged_kv_combined_budget()?;
+            let runtime = attachment
+                .runtime_report()
+                .map_err(cuda_paged_kv_service_error)?;
+            let pending_release_report = Some(attachment.manager.pending_release_report(0));
+            let shared_block_resources = match self.session.as_ref() {
+                Some(session) => Some(
+                    attachment
+                        .manager
+                        .native_shared_blocks(session)
+                        .map_err(cuda_paged_kv_service_error)?
+                        .into_iter()
+                        .map(CudaPagedKvBlockObservationSnapshot::from)
+                        .collect(),
+                ),
+                None => None,
             };
+            (
+                Some(paged_kv),
+                combined_budget,
+                Some(runtime),
+                Some(attachment.manager.cow_capability()),
+                pending_release_report,
+                shared_block_resources,
+            )
+        } else {
+            (None, None, None, None, None, None)
+        };
         Ok(Some(CudaPagedKvDiagnosticsSnapshot {
             schema_version: 1,
             service_state: self.state,
@@ -2211,6 +2493,8 @@ impl InferenceService {
             admission: Some(self.cuda_paged_kv_admission.snapshot()),
             last_cleanup_failure: operational.last_cleanup_failure,
             last_recovery_outcome: operational.last_recovery_outcome,
+            pending_release_report,
+            shared_block_resources,
         }))
     }
 

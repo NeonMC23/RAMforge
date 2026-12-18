@@ -16,12 +16,14 @@ use forge_core::{
     ExpertBindingInfo, ExpertBoundaryEvent, ExpertBoundarySummary, ExpertDemandHandler,
     ExpertLifecycleState, ExpertRoutingObservation, ExpertRoutingOptions, ExpertRoutingSummary,
     ExpertSlice, ExpertSliceId, ExpertTensorInfo, FlashAttnType, GpuBuffer, GpuDeviceId, GpuError,
-    GpuLayers, GpuPagedKvBlockDescriptor, GpuPagedKvBlockObservation, GpuPagedKvLayout,
-    GpuPagedKvSequenceObservation, GpuPagedKvState, GpuRuntime, Model, ModelExpertInfo,
-    ModelLifetimeState, ModelLoadMode, ModelOptions, NativeStreamingLease,
-    NativeStreamingOperationLease, NativeStreamingReleaseOutcome, NativeStreamingResourceRef,
-    NodeDispatchEvent, NodeDispatchOptions, NodeDispatchSummary, PageReleaseResult, ResidencyError,
-    SplitMode, TensorMappingInfo, TraceEvent, TraceSummary,
+    GpuLayers, GpuPagedKvBlockDescriptor, GpuPagedKvBlockObservation,
+    GpuPagedKvCopyOperation, GpuPagedKvCowDestination, GpuPagedKvCowReport, GpuPagedKvLayout,
+    GpuPagedKvSequenceObservation, GpuPagedKvState, GpuRuntime, GpuStream, Model,
+    ModelExpertInfo, ModelLifetimeState, ModelLoadMode, ModelOptions, NativeStreamingLease,
+    NativeStreamingOperationLease, NativeStreamingReleaseCompletion,
+    NativeStreamingReleaseOutcome, NativeStreamingResourceRef, NodeDispatchEvent,
+    NodeDispatchOptions, NodeDispatchSummary, PageReleaseResult, ResidencyError, SplitMode,
+    TensorMappingInfo, TraceEvent, TraceSummary,
 };
 
 use crate::context_config::{ContextConfig, FlashAttentionMode, KvCacheType};
@@ -1464,6 +1466,99 @@ impl ForgeCoreSession {
             .map_err(map_gpu_error)
     }
 
+    /// Request release and retain forgeCORE's exact `(resource_id, generation)`
+    /// deferred-release completion handle.
+    pub fn gpu_paged_kv_release_block_with_completion(
+        &mut self,
+        resource_id: u64,
+        generation: u64,
+    ) -> Result<
+        (
+            NativeStreamingReleaseOutcome,
+            NativeStreamingReleaseCompletion,
+        ),
+        ForgeCoreAdapterError,
+    > {
+        self.context
+            .gpu_paged_kv_release_block_with_completion(resource_id, generation)
+            .map_err(map_gpu_error)
+    }
+
+    pub fn gpu_paged_kv_release_completion(
+        &self,
+        resource_id: u64,
+        generation: u64,
+    ) -> Result<NativeStreamingReleaseCompletion, ForgeCoreAdapterError> {
+        self.context
+            .gpu_paged_kv_release_completion(resource_id, generation)
+            .map_err(map_gpu_error)
+    }
+
+    /// Submit a native R12.0/forgeCORE CUDA D2D copy between two registered
+    /// paged-KV blocks.
+    pub fn gpu_paged_kv_copy_block(
+        &mut self,
+        source_resource_id: u64,
+        source_generation: u64,
+        destination_resource_id: u64,
+        destination_generation: u64,
+        stream: &GpuStream,
+    ) -> Result<GpuPagedKvCopyOperation, ForgeCoreAdapterError> {
+        self.context
+            .gpu_paged_kv_copy_block(
+                source_resource_id,
+                source_generation,
+                destination_resource_id,
+                destination_generation,
+                stream,
+            )
+            .map_err(map_gpu_error)
+    }
+
+    pub fn gpu_paged_kv_fork_sequence(
+        &mut self,
+        source_sequence: u32,
+        destination_sequence: u32,
+        destination_generation: u64,
+        expected_destination_generation: u64,
+    ) -> Result<GpuPagedKvSequenceObservation, ForgeCoreAdapterError> {
+        self.context
+            .gpu_paged_kv_fork_sequence(
+                source_sequence,
+                destination_sequence,
+                destination_generation,
+                expected_destination_generation,
+            )
+            .map_err(map_gpu_error)
+    }
+
+    pub fn gpu_paged_kv_cow_prepare_write(
+        &mut self,
+        sequence: u32,
+        positions: &[i32],
+        destinations: &[GpuPagedKvCowDestination],
+        expected_sequence_generation: u64,
+        stream: &GpuStream,
+    ) -> Result<GpuPagedKvCowReport, ForgeCoreAdapterError> {
+        self.context
+            .gpu_paged_kv_cow_prepare_write(
+                sequence,
+                positions,
+                destinations,
+                expected_sequence_generation,
+                stream,
+            )
+            .map_err(map_gpu_error)
+    }
+
+    pub fn gpu_paged_kv_shared_blocks(
+        &self,
+    ) -> Result<Vec<GpuPagedKvBlockObservation>, ForgeCoreAdapterError> {
+        self.context
+            .gpu_paged_kv_shared_blocks()
+            .map_err(map_gpu_error)
+    }
+
     pub fn gpu_paged_kv_resource_observation(
         &self,
         resource_id: u64,
@@ -1876,6 +1971,23 @@ impl ForgeCoreSession {
         })?;
         memory
             .remove_range(seq, start, end)
+            .map_err(|error| ForgeCoreAdapterError::Context(error.to_string()))
+    }
+
+    /// Copy one sequence's native KV cell metadata (`Memory::copy_seq`) to
+    /// another sequence. In external paged-KV mode this clones the native
+    /// position/sequence cell table without copying K/V payload bytes; block
+    /// payload sharing and refcounts are owned by forgeCORE's paged-KV store.
+    pub fn copy_kv_sequence(
+        &mut self,
+        source_sequence: u32,
+        destination_sequence: u32,
+    ) -> Result<(), ForgeCoreAdapterError> {
+        let mut memory = self.context.memory().ok_or_else(|| {
+            ForgeCoreAdapterError::Context("context has no memory object".to_string())
+        })?;
+        memory
+            .copy_seq(source_sequence, destination_sequence)
             .map_err(|error| ForgeCoreAdapterError::Context(error.to_string()))
     }
 
