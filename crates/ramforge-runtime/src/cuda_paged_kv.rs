@@ -362,6 +362,27 @@ fn config_validation_failure(
     None
 }
 
+pub(crate) fn paged_kv_block_count_for_tokens(tokens: u32, block_tokens: u32) -> Option<u32> {
+    if block_tokens == 0 {
+        return None;
+    }
+    if tokens == 0 {
+        return Some(0);
+    }
+    tokens
+        .checked_add(block_tokens - 1)
+        .map(|rounded| rounded / block_tokens)
+}
+
+fn paged_kv_capacity_tokens_for_blocks(blocks: usize, block_tokens: u32) -> Option<u32> {
+    if block_tokens == 0 {
+        return None;
+    }
+    u32::try_from(blocks)
+        .ok()?
+        .checked_mul(block_tokens)
+}
+
 impl CudaPagedKvConfig {
     pub fn validate(&self) -> Result<(), CudaPagedKvError> {
         if let Some((code, detail)) = config_validation_failure(self) {
@@ -1086,6 +1107,13 @@ impl CudaPagedKvManager {
         layout: GpuPagedKvLayout,
         budget: Arc<DeviceMemoryBudget>,
     ) -> Result<Self, CudaPagedKvError> {
+        if layout.dtype_k != layout.dtype_v {
+            return Err(CudaPagedKvError::Unsupported(format!(
+                "CUDA paged-KV manager requires equal K/V dtypes; got {} / {}",
+                layout.dtype_k.name(),
+                layout.dtype_v.name()
+            )));
+        }
         let derived = layout.validate()?;
         if derived.block_bytes_k == 0 || derived.block_bytes_v == 0 {
             return Err(CudaPagedKvError::InvalidLayout(
@@ -1178,12 +1206,22 @@ impl CudaPagedKvManager {
             })
     }
 
-    fn block_ids_for_tokens(&self, tokens: u32) -> u32 {
-        if tokens == 0 {
-            0
-        } else {
-            tokens.div_ceil(self.layout.block_tokens)
-        }
+    fn block_ids_for_tokens(&self, tokens: u32) -> Result<u32, CudaPagedKvError> {
+        paged_kv_block_count_for_tokens(tokens, self.layout.block_tokens).ok_or_else(|| {
+            CudaPagedKvError::InvalidSequence(format!(
+                "block count overflow for tokens={tokens} block_tokens={}",
+                self.layout.block_tokens
+            ))
+        })
+    }
+
+    fn capacity_tokens_for_blocks(&self, blocks: usize) -> Result<u32, CudaPagedKvError> {
+        paged_kv_capacity_tokens_for_blocks(blocks, self.layout.block_tokens).ok_or_else(|| {
+            CudaPagedKvError::InvalidSequence(format!(
+                "sequence table capacity overflow for blocks={blocks} block_tokens={}",
+                self.layout.block_tokens
+            ))
+        })
     }
 
     fn validate_sequence_slot(
@@ -2021,7 +2059,7 @@ impl CudaPagedKvManager {
                 "sequence {sequence} is already bound"
             )));
         }
-        let blocks_needed = self.block_ids_for_tokens(required_tokens);
+        let blocks_needed = self.block_ids_for_tokens(required_tokens)?;
         if blocks_needed == 0 {
             return Err(CudaPagedKvError::InvalidSequence(
                 "required_tokens must be greater than zero".to_string(),
@@ -2063,9 +2101,7 @@ impl CudaPagedKvManager {
         }
         self.validate_reserved_block_table(session, block_ids)?;
         self.precheck_assignment_generations(block_ids)?;
-        let capacity_tokens = u32::try_from(block_ids.len())
-            .unwrap_or(u32::MAX)
-            .saturating_mul(self.layout.block_tokens);
+        let capacity_tokens = self.capacity_tokens_for_blocks(block_ids.len())?;
         if committed_tokens > capacity_tokens {
             return Err(CudaPagedKvError::InvalidSequence(format!(
                 "committed_tokens {committed_tokens} exceeds table capacity {capacity_tokens}"
@@ -2135,14 +2171,17 @@ impl CudaPagedKvManager {
                 .sequence_snapshot(sequence)
                 .ok_or_else(|| CudaPagedKvError::Internal("sequence disappeared".to_string()));
         }
-        let blocks_needed = self.block_ids_for_tokens(required_tokens);
-        let current_blocks = u32::try_from(record.blocks.len()).unwrap_or(u32::MAX);
-        let additional = blocks_needed.saturating_sub(current_blocks);
-        if additional == 0 {
+        let blocks_needed = self.block_ids_for_tokens(required_tokens)?;
+        let current_blocks = u32::try_from(record.blocks.len()).map_err(|_| {
+            CudaPagedKvError::InvalidSequence("sequence block count exceeds u32".to_string())
+        })?;
+        if current_blocks >= blocks_needed {
             return self
                 .sequence_snapshot(sequence)
                 .ok_or_else(|| CudaPagedKvError::Internal("sequence disappeared".to_string()));
         }
+        let planned_capacity_tokens = self.capacity_tokens_for_blocks(blocks_needed as usize)?;
+        let additional = blocks_needed - current_blocks;
         let new_blocks = self.allocate_blocks(session, additional)?;
         if let Err(error) = self.precheck_assignment_generations(&new_blocks) {
             let rollback_errors = self.rollback_reserved_blocks(session, &new_blocks);
@@ -2219,7 +2258,7 @@ impl CudaPagedKvManager {
             committed_tokens: observation.committed_tokens,
             capacity_tokens: observation
                 .capacity_tokens
-                .max(blocks_needed.saturating_mul(self.layout.block_tokens)),
+                .max(planned_capacity_tokens),
             created_tick: record.created_tick,
             last_used_tick: tick,
         };
@@ -5631,5 +5670,106 @@ mod tests {
         let error = validate_model_metadata_binding(&stale_context, Some(&plan))
             .expect_err("stale context length must be rejected");
         assert!(error.to_string().contains("context_max"));
+    }
+
+    #[test]
+    fn m34_dtype_and_geometry_validation_uses_exact_checked_arithmetic() {
+        let layout_block_bytes = |kv_type: KvCacheType| {
+            let config = CudaPagedKvConfig {
+                kv_type_k: kv_type,
+                kv_type_v: kv_type,
+                ..Default::default()
+            };
+            config.validate().expect("supported equal K/V dtype config");
+            let layout = layout_for_model(&metadata(12, 2, 1536), &config).expect("layout");
+            assert_eq!(layout.dtype_k, layout.dtype_v);
+            let derived = layout.validate().expect("derived");
+            assert_eq!(
+                layout.dtype_k,
+                kv_cache_type_to_dtype(kv_type).expect("supported dtype")
+            );
+            (derived.block_bytes_k, derived.block_bytes_v)
+        };
+        assert_eq!(layout_block_bytes(KvCacheType::F16), (3072, 3072));
+        assert_eq!(layout_block_bytes(KvCacheType::BF16), (3072, 3072));
+        assert_eq!(layout_block_bytes(KvCacheType::F32), (6144, 6144));
+
+        // K/V must agree for model-level paged KV; quantized dtypes stay rejected.
+        let mismatched = CudaPagedKvConfig {
+            kv_type_k: KvCacheType::F16,
+            kv_type_v: KvCacheType::BF16,
+            ..Default::default()
+        };
+        assert!(matches!(
+            mismatched.validate(),
+            Err(CudaPagedKvError::Unsupported(_))
+        ));
+        for dtype in [
+            KvCacheType::Q8_0,
+            KvCacheType::Q5_1,
+            KvCacheType::Q5_0,
+            KvCacheType::Q4_1,
+            KvCacheType::Q4_0,
+        ] {
+            assert!(kv_cache_type_to_dtype(dtype).is_err());
+        }
+
+        // Block geometry arithmetic handles exact boundaries, partial final
+        // blocks and overflow without truncation or silent rounding.
+        assert_eq!(paged_kv_block_count_for_tokens(0, 3), Some(0));
+        assert_eq!(paged_kv_block_count_for_tokens(1, 3), Some(1));
+        assert_eq!(paged_kv_block_count_for_tokens(3, 3), Some(1));
+        assert_eq!(paged_kv_block_count_for_tokens(4, 3), Some(2));
+        assert_eq!(paged_kv_block_count_for_tokens(7, 3), Some(3));
+        assert_eq!(paged_kv_block_count_for_tokens(4, 1), Some(4));
+        assert_eq!(paged_kv_block_count_for_tokens(64, 64), Some(1));
+        assert_eq!(paged_kv_block_count_for_tokens(1, u32::MAX), Some(1));
+        assert_eq!(paged_kv_block_count_for_tokens(2, u32::MAX), None);
+        assert_eq!(paged_kv_block_count_for_tokens(u32::MAX, 3), None);
+        assert_eq!(paged_kv_block_count_for_tokens(1, 0), None);
+        assert_eq!(paged_kv_capacity_tokens_for_blocks(0, 3), Some(0));
+        assert_eq!(paged_kv_capacity_tokens_for_blocks(2, 3), Some(6));
+        assert_eq!(paged_kv_capacity_tokens_for_blocks(1_431_655_765, 3), Some(u32::MAX));
+        assert_eq!(paged_kv_capacity_tokens_for_blocks(1_431_655_766, 3), None);
+        assert_eq!(paged_kv_capacity_tokens_for_blocks(1, 0), None);
+
+        // Oversized geometry that overflows native block byte derivation is
+        // rejected by checked layout validation.
+        let huge_block = CudaPagedKvConfig {
+            block_tokens: u32::MAX,
+            ..Default::default()
+        };
+        let mut huge_model = metadata(12, 2, 1536);
+        huge_model.layer_count = u32::MAX;
+        assert!(layout_for_model(&huge_model, &huge_block).is_err());
+
+        // A context-aligned larger block increases demanded block bytes.
+        let mut context = metadata(12, 2, 1536);
+        context.context_length = 32;
+        let block_16 = layout_for_model(
+            &context,
+            &CudaPagedKvConfig {
+                block_tokens: 16,
+                ..Default::default()
+            },
+        )
+        .expect("16-token block")
+        .validate()
+        .expect("derived 16");
+        let block_32 = layout_for_model(
+            &context,
+            &CudaPagedKvConfig {
+                block_tokens: 32,
+                ..Default::default()
+            },
+        )
+        .expect("32-token block")
+        .validate()
+        .expect("derived 32");
+        let bytes_16 = block_16.block_bytes_k + block_16.block_bytes_v;
+        let bytes_32 = block_32.block_bytes_k + block_32.block_bytes_v;
+        assert_eq!(bytes_32, bytes_16 * 2);
+        assert_eq!(paged_kv_block_count_for_tokens(32, 16), Some(2));
+        assert_eq!(paged_kv_block_count_for_tokens(32, 32), Some(1));
     }
 }

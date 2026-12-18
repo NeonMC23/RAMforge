@@ -14,7 +14,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use crate::cuda_paged_kv::CudaPagedKvEvictionPolicy;
+use crate::cuda_paged_kv::{paged_kv_block_count_for_tokens, CudaPagedKvEvictionPolicy};
 use crate::device_budget::DeviceBudgetSnapshot;
 use crate::gpu_operational::{GpuDeviceReadiness, GpuOperationalState};
 use crate::gpu_runtime::{GpuDeviceSnapshot, R12CapabilityState};
@@ -193,6 +193,12 @@ pub struct GpuAdmissionRejection {
     pub reusable_free_blocks_available: Option<u32>,
     pub active_sequences: Option<u32>,
     pub sequence_limit: Option<u32>,
+    #[serde(default)]
+    pub block_tokens: u32,
+    #[serde(default)]
+    pub block_bytes: u64,
+    #[serde(default)]
+    pub context_per_sequence: u32,
 }
 
 /// Derived physical block plan for one admission request. Logical page growth
@@ -240,6 +246,12 @@ pub struct GpuAdmissionDecision {
     #[serde(default)]
     pub blocked_free_blocks_at_evaluation: u32,
     pub active_sequences_at_evaluation: u32,
+    #[serde(default)]
+    pub block_tokens: u32,
+    #[serde(default)]
+    pub block_bytes: u64,
+    #[serde(default)]
+    pub context_per_sequence: u32,
     pub rejection: Option<GpuAdmissionRejection>,
     pub notes: Vec<String>,
 }
@@ -298,6 +310,9 @@ impl GpuAdmissionDecision {
             pending_release_blocks_at_evaluation: context.pending_release_blocks,
             blocked_free_blocks_at_evaluation: context.blocked_free_blocks,
             active_sequences_at_evaluation: context.active_sequences.len() as u32,
+            block_tokens: context.block_tokens,
+            block_bytes: context.block_bytes,
+            context_per_sequence: context.context_per_sequence,
             rejection: None,
             notes: default_notes(context),
         }
@@ -352,14 +367,7 @@ fn default_notes(context: &GpuAdmissionContext) -> Vec<String> {
 }
 
 fn blocks_for_tokens(tokens: u32, block_tokens: u32) -> Option<u32> {
-    if block_tokens == 0 {
-        return None;
-    }
-    if tokens == 0 {
-        Some(0)
-    } else {
-        tokens.checked_add(block_tokens - 1).map(|v| v / block_tokens)
-    }
+    paged_kv_block_count_for_tokens(tokens, block_tokens)
 }
 
 /// Count unique physical blocks requiring a COW destination among the logical
@@ -427,6 +435,9 @@ fn base_rejection(
         reusable_free_blocks_available: Some(context.reusable_free_blocks),
         active_sequences: Some(context.active_sequences.len() as u32),
         sequence_limit: Some(context.sequence_max),
+        block_tokens: context.block_tokens,
+        block_bytes: context.block_bytes,
+        context_per_sequence: context.context_per_sequence,
     }
 }
 
@@ -821,6 +832,30 @@ pub fn evaluate_gpu_paged_kv_admission(
                     ),
                 );
             }
+            if state.committed_tokens > state.capacity_tokens
+                || state.blocks == 0
+                || blocks_for_tokens(state.committed_tokens, context.block_tokens)
+                    .is_none_or(|committed_blocks| committed_blocks > state.blocks)
+            {
+                return base.reject(
+                    context,
+                    base_rejection(
+                        context,
+                        GpuAdmissionRejectionCode::ManagedStateInconsistent,
+                        format!(
+                            "sequence {sequence} managed geometry is inconsistent: committed_tokens={}, capacity_tokens={}, blocks={}, block_tokens={}",
+                            state.committed_tokens,
+                            state.capacity_tokens,
+                            state.blocks,
+                            context.block_tokens
+                        ),
+                        Some(*sequence),
+                        0,
+                        0,
+                        0,
+                    ),
+                );
+            }
             let Some(blocks) = blocks_for_tokens(total_tokens, context.block_tokens) else {
                 return base.reject(
                     context,
@@ -1037,6 +1072,9 @@ pub fn reject_admission_without_runtime(
         reusable_free_blocks_available: None,
         active_sequences: None,
         sequence_limit: None,
+        block_tokens: 0,
+        block_bytes: 0,
+        context_per_sequence: 0,
     };
     GpuAdmissionDecision {
         schema_version: GPU_ADMISSION_SCHEMA_VERSION,
@@ -1058,6 +1096,9 @@ pub fn reject_admission_without_runtime(
         pending_release_blocks_at_evaluation: 0,
         blocked_free_blocks_at_evaluation: 0,
         active_sequences_at_evaluation: 0,
+        block_tokens: 0,
+        block_bytes: 0,
+        context_per_sequence: 0,
         rejection: Some(rejection),
         notes: vec![
             "No live initialized paged-KV attachment/session was available; no device, pool or budget facts were fabricated."
@@ -1301,6 +1342,9 @@ mod tests {
         assert_eq!(decision.cow_blocks_required, 0);
         assert_eq!(decision.planned_physical_new_blocks, 4);
         assert_eq!(decision.planned_physical_blocks_total, 4);
+        assert_eq!(decision.block_tokens, 3);
+        assert_eq!(decision.block_bytes, BLOCK_BYTES);
+        assert_eq!(decision.context_per_sequence, 64);
         assert_eq!(decision.reusable_free_blocks_available, 2);
         assert_eq!(decision.pending_release_blocks_at_evaluation, 0);
         assert_eq!(decision.blocked_free_blocks_at_evaluation, 0);
@@ -1845,5 +1889,100 @@ mod tests {
         assert_eq!(final_snapshot.used_bytes, 0);
         assert_eq!(final_snapshot.reservation_count, 0);
         assert_eq!(final_snapshot.release_count, 1);
+    }
+
+    #[test]
+    fn m34_geometry_boundaries_cover_partial_blocks_overflow_and_consistency() {
+        // Block-token geometry: one token, exact block boundaries and a partial
+        // final block all map to the intended logical block counts.
+        let mut ctx = context();
+        ctx.block_tokens = 4;
+        ctx.block_bytes = 8192;
+        ctx.budget = budget(16, 0, 0);
+        for (tokens, expected_blocks) in [(1u32, 1u32), (4, 1), (5, 2), (8, 2), (9, 3), (64, 16)] {
+            let decision = evaluate_gpu_paged_kv_admission(&ctx, &begin(None, tokens));
+            assert!(decision.accepted, "{tokens}: {decision:?}");
+            assert_eq!(decision.logical_blocks_required, expected_blocks);
+            assert_eq!(decision.new_blocks_required, expected_blocks);
+            assert_eq!(
+                decision.new_bytes_required,
+                u64::from(expected_blocks) * 8192
+            );
+            assert_eq!(decision.block_tokens, 4);
+            assert_eq!(decision.block_bytes, 8192);
+            assert_eq!(decision.context_per_sequence, 64);
+
+            let rejection = evaluate_gpu_paged_kv_admission(&ctx, &begin(None, tokens + 1));
+            if tokens == 64 {
+                assert_eq!(
+                    rejection.rejection.unwrap().code,
+                    GpuAdmissionRejectionCode::ContextLimitExceeded
+                );
+            } else {
+                assert!(rejection.accepted, "tokens+1: {rejection:?}");
+            }
+        }
+
+        // Larger block geometry increases per-block bytes and physical demand
+        // for the same context/token requirement.
+        let small_geometry = evaluate_gpu_paged_kv_admission(&ctx, &begin(Some(0), 64));
+        let mut large_ctx = ctx.clone();
+        large_ctx.block_tokens = 64;
+        large_ctx.block_bytes = 8192 * 16;
+        let large_geometry = evaluate_gpu_paged_kv_admission(&large_ctx, &begin(Some(0), 64));
+        assert_eq!(small_geometry.logical_blocks_required, 16);
+        assert_eq!(large_geometry.logical_blocks_required, 1);
+        assert_eq!(
+            small_geometry.new_bytes_required,
+            16 * 8192
+        );
+        assert_eq!(
+            large_geometry.new_bytes_required,
+            8192 * 16
+        );
+
+        // Decode at a full block boundary does not COW the previous full block;
+        // writing into a partially committed shared block does.
+        let mut partial = context();
+        partial.block_tokens = 3;
+        partial.active_sequences = vec![sequence_state(0, 3, 2, 1, vec![cow_block(0, 10)])];
+        partial.budget = budget(4, 1, 0);
+        let into_partial = evaluate_gpu_paged_kv_admission(&partial, &decode(0, 1));
+        assert!(into_partial.accepted, "{into_partial:?}");
+        assert_eq!(into_partial.logical_new_blocks, 0);
+        assert_eq!(into_partial.cow_blocks_required, 1);
+        assert_eq!(into_partial.new_blocks_required, 1);
+
+        let mut full = context();
+        full.block_tokens = 3;
+        full.active_sequences = vec![sequence_state(0, 3, 3, 1, vec![cow_block(0, 10)])];
+        full.budget = budget(4, 1, 0);
+        let after_full = evaluate_gpu_paged_kv_admission(&full, &decode(0, 1));
+        assert!(after_full.accepted, "{after_full:?}");
+        assert_eq!(after_full.logical_blocks_required, 2);
+        assert_eq!(after_full.logical_new_blocks, 1);
+        assert_eq!(after_full.cow_blocks_required, 0);
+        assert_eq!(after_full.new_blocks_required, 1);
+
+        // Inconsistent managed geometry is rejected explicitly rather than
+        // producing a rounded/understated allocation plan.
+        let mut inconsistent = context();
+        inconsistent.active_sequences =
+            vec![sequence_state(0, 9, 8, 1, vec![cow_block(0, 10)])];
+        let rejection =
+            evaluate_gpu_paged_kv_admission(&inconsistent, &decode(0, 1)).rejection.unwrap();
+        assert_eq!(
+            rejection.code,
+            GpuAdmissionRejectionCode::ManagedStateInconsistent
+        );
+        assert!(rejection.message.contains("blocks=1"));
+
+        let mut overflow = context();
+        overflow.block_tokens = u32::MAX;
+        let rejection = evaluate_gpu_paged_kv_admission(&overflow, &begin(None, 2))
+            .rejection
+            .unwrap();
+        assert_eq!(rejection.code, GpuAdmissionRejectionCode::BlockGeometryInvalid);
+        assert_eq!(rejection.block_tokens, u32::MAX);
     }
 }

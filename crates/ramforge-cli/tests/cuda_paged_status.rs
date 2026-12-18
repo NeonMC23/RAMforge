@@ -86,6 +86,13 @@ fn cuda_paged_status_json_is_read_only_and_reports_uninitialized() {
     assert!(value["capacity_assessment"].is_object());
     assert!(value["capacity_assessment"]["code"].as_str().is_some());
     assert_eq!(value["capacity_assessment"]["schema_version"], 1);
+    assert_eq!(value["capacity_assessment"]["kv_type_k"], "f16");
+    assert_eq!(value["capacity_assessment"]["kv_type_v"], "f16");
+    assert_eq!(value["capacity_assessment"]["block_tokens"], 3);
+    assert!(value["capacity_assessment"]["block_bytes"].as_u64().unwrap_or(0) > 0);
+    assert_eq!(value["capacity_assessment"]["context_max_tokens"], 32768);
+    assert!(value["capacity_assessment"]["blocks_required_for_context_max"].as_u64().unwrap_or(0) > 0);
+    assert!(value["capacity_assessment"]["capacity_information"].as_str().is_some());
     assert!(value["layout"].is_object());
     assert_eq!(value["admission_evaluated"], false);
     assert!(value["admission_preflight"].is_null());
@@ -132,6 +139,10 @@ fn cuda_paged_status_json_is_read_only_and_reports_uninitialized() {
     assert!(stdout.contains("state=uninitialized"), "{stdout}");
     assert!(stdout.contains("model_diagnostic: code=supported"), "{stdout}");
     assert!(stdout.contains("capacity_assessment: code="), "{stdout}");
+    assert!(stdout.contains("information="), "{stdout}");
+    assert!(stdout.contains("kv=f16/f16"), "{stdout}");
+    assert!(stdout.contains("block_tokens=3"), "{stdout}");
+    assert!(stdout.contains("required_context_blocks="), "{stdout}");
     assert!(stdout.contains("runtime_initialized=false"), "{stdout}");
     assert!(stdout.contains("execution_usable=false"), "{stdout}");
     assert!(stdout.contains("evaluated=false"), "{stdout}");
@@ -157,6 +168,16 @@ fn cuda_paged_status_rejects_invalid_kv_and_block_config_without_model_load() {
             "0",
             "--json",
         ],
+        vec![
+            "kv",
+            "cuda-paged-status",
+            "/definitely/not/a/model.gguf",
+            "--vram",
+            "1MiB",
+            "--vram-headroom",
+            "2MiB",
+            "--json",
+        ],
     ] {
         let output = ramforge().args(args).output().expect("run ramforge");
         assert!(!output.status.success());
@@ -166,7 +187,9 @@ fn cuda_paged_status_rejects_invalid_kv_and_block_config_without_model_load() {
             "expected typed configuration failure, got: {stderr}"
         );
         assert!(
-            stderr.contains("quantized KV dtype") || stderr.contains("block_tokens"),
+            stderr.contains("quantized KV dtype")
+                || stderr.contains("block_tokens")
+                || stderr.contains("vram_headroom_bytes"),
             "expected specific diagnostic, got: {stderr}"
         );
     }

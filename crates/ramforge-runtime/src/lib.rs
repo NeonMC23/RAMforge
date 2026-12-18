@@ -257,8 +257,9 @@ pub use crate::gpu_admission::{
     GpuAdmissionState, GpuPagedKvAdmissionRequest, GPU_ADMISSION_SCHEMA_VERSION,
 };
 pub use crate::gpu_operational::{
-    assess_cuda_paged_kv_capacity, inspect_cuda_paged_kv_readiness,
-    orchestrate_paged_kv_cleanup, CudaPagedKvCapacityAssessment, CudaPagedKvCapacityCode,
+    assess_cuda_paged_kv_capacity, assess_cuda_paged_kv_capacity_with_geometry,
+    inspect_cuda_paged_kv_readiness, orchestrate_paged_kv_cleanup,
+    CudaPagedKvCapacityAssessment, CudaPagedKvCapacityCode, CudaPagedKvCapacityInformation,
     CudaPagedKvReadinessReport, GpuCapabilityAssessment, GpuCleanupFailure, GpuCleanupStage,
     GpuDeviceReadiness, GpuOperationalError, GpuOperationalFault, GpuOperationalSnapshot,
     GpuOperationalState, GpuOperationalTracker, GpuOperationalTransition,

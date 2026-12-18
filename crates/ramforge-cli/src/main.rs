@@ -18477,8 +18477,17 @@ fn run_kv(command: KvCommands) -> anyhow::Result<()> {
                 }
                 if let Some(capacity) = report.capacity_assessment.as_ref() {
                     println!(
-                        "  capacity_assessment: code={} artifact_bytes={} device_total={:?} device_free={:?} effective_ledger={:?} detail={}",
+                        "  capacity_assessment: code={} information={} kv={}/{} block_tokens={} block_bytes={:?} context_max={:?} required_context_blocks={:?} ledger_blocks={:?} geometry_fits_ledger={:?} artifact_bytes={} device_total={:?} device_free={:?} effective_ledger={:?} detail={}",
                         capacity.code.label(),
+                        capacity.capacity_information.label(),
+                        capacity.kv_type_k,
+                        capacity.kv_type_v,
+                        capacity.block_tokens,
+                        capacity.block_bytes,
+                        capacity.context_max_tokens,
+                        capacity.blocks_required_for_context_max,
+                        capacity.effective_ledger_blocks,
+                        capacity.geometry_fits_effective_ledger,
                         capacity.artifact_bytes,
                         capacity.device_total_bytes,
                         capacity.device_free_bytes,
