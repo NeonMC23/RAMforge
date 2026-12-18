@@ -1,0 +1,23 @@
+CUDA paged KV M2 (multi-sequence/reuse/eviction/budget/COW; verified=true): model=/mnt/ssd-2tb/models/qwen2.5-1.5b-instruct-q4_0/qwen2.5-1.5b-instruct-q4_0.gguf size=1016.83 MiB (1066227232 bytes) architecture=Some("qwen2") target_tokens=4 block_tokens=3 kv=f16 max_free_blocks=8 eviction=evict-free-lru wall=4079.512ms
+  sequences: seq_a=0 seq_b=1 disjoint=true interleaved_tokens_match=true/true active=2 mapped=8 consistency=true tokens_a=[12095, 11, 323, 279] tokens_b=[19846, 13, 576, 6722]
+  reuse: freed_slot=0 reused_blocks=[1, 2, 3, 4] matches=true disjoint=true generations=[2, 2, 2, 2] retained_free=4 retained_charged=true reused_counter=4 token_parity=true/true/true
+  eviction: policy=evict-free-lru evicted=[5] pending=[] free_after=7 errors=[]
+  low_budget_failure: budget=336.00 KiB (344064 bytes) first_blocks=[1, 2, 3, 4] second_rejected=true surviving_parity=true cancel_clean=true cleanup_complete=true error="execution: CUDA paged KV: CUDA paged-KV device budget: insufficient VRAM capacity for one 86016-byte block: available=0 reclaimable_free=0 capacity=344064 used=344064 active_sequences=1 pending_release_bytes=0 blocked_free=[]"
+  COW: supported=false copy_rejected=true reason=Some("unsupported execution: CUDA paged KV: CUDA paged-KV prefix sharing/COW is unsupported: forgeCORE safe device-to-device paged-KV block copy (source/destination resource ids+generations, same layout/device/runtime, native D2D copy or kernel with synchronization, copy-byte counters, lease/operation tokens, rollback and explicit errors)")
+  budgets: host_attached_empty=true host_used=0 bytes device_used_active=672.00 KiB (688128 bytes) separate_sections=true
+  cleanup: complete=true blocks_remaining=0 sequences_remaining=0 budget_after=0 bytes native_after=Some((0, 0, 0, 0))
+  R12.0 runtime before cleanup: owned=588.00 KiB (602112 bytes) registered=588.00 KiB (602112 bytes) device=588.00 KiB (602112 bytes) inflight=0 transfers=0 bytes=0 bytes
+  verified: baseline tokens for both prompts ran through real InferenceService contiguous decode
+  verified: interleaved multi-sequence decode ran on the real R12.4 model-level CUDA paged-KV path with n_seq_max=2
+  verified: each active sequence owned disjoint physical blocks and passed managed/native consistency checks
+  verified: normal completion retained bounded free blocks, sibling sequence stayed mapped, and reuse advanced assignment generations/counters
+  verified: explicit deterministic LRU eviction reclaimed one free quiescent block
+  verified: low-budget second-sequence failure left the first sequence valid and decodable; cancel and cleanup restored zero residue
+  verified: deferred-release quiescence, lease blocking and strict LRU ordering are additionally covered by cuda_paged_kv_real tests
+  verified: COW capability reported unsupported and the copy request was rejected
+  note: M2 correctness/lifecycle evidence only; no throughput, latency or speedup claim.
+  note: Two independent sequences use unique mutable blocks; no GPU prefix sharing or COW is performed.
+  note: The host SharedMemoryBudget is attached with zero charges to demonstrate separate ledgers; no synthetic host charge is fabricated.
+  note: DeviceMemoryBudget remains RAMforge-owned GPU block allocations only; native model/context/compute allocations are excluded.
+  note: Link-time M2 default remains max_free_blocks=0; this benchmark explicitly opts into observation of free-pool reuse and LRU eviction.
+  note: GPU block copy/COW is unsupported in pinned forgeCORE R12.4 and explicitly rejected rather than emulated.
