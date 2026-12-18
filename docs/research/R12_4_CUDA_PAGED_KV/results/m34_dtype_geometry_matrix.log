@@ -1,0 +1,77 @@
+R12.4 M3.4 dtype, geometry, capacity and metadata matrix (observed 2026-12-18;
+forgeCORE R14 pin 52dd15a949915c27042aa3f603487ee4bf8dffba; native-r1211 RTX
+3050 Laptop GPU, read-only device total 3974103040 bytes, current free
+unavailable in read-only discovery)
+
+1. Supported / unsupported KV dtype matrix
+Legend: real = actual CUDA paged-KV model execution; metadata = config/layout
+diagnostic only.
+
+| KV dtype / configuration | Equal K/V model-level support | Validation level | Evidence / result |
+|---|---|---|---|
+| F16 | supported | real GPU + fork/COW/lifecycle | Qwen2.5-1.5B qwen2 block_bytes=86016 and SmolLM2 llama block_bytes=69120: full fork/COW/lifecycle, standalone parity <=1e-3, cleanup complete; qwen2moe fixture F16 preserved (M3.3 5/5) |
+| F32 | supported | real GPU + fork/COW/lifecycle | Qwen2.5-1.5B block_bytes=172032 and SmolLM2 block_bytes=138240: full fork/COW/lifecycle, standalone parity <=1e-3, cleanup complete; qwen2moe fixture F32 preserved |
+| BF16 | supported | real GPU + fork/COW/lifecycle | Qwen2.5-1.5B block_bytes=86016 and SmolLM2 block_bytes=69120: full fork/COW/lifecycle, standalone parity <=5e-3, cleanup complete; qwen2moe fixture BF16 preserved |
+| Mismatched K/V (e.g. F16/BF16) | rejected | metadata/config | config.validate/layout_for_model reject with Unsupported; direct manager::new rejects mismatched layout with equal K/V error |
+| Q8_0, Q5_1, Q5_0, Q4_1, Q4_0 | rejected | metadata/config | config.validate, kv_cache_type_to_dtype and layout_for_model reject quantized KV; CLI status rejects --kv-type q8_0 without model load |
+| block_tokens=0 | rejected | metadata/config | config.validate and CLI status reject block_tokens=0 |
+| Overflowing block/table geometry | rejected | metadata/config | checked block count and capacity helpers return None/reject; huge layout derivation rejected; admission returns block_geometry_invalid |
+
+2. Real-model execution matrix
+| Model (architecture) | Context requested / effective | Block tokens | F16 | F32 | BF16 | Highest level |
+|---|---|---|---|---|---|---|
+| Qwen2.5-1.5B-Instruct Q4_0 (qwen2) | 64 / 256 | 3 | passed: 4 COW blocks, 344064 COW bytes, tolerance 1e-3 | passed: block_bytes 172032, 4 COW blocks, 688128 bytes, tolerance 1e-3 | passed: 4 COW blocks, 344064 bytes, tolerance 5e-3 | real GPU paged-KV + multi-fork multi-token COW/lifecycle |
+| SmolLM2-135M-Instruct Q4_K_M (llama) | 64 / 256 | 3 | passed: block_bytes 69120, 4 COW blocks, 276480 bytes, tol 1e-3 | passed: block_bytes 138240, 4 COW blocks, 552960 bytes, tol 1e-3 | passed: block_bytes 69120, 4 COW blocks, 276480 bytes, tol 5e-3 | real GPU paged-KV + multi-fork multi-token COW/lifecycle |
+| tiny-qwen2moe fixture (qwen2moe) | fixture | 2 | passed (M3.3 preserved) | passed (M3.3 preserved) | passed (M3.3 preserved) | real GPU paged-KV + fork/COW/lifecycle across F32/F16/BF16 |
+
+All dtype runs asserted exact layout dtype/block bytes from native layout
+derivation, COW destination/ownership transitions, budget delta for new blocks
+plus COW copies, per-sequence private/shared counts, native shared-block
+agreement, divergence between different continuations, finish ordering and
+zero-residue cleanup. Standalone paged-KV same-kernel baselines matched each
+fork/COW path within the stated tolerance.
+
+3. Block-size / context / partial-final-block geometry matrix (real SmolLM2 F16)
+Effective per-sequence context from native context rounding = 256 tokens
+(requested context 64). Private chunks drove committed tokens to an exact block
+boundary, then 1 token into a partial block, then one full block across the next
+boundary; fork then wrote 1 token into the shared partial block.
+
+| block_tokens | block_bytes | Committed tokens after fork write | Context-boundary blocks | COW blocks copied on fork write | context+1 begin | context begin | cleanup |
+|---:|---:|---:|---:|---:|---|---|---|
+| 1 | 23040 | 9 | 256 | 0 (no partial block; new block allocated) | rejected ServiceError::Configuration | accepted | complete, zero residue |
+| 3 | 69120 | 11 | 86 | 1 | rejected ServiceError::Configuration | accepted | complete, zero residue |
+| 8 | 184320 | 18 | 32 | 1 | rejected ServiceError::Configuration | accepted | complete, zero residue |
+
+Every decode preflight reported accepted geometry fields block_tokens,
+block_bytes, context_per_sequence and exact required logical blocks; every
+decode reply reported exact capacity_tokens = blocks * block_tokens. Source
+block table remained unchanged across fork writes.
+
+4. Capacity / budget / allocation failure-recovery matrix (real SmolLM2 F16)
+| Scenario | Geometry / budget | Result |
+|---|---|---|
+| Exact context budget | context 256, block_tokens 64, block_bytes 1474560, 4 blocks, budget 5898240 | preflight accepted with 4 logical/physical new blocks and exact bytes; begin created 4 blocks/capacity 256; decode chunks preserved budget; decode beyond context rejected ContextLimitExceeded with geometry fields; sequence remained at committed 12 and budget 5898240; cleanup zero |
+| Short budget by 1 byte | same geometry, budget 5898239 | preflight and begin rejected BudgetInsufficient with block_tokens/block_bytes/context fields; state remained empty, blocks 0, used 0, consistency ok; 3-block 192-token sequence then accepted and cleaned up |
+| Larger block geometry demand | context 256, block_tokens 512, block_bytes 11796480, budget 5898240 (one block of 256-token geometry) | preflight/begin rejected BudgetInsufficient; required bytes 11796480 > available 5898240; state clean |
+| Read-only capacity assessment | same block_tokens 512 config, explicit effective ledger 5898240, model context_max 8192 | capacity code=vram_ledger_insufficient_for_context_geometry; block_bytes=11796480; context_max=8192; required_blocks=16; ledger_blocks=0; geometry_fits=false; information=device_total_known_free_unknown |
+| Direct manager partial allocation rollback | block_tokens 4, block_bytes 92160, ledger 92160 (1 block); allocate_blocks(2) | Budget error after first allocation; rollback removed block; snapshot blocks=0, sequences=0, used=0, reserved=0, consistency ok; cleanup complete; runtime current_owned_bytes=0/inflight=0 |
+| Mismatched manager layout | F16 K / BF16 V direct manager | rejected Unsupported equal K/V dtypes before any allocation |
+
+5. Metadata/config model compatibility preservation (M3.3 regression)
+cuda_paged_kv_m33_real 5/5 passed: existing 6-model readiness boundary matrix
+covered qwen2 1.5B/7B/32B, llama SmolLM2, qwen2moe fixture, deepseek2, gptneox,
+lfm3 and idol cases (metadata-only for capacity-insufficient or rejected
+families); excessive-headroom rollback and post-COW failure cleanup remained
+green. No model downloads; no 7B/32B load/execution attempt.
+
+6. Unsupported / not executed
+- Qwen2.5-7B-Instruct and Qwen2.5-Coder-32B-Instruct remain metadata/config
+  only (capacity-insufficient on 4 GiB class device; not loaded or executed).
+- DeepSeek-Coder-V2-Lite (deepseek2/MLA), GPT-NeoX (gptneox), LFM3 (lfm3 with
+  SWA/heterogeneous geometry) and Idol remain metadata/config rejections only.
+- Quantized KV, MLA/SWA/PLE/heterogeneous attention, mixed placement, async
+  COW scheduling, in-flight kernel cancellation, hardware async D2D failure or
+  native Failed completion injection, host-staged fallback, performance claims
+  and manual interactive validation are not claimed. Manual validation: NOT
+  TESTED.

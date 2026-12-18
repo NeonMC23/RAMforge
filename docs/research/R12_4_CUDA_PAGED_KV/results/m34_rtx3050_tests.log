@@ -1,0 +1,76 @@
+R12.4 M3.4 automated RTX 3050 validation (observed 2026-12-18; forgeCORE R14 pin
+52dd15a949915c27042aa3f603487ee4bf8dffba; native-r1211 CPU libllama SHA-256
+2ecd6269c94a5b8441b59818e39697a407551998fd292bf577dd959208e65a1b; CUDA
+libggml-cuda SHA-256
+64c614ddb7d64d018861fc3d6efe36383e2643d6ba6d51a57217736c430cb192;
+NVIDIA GeForce RTX 3050 Laptop GPU, CUDA device 0, 4 GiB class)
+
+$ cargo test -p ramforge-runtime --test cuda_paged_kv_m34_real --locked -- --ignored --nocapture --test-threads=1
+running 4 tests
+M34 capacity diagnostics OK: block_bytes=11796480 budget=5898240 context_max=8192 required_blocks=16 ledger_blocks=Some(0) code=vram_ledger_insufficient_for_context_geometry information=device_total_known_free_unknown
+M34 allocation rollback OK: budget=92160 rollback_used=0 mismatch_rejected=true runtime_owned=0
+M34 dtype OK: model=llama dtype=f16 block_bytes=69120 cow_blocks=4 cow_bytes=276480 standalone_tolerance=0.001 cleanup=complete
+M34 dtype OK: model=llama dtype=f32 block_bytes=138240 cow_blocks=4 cow_bytes=552960 standalone_tolerance=0.001 cleanup=complete
+M34 dtype OK: model=llama dtype=bf16 block_bytes=69120 cow_blocks=4 cow_bytes=276480 standalone_tolerance=0.005 cleanup=complete
+M34 dtype OK: model=qwen2 dtype=f16 block_bytes=86016 cow_blocks=4 cow_bytes=344064 standalone_tolerance=0.001 cleanup=complete
+M34 dtype OK: model=qwen2 dtype=f32 block_bytes=172032 cow_blocks=4 cow_bytes=688128 standalone_tolerance=0.001 cleanup=complete
+M34 dtype OK: model=qwen2 dtype=bf16 block_bytes=86016 cow_blocks=4 cow_bytes=344064 standalone_tolerance=0.005 cleanup=complete
+M34 geometry OK: block_tokens=1 block_bytes=23040 final_partial_committed=9 context=256 context_blocks=256 cow_copied_delta=0 cleanup=complete
+M34 geometry OK: block_tokens=3 block_bytes=69120 final_partial_committed=11 context=256 context_blocks=86 cow_copied_delta=1 cleanup=complete
+M34 geometry OK: block_tokens=8 block_bytes=184320 final_partial_committed=18 context=256 context_blocks=32 cow_copied_delta=1 cleanup=complete
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 18.38s
+
+$ cargo test -p ramforge-runtime --test cuda_paged_kv_m33_real --locked -- --ignored --nocapture --test-threads=1
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.76s
+(preserved SmolLM2 llama full-sequence fork/COW/lifecycle; qwen2moe fixture
+F32/F16/BF16; 6-model metadata boundaries; excessive-headroom rollback;
+post-COW failure cleanup)
+
+$ cargo test -p ramforge-runtime --test cuda_paged_kv_m32_real --locked -- --ignored --nocapture --test-threads=1
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 12.95s
+(mandatory Qwen2.5-1.5B M3.2 baseline preserved)
+
+$ cargo test -p ramforge-runtime --test cuda_paged_kv_m3_real --locked -- --ignored --nocapture --test-threads=1
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.43s
+
+$ cargo test -p ramforge-runtime --test cuda_paged_kv_real --locked -- --ignored --nocapture --test-threads=1
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 21.27s
+(tiny-qwen2moe fixture executed; no skip)
+
+$ cargo test -p ramforge-cli --test cuda_paged_status --locked -- --nocapture
+test result: ok. 2 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.25s
+
+$ cargo test -p ramforge-cli --test cuda_paged_status --locked -- --ignored --nocapture --test-threads=1
+test cuda_paged_status_json_is_read_only_and_reports_uninitialized ... cuda paged KV read-only status CLI OK: state=uninitialized runtime_initialized=false admission_evaluated=false
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.45s
+
+$ cargo test -p ramforge-runtime --test native_kv_state_real --locked -- --ignored --nocapture --test-threads=1
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 7.52s
+R11.6: split logit diff=0e0; greedy_equal_split=true; state_bytes=115432
+
+$ cargo test -p ramforge-runtime --test native_streaming_execution_real --locked -- --ignored --nocapture --test-threads=1
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 26.50s
+R11.7: baseline=[8913] first=[8913] second=[8913]; reused=5; demand_windows=78;
+async_loads=853; bytes_loaded=4875599872; static_consumed=6/6;
+budget_before=291117788; budget_after=0
+
+Read-only CLI status dtype diagnostics (no runtime initialization):
+- Qwen2.5-1.5B f16 block_tokens=3: layout F16 block_bytes=86016; required_blocks=10923; capacity=sufficient_artifact_lower_bound; information=device_total_known_free_unknown; device_total=3974103040; device_free=null.
+- Qwen2.5-1.5B f32 block_tokens=3: layout F32 block_bytes=172032; required_blocks=10923; capacity=sufficient_artifact_lower_bound; information=device_total_known_free_unknown; device_total=3974103040; device_free=null.
+- Qwen2.5-1.5B bf16 block_tokens=3: layout BF16 block_bytes=86016; required_blocks=10923; capacity=sufficient_artifact_lower_bound; information=device_total_known_free_unknown; device_total=3974103040; device_free=null.
+- SmolLM2 llama f16 block_tokens=512 with explicit budget 140115968 bytes and
+  headroom 134217728 (effective ledger 5898240 bytes): block_bytes=11796480;
+  context_max=8192; required_blocks=16; ledger_blocks=0;
+  geometry_fits_ledger=false; capacity=vram_ledger_insufficient_for_context_geometry;
+  information=device_total_known_free_unknown.
+
+Numerical tolerances exercised by M3.4 assertions:
+- Qwen2.5-1.5B qwen2 and SmolLM2 llama F16/F32 same-kernel standalone paged-KV
+  parity <=1e-3; BF16 standalone parity <=5e-3 (documented reduced precision).
+- Geometry test private decode path matched exact block accounting and the fork
+  COW copy path; qwen2moe fixture M3.3 parity F32/F16 <=1e-3 and BF16 <=5e-3
+  preserved by the M3.3 regression suite.
+- All M3.4/M3/M3.1/M3.2/M3.3 runs asserted zero-residue cleanup and separate
+  runtime ownership/inflight zero after shutdown.
+
+Manual validation: NOT TESTED (all hardware results are automated RTX 3050 runs).

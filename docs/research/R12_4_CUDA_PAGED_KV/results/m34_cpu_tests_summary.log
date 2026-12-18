@@ -1,0 +1,39 @@
+R12.4 M3.4 CPU/workspace validation (observed 2026-12-18; forgeCORE R14
+52dd15a949915c27042aa3f603487ee4bf8dffba, native-r1211 build)
+
+$ cargo check --workspace --all-targets --locked
+exit 0; pre-existing workspace warnings only (no new M3.4 warnings)
+
+$ cargo clippy --workspace --all-targets --locked
+exit 0; no new M3.4 warnings in changed code/tests; pre-existing workspace
+warnings remain
+
+$ cargo test --workspace --locked --lib --tests -- --test-threads=1
+TOTAL across 37 test suites (serial): 1263 passed; 0 failed; 128 ignored
+
+$ cargo test --workspace --locked --lib --tests
+TOTAL across 37 test suites (default parallel): 1263 passed; 0 failed;
+128 ignored
+
+Delta from M3.3 (1260 passed / 0 failed / 124 ignored):
+- +3 non-ignored unit tests:
+  * cuda_paged_kv::tests::m34_dtype_and_geometry_validation_uses_exact_checked_arithmetic
+  * gpu_admission::tests::m34_geometry_boundaries_cover_partial_blocks_overflow_and_consistency
+  * gpu_operational::tests::capacity_assessment_reports_block_geometry_against_effective_ledger
+- +4 ignored real-RTX 3050 tests in cuda_paged_kv_m34_real.rs
+- Extended CLI cuda_paged_status tests for structured capacity geometry fields
+  and invalid VRAM headroom configuration without model load/runtime init.
+
+Changed files (feature/test commits):
+- crates/ramforge-runtime/src/cuda_paged_kv.rs
+- crates/ramforge-runtime/src/gpu_operational.rs
+- crates/ramforge-runtime/src/gpu_admission.rs
+- crates/ramforge-runtime/src/lib.rs
+- crates/ramforge-cli/src/main.rs
+- crates/ramforge-cli/tests/cuda_paged_status.rs
+- crates/ramforge-runtime/tests/cuda_paged_kv_m34_real.rs
+
+Dependency/ownership check: Cargo.toml/Cargo.lock forge-core pin remains
+52dd15a949915c27042aa3f603487ee4bf8dffba; no [patch], no path override, no
+direct forge-sys/llama.cpp/ggml/CUDA FFI added; forgeCORE/Studio/root Forge
+untouched by this mission.

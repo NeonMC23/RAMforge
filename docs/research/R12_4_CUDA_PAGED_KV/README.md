@@ -6,7 +6,7 @@ start); `b3020047a0460aa3c3d16d9e05d42dab9302b487` (M2 audit start).
 Evidence code revision: `1596edb90d1e85a9f26bc58c792e24bef4d3a061` (M1),
 `352820390dc162bd073f190b3d85c141cef436e3` (M2 implementation).
 
-Status: **M1 and M2 complete historically; M3 current for the R14 scope** —
+Status: **M1 and M2 complete historically; M3.4 current for the R14 scope** —
 model-level CUDA paged-KV execution for Qwen2.5-1.5B Q4_0 with F16 KV, full
 CUDA offload, standard Qwen2 attention and the local RTX 3050 with verified
 native artifact. M2 added safe multi-sequence pool/ownership hardening,
@@ -25,8 +25,15 @@ diagnostics: GGUF-authoritative plan/model/geometry checks, attention-layout
 feature classification (MLA/SWA/PLE/soft-cap/ALiBi/heterogeneous/explicit
 dimensions), capacity assessment, preserved rollback diagnostics, and real GPU
 paged-KV/fork/COW evidence for `llama` SmolLM2-135M and `qwen2moe` fixture
-F32/F16/BF16 alongside the Qwen2.5-1.5B `qwen2` baseline. This is a
-correctness/compatibility milestone, not a performance claim.
+F32/F16/BF16 alongside the Qwen2.5-1.5B `qwen2` baseline. M3.4 hardens the
+validated dtype/block-geometry surface: checked block/capacity arithmetic and
+manager K/V equality, real-model F16/F32/BF16 fork/COW/lifecycle matrix for
+Qwen2.5-1.5B and SmolLM2-135M, block-size 1/3/8 and context/partial-final-block
+boundaries, geometry-aware conservative capacity assessment with
+`vram_ledger_insufficient_for_context_geometry` and known/unknown capacity
+information, additive live admission geometry fields, and clean allocation
+rollback. This is a correctness/compatibility milestone, not a performance
+claim.
 
 > R15 continuation: operational state/readiness, admission/preflight, failure
 > isolation, cleanup/recovery orchestration and read-only CLI status are
@@ -39,7 +46,11 @@ correctness/compatibility milestone, not a performance claim.
 > multi-fork/multi-token COW execution and lifecycle evidence (M3.2) is in
 > [`M32_FULL_SEQUENCE_COW_LIFECYCLE.md`](M32_FULL_SEQUENCE_COW_LIFECYCLE.md).
 > Multi-model compatibility/diagnostics evidence (M3.3) is in
-> [`M33_MULTI_MODEL_COMPATIBILITY_DIAGNOSTICS.md`](M33_MULTI_MODEL_COMPATIBILITY_DIAGNOSTICS.md). The M1/M2
+> [`M33_MULTI_MODEL_COMPATIBILITY_DIAGNOSTICS.md`](M33_MULTI_MODEL_COMPATIBILITY_DIAGNOSTICS.md).
+> Dtype, block-geometry and operational-boundary hardening evidence (M3.4) is
+> in
+> [`M34_DTYPE_GEOMETRY_BOUNDARY_HARDENING.md`](M34_DTYPE_GEOMETRY_BOUNDARY_HARDENING.md).
+> The M1/M2
 > evidence below is historical at the R12.4 pin `c7d80731...`; the current
 > repository dependency pin is forgeCORE R14 `52dd15a...` with `native-r1211`.
 > M2 rejection statements below describe that historical pin, not the current
@@ -458,10 +469,12 @@ hardware evidence only). Remaining gaps/non-claims:
   rejects these metadata features early with structured codes; broader
   real-model/hardware execution beyond the documented Qwen2.5-1.5B, SmolLM2-135M
   and qwen2moe fixture scope remains future work.
-- Broader real-model/hardware validation beyond Qwen2.5-1.5B Q4_0 F16,
-  SmolLM2-135M Q4_K_M and tiny-qwen2moe fixture on RTX 3050; Qwen2.5-7B/32B
-  exceed tested 4 GiB device capacity and are metadata/config only. M3.3 makes
-  no performance claim and marks no later roadmap stage complete.
+- Broader real-model/hardware validation beyond Qwen2.5-1.5B Q4_0,
+  SmolLM2-135M Q4_K_M and tiny-qwen2moe fixture on RTX 3050; M3.4 covers
+  F16/F32/BF16 fork/COW/lifecycle for these standard-attention models and
+  block_tokens 1/3/8 geometry on SmolLM2. Qwen2.5-7B/32B exceed tested 4 GiB
+  device capacity and are metadata/config only. M3.3/M3.4 make no performance
+  claim and mark no later roadmap stage complete.
 - Model-level external dense CUDA weights and quantized dense support; R12.2
   remains standalone F32 matrices.
 - Quantized/F16/BF16 CUDA expert hardware validation and a CUDA callback-scoped
@@ -472,3 +485,11 @@ M2 completed the historical paged-KV policy hardening scope. M3 adopts the
 forgeCORE R14 native-safe copy/fork/COW and deferred-release completion
 contract; subsequent work is broader validation and any separately contracted
 asynchronous/overlapped execution capabilities, without claiming them now.
+M3.4 completes the bounded paged-KV consolidation (dtype/block-geometry and
+capacity boundary hardening). The recommended next RAMforge milestone is
+**R12.4 M4 — Dynamic Expert Execution Integration** using existing pinned R14
+public APIs (R11.8 CPU callback-scoped external host experts plus R12.3 CUDA
+external expert streaming on the F32 tiny fixture with RAMforge device-budget
+ownership); callback-scoped CUDA demand binding/async overlap would require a
+separate forgeCORE-owned contract. No Dynamic Expert Execution work is
+implemented by M3.4.
