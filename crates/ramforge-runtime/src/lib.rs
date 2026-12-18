@@ -42,6 +42,7 @@ pub mod execution_candidate;
 pub mod execution_intel;
 pub mod execution_profile;
 pub mod forgecore;
+pub mod gpu_admission;
 pub mod gpu_observability;
 pub mod gpu_operational;
 pub mod gpu_runtime;
@@ -243,6 +244,12 @@ pub use crate::device_budget::{
     DeviceBudgetAccountingCheck, DeviceBudgetAuditEvent, DeviceBudgetEntry, DeviceBudgetError,
     DeviceBudgetSnapshot, DeviceBudgetTransitionKind, DeviceMemoryBudget, DeviceReservationState,
     DEVICE_BUDGET_AUDIT_CAPACITY, DEVICE_BUDGET_SCHEMA_VERSION,
+};
+pub use crate::gpu_admission::{
+    evaluate_gpu_paged_kv_admission, GpuAdmissionContext, GpuAdmissionDecision,
+    GpuAdmissionOperation, GpuAdmissionRejection, GpuAdmissionRejectionCode,
+    GpuAdmissionSequenceState, GpuAdmissionSnapshot, GpuAdmissionState,
+    GpuPagedKvAdmissionRequest, GPU_ADMISSION_SCHEMA_VERSION,
 };
 pub use crate::gpu_operational::{
     GpuCapabilityAssessment, GpuDeviceReadiness, GpuOperationalError, GpuOperationalFault,

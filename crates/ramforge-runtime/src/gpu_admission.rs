@@ -1,0 +1,1280 @@
+//! RAMforge paged-KV admission/preflight policy.
+//!
+//! Admission decides, before avoidable allocations, whether a requested
+//! RAMforge paged-KV operation is compatible with the current operational
+//! state, verified capability, device identity, model/context limits, pool
+//! occupancy and the RAMforge-owned device budget. It is policy over the
+//! existing ledger and forgeCORE observations; it is not a native allocator.
+//! The manager/ledger and sequence table still revalidate at the actual
+//! reservation/table boundary, so admission never relies on a time-of-check
+//! capacity assumption for overcommit safety.
+
+use std::collections::BTreeMap;
+use std::fmt;
+
+use serde::{Deserialize, Serialize};
+
+use crate::cuda_paged_kv::CudaPagedKvEvictionPolicy;
+use crate::device_budget::DeviceBudgetSnapshot;
+use crate::gpu_operational::{GpuDeviceReadiness, GpuOperationalState};
+use crate::gpu_runtime::{GpuDeviceSnapshot, R12CapabilityState};
+
+pub const GPU_ADMISSION_SCHEMA_VERSION: u32 = 1;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GpuAdmissionOperation {
+    BeginSequence,
+    DecodeSequence,
+    AllocateBlocks,
+}
+
+impl GpuAdmissionOperation {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::BeginSequence => "begin_sequence",
+            Self::DecodeSequence => "decode_sequence",
+            Self::AllocateBlocks => "allocate_blocks",
+        }
+    }
+}
+
+/// Request presented to RAMforge admission. `required_tokens`/continuation
+/// token counts plus existing manager state determine the number of blocks
+/// needed before any native call or allocation is attempted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "operation", rename_all = "snake_case")]
+pub enum GpuPagedKvAdmissionRequest {
+    BeginSequence {
+        sequence: Option<u32>,
+        required_tokens: u32,
+        device_selector: Option<String>,
+    },
+    DecodeSequence {
+        sequence: u32,
+        continuation_tokens: u32,
+        device_selector: Option<String>,
+    },
+    AllocateBlocks {
+        blocks: u32,
+        device_selector: Option<String>,
+    },
+}
+
+impl GpuPagedKvAdmissionRequest {
+    pub fn operation(&self) -> GpuAdmissionOperation {
+        match self {
+            Self::BeginSequence { .. } => GpuAdmissionOperation::BeginSequence,
+            Self::DecodeSequence { .. } => GpuAdmissionOperation::DecodeSequence,
+            Self::AllocateBlocks { .. } => GpuAdmissionOperation::AllocateBlocks,
+        }
+    }
+
+    pub fn device_selector(&self) -> Option<&str> {
+        match self {
+            Self::BeginSequence { device_selector, .. }
+            | Self::DecodeSequence { device_selector, .. }
+            | Self::AllocateBlocks { device_selector, .. } => device_selector.as_deref(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GpuAdmissionSequenceState {
+    pub sequence: u32,
+    pub capacity_tokens: u32,
+    pub committed_tokens: u32,
+    pub blocks: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GpuAdmissionContext {
+    pub operational_state: GpuOperationalState,
+    pub operational_generation: u64,
+    pub operational_reason: Option<String>,
+    pub runtime_initialized: bool,
+    pub execution_usable: bool,
+    pub native_paged_kv_capability: R12CapabilityState,
+    pub native_paged_kv_reason: Option<String>,
+    pub runtime_device: Option<GpuDeviceSnapshot>,
+    pub configured_device_selector: Option<String>,
+    pub manager_device_matches_runtime: bool,
+    pub block_tokens: u32,
+    pub block_bytes: u64,
+    pub context_per_sequence: u32,
+    pub sequence_max: u32,
+    pub active_sequences: Vec<GpuAdmissionSequenceState>,
+    pub next_free_sequence_slot: Option<u32>,
+    pub reusable_free_blocks: u32,
+    pub free_blocks: u32,
+    pub blocked_free_blocks: u32,
+    pub pending_release_blocks: u32,
+    pub budget: DeviceBudgetSnapshot,
+    pub eviction_policy: CudaPagedKvEvictionPolicy,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GpuAdmissionRejectionCode {
+    RuntimeNotReady,
+    CapabilityUnavailable,
+    DeviceMismatch,
+    InvalidConfiguration,
+    InvalidSequence,
+    SequenceSlotUnavailable,
+    ContextLimitExceeded,
+    BlockGeometryInvalid,
+    PoolCapacityExceeded,
+    BudgetInsufficient,
+    PendingReleaseReserved,
+    BoundaryRevalidationFailed,
+}
+
+impl GpuAdmissionRejectionCode {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::RuntimeNotReady => "runtime_not_ready",
+            Self::CapabilityUnavailable => "capability_unavailable",
+            Self::DeviceMismatch => "device_mismatch",
+            Self::InvalidConfiguration => "invalid_configuration",
+            Self::InvalidSequence => "invalid_sequence",
+            Self::SequenceSlotUnavailable => "sequence_slot_unavailable",
+            Self::ContextLimitExceeded => "context_limit_exceeded",
+            Self::BlockGeometryInvalid => "block_geometry_invalid",
+            Self::PoolCapacityExceeded => "pool_capacity_exceeded",
+            Self::BudgetInsufficient => "budget_insufficient",
+            Self::PendingReleaseReserved => "pending_release_reserved",
+            Self::BoundaryRevalidationFailed => "boundary_revalidation_failed",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GpuAdmissionRejection {
+    pub code: GpuAdmissionRejectionCode,
+    pub message: String,
+    pub operational_state: Option<GpuOperationalState>,
+    pub native_paged_kv_capability: Option<R12CapabilityState>,
+    pub sequence: Option<u32>,
+    pub required_new_blocks: u32,
+    pub reusable_free_blocks_applied: u32,
+    pub required_new_bytes: u64,
+    pub available_bytes: Option<u64>,
+    pub capacity_bytes: Option<u64>,
+    pub pending_release_bytes: Option<u64>,
+    pub reusable_free_blocks_available: Option<u32>,
+    pub active_sequences: Option<u32>,
+    pub sequence_limit: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GpuAdmissionDecision {
+    pub schema_version: u32,
+    pub accepted: bool,
+    pub operation: GpuAdmissionOperation,
+    pub evaluated_state: GpuOperationalState,
+    pub lifecycle_generation: u64,
+    pub reusable_free_blocks_applied: u32,
+    pub new_blocks_required: u32,
+    pub new_bytes_required: u64,
+    pub available_bytes_at_evaluation: u64,
+    pub pending_release_bytes_reserved: u64,
+    pub active_sequences_at_evaluation: u32,
+    pub rejection: Option<GpuAdmissionRejection>,
+    pub notes: Vec<String>,
+}
+
+impl fmt::Display for GpuAdmissionDecision {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.rejection.as_ref() {
+            Some(rejection) => write!(
+                formatter,
+                "admission rejected for {}: [{}] {}",
+                self.operation.label(),
+                rejection.code.label(),
+                rejection.message
+            ),
+            None => write!(
+                formatter,
+                "admission accepted for {} (new_blocks_required={}, reusable_free_blocks_applied={})",
+                self.operation.label(),
+                self.new_blocks_required,
+                self.reusable_free_blocks_applied
+            ),
+        }
+    }
+}
+
+impl GpuAdmissionDecision {
+    fn base(
+        context: &GpuAdmissionContext,
+        operation: GpuAdmissionOperation,
+        reusable_free_blocks_applied: u32,
+        new_blocks_required: u32,
+        new_bytes_required: u64,
+    ) -> Self {
+        Self {
+            schema_version: GPU_ADMISSION_SCHEMA_VERSION,
+            accepted: false,
+            operation,
+            evaluated_state: context.operational_state,
+            lifecycle_generation: context.operational_generation,
+            reusable_free_blocks_applied,
+            new_blocks_required,
+            new_bytes_required,
+            available_bytes_at_evaluation: context.budget.available_bytes,
+            pending_release_bytes_reserved: context.budget.pending_release_bytes,
+            active_sequences_at_evaluation: context.active_sequences.len() as u32,
+            rejection: None,
+            notes: default_notes(context),
+        }
+    }
+
+    fn reject(mut self, context: &GpuAdmissionContext, rejection: GpuAdmissionRejection) -> Self {
+        self.accepted = false;
+        self.rejection = Some(rejection);
+        let _ = context;
+        self
+    }
+
+    fn accept(mut self) -> Self {
+        self.accepted = true;
+        self.rejection = None;
+        self
+    }
+}
+
+fn default_notes(context: &GpuAdmissionContext) -> Vec<String> {
+    let mut notes = vec![
+        "Admission evaluates only RAMforge-owned operational state, validated model/config/context limits, the RAMforge DeviceMemoryBudget ledger, reusable quiescent blocks and optional host coordination; forgeCORE native model/context/compute allocations are outside this ledger and are not estimated or overcommitted."
+            .to_string(),
+        "Admission is a policy gate, not a native allocation guarantee: the manager, sequence table and DeviceMemoryBudget revalidate slot/device/quiescence/budget at the actual reservation boundary."
+            .to_string(),
+    ];
+    if context.budget.pending_release_bytes > 0 {
+        notes.push(format!(
+            "pending_release_bytes={} remain charged until native owner views/leases drain and are excluded from immediately available capacity",
+            context.budget.pending_release_bytes
+        ));
+    }
+    if context.blocked_free_blocks > 0 {
+        notes.push(format!(
+            "blocked_free_blocks={} are not natively quiescent and are not counted as reusable capacity",
+            context.blocked_free_blocks
+        ));
+    }
+    notes
+}
+
+fn blocks_for_tokens(tokens: u32, block_tokens: u32) -> Option<u32> {
+    if block_tokens == 0 {
+        return None;
+    }
+    if tokens == 0 {
+        Some(0)
+    } else {
+        tokens.checked_add(block_tokens - 1).map(|v| v / block_tokens)
+    }
+}
+
+fn base_rejection(
+    context: &GpuAdmissionContext,
+    code: GpuAdmissionRejectionCode,
+    message: String,
+    sequence: Option<u32>,
+    new_blocks_required: u32,
+    reusable_applied: u32,
+    required_new_bytes: u64,
+) -> GpuAdmissionRejection {
+    GpuAdmissionRejection {
+        code,
+        message,
+        operational_state: Some(context.operational_state),
+        native_paged_kv_capability: Some(context.native_paged_kv_capability),
+        sequence,
+        required_new_blocks: new_blocks_required,
+        reusable_free_blocks_applied: reusable_applied,
+        required_new_bytes,
+        available_bytes: Some(context.budget.available_bytes),
+        capacity_bytes: Some(context.budget.effective_limit_bytes),
+        pending_release_bytes: Some(context.budget.pending_release_bytes),
+        reusable_free_blocks_available: Some(context.reusable_free_blocks),
+        active_sequences: Some(context.active_sequences.len() as u32),
+        sequence_limit: Some(context.sequence_max),
+    }
+}
+
+/// Evaluate one admission request against a snapshot of RAMforge operational,
+/// capability, model/context, pool and budget facts. This function is pure and
+/// read-only; the caller records the resulting decision in admission counters.
+pub fn evaluate_gpu_paged_kv_admission(
+    context: &GpuAdmissionContext,
+    request: &GpuPagedKvAdmissionRequest,
+) -> GpuAdmissionDecision {
+    let operation = request.operation();
+    let base = GpuAdmissionDecision::base(context, operation, 0, 0, 0);
+
+    // 1. Operational state gate: only Ready admits new work.
+    if context.operational_state != GpuOperationalState::Ready {
+        let reason = context
+            .operational_reason
+            .clone()
+            .unwrap_or_else(|| "operational state does not admit new work".to_string());
+        return base.reject(
+            context,
+            base_rejection(
+                context,
+                GpuAdmissionRejectionCode::RuntimeNotReady,
+                format!(
+                    "GPU runtime is not ready for {}: state={}, reason={}",
+                    operation.label(),
+                    context.operational_state.label(),
+                    reason
+                ),
+                sequence_from_request(request),
+                0,
+                0,
+                0,
+            ),
+        );
+    }
+
+    // 2. Runtime readiness / native capability gate. Generic CUDA presence is
+    // never enough; device init, execution usability and verified R12.4
+    // paged-KV capability are all required.
+    let readiness = GpuDeviceReadiness::from_snapshot(
+        context.runtime_device.as_ref(),
+        context.runtime_initialized,
+    );
+    let capability_ok = context.runtime_initialized
+        && context.execution_usable
+        && readiness.execution_usable
+        && context.native_paged_kv_capability == R12CapabilityState::Supported;
+    if !capability_ok {
+        let mut reasons = Vec::new();
+        if !context.runtime_initialized {
+            reasons.push("GPU runtime device is not initialized".to_string());
+        }
+        if !context.execution_usable {
+            reasons.push("RAMforge execution usability assessment is false".to_string());
+        }
+        reasons.extend(readiness.reasons.iter().cloned());
+        if context.native_paged_kv_capability != R12CapabilityState::Supported {
+            reasons.push(format!(
+                "native R12.4 paged-KV capability is '{}': {}",
+                context.native_paged_kv_capability.label(),
+                context
+                    .native_paged_kv_reason
+                    .clone()
+                    .unwrap_or_else(|| "not verified".to_string())
+            ));
+        }
+        return base.reject(
+            context,
+            base_rejection(
+                context,
+                GpuAdmissionRejectionCode::CapabilityUnavailable,
+                format!(
+                    "GPU capability unavailable for {}: capability={}, reasons={}",
+                    operation.label(),
+                    context.native_paged_kv_capability.label(),
+                    reasons.join("; ")
+                ),
+                sequence_from_request(request),
+                0,
+                0,
+                0,
+            ),
+        );
+    }
+
+    // 3. Device identity validation against initialized runtime and optional
+    // configured/request selectors.
+    let Some(device) = context.runtime_device.as_ref() else {
+        return base.reject(
+            context,
+            base_rejection(
+                context,
+                GpuAdmissionRejectionCode::DeviceMismatch,
+                "no initialized runtime device snapshot is available".to_string(),
+                sequence_from_request(request),
+                0,
+                0,
+                0,
+            ),
+        );
+    };
+    if !context.manager_device_matches_runtime {
+        return base.reject(
+            context,
+            base_rejection(
+                context,
+                GpuAdmissionRejectionCode::DeviceMismatch,
+                "paged-KV manager device id does not match initialized runtime device".to_string(),
+                sequence_from_request(request),
+                0,
+                0,
+                0,
+            ),
+        );
+    }
+    if let Some(configured) = context.configured_device_selector.as_deref() {
+        if !device.matches_selector(configured) {
+            return base.reject(
+                context,
+                base_rejection(
+                    context,
+                    GpuAdmissionRejectionCode::DeviceMismatch,
+                    format!(
+                        "configured device selector '{configured}' does not match initialized device cuda:{} '{}'",
+                        device.ordinal, device.name
+                    ),
+                    sequence_from_request(request),
+                    0,
+                    0,
+                    0,
+                ),
+            );
+        }
+    }
+    if let Some(requested) = request.device_selector() {
+        if !device.matches_selector(requested) {
+            return base.reject(
+                context,
+                base_rejection(
+                    context,
+                    GpuAdmissionRejectionCode::DeviceMismatch,
+                    format!(
+                        "requested device selector '{requested}' does not match initialized device cuda:{} '{}'",
+                        device.ordinal, device.name
+                    ),
+                    sequence_from_request(request),
+                    0,
+                    0,
+                    0,
+                ),
+            );
+        }
+    }
+
+    // 4. Block geometry and context bounds.
+    if context.block_tokens == 0 || context.block_bytes == 0 {
+        return base.reject(
+            context,
+            base_rejection(
+                context,
+                GpuAdmissionRejectionCode::BlockGeometryInvalid,
+                format!(
+                    "invalid paged-KV block geometry: block_tokens={}, block_bytes={}",
+                    context.block_tokens, context.block_bytes
+                ),
+                sequence_from_request(request),
+                0,
+                0,
+                0,
+            ),
+        );
+    }
+    if context.context_per_sequence == 0 || context.sequence_max == 0 {
+        return base.reject(
+            context,
+            base_rejection(
+                context,
+                GpuAdmissionRejectionCode::InvalidConfiguration,
+                format!(
+                    "invalid native context configuration: context_per_sequence={}, sequence_max={}",
+                    context.context_per_sequence, context.sequence_max
+                ),
+                sequence_from_request(request),
+                0,
+                0,
+                0,
+            ),
+        );
+    }
+
+    let active_count = u32::try_from(context.active_sequences.len()).unwrap_or(u32::MAX);
+    let (sequence, existing_blocks, required_blocks_total) = match request {
+        GpuPagedKvAdmissionRequest::BeginSequence {
+            sequence,
+            required_tokens,
+            ..
+        } => {
+            if *required_tokens == 0 {
+                return base.reject(
+                    context,
+                    base_rejection(
+                        context,
+                        GpuAdmissionRejectionCode::InvalidConfiguration,
+                        "begin_sequence required_tokens must be greater than zero".to_string(),
+                        *sequence,
+                        0,
+                        0,
+                        0,
+                    ),
+                );
+            }
+            if *required_tokens > context.context_per_sequence {
+                return base.reject(
+                    context,
+                    base_rejection(
+                        context,
+                        GpuAdmissionRejectionCode::ContextLimitExceeded,
+                        format!(
+                            "begin_sequence required_tokens={} exceeds per-sequence context {}",
+                            required_tokens, context.context_per_sequence
+                        ),
+                        *sequence,
+                        0,
+                        0,
+                        0,
+                    ),
+                );
+            }
+            if let Some(seq) = sequence {
+                if *seq >= context.sequence_max {
+                    return base.reject(
+                        context,
+                        base_rejection(
+                            context,
+                            GpuAdmissionRejectionCode::InvalidSequence,
+                            format!(
+                                "sequence {seq} is outside n_seq_max {}",
+                                context.sequence_max
+                            ),
+                            Some(*seq),
+                            0,
+                            0,
+                            0,
+                        ),
+                    );
+                }
+                if context.active_sequences.iter().any(|state| state.sequence == *seq) {
+                    return base.reject(
+                        context,
+                        base_rejection(
+                            context,
+                            GpuAdmissionRejectionCode::SequenceSlotUnavailable,
+                            format!("sequence slot {seq} is already bound"),
+                            Some(*seq),
+                            0,
+                            0,
+                            0,
+                        ),
+                    );
+                }
+            } else {
+                if active_count >= context.sequence_max {
+                    return base.reject(
+                        context,
+                        base_rejection(
+                            context,
+                            GpuAdmissionRejectionCode::SequenceSlotUnavailable,
+                            format!(
+                                "no free sequence slot: active_sequences={} n_seq_max={}",
+                                active_count, context.sequence_max
+                            ),
+                            None,
+                            0,
+                            0,
+                            0,
+                        ),
+                    );
+                }
+                if context.next_free_sequence_slot.is_none() {
+                    return base.reject(
+                        context,
+                        base_rejection(
+                            context,
+                            GpuAdmissionRejectionCode::SequenceSlotUnavailable,
+                            "manager reported no free native sequence slot".to_string(),
+                            None,
+                            0,
+                            0,
+                            0,
+                        ),
+                    );
+                }
+            }
+            let Some(blocks) = blocks_for_tokens(*required_tokens, context.block_tokens) else {
+                return base.reject(
+                    context,
+                    base_rejection(
+                        context,
+                        GpuAdmissionRejectionCode::BlockGeometryInvalid,
+                        "block count overflow while computing sequence capacity".to_string(),
+                        *sequence,
+                        0,
+                        0,
+                        0,
+                    ),
+                );
+            };
+            (*sequence, 0u32, blocks)
+        }
+        GpuPagedKvAdmissionRequest::DecodeSequence {
+            sequence,
+            continuation_tokens,
+            ..
+        } => {
+            if *continuation_tokens == 0 {
+                return base.reject(
+                    context,
+                    base_rejection(
+                        context,
+                        GpuAdmissionRejectionCode::InvalidConfiguration,
+                        "decode_sequence continuation_tokens must be greater than zero".to_string(),
+                        Some(*sequence),
+                        0,
+                        0,
+                        0,
+                    ),
+                );
+            }
+            let Some(state) = context
+                .active_sequences
+                .iter()
+                .find(|state| state.sequence == *sequence)
+            else {
+                return base.reject(
+                    context,
+                    base_rejection(
+                        context,
+                        GpuAdmissionRejectionCode::InvalidSequence,
+                        format!("sequence {sequence} is not bound"),
+                        Some(*sequence),
+                        0,
+                        0,
+                        0,
+                    ),
+                );
+            };
+            let Some(total_tokens) = state.committed_tokens.checked_add(*continuation_tokens) else {
+                return base.reject(
+                    context,
+                    base_rejection(
+                        context,
+                        GpuAdmissionRejectionCode::ContextLimitExceeded,
+                        format!("sequence {sequence} token count overflow"),
+                        Some(*sequence),
+                        0,
+                        0,
+                        0,
+                    ),
+                );
+            };
+            if total_tokens > context.context_per_sequence {
+                return base.reject(
+                    context,
+                    base_rejection(
+                        context,
+                        GpuAdmissionRejectionCode::ContextLimitExceeded,
+                        format!(
+                            "sequence {sequence} would reach {total_tokens} tokens, exceeding per-sequence context {}",
+                            context.context_per_sequence
+                        ),
+                        Some(*sequence),
+                        0,
+                        0,
+                        0,
+                    ),
+                );
+            }
+            let Some(blocks) = blocks_for_tokens(total_tokens, context.block_tokens) else {
+                return base.reject(
+                    context,
+                    base_rejection(
+                        context,
+                        GpuAdmissionRejectionCode::BlockGeometryInvalid,
+                        "block count overflow while computing decode capacity".to_string(),
+                        Some(*sequence),
+                        0,
+                        0,
+                        0,
+                    ),
+                );
+            };
+            (Some(*sequence), state.blocks, blocks)
+        }
+        GpuPagedKvAdmissionRequest::AllocateBlocks { blocks, .. } => {
+            if *blocks == 0 {
+                return base.reject(
+                    context,
+                    base_rejection(
+                        context,
+                        GpuAdmissionRejectionCode::InvalidConfiguration,
+                        "allocate_blocks blocks must be greater than zero".to_string(),
+                        None,
+                        0,
+                        0,
+                        0,
+                    ),
+                );
+            }
+            (None, 0u32, *blocks)
+        }
+    };
+
+    let new_blocks_for_sequence = required_blocks_total.saturating_sub(existing_blocks);
+    let reusable_applied = new_blocks_for_sequence.min(context.reusable_free_blocks);
+    let new_blocks_required = new_blocks_for_sequence.saturating_sub(reusable_applied);
+    let Some(required_new_bytes) =
+        u64::from(new_blocks_required).checked_mul(context.block_bytes)
+    else {
+        return base.reject(
+            context,
+            base_rejection(
+                context,
+                GpuAdmissionRejectionCode::PoolCapacityExceeded,
+                "required block byte total overflow".to_string(),
+                sequence,
+                0,
+                reusable_applied,
+                0,
+            ),
+        );
+    };
+    let base = GpuAdmissionDecision::base(
+        context,
+        operation,
+        reusable_applied,
+        new_blocks_required,
+        required_new_bytes,
+    );
+
+    // 5. Conservative device-budget gate: pending-release bytes are already in
+    // `used_bytes` and are excluded from `available_bytes`; blocked free blocks
+    // are not reusable. Only quiescent free blocks are applied above.
+    if context.budget.used_bytes > context.budget.effective_limit_bytes {
+        return base.reject(
+            context,
+            base_rejection(
+                context,
+                GpuAdmissionRejectionCode::InvalidConfiguration,
+                format!(
+                    "inconsistent device budget snapshot: used={} exceeds effective limit={}",
+                    context.budget.used_bytes, context.budget.effective_limit_bytes
+                ),
+                sequence,
+                new_blocks_required,
+                reusable_applied,
+                required_new_bytes,
+            ),
+        );
+    }
+    if required_new_bytes > context.budget.available_bytes {
+        let pending = context.budget.pending_release_bytes;
+        let code = if pending > 0
+            && required_new_bytes
+                <= context.budget.available_bytes.saturating_add(pending)
+        {
+            GpuAdmissionRejectionCode::PendingReleaseReserved
+        } else {
+            GpuAdmissionRejectionCode::BudgetInsufficient
+        };
+        let message = format!(
+            "device budget rejected {}: code={}, required_new_blocks={}, required_bytes={}, available_bytes={}, capacity_bytes={}, used_bytes={}, pending_release_bytes={}, reusable_free_blocks_available={}, reusable_free_blocks_applied={}, blocked_free_blocks={}, eviction_policy={}",
+            operation.label(),
+            code.label(),
+            new_blocks_required,
+            required_new_bytes,
+            context.budget.available_bytes,
+            context.budget.effective_limit_bytes,
+            context.budget.used_bytes,
+            pending,
+            context.reusable_free_blocks,
+            reusable_applied,
+            context.blocked_free_blocks,
+            context.eviction_policy.label()
+        );
+        return base.reject(
+            context,
+            base_rejection(
+                context,
+                code,
+                message,
+                sequence,
+                new_blocks_required,
+                reusable_applied,
+                required_new_bytes,
+            ),
+        );
+    }
+
+    base.accept()
+}
+
+fn sequence_from_request(request: &GpuPagedKvAdmissionRequest) -> Option<u32> {
+    match request {
+        GpuPagedKvAdmissionRequest::BeginSequence { sequence, .. } => *sequence,
+        GpuPagedKvAdmissionRequest::DecodeSequence { sequence, .. } => Some(*sequence),
+        GpuPagedKvAdmissionRequest::AllocateBlocks { .. } => None,
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GpuAdmissionSnapshot {
+    pub schema_version: u32,
+    pub requests_total: u64,
+    pub accepted_total: u64,
+    pub rejected_total: u64,
+    pub boundary_rejections_total: u64,
+    pub rejection_counts: BTreeMap<String, u64>,
+    pub last_decision: Option<GpuAdmissionDecision>,
+    pub last_rejection: Option<GpuAdmissionRejection>,
+    pub last_boundary_rejection: Option<String>,
+    pub notes: Vec<String>,
+}
+
+/// Bounded admission diagnostics. Only the last decision/rejection is retained
+/// in full; aggregate counts are bounded by the rejection-code label set.
+#[derive(Debug, Clone)]
+pub struct GpuAdmissionState {
+    requests_total: u64,
+    accepted_total: u64,
+    rejected_total: u64,
+    boundary_rejections_total: u64,
+    rejection_counts: BTreeMap<String, u64>,
+    last_decision: Option<GpuAdmissionDecision>,
+    last_rejection: Option<GpuAdmissionRejection>,
+    last_boundary_rejection: Option<String>,
+}
+
+impl Default for GpuAdmissionState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl GpuAdmissionState {
+    pub fn new() -> Self {
+        Self {
+            requests_total: 0,
+            accepted_total: 0,
+            rejected_total: 0,
+            boundary_rejections_total: 0,
+            rejection_counts: BTreeMap::new(),
+            last_decision: None,
+            last_rejection: None,
+            last_boundary_rejection: None,
+        }
+    }
+
+    pub fn record_decision(&mut self, decision: GpuAdmissionDecision) {
+        self.requests_total = self.requests_total.saturating_add(1);
+        if decision.accepted {
+            self.accepted_total = self.accepted_total.saturating_add(1);
+        } else {
+            self.rejected_total = self.rejected_total.saturating_add(1);
+            if let Some(rejection) = decision.rejection.as_ref() {
+                let key = rejection.code.label().to_string();
+                let count = self.rejection_counts.entry(key).or_insert(0);
+                *count = count.saturating_add(1);
+                self.last_rejection = Some(rejection.clone());
+            }
+        }
+        self.last_decision = Some(decision);
+    }
+
+    /// Record a failure at the actual reservation/table boundary after an
+    /// admission accepted preflight. This is exceptional (single owner-thread
+    /// execution), but visible if external native state or a race invalidated
+    /// the preflight assumptions; the manager/ledger rolled back safely.
+    pub fn record_boundary_rejection(&mut self, operation: &str, message: &str) {
+        self.boundary_rejections_total = self.boundary_rejections_total.saturating_add(1);
+        self.last_boundary_rejection = Some(format!("{operation}: {message}"));
+    }
+
+    pub fn snapshot(&self) -> GpuAdmissionSnapshot {
+        GpuAdmissionSnapshot {
+            schema_version: GPU_ADMISSION_SCHEMA_VERSION,
+            requests_total: self.requests_total,
+            accepted_total: self.accepted_total,
+            rejected_total: self.rejected_total,
+            boundary_rejections_total: self.boundary_rejections_total,
+            rejection_counts: self.rejection_counts.clone(),
+            last_decision: self.last_decision.clone(),
+            last_rejection: self.last_rejection.clone(),
+            last_boundary_rejection: self.last_boundary_rejection.clone(),
+            notes: vec![
+                "Only rejected/accepted policy decisions are counted; no admission result is a native allocation."
+                    .to_string(),
+                "Reservation-boundary rejections count operations that passed preflight but were rejected authoritatively by the manager/device ledger/table validation."
+                    .to_string(),
+            ],
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::device_budget::DeviceMemoryBudget;
+    use crate::gpu_runtime::{
+        GpuDeviceCapabilitiesSnapshot, GpuDeviceSnapshot, R12CapabilityState,
+    };
+
+    const BLOCK_BYTES: u64 = 86_016;
+
+    fn device() -> GpuDeviceSnapshot {
+        GpuDeviceSnapshot {
+            index: 0,
+            ordinal: 0,
+            backend: "cuda".to_string(),
+            kind: "gpu".to_string(),
+            name: "NVIDIA GeForce RTX 3050 Laptop GPU".to_string(),
+            backend_name: "CUDA0".to_string(),
+            uuid: "GPU-TEST-3050".to_string(),
+            total_bytes: 4 * 1024 * 1024 * 1024,
+            free_bytes: 3 * 1024 * 1024 * 1024,
+            compute_major: 8,
+            compute_minor: 6,
+            driver_version: 13050,
+            initialized: true,
+            available: true,
+            healthy: true,
+            last_error: String::new(),
+            state: "available".to_string(),
+            description: "test".to_string(),
+            capabilities: GpuDeviceCapabilitiesSnapshot {
+                bits: 0xffff,
+                host_pageable: true,
+                host_pinned: true,
+                device_memory: true,
+                async_transfers: true,
+                device_to_device: true,
+                streams: true,
+                events: true,
+                host_registration: true,
+                device_registration: true,
+                peer_to_peer: false,
+                unified_memory: false,
+                host_to_host: true,
+            },
+        }
+    }
+
+    fn budget(block_count_capacity: u64, committed_blocks: u64, pending_blocks: u64) -> DeviceBudgetSnapshot {
+        let budget = DeviceMemoryBudget::new(
+            "cuda:0 test",
+            block_count_capacity * BLOCK_BYTES,
+            0,
+        )
+        .expect("budget");
+        for index in 0..committed_blocks {
+            let id = budget
+                .reserve(format!("committed:{index}"), BLOCK_BYTES)
+                .unwrap();
+            budget.commit(id).unwrap();
+        }
+        for index in 0..pending_blocks {
+            let id = budget
+                .reserve(format!("pending:{index}"), BLOCK_BYTES)
+                .unwrap();
+            budget.commit(id).unwrap();
+            budget.mark_pending_release(id).unwrap();
+        }
+        budget.snapshot().unwrap()
+    }
+
+    fn context() -> GpuAdmissionContext {
+        GpuAdmissionContext {
+            operational_state: GpuOperationalState::Ready,
+            operational_generation: 1,
+            operational_reason: None,
+            runtime_initialized: true,
+            execution_usable: true,
+            native_paged_kv_capability: R12CapabilityState::Supported,
+            native_paged_kv_reason: Some("probe and context verified".to_string()),
+            runtime_device: Some(device()),
+            configured_device_selector: Some("cuda:0".to_string()),
+            manager_device_matches_runtime: true,
+            block_tokens: 3,
+            block_bytes: BLOCK_BYTES,
+            context_per_sequence: 64,
+            sequence_max: 2,
+            active_sequences: Vec::new(),
+            next_free_sequence_slot: Some(0),
+            reusable_free_blocks: 0,
+            free_blocks: 0,
+            blocked_free_blocks: 0,
+            pending_release_blocks: 0,
+            budget: budget(8, 0, 0),
+            eviction_policy: CudaPagedKvEvictionPolicy::EvictFreeLru,
+        }
+    }
+
+    fn begin(sequence: Option<u32>, tokens: u32) -> GpuPagedKvAdmissionRequest {
+        GpuPagedKvAdmissionRequest::BeginSequence {
+            sequence,
+            required_tokens: tokens,
+            device_selector: Some("cuda:0".to_string()),
+        }
+    }
+
+    fn decode(sequence: u32, tokens: u32) -> GpuPagedKvAdmissionRequest {
+        GpuPagedKvAdmissionRequest::DecodeSequence {
+            sequence,
+            continuation_tokens: tokens,
+            device_selector: Some("cuda:0".to_string()),
+        }
+    }
+
+    #[test]
+    fn accepts_ready_request_with_reusable_blocks_and_conservative_budget() {
+        let mut ctx = context();
+        ctx.reusable_free_blocks = 2;
+        ctx.free_blocks = 2;
+        ctx.budget = budget(4, 2, 0); // 2 used free blocks, 2 capacity left
+        let decision = evaluate_gpu_paged_kv_admission(&ctx, &begin(None, 12));
+        // 12 tokens / 3 = 4 blocks; 2 reused, 2 new blocks fit available capacity.
+        assert!(decision.accepted, "{decision:?}");
+        assert_eq!(decision.reusable_free_blocks_applied, 2);
+        assert_eq!(decision.new_blocks_required, 2);
+        assert_eq!(decision.new_bytes_required, 2 * BLOCK_BYTES);
+        assert!(decision.notes.iter().any(|note| note.contains("reservation boundary")));
+    }
+
+    #[test]
+    fn rejects_non_ready_states_before_anything_else() {
+        for state in [
+            GpuOperationalState::Uninitialized,
+            GpuOperationalState::Initializing,
+            GpuOperationalState::Degraded,
+            GpuOperationalState::Draining,
+            GpuOperationalState::CleaningUp,
+            GpuOperationalState::Shutdown,
+            GpuOperationalState::Failed,
+        ] {
+            let mut ctx = context();
+            ctx.operational_state = state;
+            ctx.operational_reason = Some("last fault".to_string());
+            let decision = evaluate_gpu_paged_kv_admission(&ctx, &begin(None, 3));
+            assert!(!decision.accepted);
+            let rejection = decision.rejection.unwrap();
+            assert_eq!(rejection.code, GpuAdmissionRejectionCode::RuntimeNotReady);
+            assert_eq!(rejection.operational_state, Some(state));
+            assert!(rejection.message.contains(state.label()));
+        }
+    }
+
+    #[test]
+    fn rejects_unverified_or_unsupported_capability() {
+        let mut ctx = context();
+        ctx.native_paged_kv_capability = R12CapabilityState::RequiresProbe;
+        ctx.native_paged_kv_reason = Some("no native probe yet".to_string());
+        let decision = evaluate_gpu_paged_kv_admission(&ctx, &begin(None, 3));
+        assert_eq!(
+            decision.rejection.unwrap().code,
+            GpuAdmissionRejectionCode::CapabilityUnavailable
+        );
+        assert!(decision.notes.iter().any(|note| note.contains("outside this ledger")));
+
+        let mut ctx = context();
+        ctx.runtime_initialized = false;
+        ctx.execution_usable = false;
+        let decision = evaluate_gpu_paged_kv_admission(&ctx, &begin(None, 3));
+        assert_eq!(
+            decision.rejection.unwrap().code,
+            GpuAdmissionRejectionCode::CapabilityUnavailable
+        );
+
+        let mut ctx = context();
+        ctx.native_paged_kv_capability = R12CapabilityState::Unsupported;
+        ctx.native_paged_kv_reason = Some("missing native proc".to_string());
+        let decision = evaluate_gpu_paged_kv_admission(&ctx, &begin(None, 3));
+        let rejection = decision.rejection.unwrap();
+        assert_eq!(rejection.code, GpuAdmissionRejectionCode::CapabilityUnavailable);
+        assert!(rejection.message.contains("missing native proc"));
+    }
+
+    #[test]
+    fn validates_device_identity_and_manager_identity() {
+        let mut ctx = context();
+        ctx.configured_device_selector = Some("cuda:1".to_string());
+        let decision = evaluate_gpu_paged_kv_admission(&ctx, &begin(None, 3));
+        assert_eq!(decision.rejection.unwrap().code, GpuAdmissionRejectionCode::DeviceMismatch);
+
+        let mut ctx = context();
+        ctx.manager_device_matches_runtime = false;
+        let decision = evaluate_gpu_paged_kv_admission(&ctx, &begin(None, 3));
+        assert_eq!(
+            decision.rejection.unwrap().code,
+            GpuAdmissionRejectionCode::DeviceMismatch
+        );
+
+        let ctx = context();
+        let request = GpuPagedKvAdmissionRequest::BeginSequence {
+            sequence: None,
+            required_tokens: 3,
+            device_selector: Some("GPU-OTHER".to_string()),
+        };
+        let decision = evaluate_gpu_paged_kv_admission(&ctx, &request);
+        assert_eq!(decision.rejection.unwrap().code, GpuAdmissionRejectionCode::DeviceMismatch);
+
+        let mut ctx = context();
+        ctx.runtime_device = None;
+        let decision = evaluate_gpu_paged_kv_admission(&ctx, &begin(None, 3));
+        assert_eq!(
+            decision.rejection.unwrap().code,
+            GpuAdmissionRejectionCode::CapabilityUnavailable
+        );
+    }
+
+    #[test]
+    fn validates_context_geometry_and_sequence_slots() {
+        let ctx = context();
+        let decision = evaluate_gpu_paged_kv_admission(&ctx, &begin(None, 65));
+        assert_eq!(decision.rejection.unwrap().code, GpuAdmissionRejectionCode::ContextLimitExceeded);
+
+        let decision = evaluate_gpu_paged_kv_admission(&ctx, &begin(Some(2), 3));
+        assert_eq!(decision.rejection.unwrap().code, GpuAdmissionRejectionCode::InvalidSequence);
+
+        let mut full = context();
+        full.active_sequences = vec![
+            GpuAdmissionSequenceState { sequence: 0, capacity_tokens: 3, committed_tokens: 3, blocks: 1 },
+            GpuAdmissionSequenceState { sequence: 1, capacity_tokens: 3, committed_tokens: 3, blocks: 1 },
+        ];
+        full.next_free_sequence_slot = None;
+        let decision = evaluate_gpu_paged_kv_admission(&full, &begin(None, 3));
+        assert_eq!(decision.rejection.unwrap().code, GpuAdmissionRejectionCode::SequenceSlotUnavailable);
+
+        let decision = evaluate_gpu_paged_kv_admission(&full, &begin(Some(1), 3));
+        assert_eq!(decision.rejection.unwrap().code, GpuAdmissionRejectionCode::SequenceSlotUnavailable);
+
+        let mut bad = context();
+        bad.block_bytes = 0;
+        let decision = evaluate_gpu_paged_kv_admission(&bad, &begin(None, 3));
+        assert_eq!(decision.rejection.unwrap().code, GpuAdmissionRejectionCode::BlockGeometryInvalid);
+
+        let decision = evaluate_gpu_paged_kv_admission(&ctx, &decode(0, 1));
+        assert_eq!(decision.rejection.unwrap().code, GpuAdmissionRejectionCode::InvalidSequence);
+
+        let decision = evaluate_gpu_paged_kv_admission(
+            &ctx,
+            &GpuPagedKvAdmissionRequest::AllocateBlocks { blocks: 1, device_selector: None },
+        );
+        assert!(decision.accepted);
+    }
+
+    #[test]
+    fn decode_extension_computes_only_new_blocks_and_respects_context() {
+        let mut ctx = context();
+        ctx.active_sequences = vec![GpuAdmissionSequenceState {
+            sequence: 0,
+            capacity_tokens: 9,
+            committed_tokens: 8,
+            blocks: 3,
+        }];
+        let decision = evaluate_gpu_paged_kv_admission(&ctx, &decode(0, 1));
+        assert!(decision.accepted, "{decision:?}");
+        assert_eq!(decision.new_blocks_required, 0);
+        assert_eq!(decision.reusable_free_blocks_applied, 0);
+
+        let mut ctx2 = ctx.clone();
+        ctx2.reusable_free_blocks = 1;
+        let decision = evaluate_gpu_paged_kv_admission(&ctx2, &decode(0, 4));
+        // committed 8 + 4 = 12 => 4 blocks; 1 new block covered by reuse.
+        assert!(decision.accepted, "{decision:?}");
+        assert_eq!(decision.reusable_free_blocks_applied, 1);
+        assert_eq!(decision.new_blocks_required, 0);
+
+        let decision = evaluate_gpu_paged_kv_admission(&ctx, &decode(0, 57));
+        assert_eq!(decision.rejection.unwrap().code, GpuAdmissionRejectionCode::ContextLimitExceeded);
+    }
+
+    #[test]
+    fn budget_rejection_is_explicit_and_accounts_for_pending_release_bytes() {
+        let ctx = context();
+        // Capacity 4 blocks, 3 committed blocks => only 1 block available.
+        let mut low = ctx.clone();
+        low.budget = budget(4, 3, 0);
+        let decision = evaluate_gpu_paged_kv_admission(&low, &begin(None, 6)); // needs 2 blocks
+        let rejection = decision.rejection.expect("budget rejection");
+        assert_eq!(rejection.code, GpuAdmissionRejectionCode::BudgetInsufficient);
+        assert!(rejection.message.contains("budget"));
+        assert_eq!(rejection.required_new_blocks, 2);
+        assert_eq!(rejection.required_new_bytes, 2 * BLOCK_BYTES);
+        assert_eq!(rejection.available_bytes, Some(BLOCK_BYTES));
+
+        // With 1 block pending release (charged), the extra capacity is not
+        // assumed available: 2 used committed + 1 pending = 3 used, 1 available.
+        let mut pending = ctx.clone();
+        pending.budget = budget(4, 2, 1);
+        let decision = evaluate_gpu_paged_kv_admission(&pending, &begin(None, 6));
+        let rejection = decision.rejection.expect("pending rejection");
+        assert_eq!(rejection.code, GpuAdmissionRejectionCode::PendingReleaseReserved);
+        assert_eq!(rejection.pending_release_bytes, Some(BLOCK_BYTES));
+        assert!(rejection.message.contains("pending_release_bytes=86016"));
+
+        // One more capacity slot is enough; pending remains charged but is not
+        // needed once the request fits the 2 available blocks.
+        let mut fits = ctx.clone();
+        fits.budget = budget(5, 2, 1);
+        let decision = evaluate_gpu_paged_kv_admission(&fits, &begin(None, 6));
+        assert!(decision.accepted, "{decision:?}");
+        assert_eq!(decision.pending_release_bytes_reserved, BLOCK_BYTES);
+        assert_eq!(decision.new_blocks_required, 2);
+
+        // Pending bytes are not counted as reusable blocks; blocked free blocks
+        // are not usable either.
+        let mut blocked = ctx.clone();
+        // One mapped block + one free block blocked by a lease fill capacity.
+        blocked.budget = budget(2, 2, 0);
+        blocked.blocked_free_blocks = 1;
+        blocked.free_blocks = 1;
+        blocked.reusable_free_blocks = 0;
+        blocked.active_sequences = vec![GpuAdmissionSequenceState {
+            sequence: 0,
+            capacity_tokens: 3,
+            committed_tokens: 3,
+            blocks: 1,
+        }];
+        let decision = evaluate_gpu_paged_kv_admission(&blocked, &decode(0, 3));
+        let rejection = decision.rejection.expect("needs one new block");
+        assert_eq!(rejection.code, GpuAdmissionRejectionCode::BudgetInsufficient);
+        assert_eq!(rejection.reusable_free_blocks_available, Some(0));
+        assert_eq!(rejection.available_bytes, Some(0));
+
+        let mut zero_tokens = ctx.clone();
+        zero_tokens.active_sequences = vec![GpuAdmissionSequenceState {
+            sequence: 0,
+            capacity_tokens: 3,
+            committed_tokens: 3,
+            blocks: 1,
+        }];
+        let decision = evaluate_gpu_paged_kv_admission(&zero_tokens, &decode(0, 0));
+        assert_eq!(
+            decision.rejection.unwrap().code,
+            GpuAdmissionRejectionCode::InvalidConfiguration
+        );
+    }
+
+    #[test]
+    fn admission_state_counts_and_boundary_rejections_are_bounded() {
+        let ctx = context();
+        let mut state = GpuAdmissionState::new();
+        let accepted = evaluate_gpu_paged_kv_admission(&ctx, &begin(None, 3));
+        assert!(accepted.accepted);
+        state.record_decision(accepted);
+        let mut low_ctx = context();
+        low_ctx.budget = budget(1, 1, 0);
+        let rejected = evaluate_gpu_paged_kv_admission(&low_ctx, &begin(None, 3));
+        assert!(!rejected.accepted);
+        state.record_decision(rejected);
+        state.record_boundary_rejection("begin_sequence", "reservation rejected by budget");
+        let snapshot = state.snapshot();
+        assert_eq!(snapshot.requests_total, 2);
+        assert_eq!(snapshot.accepted_total, 1);
+        assert_eq!(snapshot.rejected_total, 1);
+        assert_eq!(snapshot.boundary_rejections_total, 1);
+        assert_eq!(
+            snapshot.rejection_counts.get("budget_insufficient"),
+            Some(&1)
+        );
+        assert!(snapshot.last_rejection.is_some());
+        assert!(snapshot.last_boundary_rejection.as_ref().is_some_and(|text| text.contains("reservation")));
+        assert!(snapshot.last_decision.is_some());
+        assert!(snapshot.notes.iter().any(|note| note.contains("authoritative")));
+    }
+}
