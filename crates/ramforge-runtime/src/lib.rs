@@ -43,6 +43,7 @@ pub mod execution_intel;
 pub mod execution_profile;
 pub mod forgecore;
 pub mod gpu_observability;
+pub mod gpu_operational;
 pub mod gpu_runtime;
 pub mod graph_manifest;
 pub mod inference;
@@ -243,10 +244,17 @@ pub use crate::device_budget::{
     DeviceBudgetSnapshot, DeviceBudgetTransitionKind, DeviceMemoryBudget, DeviceReservationState,
     DEVICE_BUDGET_AUDIT_CAPACITY, DEVICE_BUDGET_SCHEMA_VERSION,
 };
+pub use crate::gpu_operational::{
+    GpuCapabilityAssessment, GpuDeviceReadiness, GpuOperationalError, GpuOperationalFault,
+    GpuOperationalSnapshot, GpuOperationalState, GpuOperationalTracker, GpuOperationalTransition,
+    GpuOperationalTrigger, GpuRecoveryOutcome, GPU_OPERATIONAL_HISTORY_CAPACITY,
+    GPU_OPERATIONAL_SCHEMA_VERSION,
+};
 pub use crate::gpu_runtime::{
-    loaded_cuda_library_paths, GpuAdapterError, GpuDeviceSnapshot, GpuMemorySnapshot,
-    GpuRuntimeStatsSnapshot, R12CapabilityState, R12GpuRuntime, R12GpuRuntimeReport,
-    R12PagedKvProbeResult, R12_4_NATIVE_UPSTREAM_PIN, R12_4_REFERENCE_CUDA_ARTIFACT_SHA256,
+    discover_r12_gpu, loaded_cuda_library_paths, GpuAdapterError, GpuDeviceCapabilitiesSnapshot,
+    GpuDeviceSnapshot, GpuMemorySnapshot, GpuRuntimeStatsSnapshot, R12CapabilityState,
+    R12GpuDiscoveryReport, R12GpuRuntime, R12GpuRuntimeReport, R12PagedKvProbeResult,
+    R12_4_NATIVE_UPSTREAM_PIN, R12_4_REFERENCE_CUDA_ARTIFACT_SHA256,
     R12_GPU_ADAPTER_SCHEMA_VERSION, R12_NATIVE_REQUIRED_PROCS,
 };
 pub use crate::weight_streaming::{

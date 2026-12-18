@@ -12,8 +12,9 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use forge_core::{
-    GpuBackend, GpuDeviceId, GpuDeviceInfo, GpuDeviceKind, GpuError, GpuMemoryInfo, GpuPagedKv,
-    GpuPagedKvLayout, GpuRuntime, GpuRuntimeStats,
+    GpuBackend, GpuCapability, GpuDeviceCapabilities, GpuDeviceId, GpuDeviceInfo, GpuDeviceKind,
+    GpuDeviceState, GpuError, GpuMemoryInfo, GpuPagedKv, GpuPagedKvLayout, GpuRuntime,
+    GpuRuntimeStats,
 };
 
 pub const R12_GPU_ADAPTER_SCHEMA_VERSION: u32 = 1;
@@ -114,6 +115,53 @@ impl R12CapabilityState {
     }
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GpuDeviceCapabilitiesSnapshot {
+    pub bits: u64,
+    pub host_pageable: bool,
+    pub host_pinned: bool,
+    pub device_memory: bool,
+    pub async_transfers: bool,
+    pub device_to_device: bool,
+    pub streams: bool,
+    pub events: bool,
+    pub host_registration: bool,
+    pub device_registration: bool,
+    pub peer_to_peer: bool,
+    pub unified_memory: bool,
+    pub host_to_host: bool,
+}
+
+impl From<GpuDeviceCapabilities> for GpuDeviceCapabilitiesSnapshot {
+    fn from(capabilities: GpuDeviceCapabilities) -> Self {
+        Self {
+            bits: capabilities.bits(),
+            host_pageable: capabilities.contains(GpuCapability::HostPageable),
+            host_pinned: capabilities.contains(GpuCapability::HostPinned),
+            device_memory: capabilities.contains(GpuCapability::DeviceMemory),
+            async_transfers: capabilities.contains(GpuCapability::AsyncTransfers),
+            device_to_device: capabilities.contains(GpuCapability::DeviceToDevice),
+            streams: capabilities.contains(GpuCapability::Streams),
+            events: capabilities.contains(GpuCapability::Events),
+            host_registration: capabilities.contains(GpuCapability::HostRegistration),
+            device_registration: capabilities.contains(GpuCapability::DeviceRegistration),
+            peer_to_peer: capabilities.contains(GpuCapability::PeerToPeer),
+            unified_memory: capabilities.contains(GpuCapability::UnifiedMemory),
+            host_to_host: capabilities.contains(GpuCapability::HostToHost),
+        }
+    }
+}
+
+fn gpu_device_state_label(state: GpuDeviceState) -> &'static str {
+    match state {
+        GpuDeviceState::Discovered => "discovered",
+        GpuDeviceState::Initialized => "initialized",
+        GpuDeviceState::Available => "available",
+        GpuDeviceState::Unavailable => "unavailable",
+        GpuDeviceState::Faulted => "faulted",
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GpuDeviceSnapshot {
     pub index: u32,
@@ -132,6 +180,12 @@ pub struct GpuDeviceSnapshot {
     pub available: bool,
     pub healthy: bool,
     pub last_error: String,
+    #[serde(default)]
+    pub state: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub capabilities: GpuDeviceCapabilitiesSnapshot,
 }
 
 impl GpuDeviceSnapshot {
@@ -153,7 +207,34 @@ impl GpuDeviceSnapshot {
             available: info.available,
             healthy: info.healthy,
             last_error: info.last_error.clone(),
+            state: gpu_device_state_label(info.state).to_string(),
+            description: info.description.clone(),
+            capabilities: info.capabilities.into(),
         }
+    }
+
+    /// Match the same safe public selector forms as `R12GpuRuntime::open`
+    /// (`cuda:N`, ordinal/index, name/UUID/backend substring, or generic).
+    pub fn matches_selector(&self, value: &str) -> bool {
+        let value = value.trim();
+        if value.is_empty()
+            || value.eq_ignore_ascii_case("auto")
+            || value.eq_ignore_ascii_case("cuda")
+            || value.eq_ignore_ascii_case("gpu")
+        {
+            return true;
+        }
+        let lower = value.to_ascii_lowercase();
+        let numeric = lower
+            .strip_prefix("cuda:")
+            .or_else(|| lower.strip_prefix("gpu:"))
+            .unwrap_or(&lower)
+            .parse::<u32>()
+            .ok();
+        numeric.is_some_and(|index| self.index == index || self.ordinal == index)
+            || self.name.to_ascii_lowercase().contains(&lower)
+            || (!self.uuid.is_empty() && self.uuid.to_ascii_lowercase().contains(&lower))
+            || self.backend_name.eq_ignore_ascii_case(value)
     }
 }
 
@@ -227,6 +308,132 @@ impl From<GpuRuntimeStats> for GpuRuntimeStatsSnapshot {
     }
 }
 
+/// Read-only R12 GPU device/driver discovery result. This never initializes a
+/// device or opens a native object; runtime_initialized/execution_usable stay
+/// false and R12.4 paged-KV capability remains `requires_probe` until an
+/// explicit live runtime probe succeeds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct R12GpuDiscoveryReport {
+    pub schema_version: u32,
+    pub selector: Option<String>,
+    pub driver_available: bool,
+    pub driver_version: i32,
+    pub runtime_contract_version: u32,
+    pub cuda_device_count: u32,
+    pub cuda_devices: Vec<GpuDeviceSnapshot>,
+    pub selected_device: Option<GpuDeviceSnapshot>,
+    pub selection_error: Option<String>,
+    pub runtime_initialized: bool,
+    pub execution_usable: bool,
+    pub native_paged_kv_capability: R12CapabilityState,
+    pub native_paged_kv_reason: String,
+    pub loaded_cuda_library_paths: Vec<String>,
+    pub loaded_cuda_library_sha256: Option<String>,
+    pub notes: Vec<String>,
+}
+
+/// Discover CUDA devices/driver facts through forgeCORE's safe public runtime
+/// API without calling `initialize_device`, `GpuPagedKv::open` or any probe that
+/// mutates device state.
+pub fn discover_r12_gpu(selector: Option<&str>) -> Result<R12GpuDiscoveryReport, GpuAdapterError> {
+    let runtime = GpuRuntime::new().map_err(GpuAdapterError::from)?;
+    let driver = runtime.driver_info().map_err(GpuAdapterError::from)?;
+    let devices = runtime.devices().map_err(GpuAdapterError::from)?;
+    let cuda_devices = devices
+        .into_iter()
+        .filter(|device| {
+            matches!(device.backend, GpuBackend::Cuda)
+                && matches!(
+                    device.kind,
+                    GpuDeviceKind::Gpu | GpuDeviceKind::IntegratedGpu
+                )
+        })
+        .map(|device| GpuDeviceSnapshot::from_info(&device))
+        .collect::<Vec<_>>();
+    let wanted = selector.map(str::trim).filter(|value| !value.is_empty());
+    let (selected_device, selection_error) = if cuda_devices.is_empty() {
+        (
+            None,
+            Some("no CUDA device is exposed by forgeCORE's R12.0 GPU runtime".to_string()),
+        )
+    } else {
+        match wanted {
+            None | Some("auto") | Some("cuda") | Some("gpu") => (
+                cuda_devices
+                    .iter()
+                    .find(|device| device.available && device.healthy)
+                    .or_else(|| cuda_devices.first())
+                    .cloned(),
+                None,
+            ),
+            Some(value) => {
+                let mut found = cuda_devices
+                    .iter()
+                    .filter(|device| device.matches_selector(value));
+                let first = found.next().cloned();
+                match first {
+                    None => (
+                        None,
+                        Some(format!(
+                            "CUDA device selector '{value}' matched no R12.0 CUDA device"
+                        )),
+                    ),
+                    Some(device) => {
+                        if found.next().is_some() {
+                            (
+                                None,
+                                Some(format!(
+                                    "CUDA device selector '{value}' is ambiguous; use cuda:N"
+                                )),
+                            )
+                        } else {
+                            (Some(device), None)
+                        }
+                    }
+                }
+            }
+        }
+    };
+    let paths = loaded_cuda_library_paths();
+    let sha256 = paths.first().and_then(|path| sha256_file(path).ok());
+    let native_paged_kv_capability = if selected_device.is_some() {
+        R12CapabilityState::RequiresProbe
+    } else {
+        R12CapabilityState::Unavailable
+    };
+    let native_paged_kv_reason = if selected_device.is_some() {
+        "device discovery alone does not establish R12.4 paged-KV procedure support; an explicit initialized runtime probe is required"
+            .to_string()
+    } else {
+        selection_error
+            .clone()
+            .unwrap_or_else(|| "no selected CUDA device".to_string())
+    };
+    Ok(R12GpuDiscoveryReport {
+        schema_version: R12_GPU_ADAPTER_SCHEMA_VERSION,
+        selector: wanted.map(str::to_string),
+        driver_available: driver.available,
+        driver_version: driver.version,
+        runtime_contract_version: GpuRuntime::contract_version(),
+        cuda_device_count: cuda_devices.len() as u32,
+        cuda_devices,
+        selected_device,
+        selection_error,
+        runtime_initialized: false,
+        execution_usable: false,
+        native_paged_kv_capability,
+        native_paged_kv_reason,
+        loaded_cuda_library_paths: paths,
+        loaded_cuda_library_sha256: sha256,
+        notes: vec![
+            "Read-only forgeCORE device discovery: no device initialization, allocation or native paged-KV probe was performed."
+                .to_string(),
+            "Discovery does not imply execution usability or R12.4 native procedure support."
+                .to_string(),
+        ],
+    })
+}
+
 /// Result of an actual R12.4 paged-KV native procedure probe.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct R12PagedKvProbeResult {
@@ -291,22 +498,9 @@ impl R12GpuRuntime {
                     GpuAdapterError::DeviceUnavailable("no CUDA device selected".to_string())
                 })?,
             Some(value) => {
-                let lower = value.to_ascii_lowercase();
-                let numeric = lower
-                    .strip_prefix("cuda:")
-                    .or_else(|| lower.strip_prefix("gpu:"))
-                    .unwrap_or(&lower)
-                    .parse::<u32>()
-                    .ok();
-                let matches = |device: &GpuDeviceInfo| {
-                    numeric
-                        .is_some_and(|index| device.id.index() == index || device.ordinal == index)
-                        || device.name.to_ascii_lowercase().contains(&lower)
-                        || (!device.uuid.is_empty()
-                            && device.uuid.to_ascii_lowercase().contains(&lower))
-                        || device.backend_name.eq_ignore_ascii_case(value)
-                };
-                let mut found = cuda_devices.iter().filter(|device| matches(device));
+                let mut found = cuda_devices
+                    .iter()
+                    .filter(|device| GpuDeviceSnapshot::from_info(device).matches_selector(value));
                 let first = found.next().cloned().ok_or_else(|| {
                     GpuAdapterError::DeviceUnavailable(format!(
                         "CUDA device selector '{value}' matched no R12.0 CUDA device"
@@ -323,11 +517,12 @@ impl R12GpuRuntime {
         let initialized = runtime
             .initialize_device(selected.id)
             .map_err(GpuAdapterError::from)?;
-        if !initialized.available || !initialized.healthy {
+        if !initialized.initialized || !initialized.available || !initialized.healthy {
             return Err(GpuAdapterError::DeviceUnavailable(format!(
-                "CUDA device {} ({}) is not available/healthy: {}",
+                "CUDA device {} ({}) is not initialized/available/healthy (state={}): {}",
                 initialized.id.index(),
                 initialized.name,
+                gpu_device_state_label(initialized.state),
                 initialized.last_error
             )));
         }
