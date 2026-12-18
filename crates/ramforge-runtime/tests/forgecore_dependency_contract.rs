@@ -7,7 +7,7 @@
 
 use std::path::PathBuf;
 
-const EXPECTED_FORGECORE_REV: &str = "113d30febbec9542a14460d1033fd71aaea13908";
+const EXPECTED_FORGECORE_REV: &str = "c7d80731e0aabf830e402f87699c1d6dacb0509f";
 const FORGECORE_GIT_URL: &str = "https://github.com/NeonMC23/forgeCORE.git";
 
 fn workspace_root() -> PathBuf {
