@@ -5,8 +5,9 @@ Last consolidated: 2026-12-06
 Last R9 update: 2026-12-07
 Last R10 planning: 2026-12-07
 Last R10 implementation: 2026-12-07
-Native pin: `7fe450e19305b828c199d602c23a8337aaa1f03b`
-forgeCORE: `a58f8d7`
+Last R12.4 M1 update: 2026-12-18
+Native pin: `7fe450e19305b828c199d602c23a8337aaa1f03b` (forgeCORE 11-patch R12.4 series)
+forgeCORE: `c7d80731e0aabf830e402f87699c1d6dacb0509f`
 Root forge: `1ff9cda`
 
 This document is the single source of truth for RAMforge's current state,
@@ -88,6 +89,7 @@ direction is not merely "run a model", but:
 | R11.5 — Paged KV cache & context memory engine | implemented (host-side) | Bounded host paged KV manager integrated with `SharedMemoryBudget`; block tables, prefix sharing/COW/retention, eviction policies, rollback/cleanup and synthetic + real-model pressure evidence. Native attention integration, GPU/VRAM KV residency/transfer and long-context inference are not implemented; R11.4 identifier is occupied by the forgeCORE expert-boundary milestone |
 | R11.6 — Native KV state cache & context checkpointing | implemented (host snapshot orchestration) | Bounded native serialized KV sequence-state cache over forgeCORE `seq_state_size`/`export_seq_state`/`import_seq_state`, integrated with `SharedMemoryBudget` (`kv:native_state:*`) and `InferenceService::generate`; real Qwen2.5-1.5B and DeepSeek-Coder-V2-Lite restore/equivalence/cleanup evidence. Native paged KV, GPU/VRAM KV transfer, dense weight streaming and dynamic streamed-expert binding remain blocked on forgeCORE public contracts; no native paged attention is claimed |
 | R11.7 — Native streaming execution integration | implemented (real native lifecycle wiring) | Async R11.3 expert boundary installed in `InferenceService` real decode with actual-routing demand callbacks; optional static placement proves native consumption for selected slices; R11.6 native KV snapshot cache shares one `SharedMemoryBudget`; cooperative cancellation, injected-failure cleanup and DeepSeek-Coder-V2-Lite real evidence. Unbound live expert demand still falls back to native model storage; dynamic per-layer binding, dense weight handoff and native paged KV remain blocked on public forgeCORE contracts |
+| R12.4 M1 — forgeCORE adoption & native CUDA paged-KV integration | implemented (narrow vertical slice) | Adopted reachable forgeCORE `c7d80731...`; fresh verified 11-patch native CPU/CUDA build; safe owner-thread `R12GpuRuntime` adapter, separate `DeviceMemoryBudget` VRAM ledger, `CudaPagedKvManager` unique-mutable-block policy and opt-in `InferenceService`/CLI `kv cuda-paged-bench` integration. Real Qwen2.5-1.5B Q4_0 F16 full-GPU behavioral/remapping/corruption/lifecycle evidence on RTX 3050; `tiny-qwen2moe` fixture lifecycle; cancellation/extension-failure/negative table/lease/cleanup tests. No GPU COW/prefix sharing, quantized KV, MLA/SWA/PLE, DeepSeek/Qwen2.5-7B GPU paged KV, async kernel cancellation, dense model streaming, quantized CUDA experts or performance claim. R12.2 dense remains standalone F32; R12.3 experts hardware-validated F32 tiny fixture only. Evidence: `docs/research/R12_4_CUDA_PAGED_KV/` |
 
 ## 2.2 Current test and evidence baseline
 
@@ -5774,7 +5776,7 @@ a written technical/evidence case.
 - In-flight interruption: forgeCORE abort contract; native callback is CPU-only
   and CUDA has no abort registration.
 - Native eviction/reclaim: native release API and observation.
-- Controlled CPU/GPU out-of-core streaming: ForgeCore-supported streaming path.
+- Controlled CPU/GPU out-of-core streaming: forgeCORE provides R12.0 device primitives and R12.2 standalone F32 dense matrices, and R12.4 model-level external paged KV for the documented scope; model-level dense weight streaming, quantized dense support, GPU paged-KV COW/prefix sharing, quantized KV and mixed placement remain open forgeCORE contracts.
 - Dynamic weight/KV migration: native relocation API.
 - Expert movement: native expert allocation/transfer API.
 - Multi-GPU: real hardware and per-device capability.
@@ -5843,6 +5845,8 @@ falsely assigning it to R9/R10.
   `docs/research/R11_6_NATIVE_KV_STATE_CACHE/FORGECORE_CAPABILITY_AND_BLOCKERS.md`
 - R11.7: `docs/research/R11_7_NATIVE_STREAMING_EXECUTION/`,
   `docs/research/R11_7_NATIVE_STREAMING_EXECUTION/FORGECORE_NATIVE_STREAMING_CONTRACT.md`
+- R12.4 M1: `docs/research/R12_4_CUDA_PAGED_KV/`,
+  `docs/research/R12_4_CUDA_PAGED_KV/results/qwen1_5b_cuda_paged_kv.json`
 - Unified runtime handoff:
   `docs/handoff/R7_R8_R9_UNIFIED_RUNTIME_2026-12-06.md`
 
@@ -5863,6 +5867,32 @@ and R11.5's host paged KV engine remain in their directories. Dynamic per-layer
 streamed expert binding, dense weight buffer handoff, native paged KV attention
 and GPU/VRAM KV residency/transfer remain unimplemented and blocked on the
 public forgeCORE contracts recorded in the R11.7 companion audit.
+
+Current verification baseline (R12.4 M1 CUDA paged-KV vertical slice,
+2026-12-18, code revision `1596edb`):
+
+```text
+cargo test --workspace --locked
+1225 passed; 0 failed; 99 ignored
+
+cuda_paged_kv_real (real RTX 3050, ignored GPU suite): 4 passed
+preserved R11.6 Qwen native KV state regression: 3 passed
+preserved R11.7 DeepSeek CPU streaming execution regression: 1 passed
+```
+
+R12.4 M1 adopts forgeCORE
+`c7d80731e0aabf830e402f87699c1d6dacb0509f`, verifies the fresh 11-patch
+native CPU/CUDA build and required R12.2-R12.4 symbols, adds safe owner-thread
+GPU adapter/VRAM reservation accounting/model-level CUDA paged-KV policy and
+opts into Qwen2.5-1.5B Q4_0 F16 paged KV in `InferenceService`/CLI. Real
+RTX 3050 behavioral (argmax equal, top-10 overlap >=8, logit diff bounded by
+`1.5*flash-vs-nonflash spread + 0.25`), zero-diff block remapping, corruption
+proof, native counters/copied bytes=0 and zero-residue cleanup pass. GPU
+prefix-sharing/COW, quantized KV, MLA/SWA/PLE, mixed placement,
+DeepSeek/Qwen2.5-7B GPU paged KV, model-level dense CUDA streaming, quantized
+CUDA experts, async kernel cancellation and performance claims remain
+unimplemented; later stages are not marked complete. Evidence:
+`docs/research/R12_4_CUDA_PAGED_KV/`.
 
 R7/R8 real hardware tests and transfer measurements are recorded in their
 correction handoffs. R9 has genuine legacy CPU out-of-core evidence; ForgeCore

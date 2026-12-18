@@ -1,6 +1,6 @@
 # forgeCORE → RAMforge integration contract
 
-**Status:** current reference (2026-12-16).
+**Status:** current reference (2026-12-18; forgeCORE R12.4 adoption).
 
 RAMforge consumes the safe Rust facade of the independent
 [forgeCORE](https://github.com/NeonMC23/forgeCORE) repository. This document
@@ -14,7 +14,7 @@ RAMforge declares one direct forgeCORE dependency in the workspace manifest:
 
 ```toml
 [workspace.dependencies]
-forge-core = { git = "https://github.com/NeonMC23/forgeCORE.git", rev = "113d30febbec9542a14460d1033fd71aaea13908", package = "forge-core" }
+forge-core = { git = "https://github.com/NeonMC23/forgeCORE.git", rev = "c7d80731e0aabf830e402f87699c1d6dacb0509f", package = "forge-core" }
 ```
 
 - The revision is an **immutable full 40-character commit SHA**, not a branch
@@ -64,6 +64,8 @@ generated ABI constants, or raw `forge_sys` symbols.
 | Observation and diagnostics | `ContextOptions::{trace, routing}`, `ContextTraceOptions`, `TraceEvent`/`TraceSummary`, `NodeDispatchOptions`/events/summary and `set_dispatch_observer`, `ExpertRoutingOptions`/observations/summary; bounded CPU/pin-specific diagnostics, not proof of reads, faults, or release safety |
 | Expert boundary (contract version 1) | `Model::{expert_info, expert_tensors}`, `ExpertTensorInfo`/`ExpertPlacement`, `Context::{bind_expert_slices, unbind_expert_slices, unbind_all_experts, expert_bindings, set_expert_demand_handler, clear_expert_demand_handler, expert_boundary_events, take_expert_boundary_events, clear_expert_boundary_events, expert_boundary_summary, expert_lifecycle_state}`, `ExpertDemandHandler`, demand/release request/outcome and lifecycle types; CPU host-slab static placement only, callbacks synchronous on the decode thread, shared tensors classified but not bindable, no GPU/VRAM/async-overlap/prefetch claim |
 | CUDA staging (advanced/backend-specific) | `Context` staged-layer/pending/standby/pool/invalidation methods and `forge_core::staging`; requires a matching CUDA native build and returns explicit errors when unsupported |
+| R12.0 GPU runtime adapter | `forge_core::{GpuRuntime, GpuDeviceInfo, GpuBuffer, GpuStreamKind, GpuMemoryAccess, GpuError}` via `ramforge-runtime::gpu_runtime::R12GpuRuntime`; safe owner-thread runtime/device selection, reports, loaded-library inspection and explicit paged-KV procedure probing |
+| R12.4 CUDA paged-KV (model-level) | `forge_core::{GpuPagedKvLayout, GpuPagedKvBlockDescriptor}` and `Context::gpu_paged_kv_*` via `ForgeCoreContextOptions::paged_kv` and `ForgeCoreSession` forwarding methods; RAMforge `CudaPagedKvManager` owns block policy, device reservations and cleanup while forgeCORE owns native resources/generations/leases/observations |
 | Error translation | forgeCORE `Error` and `ResidencyError` are translated into RAMforge's `ForgeCoreAdapterError` domain at the adapter boundary; RAMforge does not parse native internals or depend on private error strings |
 
 `ramforge-runtime` re-exports selected forgeCORE value/event types for CLI and
@@ -79,16 +81,23 @@ prebuilt native tree selected by `FORGE_LLAMA_DIR` (default in
 `scripts/test.sh`: sibling `../native`, then `/var/tmp/forge-native`):
 
 - native upstream pin: `v0.5.0` / `7fe450e19305b828c199d602c23a8337aaa1f03b`;
-- with forgeCORE's tracked `patches/llama-model-residency.patch` applied and
-  `build/bin/libllama.so`/`libggml*.so` present.
+- with forgeCORE's 11-patch series applied (`patches/0001`–`0011`, 29 changed
+  files; R12.4 patch 0011 SHA-256
+  `3775f9d4aaca848b1db51afdba6d2721a821d1c2b61d4c9e2eee3248ad1ca8d3`) and
+  `build/bin/libllama.so`/`libggml*.so` plus
+  `build-cuda/bin/libggml-cuda.so` present.
 
-The native tree is produced by forgeCORE's `scripts/setup-native.sh` (see
-forgeCORE `docs/NATIVE.md`) or reused from an existing build. It does not need
-to be inside the RAMforge repository or checked out as a sibling at build time
-when `FORGE_LLAMA_DIR` is set; the native tree is outside Cargo workspace
-resolution. At runtime/test time, arrange `LD_LIBRARY_PATH` to include
-`$FORGE_LLAMA_DIR/build/bin` (or use `scripts/test.sh`, which does so
-process-locally).
+The native tree is produced by forgeCORE's `scripts/setup-native.sh` and
+`scripts/setup-native-cuda.sh` (see forgeCORE `docs/NATIVE.md`) or reused from
+an existing build. It does not need to be inside the RAMforge repository or
+checked out as a sibling at build time when `FORGE_LLAMA_DIR` is set; the
+native tree is outside Cargo workspace resolution. At runtime/test time,
+arrange `LD_LIBRARY_PATH` to include `$FORGE_LLAMA_DIR/build/bin` for CPU or
+`$FORGE_LLAMA_DIR/build-cuda/bin` plus CUDA runtime libs for CUDA. Run
+`scripts/verify-native-r124.sh --root "$FORGE_LLAMA_DIR"` to verify the source
+pin, applied R12.4-critical hashes, CPU libraries, CUDA artifact SHA-256 and
+required R12.2–R12.4 procedure symbols before GPU validation. CPU-only builds
+remain possible without initializing CUDA.
 
 ## 5. Fresh checkout instructions
 
@@ -149,12 +158,24 @@ GGUF path (`FORGE_TEST_MODEL`, `FORGE_GPTNEOX_MODEL`,
 
 ## 7. Current limits
 
-- Static expert placement is CPU host-slab only; there is no VRAM/device expert
-  tier, async overlap, or within-layer prefetch benefit claim.
+- Static expert placement remains CPU host-slab only; there is no real
+  quantized CUDA expert execution, CUDA expert demand callback, async overlap,
+  or within-layer prefetch benefit claim.
 - CUDA staging requires the matching native CUDA build and hardware; local CPU
   runs do not claim GPU placement.
-- forgeCORE native model/context/KV/backend allocations remain outside
-  RAMforge's `MemoryBudget`, which is a RAMforge-managed logical ledger, not an
-  RSS cap.
-- Intra-decode page eviction and native paged-KV attention integration are not
-  implemented; residency release APIs are between-operation contracts only.
+- forgeCORE native model/context/GPU/backend allocations remain outside
+  RAMforge's host `MemoryBudget`/`SharedMemoryBudget`, which is a
+  RAMforge-managed host logical ledger, not an RSS or VRAM cap. R12.4
+  paged-KV blocks use a separate explicit per-device `DeviceMemoryBudget`
+  reservation ledger; model/context/GPU allocations remain native-owned and
+  outside that ledger.
+- R12.4 model-level CUDA paged-KV is implemented for the documented vertical
+  slice (Qwen2.5-1.5B Q4_0, F16 KV, unique mutable blocks per sequence, full
+  CUDA offload). GPU prefix sharing/COW, quantized KV, MLA/SWA/PLE,
+  multi-sequence sharing, mixed CPU/CUDA paged placement and async
+  cancellation are not implemented. R12.2 dense streaming remains standalone
+  F32 tensors only; R12.3 quantized experts remain unvalidated.
+- R11.6 contiguous native KV snapshot cache cannot be combined with R12.4
+  paged KV; the service rejects that conflict rather than resolving it
+  silently. Intra-decode page eviction and residency release APIs remain
+  between-operation contracts only.

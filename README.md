@@ -998,10 +998,16 @@ A Mistral 7B Q4_K_M GGUF (about 4.37 GB of weights, represented as llama-compati
 ## Build & Test
 
 Cargo resolves `forge-core` from its pinned forgeCORE Git revision and its
-lockfile; no sibling forgeCORE source checkout is required. The native shared
-libraries are supplied separately through `FORGE_LLAMA_DIR`, pointing at the
-pinned llama.cpp/ggml v0.5.0 tree with forgeCORE's tracked patch applied (see
-forgeCORE `docs/NATIVE.md`). `scripts/test.sh` resolves `FORGE_LLAMA_DIR`
+lockfile (`c7d80731e0aabf830e402f87699c1d6dacb0509f`, forgeCORE R12.4); no
+sibling forgeCORE source checkout is required. The native shared libraries are
+supplied separately through `FORGE_LLAMA_DIR`, pointing at the pinned
+llama.cpp/ggml v0.5.0 tree with forgeCORE's 11-patch R12.4 series applied (see
+forgeCORE `docs/NATIVE.md`). Before CUDA validation run
+`scripts/verify-native-r124.sh --root "$FORGE_LLAMA_DIR" --expected-sha256 HEX`
+to verify applied source hashes, CPU libs, CUDA artifact SHA-256 and required
+R12.2–R12.4 procedure symbols. R12.4 model-level CUDA paged-KV is opt-in via
+`ramforge kv cuda-paged-bench` / `InferenceService::with_cuda_paged_kv`; see
+`docs/research/R12_4_CUDA_PAGED_KV/`. `scripts/test.sh` resolves `FORGE_LLAMA_DIR`
 (existing environment value, then a sibling `native/` tree, then
 `/var/tmp/forge-native`) and supplies the process-local `LD_LIBRARY_PATH`
 needed by the shared libraries. When `$FORGE_LLAMA_DIR/models/tiny-llama.gguf`
