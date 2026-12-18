@@ -74,6 +74,18 @@ fn cuda_paged_status_json_is_read_only_and_reports_uninitialized() {
     assert_eq!(value["runtime_initialized"], false);
     assert_eq!(value["execution_usable"], false);
     assert_eq!(value["model_configuration_capability"], "supported");
+    assert_eq!(
+        value["model_configuration_diagnostic"]["code"],
+        "supported"
+    );
+    assert_eq!(
+        value["model_configuration_diagnostic"]["supported_architectures"],
+        serde_json::json!(["llama", "qwen2", "qwen2moe"])
+    );
+    assert_eq!(value["model_configuration_diagnostic"]["block_tokens"], 3);
+    assert!(value["capacity_assessment"].is_object());
+    assert!(value["capacity_assessment"]["code"].as_str().is_some());
+    assert_eq!(value["capacity_assessment"]["schema_version"], 1);
     assert!(value["layout"].is_object());
     assert_eq!(value["admission_evaluated"], false);
     assert!(value["admission_preflight"].is_null());
@@ -118,8 +130,44 @@ fn cuda_paged_status_json_is_read_only_and_reports_uninitialized() {
     let stdout = String::from_utf8_lossy(&human.stdout);
     assert!(stdout.contains("read-only status"), "{stdout}");
     assert!(stdout.contains("state=uninitialized"), "{stdout}");
+    assert!(stdout.contains("model_diagnostic: code=supported"), "{stdout}");
+    assert!(stdout.contains("capacity_assessment: code="), "{stdout}");
     assert!(stdout.contains("runtime_initialized=false"), "{stdout}");
     assert!(stdout.contains("execution_usable=false"), "{stdout}");
     assert!(stdout.contains("evaluated=false"), "{stdout}");
     eprintln!("cuda paged KV read-only status CLI OK: state=uninitialized runtime_initialized=false admission_evaluated=false");
+}
+
+#[test]
+fn cuda_paged_status_rejects_invalid_kv_and_block_config_without_model_load() {
+    for args in [
+        vec![
+            "kv",
+            "cuda-paged-status",
+            "/definitely/not/a/model.gguf",
+            "--kv-type",
+            "q8_0",
+            "--json",
+        ],
+        vec![
+            "kv",
+            "cuda-paged-status",
+            "/definitely/not/a/model.gguf",
+            "--block-tokens",
+            "0",
+            "--json",
+        ],
+    ] {
+        let output = ramforge().args(args).output().expect("run ramforge");
+        assert!(!output.status.success());
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("configuration error"),
+            "expected typed configuration failure, got: {stderr}"
+        );
+        assert!(
+            stderr.contains("quantized KV dtype") || stderr.contains("block_tokens"),
+            "expected specific diagnostic, got: {stderr}"
+        );
+    }
 }
