@@ -1,6 +1,6 @@
 # forgeCORE → RAMforge integration contract
 
-**Status:** current reference (2026-12-18; forgeCORE R12.4 adoption).
+**Status:** current reference (2026-12-18; forgeCORE R12.4 adoption, M1 + M2 paged-KV hardening).
 
 RAMforge consumes the safe Rust facade of the independent
 [forgeCORE](https://github.com/NeonMC23/forgeCORE) repository. This document
@@ -65,7 +65,7 @@ generated ABI constants, or raw `forge_sys` symbols.
 | Expert boundary (contract version 1) | `Model::{expert_info, expert_tensors}`, `ExpertTensorInfo`/`ExpertPlacement`, `Context::{bind_expert_slices, unbind_expert_slices, unbind_all_experts, expert_bindings, set_expert_demand_handler, clear_expert_demand_handler, expert_boundary_events, take_expert_boundary_events, clear_expert_boundary_events, expert_boundary_summary, expert_lifecycle_state}`, `ExpertDemandHandler`, demand/release request/outcome and lifecycle types; CPU host-slab static placement only, callbacks synchronous on the decode thread, shared tensors classified but not bindable, no GPU/VRAM/async-overlap/prefetch claim |
 | CUDA staging (advanced/backend-specific) | `Context` staged-layer/pending/standby/pool/invalidation methods and `forge_core::staging`; requires a matching CUDA native build and returns explicit errors when unsupported |
 | R12.0 GPU runtime adapter | `forge_core::{GpuRuntime, GpuDeviceInfo, GpuBuffer, GpuStreamKind, GpuMemoryAccess, GpuError}` via `ramforge-runtime::gpu_runtime::R12GpuRuntime`; safe owner-thread runtime/device selection, reports, loaded-library inspection and explicit paged-KV procedure probing |
-| R12.4 CUDA paged-KV (model-level) | `forge_core::{GpuPagedKvLayout, GpuPagedKvBlockDescriptor}` and `Context::gpu_paged_kv_*` via `ForgeCoreContextOptions::paged_kv` and `ForgeCoreSession` forwarding methods; RAMforge `CudaPagedKvManager` owns block policy, device reservations and cleanup while forgeCORE owns native resources/generations/leases/observations |
+| R12.4 CUDA paged-KV (model-level) | `forge_core::{GpuPagedKvLayout, GpuPagedKvBlockDescriptor}` and `Context::gpu_paged_kv_*` via `ForgeCoreContextOptions::paged_kv` and `ForgeCoreSession` forwarding methods; RAMforge `CudaPagedKvManager` owns unique mutable ownership, block-pool states/reuse/eviction, assignment generations, device reservations and cleanup while forgeCORE owns native resources/generations/leases/observations. M2 relies on public owner `GpuBuffer::info().view_count` plus native lease/operation observations to detect actual deferred completion because released blocks disappear from `gpu_paged_kv_resources()`. No GPU block-copy/COW API exists at the pin and is explicitly rejected. |
 | Error translation | forgeCORE `Error` and `ResidencyError` are translated into RAMforge's `ForgeCoreAdapterError` domain at the adapter boundary; RAMforge does not parse native internals or depend on private error strings |
 
 `ramforge-runtime` re-exports selected forgeCORE value/event types for CLI and
@@ -170,11 +170,30 @@ GGUF path (`FORGE_TEST_MODEL`, `FORGE_GPTNEOX_MODEL`,
   reservation ledger; model/context/GPU allocations remain native-owned and
   outside that ledger.
 - R12.4 model-level CUDA paged-KV is implemented for the documented vertical
-  slice (Qwen2.5-1.5B Q4_0, F16 KV, unique mutable blocks per sequence, full
-  CUDA offload). GPU prefix sharing/COW, quantized KV, MLA/SWA/PLE,
-  multi-sequence sharing, mixed CPU/CUDA paged placement and async
-  cancellation are not implemented. R12.2 dense streaming remains standalone
-  F32 tensors only; R12.3 quantized experts remain unvalidated.
+  slice (Qwen2.5-1.5B Q4_0, F16 KV, full CUDA offload). M2 adds a bounded
+  multi-sequence pool with unique mutable blocks, free-block reuse/LRU
+  eviction, deferred-release quiescence accounting, combined host/device
+  diagnostics and multi-sequence service lifecycle/CLI evidence. GPU prefix
+  sharing/COW, quantized KV, MLA/SWA/PLE, multi-sequence block sharing, mixed
+  CPU/CUDA paged placement, async kernel cancellation and performance claims
+  remain unsupported. R12.2 dense streaming remains standalone F32 tensors
+  only; R12.3 quantized experts remain unvalidated.
+- forgeCORE R12.4 has no public GPU block-copy/COW primitive. RAMforge
+  therefore rejects copy/fork requests explicitly and never emulates them via
+  host staging. The required native contract is documented in
+  `docs/research/R12_4_CUDA_PAGED_KV/CUDA_PAGED_KV_COW_CONTRACT.md`. Deferred
+  paged-KV release completion is inferred from the retained owner buffers'
+  public `view_count` reaching zero (plus zero native lease/operation state);
+  a direct per-released-resource deferred-completion query remains absent from
+  forgeCORE's public surface.
+- M2 budget coordination keeps `SharedMemoryBudget`/`MemoryBudget` (host) and
+  `DeviceMemoryBudget` (RAMforge-owned GPU blocks) as separate authorities.
+  `BudgetCoordinator` only snapshots/attaches them side by side with explicit
+  supported-metric notes; host reserved/committed/pending states are not
+  fabricated, and native model/context/compute VRAM remains outside both
+  ledgers. Device transitions are bounded-audited (`Reserve`, `Commit`,
+  `CancelReservation`, `MarkPendingRelease`, `FinalizeRelease`) and retain the
+  invariant that pending-release bytes stay charged until finalization.
 - R11.6 contiguous native KV snapshot cache cannot be combined with R12.4
   paged KV; the service rejects that conflict rather than resolving it
   silently. Intra-decode page eviction and residency release APIs remain

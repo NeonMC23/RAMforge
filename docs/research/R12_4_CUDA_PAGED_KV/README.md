@@ -1,13 +1,18 @@
 # R12.4 — forgeCORE adoption and native CUDA paged-KV integration
 
 Date: 2026-12-18. Repository: RAMforge. Branch: `main`.
-Implementation baseline: `6ac3e8b805801898cc41b247e0e5d44310eb7ba6` (clean at audit start).
-Evidence code revision: `1596edb90d1e85a9f26bc58c792e24bef4d3a061`.
+Implementation baseline: `6ac3e8b805801898cc41b247e0e5d44310eb7ba6` (M1 audit
+start); `b3020047a0460aa3c3d16d9e05d42dab9302b487` (M2 audit start).
+Evidence code revision: `1596edb90d1e85a9f26bc58c792e24bef4d3a061` (M1),
+`352820390dc162bd073f190b3d85c141cef436e3` (M2 implementation).
 
-Status: **M1 complete for the documented scope** — model-level CUDA paged-KV
-execution for Qwen2.5-1.5B Q4_0 with F16 KV, full CUDA offload, standard Qwen2
-attention and the local RTX 3050 with verified native artifact. This is a
-correctness/lifecycle milestone, not a performance claim.
+Status: **M1 and M2 complete for the documented scope** — model-level CUDA
+paged-KV execution for Qwen2.5-1.5B Q4_0 with F16 KV, full CUDA offload,
+standard Qwen2 attention and the local RTX 3050 with verified native artifact;
+M2 adds safe multi-sequence pool/ownership hardening, reuse/eviction,
+deferred-release quiescence, separate host/device budget coordination,
+diagnostics/CLI and explicit COW rejection. This is a correctness/lifecycle
+milestone, not a performance claim.
 
 ## 1. Dependency and native prerequisite
 
@@ -76,19 +81,44 @@ RAMforge implements only policy, orchestration, accounting and diagnostics:
     allocation, commits after registration, keeps pending-release bytes charged
     until the native resource and owner allocations are gone, rejects capacity
     or headroom overflow, and checks entry/state accounting.
+  - M2 adds bounded transition audit (`Reserve`, `Commit`,
+    `CancelReservation`, `MarkPendingRelease`, `FinalizeRelease` with event ids,
+    reservation ids, names, bytes and state transitions) and counters. Rollback
+    of failed reservations remains explicit and audit-visible.
   - The existing `MemoryBudget`/`SharedMemoryBudget` remains the host-memory
     ledger and is neither merged with nor used to represent VRAM.
+- `crates/ramforge-runtime/src/budget_coordination.rs`
+  - `BudgetCoordinator` snapshots one optional host `SharedMemoryBudget` and
+    zero or more per-device `DeviceMemoryBudget`s side by side in
+    `HostDeviceBudgetSnapshot`. Sections stay separate; the host section
+    reports which lifecycle metrics are unsupported (`reserved` is an alias for
+    used; no host reserved/committed/pending states) and an absent host ledger
+    is explicit. It never transfers capacity/bytes between domains, never
+    fabricates host charges, and states that native model/context/compute
+    allocations are outside both ledgers.
 - `crates/ramforge-runtime/src/cuda_paged_kv.rs`
   - `CudaPagedKvConfig`, `CudaPagedKvManager`, `CudaPagedKvAttachment`,
     diagnostics snapshots, logit-probe types and cleanup reports.
   - Uses forgeCORE's `GpuPagedKvLayout::validate()` derived geometry as the
     single source of exact K/V block sizes; registers model-level blocks through
     `Context::gpu_paged_kv_*` adapter methods only.
-  - Initial policy: unique mutable blocks per sequence, lazy page-boundary
-    extension, no prefix sharing, no shared immutable/mutable COW mappings;
-    `UnsupportedCow`/native rejection is explicit. forgeCORE retains native
-    resource identity, generations, sequence tables, leases, deferred release
-    and observations.
+  - M2 pool policy: explicit `free`, `reserved`, `mapped` and
+    `pending-release` block states; exclusive mutable sequence ownership with
+    logical block bindings, resource/block identities and per-assignment
+    generations; duplicate/out-of-range/owned-block table rejection; lazy
+    page-boundary extension; bounded free retention (`max_free_blocks`, M1
+    default `0`) and deterministic free-LRU eviction (`evict-free-lru` vs
+    `reject`); reuse only after native quiescence (zero sequence refs,
+    leases/readers/writers/operations and live owner views), with rejection
+    counters/reasons. Deferred release stays charged until owner
+    `GpuBuffer::info().view_count` reaches zero and native active users are
+    clear, then `drain_pending_releases` drops owners and finalizes budget.
+  - Snapshot/diagnostics expose active sequences, pool counts, block states,
+    per-sequence logical mappings, native generations/leases, reuse/eviction
+    counters, pending bytes, consistency check, cleanup-related state and
+    explicit COW capability (`supported=false`); `copy_block_for_cow` always
+    returns `UnsupportedCow`. forgeCORE retains native resource identity,
+    generations, sequence tables, leases, deferred release and observations.
 - `crates/ramforge-runtime/src/forgecore.rs`
   - `ForgeCoreContextOptions.paged_kv` (default `false`) forwards the actual
     forgeCORE option; safe forwarding methods for all model-level
@@ -105,12 +135,27 @@ RAMforge implements only policy, orchestration, accounting and diagnostics:
     boundaries with new native generations, decodes through normal
     `ForgeCoreSession::decode_tokens`, synchronizes, and releases the sequence
     on success, cancellation, sink error, decode error or extension failure.
-  - Exposes snapshots, runtime reports, native probe, explicit cleanup and
-    contiguous/paged logit probes for evidence.
+  - Exposes snapshots, combined budget, diagnostics, runtime reports, native
+    probe, explicit cleanup and contiguous/paged logit probes for evidence.
+  - M2 adds multi-sequence service lifecycle APIs: begin/prefill an explicit or
+    lowest-free sequence slot, decode continuation tokens on one sequence,
+    finish normally to the bounded free pool, cancel/fail with physical block
+    release, explicit eviction, drain pending releases, consistency check and
+    explicit COW rejection. Decode failure cancels only the failing sequence;
+    budget/capacity failure before native decode leaves that sequence at its
+    previous valid committed length and leaves sibling sequences untouched.
+    `generate()` still preserves M1 default `max_free_blocks=0` cleanup, refuses
+    to implicitly wipe active sequences, and only uses free-pool retention when
+    configured. `unload()`/`cleanup` unbind/release all active sequences.
+  - `ServiceStatus` carries pool counts, counters, pending bytes, clean flag
+    and combined budget alongside the existing device budget/cleanup fields.
 - `crates/ramforge-runtime/src/cuda_paged_kv_bench.rs` and CLI
-  `ramforge kv cuda-paged-bench`: real-model evidence runner and JSON/human
-  diagnostics. It never falls back to CPU/contiguous KV and exits nonzero if
-  verification fails.
+  `ramforge kv cuda-paged-bench` / `kv cuda-paged-m2`: real-model evidence
+  runners and JSON/human diagnostics. M2 records interleaved multi-sequence
+  parity, disjoint blocks, free reuse/generations, deterministic eviction,
+  low-budget failure survivor parity, separate host/device budgets, COW
+  rejection and cleanup. They never fall back to CPU/contiguous KV and exit
+  nonzero if verification fails.
 
 ### Threading and lifecycle
 
@@ -122,39 +167,56 @@ cancellation, transfer/compute overlap or performance improvement is claimed.
 
 ### Host/device budget semantics and cleanup order
 
-- Host `SharedMemoryBudget`: not attached to this GPU-only path; evidence
-  records it as absent/unchanged rather than fabricating host charges.
+- Host `SharedMemoryBudget`: separate authority for host charges. M1 benchmark
+  did not attach one and recorded it as absent; M2 exposes `BudgetCoordinator`
+  and service diagnostics with an optional host ledger, and the M2 evidence
+  attaches an empty real `SharedMemoryBudget` (capacity set, zero charges) to
+  demonstrate separate sections without fabricating host reservations.
 - Device ledger: capacity is the configured `--vram` budget or observed free
   bytes at session open; headroom is reserved below capacity (default 128 MiB).
   Only RAMforge-owned paged-KV blocks are charged. Native model/context/compute
-  allocations remain native-owned and outside this ledger.
+  allocations remain native-owned and outside this ledger. Transitions are
+  audited; rejected/failed operations do not charge capacity and rollback
+  cancels/releases reservations.
 - Allocation lifecycle: validate layout/device → reserve exact K+V block bytes →
   `GpuRuntime::allocate_device` owner buffers → create device views → register
   with forgeCORE → commit reservation → retain owner/identity records → bind
-  sequence table → unbind before release → request native release → drop owner
-  buffers → finalize reservation; deferred releases remain pending and charged
-  until the native resource is gone.
-- Cleanup order: synchronize/unbind sequences → release blocks → drain pending
-  releases → verify native state zero → verify budget zero → verify R12.0
-  runtime current bytes/in-flight zero → shutdown R12.0 runtime. Owner buffers
-  are retained until native views/resources are gone.
+  sequence table → unbind before release/reuse/eviction → request native
+  release → drop owner buffers → finalize reservation. Deferred releases are
+  marked pending and remain charged until owner view_count is zero (and native
+  readers/writers/operations are zero), at which point drain drops owners and
+  finalizes the reservation. Free retained blocks stay committed/charged and
+  are reusable only after the same native-quiescence checks.
+- Cleanup order: synchronize/unbind sequences (or cancel/cancel on failure paths)
+  → physically release non-retained/pending blocks → drain pending releases →
+  verify managed/native consistency and native state zero → verify budget zero →
+  verify R12.0 runtime current bytes/in-flight zero → shutdown R12.0 runtime.
+  Owner buffers are retained until native views/resources are gone.
 
 ## 3. Scope and explicit exclusions
 
-Supported for M1:
+Supported for M1 + M2:
 
 - `qwen2`/standard-attention Qwen2.5-1.5B Q4_0, F16 K/V, full CUDA offload,
-  block_tokens 3, single active sequence (unique mutable blocks), context 64
-  such that prompt/continuation fits available VRAM on RTX 3050 Laptop 4 GiB.
+  block_tokens 3, context 64 such that prompt/continuation fits available VRAM
+  on RTX 3050 Laptop 4 GiB. M1 single-sequence behavior remains the default;
+  M2 safely supports multiple independent active sequences (bounded by native
+  `n_seq_max`, e.g. 2 in evidence/tests) with unique mutable blocks only.
 - Native CUDA paged attention/store and sequence logical-to-physical remapping,
   page-boundary extension, generation changes, mapped-release Busy, stale/missing/
   duplicate/overflow rejection, shared/immutable write rejection, leases and
   deferred release via public forgeCORE R12.4.
+- M2 bounded free-block retention/reuse, deterministic LRU eviction of free
+  quiescent blocks, native-quiescence lease blocking, owner-view-verified
+  deferred release, table/ownership validation, explicit rejection reasons,
+  separate host/device budget diagnostics, service multi-sequence lifecycle and
+  COW capability rejection.
 
 Explicitly unsupported/not claimed:
 
 - GPU prefix sharing or copy-on-write (R12.4 has no GPU block-copy/COW API; no
-  hidden host copy was added).
+  hidden host copy was added). M2 documents the missing native contract in
+  `CUDA_PAGED_KV_COW_CONTRACT.md` and rejects copy/fork operations explicitly.
 - DeepSeek-Coder-V2-Lite CUDA paged KV (MLA/unsupported architecture and model
   too large for this GPU), Qwen2.5-7B full CUDA placement on this 4 GiB GPU,
   arbitrary model compatibility.
@@ -214,27 +276,93 @@ Layout: K/V row 512 B, layer stride 1536 B, block K/V 43,008 B each, total
 - Host shared budget: not attached/absent, recorded explicitly rather than
   claimed.
 
-## 5. Validation summary
+## 5. M2 real Qwen2.5-1.5B RTX 3050 evidence
 
-- CPU workspace (`cargo test --workspace --locked`): **1225 passed, 0 failed,
-  99 ignored** (including new unit tests for device budget, GPU error mapping
-  and capability states, layout/preflight rejection, service config/conflict
-  checks and dependency contract).
+Evidence: `results/qwen1_5b_cuda_paged_kv_m2.json` and
+`results/qwen1_5b_cuda_paged_kv_m2.log` (code revision
+`352820390dc162bd073f190b3d85c141cef436e3`). CLI:
+`ramforge kv cuda-paged-m2` with the same model, F16 K/V, block_tokens 3,
+context 64, batch 16, 4 threads, max_tokens 4, `--max-free-blocks 8`,
+`--eviction-policy evict-free-lru`, `--no-repack --no-prefetch`, device
+`cuda:0`, headroom 128 MiB, `n_seq_max=2` (model-level CUDA paged KV).
+
+- Prompt A `"The capital of France is"`, prompt B
+  `"The capital of Germany is"`. Contiguous baseline tokens:
+  A `[12095, 11, 323, 279, 6722]`, B `[19846, 13, 576, 6722, 315]`.
+- Two independent active sequences (slots 0 and 1) began on disjoint blocks:
+  A `[1, 2, 3, 4]`, B `[5, 6, 7, 8]`. Interleaved greedy tokens matched the
+  contiguous baseline prefix exactly:
+  A `[12095, 11, 323, 279]`, B `[19846, 13, 576, 6722]`.
+- Active snapshot: 2 active sequences, 8 registered/mapped blocks, 0 free/
+  reserved/pending-release, consistency `ok`; native state active sequences 2,
+  registered/mapped 8, reads 24,192, token writes 448, metadata transfer
+  1,085,184 bytes, native copied bytes `0`, no active readers/writers/ops.
+- Device budget active: committed/used/peak 688,128 B (8 × 86,016 B), capacity
+  2,816,016,384 B; host `SharedMemoryBudget` attached with zero charges and
+  reported separately; native model/context allocations excluded.
+- Normal completion of sequence A retained 4 free, reusable blocks still
+  charged (budget before/after reuse both 688,128 B) while sibling sequence B
+  stayed mapped and untouched. A new independent sequence reused slot 0 and
+  blocks `[1, 2, 3, 4]` with assignment generations `[2, 2, 2, 2]`,
+  `blocks_reused_total=4`; reused sequence and sibling token parity passed.
+- Explicit deterministic free-LRU eviction reclaimed block 5 (86,016 bytes),
+  leaving 7 free blocks; policy `evict-free-lru`, no pending releases/errors,
+  consistency `ok`; final pre-cleanup snapshot had 7 free blocks/0 mapped/
+  0 active sequences and counters `blocks_allocated_total=8`,
+  `blocks_bound_total=12`, `blocks_reused_total=4`, `blocks_evicted_total=1`,
+  `sequences_completed_total=3`.
+- Low-budget second sequence: separate service budget 344,064 B (4 blocks) let
+  sequence A use blocks `[1, 2, 3, 4]`; the second sequence was rejected with an
+  explicit device-budget error (`available=0`, `used=344064`,
+  `active_sequences=1`). Snapshot after failure showed 1 active sequence,
+  4 mapped/committed blocks, consistency `ok`, and surviving-sequence next-token
+  parity true; cancellation and cleanup left clean state/budget zero.
+- COW capability `supported=false`; copy request rejected with explicit
+  unsupported-contract error; no copy executed.
+- Final cleanup complete `true`: blocks/sequences remaining 0, pending 0,
+  budget `602,112 -> 0` B (7 retained free blocks released), accounting ok,
+  native after cleanup registered/mapped/active/live/copied 0. R12.0 runtime
+  before cleanup reflected the 7 retained owner blocks (602,112 B owned/
+  registered/device, inflight 0); cleanup released and shut down the runtime.
+  Native probe `supported`, contract 1, loaded CUDA library path/SHA-256 match
+  the M1 verified artifact.
+
+M2 GPU test suite additions (`cuda_paged_kv_real`, total 8/8 passed):
+manager reuse/LRU/lease-block/quiescence/deferred-release/COW rejection;
+low-budget partial-allocation rollback with unique-ownership/duplicate/out-of-range
+rejections; service multi-sequence isolation/reuse/cancel/low-budget failure/
+unload-active cleanup; M2 real Qwen benchmark.
+
+## 6. Validation summary
+
+- M1 CPU workspace baseline: **1225 passed, 0 failed, 99 ignored**.
+- M2 CPU workspace (`cargo test --workspace --locked`): **1230 passed, 0 failed,
+  103 ignored** (adds budget coordination/combined-snapshot tests, device
+  budget transition audit test, M2 policy default/parsing test; all prior
+  forgeCORE adapter/service/dependency contract tests preserved).
 - Preserved R11.6 Qwen2.5-1.5B native KV snapshot regression: 3/3 passed.
 - Preserved R11.7 DeepSeek-Coder-V2-Lite CPU streaming integration regression:
   1/1 passed, baseline/first/second `[8913]`, prefix reused 5, budget
   `291,117,788 -> 0`.
-- Real GPU integration/negative/lifecycle tests (`cuda_paged_kv_real`, 4/4):
-  - Qwen real benchmark/behavior/cleanup;
+- Real GPU integration/negative/lifecycle tests (`cuda_paged_kv_real`, 8/8):
+  - Qwen real benchmark/behavior/cleanup (M1);
   - Qwen service cancellation, low-budget page-extension failure, repeated
-    generation/cleanup/open-close lifecycle;
+    generation/cleanup/open-close lifecycle (M1);
   - direct manager negative tables/generations/leases/deferred release/
-    shared-immutable rejection/mapped Busy/cleanup;
-  - `tiny-qwen2moe` fixture paged-KV lifecycle.
-- Targeted clippy exited 0; no new warnings remain in the new/modified R12
-  code (pre-existing repository warnings remain separate).
+    shared-immutable rejection/mapped Busy/cleanup (M1);
+  - `tiny-qwen2moe` fixture paged-KV lifecycle (M1);
+  - direct manager reuse, deterministic LRU trim/eviction, lease-blocked reuse,
+    owner-view deferred quiescence/drain and COW rejection (M2);
+  - low-budget partial-allocation rollback, unique ownership/duplicate/out-of-
+    range rejection and surviving-sequence decode (M2);
+  - service two-sequence isolation/reuse/cancel/low-budget survivor/unload-
+    active cleanup (M2);
+  - M2 real Qwen benchmark runner JSON/human evidence (M2).
+- M2 targeted clippy/check: runtime compiles clean; clippy reported no
+  diagnostics in the modified runtime files (pre-existing repository warnings
+  remain separate).
 
-## 6. Reproduction
+## 7. Reproduction
 
 ```sh
 export FORGE_LLAMA_DIR=/var/tmp/forge-toolchain/native-r124-m1
@@ -259,6 +387,13 @@ cargo run --locked -p ramforge-cli --bin ramforge -- \
   --context 64 --batch-tokens 16 --threads 4 --max-tokens 4 --block-tokens 3 \
   --kv-type f16 --device cuda:0 --vram-headroom 128MiB \
   --no-repack --no-prefetch --json
+
+cargo run --locked -p ramforge-cli --bin ramforge -- \
+  kv cuda-paged-m2 "$FORGE_TEST_MODEL" \
+  --context 64 --batch-tokens 16 --threads 4 --max-tokens 4 --block-tokens 3 \
+  --kv-type f16 --device cuda:0 --vram-headroom 128MiB \
+  --max-free-blocks 8 --eviction-policy evict-free-lru \
+  --no-repack --no-prefetch --json
 ```
 
 For CPU-only validation set `FORGE_LLAMA_BUILD_DIR=build` and use
@@ -266,22 +401,29 @@ For CPU-only validation set `FORGE_LLAMA_BUILD_DIR=build` and use
 `cargo test --workspace --locked` and the R11.6/R11.7 ignored tests with
 `FORGE_TEST_MODEL` pointing at the local Qwen/DeepSeek models.
 
-## 7. Remaining forgeCORE gaps / next milestone
+## 8. Remaining forgeCORE gaps / next milestone
 
 Still forgeCORE's responsibility and not claimed by RAMforge:
 
 - GPU block-copy/COW support for shared paged-KV prefixes and multi-sequence
-  sharing; quantized KV; MLA/SWA/PLE/multi-position paged attention; mixed
-  CPU/CUDA paged placement; async completion/cancellation/fence contracts and
-  shared stream/event adoption.
+  sharing (the exact missing contract and RAMforge interface expectations are
+  recorded in `CUDA_PAGED_KV_COW_CONTRACT.md`); a direct public query for
+  per-released-resource deferred completion (M2 infers completion from owner
+  `GpuBuffer::info().view_count` plus native lease/operation observations);
+  quantized KV; MLA/SWA/PLE/multi-position paged attention; mixed CPU/CUDA
+  paged placement; async completion/cancellation/fence contracts and shared
+  stream/event adoption.
+- Broader real-model/hardware validation beyond Qwen2.5-1.5B Q4_0 F16 on
+  RTX 3050; no performance claim is made and no later roadmap stage is marked
+  complete by M2.
 - Model-level external dense CUDA weights and quantized dense support; R12.2
   remains standalone F32 matrices.
 - Quantized/F16/BF16 CUDA expert hardware validation and a CUDA callback-scoped
   expert demand path; current R12.3 model-level proof is F32 tiny fixture.
 - Arbitrary full-model GPU inference and performance claims.
 
-The next appropriate milestone is **M2: paged-KV policy hardening** —
-multi-sequence isolation, retained-prefix/COW design only after a native-safe
-GPU block-copy contract exists, safe block reuse/eviction, and unified
-host/device orchestration/reporting across R12.0–R12.4 without claiming later
-stages complete.
+M2 completes the planned paged-KV policy hardening scope. The next dependency
+is a forgeCORE native-safe GPU block-copy/COW and deferred-release completion
+contract before shared prefixes/COW or broader model/hardware validation can
+be attempted; RAMforge keeps those capabilities documented and rejected until
+then, without claiming later stages complete.

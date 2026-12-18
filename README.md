@@ -1006,8 +1006,12 @@ forgeCORE `docs/NATIVE.md`). Before CUDA validation run
 `scripts/verify-native-r124.sh --root "$FORGE_LLAMA_DIR" --expected-sha256 HEX`
 to verify applied source hashes, CPU libs, CUDA artifact SHA-256 and required
 R12.2–R12.4 procedure symbols. R12.4 model-level CUDA paged-KV is opt-in via
-`ramforge kv cuda-paged-bench` / `InferenceService::with_cuda_paged_kv`; see
-`docs/research/R12_4_CUDA_PAGED_KV/`. `scripts/test.sh` resolves `FORGE_LLAMA_DIR`
+`ramforge kv cuda-paged-bench` (M1) and `ramforge kv cuda-paged-m2` (M2
+multi-sequence/reuse/eviction/budget/COW-rejection evidence) or
+`InferenceService::with_cuda_paged_kv`; see
+`docs/research/R12_4_CUDA_PAGED_KV/` (including
+`CUDA_PAGED_KV_COW_CONTRACT.md` for the still-missing native GPU block-copy/COW
+contract). `scripts/test.sh` resolves `FORGE_LLAMA_DIR`
 (existing environment value, then a sibling `native/` tree, then
 `/var/tmp/forge-native`) and supplies the process-local `LD_LIBRARY_PATH`
 needed by the shared libraries. When `$FORGE_LLAMA_DIR/models/tiny-llama.gguf`
