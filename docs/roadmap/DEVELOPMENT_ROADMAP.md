@@ -5,9 +5,9 @@ Last consolidated: 2026-12-06
 Last R9 update: 2026-12-07
 Last R10 planning: 2026-12-07
 Last R10 implementation: 2026-12-07
-Last R12.4 M1/M2 update: 2026-12-18
+Last R15 update: 2026-12-18
 Native pin: `7fe450e19305b828c199d602c23a8337aaa1f03b` (forgeCORE 11-patch R12.4 series)
-forgeCORE: `c7d80731e0aabf830e402f87699c1d6dacb0509f`
+forgeCORE: `52dd15a949915c27042aa3f603487ee4bf8dffba` (R14; M1/M2 evidence at `c7d80731e0aabf830e402f87699c1d6dacb0509f`)
 Root forge: `1ff9cda`
 
 This document is the single source of truth for RAMforge's current state,
@@ -91,6 +91,7 @@ direction is not merely "run a model", but:
 | R11.7 — Native streaming execution integration | implemented (real native lifecycle wiring) | Async R11.3 expert boundary installed in `InferenceService` real decode with actual-routing demand callbacks; optional static placement proves native consumption for selected slices; R11.6 native KV snapshot cache shares one `SharedMemoryBudget`; cooperative cancellation, injected-failure cleanup and DeepSeek-Coder-V2-Lite real evidence. Unbound live expert demand still falls back to native model storage; dynamic per-layer binding, dense weight handoff and native paged KV remain blocked on public forgeCORE contracts |
 | R12.4 M1 — forgeCORE adoption & native CUDA paged-KV integration | implemented (narrow vertical slice) | Adopted reachable forgeCORE `c7d80731...`; fresh verified 11-patch native CPU/CUDA build; safe owner-thread `R12GpuRuntime` adapter, separate `DeviceMemoryBudget` VRAM ledger, `CudaPagedKvManager` unique-mutable-block policy and opt-in `InferenceService`/CLI `kv cuda-paged-bench` integration. Real Qwen2.5-1.5B Q4_0 F16 full-GPU behavioral/remapping/corruption/lifecycle evidence on RTX 3050; `tiny-qwen2moe` fixture lifecycle; cancellation/extension-failure/negative table/lease/cleanup tests. No GPU COW/prefix sharing, quantized KV, MLA/SWA/PLE, DeepSeek/Qwen2.5-7B GPU paged KV, async kernel cancellation, dense model streaming, quantized CUDA experts or performance claim. R12.2 dense remains standalone F32; R12.3 experts hardware-validated F32 tiny fixture only. Evidence: `docs/research/R12_4_CUDA_PAGED_KV/` |
 | R12.4 M2 — Paged-KV policy hardening & ownership coordination | implemented (documented scope) | Extended `CudaPagedKvManager` with free/reserved/mapped/pending-release pool states, unique mutable sequence ownership, table/generation validation, bounded free reuse (`max_free_blocks`), deterministic free-LRU eviction, rejection counters/reasons and owner-`view_count`-verified deferred release. Added bounded audited `DeviceMemoryBudget` transitions and separate-ledger `BudgetCoordinator` combined host/per-device snapshots; service status/diagnostics and multi-sequence begin/decode/finish/cancel/unload APIs; CLI `kv cuda-paged-m2`; explicit GPU COW copy rejection and contract note. Real Qwen2.5-1.5B Q4_0 F16 RTX 3050 evidence: two disjoint interleaved sequences match contiguous baseline tokens, freed blocks reused with assignment generations/counters while sibling stays mapped, LRU eviction, low-budget second-sequence rejection with surviving parity, deferred/lease/quiescence tests, separate host/device accounting and zero residue cleanup. Still no GPU COW/prefix sharing, quantized KV, MLA/SWA/PLE, arbitrary-model GPU inference, async kernel cancellation, overlap or performance claim. Evidence: `docs/research/R12_4_CUDA_PAGED_KV/results/qwen1_5b_cuda_paged_kv_m2.json` |
+| R15 — GPU runtime operational reliability & orchestration | implemented (documented scope) | Added RAMforge operational state model (`uninitialized/initializing/ready/degraded/draining/cleaning_up/shutdown/failed`) with bounded transition/fault/recovery history; read-only forgeCORE device discovery and capability/readiness assessment separating discovery, initialization, execution usability and native R12.4 paged-KV probe/context support; typed admission/preflight with conservative pending-release/blocked-free/reusable-block/device-budget checks, reservation-boundary revalidation and counters; sequence-local isolation/consistency verification and Degraded/Failed admission blocking; deterministic staged cleanup/shutdown verification plus explicit recovery outcome tracking; ServiceStatus/diagnostics operational fields and read-only CLI `kv cuda-paged-status`. Preserved M1/M2, R11.6 and R11.7 behavior. Validated on current forgeCORE R14 pin `52dd15a...` with `native-r1211`: workspace serial 1249 passed/0 failed/109 ignored, 13/13 RTX 3050 GPU tests, CLI status ignored 1/1, R11.6 3/3, R11.7 1/1. Still no native device reset/context recovery/kernel cancellation/COW implementation in RAMforge and no performance claim. Evidence: `docs/research/R15_GPU_OPERATIONAL_RELIABILITY/` |
 
 ## 2.2 Current test and evidence baseline
 
@@ -5851,6 +5852,10 @@ falsely assigning it to R9/R10.
 - R12.4 M2: `docs/research/R12_4_CUDA_PAGED_KV/`,
   `docs/research/R12_4_CUDA_PAGED_KV/results/qwen1_5b_cuda_paged_kv_m2.json`,
   `docs/research/R12_4_CUDA_PAGED_KV/CUDA_PAGED_KV_COW_CONTRACT.md`
+- R15: `docs/research/R15_GPU_OPERATIONAL_RELIABILITY/`,
+  `docs/research/R15_GPU_OPERATIONAL_RELIABILITY/results/qwen1_5b_cuda_paged_status.json`,
+  `docs/research/R15_GPU_OPERATIONAL_RELIABILITY/results/r15_gpu_tests.log`,
+  `docs/research/R15_GPU_OPERATIONAL_RELIABILITY/results/r15_cpu_tests_summary.log`
 - Unified runtime handoff:
   `docs/handoff/R7_R8_R9_UNIFIED_RUNTIME_2026-12-06.md`
 
@@ -5925,6 +5930,35 @@ the surviving sequence valid; host and device budgets remain separate with zero
 host fabrication; cleanup returns all budgets/native/runtime state to zero.
 GPU prefix sharing/COW remains blocked on a missing forgeCORE native-safe
 block-copy contract and is explicitly rejected, not emulated.
+
+Current verification baseline (R15 GPU operational reliability and
+orchestration, 2026-12-18, code revision `cfb07dc` at current forgeCORE pin
+`52dd15a949915c27042aa3f603487ee4bf8dffba`):
+
+```text
+cargo test --workspace --locked -- --test-threads=1
+1249 passed; 0 failed; 109 ignored
+
+cuda_paged_kv_real (real RTX 3050, ignored GPU suite): 13 passed
+cuda_paged_status CLI ignored read-only test: 1 passed
+preserved R11.6 Qwen native KV state regression: 3 passed
+preserved R11.7 DeepSeek CPU streaming execution regression: 1 passed
+```
+
+R15 adds RAMforge's explicit operational state model, read-only device
+discovery, capability/readiness assessment, typed admission/preflight,
+sequence-local isolation with Degraded/Failed escalation, staged deterministic
+cleanup/shutdown with explicit recovery outcomes, enriched service
+status/diagnostics and read-only CLI `kv cuda-paged-status`. Validation used the
+current forgeCORE R14 pin and `native-r1211` (CPU libllama SHA-256
+`2ecd6269...`; CUDA libggml-cuda SHA-256 `64c614dd...`). M1/M2, R11.6 and R11.7
+remain green. Default parallel full-workspace execution briefly exposed an
+unrelated timing-sensitive `async_streaming` coalescing test; the test passes
+alone and the full workspace passes single-threaded. R15 does not implement
+native device reset/context recovery, async kernel cancellation, GPU COW or
+performance claims; forgeCORE R14 exposes newer copy/fork/deferred APIs that a
+future separately scoped milestone may adopt. Evidence:
+`docs/research/R15_GPU_OPERATIONAL_RELIABILITY/`.
 
 R7/R8 real hardware tests and transfer measurements are recorded in their
 correction handoffs. R9 has genuine legacy CPU out-of-core evidence; ForgeCore

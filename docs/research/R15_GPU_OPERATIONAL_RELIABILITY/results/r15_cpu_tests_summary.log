@@ -1,0 +1,6 @@
+R15 CPU validation (code cfb07dc, forgeCORE 52dd15a, native-r1211)
+command: cargo test --workspace --locked -- --test-threads=1
+workspace totals: 1249 passed; 0 failed; 109 ignored
+R11.6: cargo test -p ramforge-runtime --test native_kv_state_real --locked -- --ignored --nocapture --test-threads=1 -> 3 passed; 0 failed; 0 ignored
+R11.7: cargo test -p ramforge-runtime --test native_streaming_execution_real --locked -- --ignored --nocapture --test-threads=1 -> 1 passed; 0 failed; 0 ignored
+R11.7 evidence: baseline=[8913] first=[8913] second=[8913] reused=5 demand_windows=78 async_loads=853 bytes_loaded=4875599872 static_consumed=6/6 budget_before=291117788 budget_after=0

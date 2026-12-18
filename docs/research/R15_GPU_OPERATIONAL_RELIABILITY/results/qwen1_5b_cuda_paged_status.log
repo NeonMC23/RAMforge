@@ -1,0 +1,12 @@
+CUDA paged KV read-only status (no runtime initialized/mutated): model=/mnt/ssd-2tb/models/qwen2.5-1.5b-instruct-q4_0/qwen2.5-1.5b-instruct-q4_0.gguf size=1016.83 MiB (1066227232 bytes) tensors=339 architecture=Some("qwen2")
+  config: block_tokens=3 kv=f16 max_free_blocks=0 eviction=evict-free-lru vram_budget=None headroom=128.00 MiB (134217728 bytes)
+  model_configuration: state=supported reason=None layout_block_bytes=Some(86016)
+  device_discovery: driver_available=true driver_version=13050 cuda_devices=1 selected=cuda:0 NVIDIA GeForce RTX 3050 Laptop GPU uuid=ef7fd3404f6382d10104881539800c41 selection_error=None
+  device_readiness: discovered=true initialized=false available=true healthy=true state=discovered reasons=["RAMforge runtime initialization has not been performed; discovery alone does not establish execution usability", "forgeCORE reports the device is not initialized", "forgeCORE device state is 'discovered'"]
+  operational: state=uninitialized runtime_initialized=false execution_usable=false
+  native_paged_kv: capability=requires_probe reason=Some("device discovery alone does not establish R12.4 paged-KV procedure support; an explicit initialized runtime probe is required")
+  admission: evaluated=false preflight=false note=live admission requires an initialized service runtime with live ledger/pool observations; read-only inspection does not initialize a GPU runtime or fabricate budget/pool facts
+  loaded_cuda_library: paths=["/var/tmp/forge-toolchain/native-r1211/build-cuda/bin/libggml-cuda.so.0.25.1"] sha256=Some("64c614ddb7d64d018861fc3d6efe36383e2643d6ba6d51a57217736c430cb192")
+  note: Read-only inspection performs forgeCORE device discovery only; it does not initialize a device, open a runtime, allocate memory or probe native R12.4 paged-KV procedures.
+  note: model_configuration and device readiness/capability are reported separately; discovery or a compatible model layout does not claim native R12.4 support.
+  note: No live operational state, budget ledger or block pool exists in this inspection process; live admission is intentionally not evaluated.

@@ -14,6 +14,15 @@ deferred-release quiescence, separate host/device budget coordination,
 diagnostics/CLI and explicit COW rejection. This is a correctness/lifecycle
 milestone, not a performance claim.
 
+> R15 continuation: operational state/readiness, admission/preflight, failure
+> isolation, cleanup/recovery orchestration and read-only CLI status are
+> documented separately in
+> [`../R15_GPU_OPERATIONAL_RELIABILITY/README.md`](../R15_GPU_OPERATIONAL_RELIABILITY/README.md).
+> The M1/M2 evidence below is historical at the R12.4 pin `c7d80731...`; the
+> current repository dependency pin was subsequently advanced by concurrent
+> work to forgeCORE R14 `52dd15a...` while preserving the same safe API
+> boundary. R15 validation at the current pin uses `native-r1211`.
+
 ## 1. Dependency and native prerequisite
 
 - forgeCORE dependency revision:

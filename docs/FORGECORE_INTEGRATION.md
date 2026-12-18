@@ -1,6 +1,6 @@
 # forgeCORE → RAMforge integration contract
 
-**Status:** current reference (2026-12-18; forgeCORE R12.4 adoption, M1 + M2 paged-KV hardening).
+**Status:** current reference (2026-12-18; forgeCORE R14 dependency pin with R12.4 CUDA paged-KV M1/M2 hardening and R15 GPU operational orchestration).
 
 RAMforge consumes the safe Rust facade of the independent
 [forgeCORE](https://github.com/NeonMC23/forgeCORE) repository. This document
@@ -14,7 +14,7 @@ RAMforge declares one direct forgeCORE dependency in the workspace manifest:
 
 ```toml
 [workspace.dependencies]
-forge-core = { git = "https://github.com/NeonMC23/forgeCORE.git", rev = "c7d80731e0aabf830e402f87699c1d6dacb0509f", package = "forge-core" }
+forge-core = { git = "https://github.com/NeonMC23/forgeCORE.git", rev = "52dd15a949915c27042aa3f603487ee4bf8dffba", package = "forge-core" }
 ```
 
 - The revision is an **immutable full 40-character commit SHA**, not a branch
@@ -66,6 +66,7 @@ generated ABI constants, or raw `forge_sys` symbols.
 | CUDA staging (advanced/backend-specific) | `Context` staged-layer/pending/standby/pool/invalidation methods and `forge_core::staging`; requires a matching CUDA native build and returns explicit errors when unsupported |
 | R12.0 GPU runtime adapter | `forge_core::{GpuRuntime, GpuDeviceInfo, GpuBuffer, GpuStreamKind, GpuMemoryAccess, GpuError}` via `ramforge-runtime::gpu_runtime::R12GpuRuntime`; safe owner-thread runtime/device selection, reports, loaded-library inspection and explicit paged-KV procedure probing |
 | R12.4 CUDA paged-KV (model-level) | `forge_core::{GpuPagedKvLayout, GpuPagedKvBlockDescriptor}` and `Context::gpu_paged_kv_*` via `ForgeCoreContextOptions::paged_kv` and `ForgeCoreSession` forwarding methods; RAMforge `CudaPagedKvManager` owns unique mutable ownership, block-pool states/reuse/eviction, assignment generations, device reservations and cleanup while forgeCORE owns native resources/generations/leases/observations. M2 relies on public owner `GpuBuffer::info().view_count` plus native lease/operation observations to detect actual deferred completion because released blocks disappear from `gpu_paged_kv_resources()`. No GPU block-copy/COW API exists at the pin and is explicitly rejected. |
+| R15 GPU operational orchestration | RAMforge `gpu_runtime::discover_r12_gpu` (read-only forgeCORE device/driver discovery, no initialize/probe), `gpu_operational` (operational state model, bounded transitions/faults/recovery outcomes, capability/readiness assessment, cleanup orchestration), `gpu_admission` (pure typed preflight/admission and counters), `inference_service` operational status/preflight/recovery APIs and CLI `kv cuda-paged-status`. Uses only public forgeCORE device/runtime/paged-KV observations; forgeCORE retains device init, native registry/leases/generations/synchronization/cleanup ownership. |
 | Error translation | forgeCORE `Error` and `ResidencyError` are translated into RAMforge's `ForgeCoreAdapterError` domain at the adapter boundary; RAMforge does not parse native internals or depend on private error strings |
 
 `ramforge-runtime` re-exports selected forgeCORE value/event types for CLI and
@@ -194,6 +195,19 @@ GGUF path (`FORGE_TEST_MODEL`, `FORGE_GPTNEOX_MODEL`,
   ledgers. Device transitions are bounded-audited (`Reserve`, `Commit`,
   `CancelReservation`, `MarkPendingRelease`, `FinalizeRelease`) and retain the
   invariant that pending-release bytes stay charged until finalization.
+- R15 adds a RAMforge operational view over the opted-in GPU runtime:
+  explicit `uninitialized/initializing/ready/degraded/draining/cleaning_up/
+  shutdown/failed` states with bounded histories, device-discovery vs
+  runtime-initialized vs execution-usable vs native-paged-KV capability
+  distinctions, typed admission before avoidable allocations (conservative
+  pending-release/blocked-free/reusable-block/device-budget checks and
+  reservation-boundary revalidation), sequence-local isolation/consistency
+  verification, degraded/failed admission blocking, explicit cleanup/recovery
+  staging and read-only CLI status inspection. It never replaces native
+  execution/ownership, does not perform native device reset/context recovery or
+  kernel cancellation, and does not implement GPU COW even though the current
+  R14 dependency exposes newer native copy/fork/deferred-release APIs. See
+  `docs/research/R15_GPU_OPERATIONAL_RELIABILITY/`.
 - R11.6 contiguous native KV snapshot cache cannot be combined with R12.4
   paged KV; the service rejects that conflict rather than resolving it
   silently. Intra-decode page eviction and residency release APIs remain
