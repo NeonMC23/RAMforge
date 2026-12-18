@@ -6,22 +6,27 @@ start); `b3020047a0460aa3c3d16d9e05d42dab9302b487` (M2 audit start).
 Evidence code revision: `1596edb90d1e85a9f26bc58c792e24bef4d3a061` (M1),
 `352820390dc162bd073f190b3d85c141cef436e3` (M2 implementation).
 
-Status: **M1 and M2 complete for the documented scope** — model-level CUDA
-paged-KV execution for Qwen2.5-1.5B Q4_0 with F16 KV, full CUDA offload,
-standard Qwen2 attention and the local RTX 3050 with verified native artifact;
-M2 adds safe multi-sequence pool/ownership hardening, reuse/eviction,
-deferred-release quiescence, separate host/device budget coordination,
-diagnostics/CLI and explicit COW rejection. This is a correctness/lifecycle
-milestone, not a performance claim.
+Status: **M1 and M2 complete historically; M3 current for the R14 scope** —
+model-level CUDA paged-KV execution for Qwen2.5-1.5B Q4_0 with F16 KV, full
+CUDA offload, standard Qwen2 attention and the local RTX 3050 with verified
+native artifact. M2 added safe multi-sequence pool/ownership hardening,
+reuse/eviction, deferred-release quiescence, separate host/device budget
+coordination, diagnostics/CLI and explicit COW rejection at the R12.4 pin.
+M3 now integrates forgeCORE R14 per-resource deferred-release completion,
+native D2D copy, sequence fork/shared ownership and transactional synchronous
+COW preparation. This is a correctness/lifecycle milestone, not a performance
+claim.
 
 > R15 continuation: operational state/readiness, admission/preflight, failure
 > isolation, cleanup/recovery orchestration and read-only CLI status are
 > documented separately in
 > [`../R15_GPU_OPERATIONAL_RELIABILITY/README.md`](../R15_GPU_OPERATIONAL_RELIABILITY/README.md).
-> The M1/M2 evidence below is historical at the R12.4 pin `c7d80731...`; the
-> current repository dependency pin was subsequently advanced by concurrent
-> work to forgeCORE R14 `52dd15a...` while preserving the same safe API
-> boundary. R15 validation at the current pin uses `native-r1211`.
+> M3 R14 ownership/copy/fork/COW integration and RTX 3050 evidence are in
+> [`M3_R14_OWNERSHIP_AND_COW.md`](M3_R14_OWNERSHIP_AND_COW.md). The M1/M2
+> evidence below is historical at the R12.4 pin `c7d80731...`; the current
+> repository dependency pin is forgeCORE R14 `52dd15a...` with `native-r1211`.
+> M2 rejection statements below describe that historical pin, not the current
+> M3 behavior.
 
 ## 1. Dependency and native prerequisite
 
@@ -125,8 +130,9 @@ RAMforge implements only policy, orchestration, accounting and diagnostics:
   - Snapshot/diagnostics expose active sequences, pool counts, block states,
     per-sequence logical mappings, native generations/leases, reuse/eviction
     counters, pending bytes, consistency check, cleanup-related state and
-    explicit COW capability (`supported=false`); `copy_block_for_cow` always
-    returns `UnsupportedCow`. forgeCORE retains native resource identity,
+    historical M2 explicit COW capability (`supported=false`); M3 replaces this
+    with the R14 copy/fork/COW path described in
+    `M3_R14_OWNERSHIP_AND_COW.md`. forgeCORE retains native resource identity,
     generations, sequence tables, leases, deferred release and observations.
 - `crates/ramforge-runtime/src/forgecore.rs`
   - `ForgeCoreContextOptions.paged_kv` (default `false`) forwards the actual
@@ -221,11 +227,14 @@ Supported for M1 + M2:
   separate host/device budget diagnostics, service multi-sequence lifecycle and
   COW capability rejection.
 
-Explicitly unsupported/not claimed:
+Explicitly unsupported/not claimed (historical M2 boundary; M3 now supports
+the R14 copy/fork/COW scope while retaining these non-claims for other areas):
 
-- GPU prefix sharing or copy-on-write (R12.4 has no GPU block-copy/COW API; no
-  hidden host copy was added). M2 documents the missing native contract in
-  `CUDA_PAGED_KV_COW_CONTRACT.md` and rejects copy/fork operations explicitly.
+- M2 had no GPU prefix sharing or copy-on-write (R12.4 had no GPU block-copy/
+  COW API; no hidden host copy was added). M3 uses forgeCORE R14 public native
+  APIs; see `M3_R14_OWNERSHIP_AND_COW.md`. Async COW commit scheduling,
+  in-flight kernel cancellation, host-staged fallback and full real-model COW
+  decode coverage remain unclaimed.
 - DeepSeek-Coder-V2-Lite CUDA paged KV (MLA/unsupported architecture and model
   too large for this GPU), Qwen2.5-7B full CUDA placement on this 4 GiB GPU,
   arbitrary model compatibility.
@@ -410,18 +419,16 @@ For CPU-only validation set `FORGE_LLAMA_BUILD_DIR=build` and use
 `cargo test --workspace --locked` and the R11.6/R11.7 ignored tests with
 `FORGE_TEST_MODEL` pointing at the local Qwen/DeepSeek models.
 
-## 8. Remaining forgeCORE gaps / next milestone
+## 8. Remaining gaps / next milestone
 
-Still forgeCORE's responsibility and not claimed by RAMforge:
+M3 now consumes R14's public GPU block-copy/COW/fork/shared-block and
+per-resource deferred-release completion APIs. Remaining gaps/non-claims:
 
-- GPU block-copy/COW support for shared paged-KV prefixes and multi-sequence
-  sharing (the exact missing contract and RAMforge interface expectations are
-  recorded in `CUDA_PAGED_KV_COW_CONTRACT.md`); a direct public query for
-  per-released-resource deferred completion (M2 infers completion from owner
-  `GpuBuffer::info().view_count` plus native lease/operation observations);
-  quantized KV; MLA/SWA/PLE/multi-position paged attention; mixed CPU/CUDA
-  paged placement; async completion/cancellation/fence contracts and shared
-  stream/event adoption.
+- Quantized KV, MLA/SWA/PLE/multi-position paged attention, mixed CPU/CUDA
+  paged placement, async COW commit scheduling, in-flight kernel cancellation
+  and shared stream/event adoption remain unsupported/open; broader real-model
+  and hardware validation (beyond the narrow Qwen2.5-1.5B Q4_0 RTX 3050 fork/
+  one-token auto-COW evidence) remains future work.
 - Broader real-model/hardware validation beyond Qwen2.5-1.5B Q4_0 F16 on
   RTX 3050; no performance claim is made and no later roadmap stage is marked
   complete by M2.
@@ -431,8 +438,7 @@ Still forgeCORE's responsibility and not claimed by RAMforge:
   expert demand path; current R12.3 model-level proof is F32 tiny fixture.
 - Arbitrary full-model GPU inference and performance claims.
 
-M2 completes the planned paged-KV policy hardening scope. The next dependency
-is a forgeCORE native-safe GPU block-copy/COW and deferred-release completion
-contract before shared prefixes/COW or broader model/hardware validation can
-be attempted; RAMforge keeps those capabilities documented and rejected until
-then, without claiming later stages complete.
+M2 completed the historical paged-KV policy hardening scope. M3 adopts the
+forgeCORE R14 native-safe copy/fork/COW and deferred-release completion
+contract; subsequent work is broader validation and any separately contracted
+asynchronous/overlapped execution capabilities, without claiming them now.

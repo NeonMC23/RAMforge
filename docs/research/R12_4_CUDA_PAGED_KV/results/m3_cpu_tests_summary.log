@@ -1,0 +1,13 @@
+M3 CPU validation (forgeCORE R14 52dd15a949915c27042aa3f603487ee4bf8dffba, native-r1211 build)
+
+$ cargo check --workspace --all-targets --locked
+Finished dev profile; no warnings in M3 changed code (pre-existing warnings only)
+
+$ cargo test --workspace --locked --lib --tests -- --test-threads=1
+TOTAL across all test binaries: 1249 passed; 0 failed; 112 ignored
+
+$ cargo test -p ramforge-runtime --doc --locked
+Doc-tests ramforge_runtime: 0 tests; 0 passed; 0 failed
+
+$ cargo clippy --workspace --all-targets --locked
+No clippy warnings in M3 changed code; pre-existing workspace warnings remain

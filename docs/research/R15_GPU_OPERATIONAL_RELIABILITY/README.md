@@ -8,6 +8,13 @@ explicit recovery reporting, deterministic cleanup/shutdown orchestration,
 diagnostics and read-only CLI inspection for the opted-in R12.4 CUDA paged-KV
 runtime. This is correctness/lifecycle evidence, not a performance claim.
 
+> M3 continuation: forgeCORE R14 per-resource deferred-release completion,
+> native D2D copy, sequence fork/shared ownership and transactional synchronous
+> COW are integrated separately in
+> [`../R12_4_CUDA_PAGED_KV/M3_R14_OWNERSHIP_AND_COW.md`](../R12_4_CUDA_PAGED_KV/M3_R14_OWNERSHIP_AND_COW.md).
+> R15's historical validation intentionally did not add COW; M3 now owns that
+> scope and preserves R15 operational state/admission/cleanup behavior.
+
 Boundary:
 
 - **RAMforge owns** orchestration policy: operational state, admission,
@@ -298,17 +305,15 @@ are typed; service server error kinds add `operational` and
 
 ## 8. Limitations and native dependencies
 
-- RAMforge does not implement native device reset, context recovery, native
-  allocation/registry/lease/synchronization/deferred-release internals, GPU
-  block copy/COW or asynchronous kernel cancellation. The current dependency
-  pin (`52dd15a...`, forgeCORE R14) exposes newer native ownership/copy/deferred
-  completion APIs, but R15 intentionally keeps the existing M1/M2 rejection
-  behavior for GPU COW and does not expand into native ownership work; its
-  operational cleanup uses the manager's public native/budget observations
-  (including owner `view_count` + lease/operation checks compatible with the
-  earlier pin). If a failure requires an unavailable native recovery operation,
-  RAMforge exposes `degraded`/`failed` and explicit cleanup/recovery status
-  instead of simulating recovery.
+- R15 itself did not add native device reset, context recovery, native
+  allocation/registry/lease/synchronization internals, GPU block copy/COW or
+  asynchronous kernel cancellation; its operational cleanup used the manager's
+  public native/budget observations. M3 now integrates R14 deferred-release
+  completion, native D2D copy, fork/shared ownership and transactional
+  synchronous COW via public forgeCORE APIs (M3 retains no in-flight kernel
+  cancellation or async COW scheduling claim). If a failure requires an
+  unavailable native recovery operation, RAMforge exposes `degraded`/`failed`
+  and explicit cleanup/recovery status instead of simulating recovery.
 - Live admission needs an initialized service runtime; the read-only CLI status
   intentionally does not initialize one and therefore reports not evaluated.
 - Observations are limited to public forgeCORE device/runtime/paged-KV APIs and

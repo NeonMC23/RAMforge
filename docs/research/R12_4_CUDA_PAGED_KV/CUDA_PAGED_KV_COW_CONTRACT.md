@@ -1,16 +1,17 @@
 # CUDA paged-KV COW / GPU block-copy contract preparation (M2)
 
 > Historical R12.4/M2 note: this document describes the missing native contract
-> at the M2 audit pin `c7d80731...`. The current repository dependency pin has
-> since been advanced by concurrent work to forgeCORE R14 `52dd15a...`, which
-> documents newer native copy/fork/COW and deferred-release completion APIs
-> (separate forgeCORE handoff). R15 intentionally does not implement GPU
-> copy/COW or adopt those newer ownership APIs; RAMforge's M2/R15 validated path
-> still rejects copy requests explicitly rather than emulating a copy.
+> at the M2 audit pin `c7d80731...`. The current repository dependency pin is
+> forgeCORE R14 `52dd15a...`, and **M3 now implements the copy/fork/COW and
+> per-resource deferred-release completion scope** documented in
+> [`M3_R14_OWNERSHIP_AND_COW.md`](M3_R14_OWNERSHIP_AND_COW.md). The rejection
+> and contract-gap text below is historical M2 context, not the current R14
+> behavior. R15 itself added no COW; M3 integrates R14 separately.
 
-Date: 2026-12-18. Scope: design and explicit rejection preparation for future
-GPU prefix sharing / copy-on-write (COW). This is **not implemented** and no
-fake copy path exists.
+Date: 2026-12-18. Historical scope: design and explicit rejection preparation
+for future GPU prefix sharing / copy-on-write (COW) at the R12.4 pin. At that
+pin it was **not implemented**; M3 supersedes this historically by integrating
+forgeCORE R14 (`M3_R14_OWNERSHIP_AND_COW.md`).
 
 ## 1. What pinned forgeCORE R12.4 provides
 

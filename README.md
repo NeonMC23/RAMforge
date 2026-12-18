@@ -998,22 +998,24 @@ A Mistral 7B Q4_K_M GGUF (about 4.37 GB of weights, represented as llama-compati
 ## Build & Test
 
 Cargo resolves `forge-core` from its pinned forgeCORE Git revision and its
-lockfile (`c7d80731e0aabf830e402f87699c1d6dacb0509f`, forgeCORE R12.4); no
+lockfile (`52dd15a949915c27042aa3f603487ee4bf8dffba`, forgeCORE R14); no
 sibling forgeCORE source checkout is required. The native shared libraries are
 supplied separately through `FORGE_LLAMA_DIR`, pointing at the pinned
-llama.cpp/ggml v0.5.0 tree with forgeCORE's 11-patch R12.4 series applied (see
-forgeCORE `docs/NATIVE.md`). Before CUDA validation run
-`scripts/verify-native-r124.sh --root "$FORGE_LLAMA_DIR" --expected-sha256 HEX`
-to verify applied source hashes, CPU libs, CUDA artifact SHA-256 and required
-R12.2–R12.4 procedure symbols. R12.4 model-level CUDA paged-KV is opt-in via
-`ramforge kv cuda-paged-bench` (M1), `ramforge kv cuda-paged-m2` (M2
-multi-sequence/reuse/eviction/budget/COW-rejection evidence), read-only
+llama.cpp/ggml v0.5.0 tree with forgeCORE's unchanged 12-patch / 29-file
+native series applied (see forgeCORE `docs/NATIVE.md`). Before CUDA validation
+run `scripts/verify-native-r124.sh --root "$FORGE_LLAMA_DIR" --expected-sha256
+HEX` to verify applied source hashes, CPU libs, CUDA artifact SHA-256 and
+required R12.2–R12.4 procedure symbols. R12.4 model-level CUDA paged-KV is
+opt-in via `ramforge kv cuda-paged-bench` (M1), `ramforge kv cuda-paged-m2`
+(M2 multi-sequence/reuse/eviction/budget evidence), read-only
 `ramforge kv cuda-paged-status` (R15 readiness/operational status without GPU
 runtime initialization), or `InferenceService::with_cuda_paged_kv`; see
-`docs/research/R12_4_CUDA_PAGED_KV/` and
-`docs/research/R15_GPU_OPERATIONAL_RELIABILITY/`. Current dependency pin is
-forgeCORE R14 `52dd15a...`; M1/M2 evidence remains recorded at the earlier
-`c7d80731...` pin. `scripts/test.sh` resolves `FORGE_LLAMA_DIR`
+`docs/research/R12_4_CUDA_PAGED_KV/`,
+`docs/research/R12_4_CUDA_PAGED_KV/M3_R14_OWNERSHIP_AND_COW.md` (M3 R14
+deferred-release completion, native D2D copy, fork/shared ownership and
+transactional synchronous COW) and
+`docs/research/R15_GPU_OPERATIONAL_RELIABILITY/`. M1/M2 evidence remains
+recorded at the earlier `c7d80731...` pin. `scripts/test.sh` resolves `FORGE_LLAMA_DIR`
 (existing environment value, then a sibling `native/` tree, then
 `/var/tmp/forge-native`) and supplies the process-local `LD_LIBRARY_PATH`
 needed by the shared libraries. When `$FORGE_LLAMA_DIR/models/tiny-llama.gguf`

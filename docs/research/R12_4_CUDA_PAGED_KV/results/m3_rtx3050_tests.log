@@ -1,0 +1,29 @@
+M3 RTX 3050 validation (forgeCORE R14 52dd15a949915c27042aa3f603487ee4bf8dffba, native-r1211)
+Model: /home/neon/Documents/CODE LOCAL/forge/models/qwen2.5-1.5b-instruct-q4_0/qwen2.5-1.5b-instruct-q4_0.gguf (1016227232 bytes)
+Hardware: NVIDIA GeForce RTX 3050 Laptop GPU, 3790 MiB total VRAM
+
+$ cargo test -p ramforge-runtime --test cuda_paged_kv_m3_real --locked -- --ignored --nocapture --test-threads=1
+test cuda_paged_kv_m3_fork_cow_rollback_and_ownership_lifecycle ... ok
+test cuda_paged_kv_m3_release_completion_and_d2d_copy ... ok
+test cuda_paged_kv_m3_service_fork_auto_cow_copy_and_release ... ok
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.36s
+
+$ cargo test -p ramforge-runtime --test cuda_paged_kv_real --locked -- --ignored --nocapture --test-threads=1
+test cuda_paged_kv_m2_qwen_benchmark_passes ... ok
+test cuda_paged_kv_manager_negative_tables_leases_and_cleanup ... ok
+test cuda_paged_kv_manager_partial_failure_and_low_budget_rollback ... ok
+test cuda_paged_kv_manager_reuse_lru_quiescence_and_deferred_release ... ok
+test cuda_paged_kv_qwen_real_benchmark_passes ... ok
+test cuda_paged_kv_r15_degraded_cleanup_with_lease_and_recovery ... ok
+test cuda_paged_kv_r15_initialization_failure_and_explicit_recovery ... ok
+test cuda_paged_kv_r15_read_only_readiness_inspection_reports_uninitialized ... ok
+test cuda_paged_kv_r15_sequence_local_failure_isolated_and_sibling_preserved ... ok
+test cuda_paged_kv_r15_service_operational_admission_and_repeated_cleanup ... ok
+test cuda_paged_kv_service_cancellation_failure_and_repeated_lifecycle ... ok
+test cuda_paged_kv_service_multisequence_reuse_cancel_and_budget_failure ... ok
+test cuda_paged_kv_tiny_qwen2moe_fixture_lifecycle ... SKIP: FORGE_TINY_QWEN2MOE not set
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 23.12s
+
+$ cargo test -p ramforge-cli --test cuda_paged_status --locked -- --ignored --nocapture --test-threads=1
+test cuda_paged_status_json_is_read_only_and_reports_uninitialized ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.75s
