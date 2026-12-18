@@ -8,13 +8,14 @@
 //! context and compute allocations remain native-owned and are reported
 //! separately.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Mutex, MutexGuard};
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 pub const DEVICE_BUDGET_SCHEMA_VERSION: u32 = 1;
+pub const DEVICE_BUDGET_AUDIT_CAPACITY: usize = 1024;
 
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum DeviceBudgetError {
@@ -65,6 +66,39 @@ impl DeviceReservationState {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeviceBudgetTransitionKind {
+    Reserve,
+    Commit,
+    CancelReservation,
+    MarkPendingRelease,
+    FinalizeRelease,
+}
+
+impl DeviceBudgetTransitionKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Reserve => "reserve",
+            Self::Commit => "commit",
+            Self::CancelReservation => "cancel-reservation",
+            Self::MarkPendingRelease => "mark-pending-release",
+            Self::FinalizeRelease => "finalize-release",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeviceBudgetAuditEvent {
+    pub event_id: u64,
+    pub reservation_id: u64,
+    pub name: String,
+    pub bytes: u64,
+    pub kind: DeviceBudgetTransitionKind,
+    pub from_state: Option<DeviceReservationState>,
+    pub to_state: Option<DeviceReservationState>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeviceBudgetEntry {
     pub reservation_id: u64,
@@ -94,6 +128,10 @@ pub struct DeviceBudgetSnapshot {
     pub pending_release_transitions: u64,
     pub release_count: u64,
     pub rejection_count: u64,
+    #[serde(default)]
+    pub audit_events_total: u64,
+    #[serde(default)]
+    pub recent_transitions: Vec<DeviceBudgetAuditEvent>,
     pub entries: Vec<DeviceBudgetEntry>,
 }
 
@@ -128,9 +166,38 @@ struct Inner {
     pending_release_transitions: u64,
     release_count: u64,
     rejection_count: u64,
+    audit: VecDeque<DeviceBudgetAuditEvent>,
+    next_event_id: u64,
+    audit_events_total: u64,
 }
 
 impl Inner {
+    fn record_audit(
+        &mut self,
+        reservation_id: u64,
+        name: &str,
+        bytes: u64,
+        kind: DeviceBudgetTransitionKind,
+        from_state: Option<DeviceReservationState>,
+        to_state: Option<DeviceReservationState>,
+    ) {
+        let event_id = self.next_event_id;
+        self.next_event_id = self.next_event_id.saturating_add(1);
+        self.audit_events_total = self.audit_events_total.saturating_add(1);
+        if self.audit.len() >= DEVICE_BUDGET_AUDIT_CAPACITY {
+            self.audit.pop_front();
+        }
+        self.audit.push_back(DeviceBudgetAuditEvent {
+            event_id,
+            reservation_id,
+            name: name.to_string(),
+            bytes,
+            kind,
+            from_state,
+            to_state,
+        });
+    }
+
     fn totals(&self) -> (u64, u64, u64, u64) {
         let mut reserved = 0u64;
         let mut committed = 0u64;
@@ -185,6 +252,9 @@ impl DeviceMemoryBudget {
                 pending_release_transitions: 0,
                 release_count: 0,
                 rejection_count: 0,
+                audit: VecDeque::new(),
+                next_event_id: 1,
+                audit_events_total: 0,
             }),
         })
     }
@@ -220,10 +290,18 @@ impl DeviceMemoryBudget {
         inner.entries.insert(
             id,
             Reservation {
-                name,
+                name: name.clone(),
                 bytes,
                 state: DeviceReservationState::Reserved,
             },
+        );
+        inner.record_audit(
+            id,
+            &name,
+            bytes,
+            DeviceBudgetTransitionKind::Reserve,
+            None,
+            Some(DeviceReservationState::Reserved),
         );
         inner.allocation_count = inner.allocation_count.saturating_add(1);
         inner.peak_used_bytes = inner.peak_used_bytes.max(used.saturating_add(bytes));
@@ -245,7 +323,17 @@ impl DeviceMemoryBudget {
             });
         }
         entry.state = DeviceReservationState::Committed;
+        let name = entry.name.clone();
+        let bytes = entry.bytes;
         inner.commit_count = inner.commit_count.saturating_add(1);
+        inner.record_audit(
+            id,
+            &name,
+            bytes,
+            DeviceBudgetTransitionKind::Commit,
+            Some(DeviceReservationState::Reserved),
+            Some(DeviceReservationState::Committed),
+        );
         Ok(())
     }
 
@@ -263,12 +351,20 @@ impl DeviceMemoryBudget {
                 expected: "reserved",
             });
         }
-        let bytes = inner
+        let removed = inner
             .entries
             .remove(&id)
-            .map(|entry| entry.bytes)
-            .unwrap_or(0);
+            .expect("entry existence checked above");
+        let bytes = removed.bytes;
         inner.release_count = inner.release_count.saturating_add(1);
+        inner.record_audit(
+            id,
+            &removed.name,
+            bytes,
+            DeviceBudgetTransitionKind::CancelReservation,
+            Some(DeviceReservationState::Reserved),
+            None,
+        );
         Ok(bytes)
     }
 
@@ -288,7 +384,17 @@ impl DeviceMemoryBudget {
             });
         }
         entry.state = DeviceReservationState::PendingRelease;
+        let name = entry.name.clone();
+        let bytes = entry.bytes;
         inner.pending_release_transitions = inner.pending_release_transitions.saturating_add(1);
+        inner.record_audit(
+            id,
+            &name,
+            bytes,
+            DeviceBudgetTransitionKind::MarkPendingRelease,
+            Some(DeviceReservationState::Committed),
+            Some(DeviceReservationState::PendingRelease),
+        );
         Ok(())
     }
 
@@ -309,12 +415,20 @@ impl DeviceMemoryBudget {
                 expected: "committed or pending-release",
             });
         }
-        let bytes = inner
+        let removed = inner
             .entries
             .remove(&id)
-            .map(|entry| entry.bytes)
-            .unwrap_or(0);
+            .expect("entry existence checked above");
+        let bytes = removed.bytes;
         inner.release_count = inner.release_count.saturating_add(1);
+        inner.record_audit(
+            id,
+            &removed.name,
+            bytes,
+            DeviceBudgetTransitionKind::FinalizeRelease,
+            Some(state),
+            None,
+        );
         Ok(bytes)
     }
 
@@ -360,6 +474,8 @@ impl DeviceMemoryBudget {
             pending_release_transitions: inner.pending_release_transitions,
             release_count: inner.release_count,
             rejection_count: inner.rejection_count,
+            audit_events_total: inner.audit_events_total,
+            recent_transitions: inner.audit.iter().cloned().collect(),
             entries,
         })
     }
@@ -467,6 +583,41 @@ mod tests {
         assert_eq!(snapshot.available_bytes, 3072);
         let check = budget.verify_accounting().unwrap();
         assert!(check.ok, "{:?}", check.issues);
+    }
+
+    #[test]
+    fn transitions_are_auditable_and_rollbacks_are_clean() {
+        let budget = DeviceMemoryBudget::new("cuda:0", 4096, 512).unwrap();
+        let committed = budget.reserve("block:1", 1024).unwrap();
+        budget.commit(committed).unwrap();
+        budget.mark_pending_release(committed).unwrap();
+        budget.finalize_release(committed).unwrap();
+        let cancelled = budget.reserve("block:2", 512).unwrap();
+        budget.cancel_reservation(cancelled).unwrap();
+        let snapshot = budget.snapshot().unwrap();
+        assert_eq!(snapshot.used_bytes, 0);
+        assert_eq!(snapshot.audit_events_total, 6);
+        let kinds = snapshot
+            .recent_transitions
+            .iter()
+            .map(|event| event.kind)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            kinds,
+            vec![
+                DeviceBudgetTransitionKind::Reserve,
+                DeviceBudgetTransitionKind::Commit,
+                DeviceBudgetTransitionKind::MarkPendingRelease,
+                DeviceBudgetTransitionKind::FinalizeRelease,
+                DeviceBudgetTransitionKind::Reserve,
+                DeviceBudgetTransitionKind::CancelReservation,
+            ]
+        );
+        assert!(snapshot
+            .recent_transitions
+            .windows(2)
+            .all(|pair| pair[0].event_id < pair[1].event_id));
+        assert!(budget.verify_accounting().unwrap().ok);
     }
 
     #[test]

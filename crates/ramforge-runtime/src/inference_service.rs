@@ -16,9 +16,14 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 use crate::context_config::{FlashAttentionMode, KvCacheType};
+use crate::budget_coordination::{
+    BudgetCoordinationError, BudgetCoordinator, HostDeviceBudgetSnapshot,
+};
 use crate::cuda_paged_kv::{
     layout_for_model, validate_model_preflight, CudaPagedKvAttachment, CudaPagedKvCleanupReport,
-    CudaPagedKvConfig, CudaPagedKvError, CudaPagedKvManager, CudaPagedKvSnapshot, LogitProbeReport,
+    CudaPagedKvConfig, CudaPagedKvConsistencyCheck, CudaPagedKvCowCapability, CudaPagedKvError,
+    CudaPagedKvEvictionReport, CudaPagedKvManager, CudaPagedKvPoolCounters,
+    CudaPagedKvPoolCounts, CudaPagedKvSequenceReleaseReport, CudaPagedKvSnapshot, LogitProbeReport,
     LogitProbeStep,
 };
 use crate::device_budget::DeviceMemoryBudget;
@@ -301,10 +306,42 @@ pub struct ServiceStatus {
     pub cuda_paged_kv_budget: Option<crate::device_budget::DeviceBudgetSnapshot>,
     #[serde(default)]
     pub cuda_paged_kv_last_cleanup_complete: Option<bool>,
+    #[serde(default)]
+    pub cuda_paged_kv_pool_counts: Option<CudaPagedKvPoolCounts>,
+    #[serde(default)]
+    pub cuda_paged_kv_counters: Option<CudaPagedKvPoolCounters>,
+    #[serde(default)]
+    pub cuda_paged_kv_pending_release_bytes: u64,
+    #[serde(default)]
+    pub cuda_paged_kv_clean: Option<bool>,
+    #[serde(default)]
+    pub cuda_paged_kv_combined_budget: Option<HostDeviceBudgetSnapshot>,
     pub model_instance_id: Option<u64>,
     pub context_id: Option<u64>,
     pub rss_bytes: Option<u64>,
     pub errors: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CudaPagedKvSequenceReply {
+    pub schema_version: u32,
+    pub sequence: u32,
+    pub committed_tokens: u32,
+    pub capacity_tokens: u32,
+    pub block_ids: Vec<u64>,
+    pub last_logits: Vec<f32>,
+    pub argmax: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CudaPagedKvDiagnosticsSnapshot {
+    pub schema_version: u32,
+    pub service_state: ServiceState,
+    pub paged_kv: Option<CudaPagedKvSnapshot>,
+    pub combined_budget: Option<HostDeviceBudgetSnapshot>,
+    pub runtime: Option<R12GpuRuntimeReport>,
+    pub last_cleanup: Option<CudaPagedKvCleanupReport>,
+    pub cow_capability: Option<CudaPagedKvCowCapability>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -611,6 +648,31 @@ fn cuda_paged_kv_service_error(error: CudaPagedKvError) -> ServiceError {
     }
 }
 
+fn budget_coordination_service_error(error: BudgetCoordinationError) -> ServiceError {
+    ServiceError::Execution(format!("CUDA paged KV budget coordination: {error}"))
+}
+
+fn cuda_paged_kv_reply(
+    manager: &CudaPagedKvManager,
+    sequence: u32,
+    logits: &[f32],
+) -> Result<CudaPagedKvSequenceReply, ServiceError> {
+    let snapshot = manager.sequence_snapshot(sequence).ok_or_else(|| {
+        ServiceError::Execution(format!(
+            "CUDA paged KV sequence {sequence} disappeared after decode"
+        ))
+    })?;
+    Ok(CudaPagedKvSequenceReply {
+        schema_version: 1,
+        sequence,
+        committed_tokens: snapshot.managed_committed_tokens,
+        capacity_tokens: snapshot.capacity_tokens,
+        block_ids: snapshot.managed_block_ids,
+        last_logits: logits.to_vec(),
+        argmax: argmax(logits),
+    })
+}
+
 fn cleanup_cuda_paged_kv_probe_error(
     session: &mut ForgeCoreSession,
     attachment: &mut CudaPagedKvAttachment,
@@ -670,6 +732,7 @@ pub struct InferenceService {
     native_kv_cache: Option<Arc<NativeKvStateCache>>,
     cuda_paged_kv_config: Option<CudaPagedKvConfig>,
     cuda_paged_kv: Option<CudaPagedKvAttachment>,
+    cuda_paged_kv_host_budget: Option<Arc<SharedMemoryBudget>>,
     last_cuda_paged_kv_cleanup: Option<CudaPagedKvCleanupReport>,
     expert_boundary: Option<Arc<ExpertBoundaryBridge>>,
     /// Target weights exceed the resident window; used to seed adaptive K.
@@ -798,6 +861,7 @@ impl InferenceService {
             native_kv_cache: None,
             cuda_paged_kv_config: None,
             cuda_paged_kv: None,
+            cuda_paged_kv_host_budget: None,
             last_cuda_paged_kv_cleanup: None,
             expert_boundary: None,
             storage_bound: false,
@@ -1036,6 +1100,466 @@ impl InferenceService {
         self.cleanup_cuda_paged_kv_attachment()
     }
 
+    /// Attach an optional host SharedMemoryBudget so combined diagnostics can
+    /// show the separate host and device ledgers together. Host capacity and
+    /// device VRAM capacity remain independent; no bytes move between them.
+    pub fn with_cuda_paged_kv_host_budget(mut self, budget: Arc<SharedMemoryBudget>) -> Self {
+        self.cuda_paged_kv_host_budget = Some(budget);
+        self
+    }
+
+    /// Begin an independent CUDA paged-KV sequence and prefill `prompt_tokens`
+    /// through the real native model decode path. Each active sequence owns
+    /// unique mutable blocks; no prefix sharing or COW is performed.
+    pub fn cuda_paged_kv_begin_sequence(
+        &mut self,
+        prompt_tokens: &[u32],
+        sequence: Option<u32>,
+        expected_total_tokens: Option<u32>,
+    ) -> Result<CudaPagedKvSequenceReply, ServiceError> {
+        if self.state != ServiceState::Ready {
+            return Err(ServiceError::InvalidState {
+                expected: "ready".to_string(),
+                actual: self.state,
+            });
+        }
+        if prompt_tokens.is_empty() {
+            return Err(ServiceError::Configuration(
+                "CUDA paged-KV prompt tokens are empty".to_string(),
+            ));
+        }
+        let prompt_len = u32::try_from(prompt_tokens.len())
+            .map_err(|_| ServiceError::Configuration("prompt length exceeds u32".to_string()))?;
+        let per_sequence_context = self
+            .session
+            .as_ref()
+            .map(ForgeCoreSession::context_length_per_sequence)
+            .ok_or_else(|| ServiceError::InvalidState {
+                expected: "session ready".to_string(),
+                actual: self.state,
+            })?;
+        let required_tokens = match expected_total_tokens {
+            Some(expected) if expected < prompt_len => {
+                return Err(ServiceError::Configuration(format!(
+                    "expected_total_tokens {expected} is below prompt length {prompt_len}"
+                )))
+            }
+            Some(expected) => expected,
+            None => prompt_len,
+        };
+        if required_tokens > per_sequence_context {
+            return Err(ServiceError::Configuration(format!(
+                "sequence capacity {required_tokens} exceeds per-sequence context {per_sequence_context}"
+            )));
+        }
+        let session = self
+            .session
+            .as_mut()
+            .ok_or_else(|| ServiceError::InvalidState {
+                expected: "session ready".to_string(),
+                actual: self.state,
+            })?;
+        let attachment = self.cuda_paged_kv.as_mut().ok_or_else(|| {
+            ServiceError::InvalidState {
+                expected: "CUDA paged-KV attachment".to_string(),
+                actual: self.state,
+            }
+        })?;
+        let sequence = match sequence {
+            Some(sequence) => sequence,
+            None => attachment
+                .manager
+                .allocate_sequence_slot(session)
+                .map_err(cuda_paged_kv_service_error)?,
+        };
+        attachment
+            .manager
+            .create_sequence(session, sequence, required_tokens, 0)
+            .map_err(cuda_paged_kv_service_error)?;
+        let logits = match session.decode_sequence_tokens(prompt_tokens, 0, sequence) {
+            Ok(logits) => logits,
+            Err(error) => {
+                let cleanup = match attachment.manager.cancel_sequence(session, sequence) {
+                    Ok(report) => format!(
+                        "cancelled sequence {sequence}: released={} pending={} errors={:?}",
+                        report.blocks_released, report.pending_releases, report.errors
+                    ),
+                    Err(cancel_error) => format!(
+                        "failed to cancel sequence {sequence} after prompt error: {cancel_error}"
+                    ),
+                };
+                return Err(ServiceError::Execution(format!(
+                    "CUDA paged KV prompt decode failed on sequence {sequence}: {error}; {cleanup}"
+                )));
+            }
+        };
+        session.synchronize();
+        if let Err(error) = attachment
+            .manager
+            .note_committed_tokens(sequence, prompt_len)
+        {
+            let cleanup = match attachment.manager.cancel_sequence(session, sequence) {
+                Ok(report) => format!(
+                    "cancelled sequence {sequence}: released={} pending={} errors={:?}",
+                    report.blocks_released, report.pending_releases, report.errors
+                ),
+                Err(cancel_error) => format!(
+                    "failed to cancel sequence {sequence} after bookkeeping error: {cancel_error}"
+                ),
+            };
+            return Err(ServiceError::Execution(format!(
+                "CUDA paged KV prompt bookkeeping failed on sequence {sequence}: {error}; {cleanup}"
+            )));
+        }
+        cuda_paged_kv_reply(&attachment.manager, sequence, logits.values())
+    }
+
+    /// Prompt-string convenience wrapper around
+    /// [`InferenceService::cuda_paged_kv_begin_sequence`].
+    pub fn cuda_paged_kv_begin_sequence_prompt(
+        &mut self,
+        prompt: &str,
+        sequence: Option<u32>,
+        expected_total_tokens: Option<u32>,
+    ) -> Result<CudaPagedKvSequenceReply, ServiceError> {
+        if prompt.is_empty() {
+            return Err(ServiceError::Configuration("prompt is empty".to_string()));
+        }
+        let tokens = {
+            let tokenizer = self.tokenizer.as_ref().ok_or_else(|| {
+                ServiceError::InvalidState {
+                    expected: "tokenizer loaded".to_string(),
+                    actual: self.state,
+                }
+            })?;
+            tokenizer.encode(prompt, true)
+        };
+        if tokens.is_empty() {
+            return Err(ServiceError::Tokenizer(
+                "prompt tokenization produced no tokens".to_string(),
+            ));
+        }
+        self.cuda_paged_kv_begin_sequence(&tokens, sequence, expected_total_tokens)
+    }
+
+    /// Decode continuation tokens for one active independent sequence. On a
+    /// native decode failure the failing sequence is cancelled/released while
+    /// other active sequences and valid pool state remain intact.
+    pub fn cuda_paged_kv_decode_sequence(
+        &mut self,
+        sequence: u32,
+        tokens: &[u32],
+    ) -> Result<CudaPagedKvSequenceReply, ServiceError> {
+        if self.state != ServiceState::Ready {
+            return Err(ServiceError::InvalidState {
+                expected: "ready".to_string(),
+                actual: self.state,
+            });
+        }
+        if tokens.is_empty() {
+            return Err(ServiceError::Configuration(
+                "CUDA paged-KV decode tokens are empty".to_string(),
+            ));
+        }
+        let token_count = u32::try_from(tokens.len())
+            .map_err(|_| ServiceError::Configuration("token count exceeds u32".to_string()))?;
+        let session = self
+            .session
+            .as_mut()
+            .ok_or_else(|| ServiceError::InvalidState {
+                expected: "session ready".to_string(),
+                actual: self.state,
+            })?;
+        let attachment = self.cuda_paged_kv.as_mut().ok_or_else(|| {
+            ServiceError::InvalidState {
+                expected: "CUDA paged-KV attachment".to_string(),
+                actual: self.state,
+            }
+        })?;
+        let committed = attachment
+            .manager
+            .sequence_committed_tokens(sequence)
+            .map_err(cuda_paged_kv_service_error)?;
+        let total_tokens = committed
+            .checked_add(token_count)
+            .ok_or_else(|| ServiceError::Configuration("sequence length overflow".to_string()))?;
+        let per_sequence_context = session.context_length_per_sequence();
+        if total_tokens > per_sequence_context {
+            return Err(ServiceError::Configuration(format!(
+                "sequence {sequence} would reach {total_tokens} tokens, above per-sequence context {per_sequence_context}"
+            )));
+        }
+        if let Err(error) = attachment.manager.ensure_sequence_capacity(
+            session,
+            sequence,
+            total_tokens,
+            committed,
+        ) {
+            // Capacity/budget failure happens before native decode and leaves
+            // the sequence valid at its previous committed length.
+            return Err(cuda_paged_kv_service_error(error));
+        }
+        let logits = match session.decode_sequence_tokens(tokens, committed, sequence) {
+            Ok(logits) => logits,
+            Err(error) => {
+                let cleanup = match attachment.manager.cancel_sequence(session, sequence) {
+                    Ok(report) => format!(
+                        "cancelled sequence {sequence}: released={} pending={} errors={:?}",
+                        report.blocks_released, report.pending_releases, report.errors
+                    ),
+                    Err(cancel_error) => format!(
+                        "failed to cancel sequence {sequence} after decode error: {cancel_error}"
+                    ),
+                };
+                return Err(ServiceError::Execution(format!(
+                    "CUDA paged KV decode failed on sequence {sequence}: {error}; {cleanup}"
+                )));
+            }
+        };
+        session.synchronize();
+        if let Err(error) = attachment
+            .manager
+            .note_committed_tokens(sequence, total_tokens)
+        {
+            let cleanup = match attachment.manager.cancel_sequence(session, sequence) {
+                Ok(report) => format!(
+                    "cancelled sequence {sequence}: released={} pending={} errors={:?}",
+                    report.blocks_released, report.pending_releases, report.errors
+                ),
+                Err(cancel_error) => format!(
+                    "failed to cancel sequence {sequence} after bookkeeping error: {cancel_error}"
+                ),
+            };
+            return Err(ServiceError::Execution(format!(
+                "CUDA paged KV decode bookkeeping failed on sequence {sequence}: {error}; {cleanup}"
+            )));
+        }
+        cuda_paged_kv_reply(&attachment.manager, sequence, logits.values())
+    }
+
+    /// Complete one sequence normally, returning its blocks to the bounded
+    /// free reuse pool (which may physically release excess blocks in
+    /// deterministic LRU order according to `max_free_blocks`).
+    pub fn cuda_paged_kv_finish_sequence(
+        &mut self,
+        sequence: u32,
+    ) -> Result<CudaPagedKvSequenceReleaseReport, ServiceError> {
+        if self.state != ServiceState::Ready {
+            return Err(ServiceError::InvalidState {
+                expected: "ready".to_string(),
+                actual: self.state,
+            });
+        }
+        let session = self
+            .session
+            .as_mut()
+            .ok_or_else(|| ServiceError::InvalidState {
+                expected: "session ready".to_string(),
+                actual: self.state,
+            })?;
+        let attachment = self.cuda_paged_kv.as_mut().ok_or_else(|| {
+            ServiceError::InvalidState {
+                expected: "CUDA paged-KV attachment".to_string(),
+                actual: self.state,
+            }
+        })?;
+        let report = attachment
+            .manager
+            .unbind_sequence_to_pool(session, sequence)
+            .map_err(cuda_paged_kv_service_error)?;
+        let _ = attachment.manager.drain_pending_releases(session);
+        Ok(report)
+    }
+
+    /// Cancel/fail one sequence: unbind it and physically release its blocks
+    /// instead of returning a failed path to the reusable pool.
+    pub fn cuda_paged_kv_cancel_sequence(
+        &mut self,
+        sequence: u32,
+    ) -> Result<CudaPagedKvSequenceReleaseReport, ServiceError> {
+        if self.state != ServiceState::Ready {
+            return Err(ServiceError::InvalidState {
+                expected: "ready".to_string(),
+                actual: self.state,
+            });
+        }
+        let session = self
+            .session
+            .as_mut()
+            .ok_or_else(|| ServiceError::InvalidState {
+                expected: "session ready".to_string(),
+                actual: self.state,
+            })?;
+        let attachment = self.cuda_paged_kv.as_mut().ok_or_else(|| {
+            ServiceError::InvalidState {
+                expected: "CUDA paged-KV attachment".to_string(),
+                actual: self.state,
+            }
+        })?;
+        attachment
+            .manager
+            .cancel_sequence(session, sequence)
+            .map_err(cuda_paged_kv_service_error)
+    }
+
+    /// Deterministically evict free quiescent blocks according to the
+    /// configured eviction policy.
+    pub fn cuda_paged_kv_evict_free_blocks(
+        &mut self,
+        max_blocks: Option<u32>,
+    ) -> Result<CudaPagedKvEvictionReport, ServiceError> {
+        if self.state != ServiceState::Ready {
+            return Err(ServiceError::InvalidState {
+                expected: "ready".to_string(),
+                actual: self.state,
+            });
+        }
+        let session = self
+            .session
+            .as_mut()
+            .ok_or_else(|| ServiceError::InvalidState {
+                expected: "session ready".to_string(),
+                actual: self.state,
+            })?;
+        let attachment = self.cuda_paged_kv.as_mut().ok_or_else(|| {
+            ServiceError::InvalidState {
+                expected: "CUDA paged-KV attachment".to_string(),
+                actual: self.state,
+            }
+        })?;
+        attachment
+            .manager
+            .evict_free_blocks(session, max_blocks)
+            .map_err(cuda_paged_kv_service_error)
+    }
+
+    /// Drain deferred releases whose native views/leases have completed.
+    /// Blocks whose native owner views remain alive stay charged.
+    pub fn cuda_paged_kv_drain_pending_releases(&mut self) -> Result<u32, ServiceError> {
+        let session = self
+            .session
+            .as_mut()
+            .ok_or_else(|| ServiceError::InvalidState {
+                expected: "session ready".to_string(),
+                actual: self.state,
+            })?;
+        let attachment = self.cuda_paged_kv.as_mut().ok_or_else(|| {
+            ServiceError::InvalidState {
+                expected: "CUDA paged-KV attachment".to_string(),
+                actual: self.state,
+            }
+        })?;
+        attachment
+            .manager
+            .drain_pending_releases(session)
+            .map_err(cuda_paged_kv_service_error)
+    }
+
+    pub fn cuda_paged_kv_verify_consistency(
+        &self,
+    ) -> Result<Option<CudaPagedKvConsistencyCheck>, ServiceError> {
+        let Some(attachment) = self.cuda_paged_kv.as_ref() else {
+            return Ok(None);
+        };
+        let session = self.session.as_ref().ok_or_else(|| {
+            ServiceError::InvalidState {
+                expected: "session ready".to_string(),
+                actual: self.state,
+            }
+        })?;
+        attachment
+            .manager
+            .verify_consistency(session)
+            .map(Some)
+            .map_err(cuda_paged_kv_service_error)
+    }
+
+    pub fn cuda_paged_kv_cow_capability(&self) -> Option<CudaPagedKvCowCapability> {
+        self.cuda_paged_kv
+            .as_ref()
+            .map(|attachment| attachment.manager.cow_capability())
+    }
+
+    /// Explicitly reject a GPU block copy/COW request until forgeCORE exposes
+    /// a native-safe device block-copy contract.
+    pub fn cuda_paged_kv_copy_block(
+        &mut self,
+        source_block_id: u64,
+        destination_block_id: u64,
+    ) -> Result<(), ServiceError> {
+        let session = self
+            .session
+            .as_mut()
+            .ok_or_else(|| ServiceError::InvalidState {
+                expected: "session ready".to_string(),
+                actual: self.state,
+            })?;
+        let attachment = self.cuda_paged_kv.as_mut().ok_or_else(|| {
+            ServiceError::InvalidState {
+                expected: "CUDA paged-KV attachment".to_string(),
+                actual: self.state,
+            }
+        })?;
+        attachment
+            .manager
+            .copy_block_for_cow(session, source_block_id, destination_block_id)
+            .map_err(cuda_paged_kv_service_error)
+    }
+
+    /// Combined host + per-device diagnostic budget snapshot. Host and device
+    /// sections stay separate; an absent host ledger is explicit.
+    pub fn cuda_paged_kv_combined_budget(
+        &self,
+    ) -> Result<Option<HostDeviceBudgetSnapshot>, ServiceError> {
+        let Some(attachment) = self.cuda_paged_kv.as_ref() else {
+            return Ok(None);
+        };
+        let coordinator = BudgetCoordinator::new();
+        if let Some(host) = self.cuda_paged_kv_host_budget.as_ref() {
+            coordinator
+                .attach_host_budget(host.clone())
+                .map_err(budget_coordination_service_error)?;
+        }
+        let device_snapshot = attachment
+            .manager
+            .budget()
+            .snapshot()
+            .map_err(|error| cuda_paged_kv_service_error(error.into()))?;
+        coordinator
+            .attach_device_budget(device_snapshot.device, attachment.manager.budget().clone())
+            .map_err(budget_coordination_service_error)?;
+        coordinator
+            .snapshot()
+            .map(Some)
+            .map_err(budget_coordination_service_error)
+    }
+
+    /// Full service diagnostics: paged-KV pool/ownership/native snapshot,
+    /// combined budget view, runtime state, last cleanup and COW capability.
+    pub fn cuda_paged_kv_diagnostics(
+        &self,
+    ) -> Result<Option<CudaPagedKvDiagnosticsSnapshot>, ServiceError> {
+        let Some(attachment) = self.cuda_paged_kv.as_ref() else {
+            return Ok(None);
+        };
+        let paged_kv = attachment
+            .snapshot(self.session.as_ref())
+            .map_err(cuda_paged_kv_service_error)?;
+        let combined_budget = self.cuda_paged_kv_combined_budget()?;
+        let runtime = attachment
+            .runtime_report()
+            .map_err(cuda_paged_kv_service_error)?;
+        Ok(Some(CudaPagedKvDiagnosticsSnapshot {
+            schema_version: 1,
+            service_state: self.state,
+            paged_kv: Some(paged_kv),
+            combined_budget,
+            runtime: Some(runtime),
+            last_cleanup: self.last_cuda_paged_kv_cleanup.clone(),
+            cow_capability: Some(attachment.manager.cow_capability()),
+        }))
+    }
+
     fn cleanup_cuda_paged_kv_attachment(
         &mut self,
     ) -> Result<Option<CudaPagedKvCleanupReport>, ServiceError> {
@@ -1150,7 +1674,8 @@ impl InferenceService {
             layout,
             budget,
         )
-        .map_err(cuda_paged_kv_service_error)?;
+        .map_err(cuda_paged_kv_service_error)?
+        .with_policy(config.max_free_blocks, config.eviction_policy);
         self.cuda_paged_kv = Some(CudaPagedKvAttachment { runtime, manager });
         Ok(())
     }
@@ -1966,6 +2491,20 @@ impl InferenceService {
     }
 
     pub fn status(&self) -> ServiceStatus {
+        let (paged_pool_counts, paged_counters, paged_pending_bytes, paged_clean) =
+            match self.cuda_paged_kv.as_ref() {
+                Some(attachment) => match attachment.manager.snapshot(self.session.as_ref()) {
+                    Ok(snapshot) => (
+                        Some(snapshot.pool_counts),
+                        Some(snapshot.counters),
+                        snapshot.pending_release_bytes,
+                        Some(snapshot.clean),
+                    ),
+                    Err(_) => (None, None, 0, None),
+                },
+                None => (None, None, 0, None),
+            };
+        let paged_combined_budget = self.cuda_paged_kv_combined_budget().ok().flatten();
         let model_id = self
             .model
             .as_ref()
@@ -2085,6 +2624,11 @@ impl InferenceService {
                 .last_cuda_paged_kv_cleanup
                 .as_ref()
                 .map(|report| report.complete),
+            cuda_paged_kv_pool_counts: paged_pool_counts,
+            cuda_paged_kv_counters: paged_counters,
+            cuda_paged_kv_pending_release_bytes: paged_pending_bytes,
+            cuda_paged_kv_clean: paged_clean,
+            cuda_paged_kv_combined_budget: paged_combined_budget,
             model_instance_id: model_id,
             context_id,
             rss_bytes: process_rss(),
@@ -4407,7 +4951,13 @@ impl InferenceService {
                 actual: self.state,
             }
         })?;
-        if attachment.manager.sequence_count() > 0 || attachment.manager.block_count() > 0 {
+        if attachment.manager.sequence_count() > 0 {
+            return Err(ServiceError::Execution(
+                "active CUDA paged-KV sequence(s) exist; finish or cancel them before probe"
+                    .to_string(),
+            ));
+        }
+        if attachment.manager.block_count() > 0 {
             match attachment.manager.cleanup(session) {
                 Ok(report) if report.complete => {
                     self.last_cuda_paged_kv_cleanup = Some(report);
@@ -4666,26 +5216,16 @@ impl InferenceService {
                 actual: self.state,
             }
         })?;
-        // Start each request from a clean paged-KV state. Any incomplete
-        // previous request is drained through the same explicit cleanup path.
-        if attachment.manager.sequence_count() > 0 || attachment.manager.block_count() > 0 {
-            match attachment.manager.cleanup(session) {
-                Ok(report) if report.complete => {
-                    self.last_cuda_paged_kv_cleanup = Some(report);
-                }
-                Ok(report) => {
-                    self.state = ServiceState::Ready;
-                    return Err(ServiceError::Execution(format!(
-                        "residual CUDA paged-KV state before generation: {}",
-                        report.errors.join("; ")
-                    )));
-                }
-                Err(error) => {
-                    self.state = ServiceState::Ready;
-                    return Err(cuda_paged_kv_service_error(error));
-                }
-            }
+        // Never implicitly wipe active multi-sequence ownership. Normally
+        // completed retained free blocks may be reused; pending deferred
+        // releases are drained when their native views are gone.
+        if attachment.manager.sequence_count() > 0 {
+            return Err(ServiceError::Execution(
+                "active CUDA paged-KV sequence(s) exist; finish or cancel them before generate"
+                    .to_string(),
+            ));
         }
+        let _ = attachment.manager.drain_pending_releases(session);
         if let Err(error) =
             attachment
                 .manager
@@ -4846,25 +5386,56 @@ impl InferenceService {
                 process_faults(),
             ));
         }
-        let cleanup = match attachment.manager.cleanup(session) {
-            Ok(report) if report.complete => report,
-            Ok(report) => {
-                self.last_cuda_paged_kv_cleanup = Some(report.clone());
-                self.state = ServiceState::Ready;
-                return Err(ServiceError::Execution(format!(
-                    "CUDA paged-KV cleanup incomplete after generation: blocks_remaining={} sequences_remaining={} budget_used={} errors={:?}",
-                    report.blocks_remaining,
-                    report.sequences_remaining,
-                    report.budget_after.used_bytes,
-                    report.errors
-                )));
-            }
-            Err(error) => {
+        if attachment.manager.max_free_blocks() == 0 {
+            // M1 default: physically release everything and record a complete
+            // cleanup report.
+            let cleanup = match attachment.manager.cleanup(session) {
+                Ok(report) if report.complete => report,
+                Ok(report) => {
+                    self.last_cuda_paged_kv_cleanup = Some(report.clone());
+                    self.state = ServiceState::Ready;
+                    return Err(ServiceError::Execution(format!(
+                        "CUDA paged-KV cleanup incomplete after generation: blocks_remaining={} sequences_remaining={} budget_used={} errors={:?}",
+                        report.blocks_remaining,
+                        report.sequences_remaining,
+                        report.budget_after.used_bytes,
+                        report.errors
+                    )));
+                }
+                Err(error) => {
+                    self.state = ServiceState::Ready;
+                    return Err(cuda_paged_kv_service_error(error));
+                }
+            };
+            self.last_cuda_paged_kv_cleanup = Some(cleanup);
+        } else if stop_reason == "cancelled" {
+            // Cancellation uses physical release rather than returning a
+            // cancelled path to the reusable pool.
+            if let Err(error) = attachment.manager.cancel_sequence(session, 0) {
                 self.state = ServiceState::Ready;
                 return Err(cuda_paged_kv_service_error(error));
             }
-        };
-        self.last_cuda_paged_kv_cleanup = Some(cleanup);
+            let _ = attachment.manager.drain_pending_releases(session);
+            self.last_cuda_paged_kv_cleanup = None;
+        } else {
+            match attachment.manager.unbind_sequence_to_pool(session, 0) {
+                Ok(report) if report.errors.is_empty() => {
+                    let _ = attachment.manager.drain_pending_releases(session);
+                    self.last_cuda_paged_kv_cleanup = None;
+                }
+                Ok(report) => {
+                    self.state = ServiceState::Ready;
+                    return Err(ServiceError::Execution(format!(
+                        "CUDA paged-KV sequence release after generation had errors: {:?}",
+                        report.errors
+                    )));
+                }
+                Err(error) => {
+                    self.state = ServiceState::Ready;
+                    return Err(cuda_paged_kv_service_error(error));
+                }
+            }
+        }
         text.push_str(&decoder.finish());
         let total_ns = duration_ns(prompt_started.elapsed());
         let decode_ns = decode_started.map(|started| duration_ns(started.elapsed()));

@@ -20,6 +20,7 @@ pub mod async_bench;
 pub mod async_streaming;
 pub mod backend;
 pub mod benchmark_runner;
+pub mod budget_coordination;
 pub mod capacity;
 pub mod context_config;
 pub mod cooperative;
@@ -212,23 +213,35 @@ pub use crate::shared_budget::{
 };
 pub use crate::cuda_paged_kv::{
     kv_cache_type_to_dtype, layout_for_model, validate_model_preflight, CudaPagedKvAttachment,
-    CudaPagedKvBlockObservationSnapshot, CudaPagedKvBlockSnapshot, CudaPagedKvCleanupReport,
-    CudaPagedKvConfig, CudaPagedKvError, CudaPagedKvLayoutSnapshot, CudaPagedKvManager,
-    CudaPagedKvNativeStateSnapshot, CudaPagedKvSequenceReleaseReport,
+    CudaPagedKvBlockObservationSnapshot, CudaPagedKvBlockSnapshot, CudaPagedKvBlockState,
+    CudaPagedKvCleanupReport, CudaPagedKvConfig, CudaPagedKvConsistencyCheck,
+    CudaPagedKvCowCapability, CudaPagedKvError, CudaPagedKvEvictionPolicy,
+    CudaPagedKvEvictionReport, CudaPagedKvEvictionSkip, CudaPagedKvLayoutSnapshot,
+    CudaPagedKvLogicalBlockBinding, CudaPagedKvManager, CudaPagedKvNativeStateSnapshot,
+    CudaPagedKvPoolCounters, CudaPagedKvPoolCounts, CudaPagedKvSequenceReleaseReport,
     CudaPagedKvSequenceSnapshot, CudaPagedKvSnapshot, LogitProbeReport, LogitProbeStep,
     NativeStreamingObservationSnapshot, NativeStreamingStateSnapshot,
     CUDA_PAGED_KV_CONTRACT_VERSION, CUDA_PAGED_KV_SCHEMA_VERSION,
 };
 pub use crate::cuda_paged_kv_bench::{
-    cuda_paged_kv_benchmark_plan, run_cuda_paged_kv_benchmark, CudaPagedKvBenchError,
-    CudaPagedKvBenchmarkInput,
-    CudaPagedKvBenchmarkReport, CorruptionEvidence, HostBudgetEvidence, LogitProbeSummary,
+    cuda_paged_kv_benchmark_plan, cuda_paged_kv_benchmark_plan_with_sequence_max,
+    run_cuda_paged_kv_benchmark, run_cuda_paged_kv_m2_benchmark, CudaPagedKvBenchError,
+    CudaPagedKvBenchmarkInput, CudaPagedKvBenchmarkReport,
+    CudaPagedKvM2BaselineEvidence, CudaPagedKvM2BenchmarkReport, CudaPagedKvM2BudgetFailureEvidence,
+    CudaPagedKvM2CowEvidence, CudaPagedKvM2EvictionEvidence, CudaPagedKvM2MultiSequenceEvidence,
+    CudaPagedKvM2ReuseEvidence, CorruptionEvidence, HostBudgetEvidence, LogitProbeSummary,
     ModelMetadataEvidence, NativeCounterEvidence, OutputEvidence, ProbeStepSummary, RemapEvidence,
-    StepParityEvidence, CUDA_PAGED_KV_BENCH_SCHEMA_VERSION,
+    StepParityEvidence, CUDA_PAGED_KV_BENCH_SCHEMA_VERSION, CUDA_PAGED_KV_M2_BENCH_SCHEMA_VERSION,
+};
+pub use crate::budget_coordination::{
+    BudgetCoordinationError, BudgetCoordinator, DeviceBudgetView, HostBudgetEntry,
+    HostBudgetMetricSupport, HostBudgetView, HostDeviceBudgetSnapshot,
+    BUDGET_COORDINATION_SCHEMA_VERSION,
 };
 pub use crate::device_budget::{
-    DeviceBudgetAccountingCheck, DeviceBudgetEntry, DeviceBudgetError, DeviceBudgetSnapshot,
-    DeviceMemoryBudget, DeviceReservationState, DEVICE_BUDGET_SCHEMA_VERSION,
+    DeviceBudgetAccountingCheck, DeviceBudgetAuditEvent, DeviceBudgetEntry, DeviceBudgetError,
+    DeviceBudgetSnapshot, DeviceBudgetTransitionKind, DeviceMemoryBudget, DeviceReservationState,
+    DEVICE_BUDGET_AUDIT_CAPACITY, DEVICE_BUDGET_SCHEMA_VERSION,
 };
 pub use crate::gpu_runtime::{
     loaded_cuda_library_paths, GpuAdapterError, GpuDeviceSnapshot, GpuMemorySnapshot,
@@ -358,9 +371,9 @@ pub use runtime_measurement::{
 };
 pub use inference_service::{
     BatchedGenerationOutput, BatchedGenerationReport, BatchedGenerationRequest,
-    ContinuousGenerationInput, ContinuousGenerationRequest, GenerationOptions, GenerationReport,
-    GenerationStats, InferenceService,
-    PipelineCommitReport, SequenceGenerationOutput, SequenceGenerationReport,
+    ContinuousGenerationInput, ContinuousGenerationRequest, CudaPagedKvDiagnosticsSnapshot,
+    CudaPagedKvSequenceReply, GenerationOptions, GenerationReport, GenerationStats,
+    InferenceService, PipelineCommitReport, SequenceGenerationOutput, SequenceGenerationReport,
     SequenceProbeOutput, SequenceProbeReport, ServiceCapabilities, ServiceError, ServiceState,
     ServiceStatus, StagedLayerStatus, StagingLifecycleStatus, INFERENCE_SERVICE_API_VERSION,
 };

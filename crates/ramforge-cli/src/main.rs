@@ -559,6 +559,50 @@ enum KvCommands {
         #[arg(long)]
         json: bool,
     },
+    /// Validate M2 multi-sequence, reuse/eviction, budget and COW-rejection behavior (R12.4)
+    CudaPagedM2 {
+        /// Path to the GGUF model file
+        model: PathBuf,
+        #[arg(long, default_value = "The capital of France is")]
+        prompt: String,
+        #[arg(long, default_value = "The capital of Germany is")]
+        prompt_b: String,
+        #[arg(long, default_value_t = 128)]
+        context: u32,
+        #[arg(long, default_value_t = 16)]
+        batch_tokens: u32,
+        /// CPU threads (0 = physical cores)
+        #[arg(long, default_value_t = 0)]
+        threads: u32,
+        #[arg(long, default_value_t = 4)]
+        max_tokens: u32,
+        #[arg(long, default_value_t = 3)]
+        block_tokens: u32,
+        /// KV dtype (f32, f16, bf16; equal K/V; quantized rejected)
+        #[arg(long, default_value = "f16")]
+        kv_type: String,
+        /// R12.0 CUDA device selector (cuda:0, cuda, or name/UUID substring)
+        #[arg(long, default_value = "cuda:0")]
+        device: String,
+        /// Optional VRAM budget for RAMforge-owned paged-KV blocks; default observed free
+        #[arg(long)]
+        vram: Option<String>,
+        /// VRAM headroom reserved below the configured/observed capacity
+        #[arg(long, default_value = "128MiB")]
+        vram_headroom: String,
+        /// Maximum free registered blocks retained for reuse; must be > 0
+        #[arg(long, default_value_t = 8)]
+        max_free_blocks: u32,
+        /// Eviction policy for M2 benchmark (evict-free-lru)
+        #[arg(long, default_value = "evict-free-lru")]
+        eviction_policy: String,
+        #[arg(long)]
+        no_repack: bool,
+        #[arg(long)]
+        no_prefetch: bool,
+        #[arg(long)]
+        json: bool,
+    },
     /// Show persisted KV allocation, quality and reuse evidence
     History {
         #[arg(long, value_name = "PATH")]
@@ -18143,6 +18187,183 @@ fn run_kv(command: KvCommands) -> anyhow::Result<()> {
             if !report.verification_passed {
                 return Err(anyhow::anyhow!(
                     "CUDA paged-KV verification failed: {:?}",
+                    report.failure_events
+                ));
+            }
+            Ok(())
+        }
+        KvCommands::CudaPagedM2 {
+            model,
+            prompt,
+            prompt_b,
+            context,
+            batch_tokens,
+            threads,
+            max_tokens,
+            block_tokens,
+            kv_type,
+            device,
+            vram,
+            vram_headroom,
+            max_free_blocks,
+            eviction_policy,
+            no_repack,
+            no_prefetch,
+            json,
+        } => {
+            let kv_type = ramforge_runtime::KvCacheType::parse(&kv_type)
+                .map_err(|error| anyhow::anyhow!(error))?;
+            let eviction_policy =
+                ramforge_runtime::CudaPagedKvEvictionPolicy::parse(&eviction_policy)
+                    .ok_or_else(|| {
+                        anyhow::anyhow!(
+                            "invalid --eviction-policy '{}'; expected evict-free-lru",
+                            eviction_policy
+                        )
+                    })?;
+            let threads = resolve_thread_count(threads)?;
+            let vram_budget_bytes = vram
+                .as_deref()
+                .map(parse_memory_size)
+                .transpose()
+                .map_err(|error| anyhow::anyhow!("invalid --vram: {error}"))?;
+            let vram_headroom_bytes = parse_memory_size(&vram_headroom)
+                .map_err(|error| anyhow::anyhow!("invalid --vram-headroom: {error}"))?;
+            let input = ramforge_runtime::CudaPagedKvBenchmarkInput {
+                model_path: model.to_string_lossy().into_owned(),
+                prompt,
+                context,
+                batch_tokens,
+                threads,
+                max_tokens,
+                block_tokens,
+                kv_type,
+                device_selector: Some(device),
+                vram_budget_bytes,
+                vram_headroom_bytes,
+                no_repack,
+                no_prefetch,
+            };
+            let report = ramforge_runtime::run_cuda_paged_kv_m2_benchmark(
+                &input,
+                &prompt_b,
+                max_free_blocks,
+                eviction_policy,
+            )
+            .map_err(|error| anyhow::anyhow!(error))?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                println!(
+                    "CUDA paged KV M2 (multi-sequence/reuse/eviction/budget/COW; verified={}): model={} size={} architecture={:?} target_tokens={} block_tokens={} kv={} max_free_blocks={} eviction={} wall={:.3}ms",
+                    report.verification_passed,
+                    report.model.model_path,
+                    format_bytes(report.model.model_size_bytes),
+                    report.model.architecture.architecture,
+                    report.baseline.target_tokens,
+                    report.input.block_tokens,
+                    report.input.kv_type.label(),
+                    report.max_free_blocks,
+                    report.eviction_policy.label(),
+                    report.wall_ns as f64 / 1e6
+                );
+                println!(
+                    "  sequences: seq_a={} seq_b={} disjoint={} interleaved_tokens_match={}/{} active={} mapped={} consistency={} tokens_a={:?} tokens_b={:?}",
+                    report.multi_sequence.sequence_a,
+                    report.multi_sequence.sequence_b,
+                    report.multi_sequence.initial_blocks_disjoint,
+                    report.multi_sequence.tokens_match_baseline_a,
+                    report.multi_sequence.tokens_match_baseline_b,
+                    report.multi_sequence.active_snapshot.pool_counts.active_sequences,
+                    report.multi_sequence.active_snapshot.pool_counts.mapped_blocks,
+                    report.multi_sequence.active_consistency_ok,
+                    report.multi_sequence.interleaved_tokens_a,
+                    report.multi_sequence.interleaved_tokens_b
+                );
+                println!(
+                    "  reuse: freed_slot={} reused_blocks={:?} matches={} disjoint={} generations={:?} retained_free={} retained_charged={} reused_counter={} token_parity={}/{}/{}",
+                    report.completion_and_reuse.new_sequence_slot,
+                    report.completion_and_reuse.reused_blocks_a,
+                    report.completion_and_reuse.reuse_matches_finished_blocks,
+                    report.completion_and_reuse.reuse_disjoint_from_b,
+                    report.completion_and_reuse.reused_assignment_generations,
+                    report.completion_and_reuse.retained_free_reusable,
+                    report.completion_and_reuse.retained_blocks_still_charged,
+                    report.completion_and_reuse.blocks_reused_counter,
+                    report.completion_and_reuse.reused_first_token_matches_baseline_a,
+                    report.completion_and_reuse.reused_second_token_matches_baseline_a,
+                    report.completion_and_reuse.seq_b_next_token_matches_baseline_b
+                );
+                println!(
+                    "  eviction: policy={} evicted={:?} pending={:?} free_after={} errors={:?}",
+                    report.eviction.explicit_eviction.policy.label(),
+                    report.eviction.explicit_eviction.evicted_blocks,
+                    report.eviction.explicit_eviction.pending_releases,
+                    report.eviction.explicit_eviction.free_blocks_after,
+                    report.eviction.explicit_eviction.errors
+                );
+                println!(
+                    "  low_budget_failure: budget={} first_blocks={:?} second_rejected={} surviving_parity={} cancel_clean={} cleanup_complete={} error={:?}",
+                    format_bytes(report.budget_failure.budget_bytes),
+                    report.budget_failure.first_sequence_blocks,
+                    report.budget_failure.second_sequence_rejected,
+                    report.budget_failure.first_sequence_next_token_matches_baseline_a,
+                    report.budget_failure.snapshot_after_cancel.clean,
+                    report.budget_failure.cleanup_complete,
+                    report.budget_failure.second_sequence_error
+                );
+                println!(
+                    "  COW: supported={} copy_rejected={} reason={:?}",
+                    report.cow.capability.supported,
+                    report.cow.copy_rejected,
+                    report.cow.copy_error
+                );
+                println!(
+                    "  budgets: host_attached_empty={} host_used={} device_used_active={} separate_sections={}",
+                    report.host_budget_attached_empty,
+                    format_bytes(report.host_budget_bytes_used),
+                    format_bytes(report.device_budget_bytes_used),
+                    report.multi_sequence.active_combined_budget.devices.len() == 1
+                );
+                if let Some(cleanup) = report.final_cleanup.as_ref() {
+                    println!(
+                        "  cleanup: complete={} blocks_remaining={} sequences_remaining={} budget_after={} native_after={:?}",
+                        cleanup.complete,
+                        cleanup.blocks_remaining,
+                        cleanup.sequences_remaining,
+                        format_bytes(cleanup.budget_after.used_bytes),
+                        cleanup.native_state_after.as_ref().map(|state| (
+                            state.registered_blocks,
+                            state.mapped_blocks,
+                            state.active_sequences,
+                            state.registry.copied_bytes
+                        ))
+                    );
+                }
+                if let Some(runtime) = report.runtime_before_cleanup.as_ref() {
+                    println!(
+                        "  R12.0 runtime before cleanup: owned={} registered={} device={} inflight={} transfers={} bytes={}",
+                        format_bytes(runtime.stats.current_owned_bytes),
+                        format_bytes(runtime.stats.current_registered_bytes),
+                        format_bytes(runtime.stats.current_device_bytes),
+                        runtime.stats.inflight_operations,
+                        runtime.stats.transfer_requests,
+                        format_bytes(runtime.stats.transfer_bytes)
+                    );
+                }
+                for event in &report.failure_events {
+                    println!("  failure: {event}");
+                }
+                for note in &report.verification_notes {
+                    println!("  verified: {note}");
+                }
+                for note in &report.notes {
+                    println!("  note: {note}");
+                }
+            }
+            if !report.verification_passed {
+                return Err(anyhow::anyhow!(
+                    "CUDA paged-KV M2 verification failed: {:?}",
                     report.failure_events
                 ));
             }

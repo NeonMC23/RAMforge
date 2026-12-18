@@ -1,13 +1,21 @@
-//! Conservative RAMforge device-tier paged-KV manager for forgeCORE R12.4.
+//! RAMforge device-tier paged-KV pool/ownership manager for forgeCORE R12.4.
 //!
-//! RAMforge owns allocation policy, block-pool bookkeeping, sequence table
-//! policy, device-budget accounting and owner-allocation lifetime. forgeCORE
-//! owns native resource identity/validation, native generations, leases,
-//! sequence-table validation and native attention/store execution.
+//! RAMforge owns allocation policy, block-pool states and reuse/eviction,
+//! sequence ownership/mapping validation, assignment generations,
+//! device-budget accounting and owner-allocation lifetime. forgeCORE owns
+//! native resource identity/validation, native generations, leases, sequence
+//! table validation and native attention/store execution.
 //!
-//! The initial policy deliberately allocates unique mutable blocks per
-//! sequence. Prefix sharing and copy-on-write require a future native-safe
-//! GPU block-copy contract and are explicitly rejected by this manager.
+//! Blocks move through explicit `free`, `reserved`, `mapped` and
+//! `pending-release` states. Each active sequence owns unique mutable blocks;
+//! mutable sharing is rejected. Normal sequence completion can retain a
+//! bounded free LRU pool (`max_free_blocks`); only free blocks that are
+//! natively quiescent (no sequence refs, leases, operations or owner views
+//! left over) can be reused or evicted. Deferred releases stay charged until
+//! the native owner view disappears and drain finalizes them.
+//!
+//! GPU prefix sharing and copy-on-write require a future native-safe GPU
+//! block-copy contract. They are explicitly rejected rather than emulated.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -143,6 +151,35 @@ impl From<GpuError> for CudaPagedKvError {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CudaPagedKvEvictionPolicy {
+    /// Do not reclaim free blocks; reject allocation when budget is full.
+    Reject,
+    /// Deterministically reclaim the least-recently-used free, quiescent
+    /// blocks. Mapped, reserved, blocked-by-lease and pending-release blocks
+    /// are never evicted.
+    #[default]
+    EvictFreeLru,
+}
+
+impl CudaPagedKvEvictionPolicy {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Reject => "reject",
+            Self::EvictFreeLru => "evict-free-lru",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "reject" => Some(Self::Reject),
+            "evict-free-lru" | "evictfreelru" | "lru" => Some(Self::EvictFreeLru),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CudaPagedKvConfig {
     pub block_tokens: u32,
@@ -154,6 +191,14 @@ pub struct CudaPagedKvConfig {
     pub vram_headroom_bytes: u64,
     /// Optional R12.0 CUDA device selector (`cuda:0`, `0`, name/UUID suffix).
     pub device_selector: Option<String>,
+    /// Maximum number of free registered blocks retained for reuse after a
+    /// sequence completes normally. `0` preserves M1 behavior: all blocks are
+    /// physically released at sequence end.
+    #[serde(default)]
+    pub max_free_blocks: u32,
+    /// Deterministic policy used when a new allocation needs VRAM capacity.
+    #[serde(default)]
+    pub eviction_policy: CudaPagedKvEvictionPolicy,
 }
 
 impl Default for CudaPagedKvConfig {
@@ -165,6 +210,8 @@ impl Default for CudaPagedKvConfig {
             vram_budget_bytes: None,
             vram_headroom_bytes: 128 * 1024 * 1024,
             device_selector: None,
+            max_free_blocks: 0,
+            eviction_policy: CudaPagedKvEvictionPolicy::EvictFreeLru,
         }
     }
 }
@@ -215,6 +262,26 @@ pub fn kv_cache_type_to_dtype(kv_type: KvCacheType) -> Result<forge_core::DType,
             "KV dtype {} is unsupported for CUDA paged KV; F32/F16/BF16 only",
             other.label()
         ))),
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CudaPagedKvBlockState {
+    Free,
+    Reserved,
+    Mapped,
+    PendingRelease,
+}
+
+impl CudaPagedKvBlockState {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Free => "free",
+            Self::Reserved => "reserved",
+            Self::Mapped => "mapped",
+            Self::PendingRelease => "pending-release",
+        }
     }
 }
 
@@ -364,6 +431,17 @@ impl BlockObservationResourceId for GpuPagedKvBlockObservation {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CudaPagedKvLogicalBlockBinding {
+    pub logical_index: u32,
+    pub logical_start_position: u32,
+    pub block_id: u64,
+    pub block_generation: u64,
+    pub resource_id: u64,
+    pub resource_generation: u64,
+    pub assignment_generation: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CudaPagedKvSequenceSnapshot {
     pub sequence: u32,
     pub managed_generation: u64,
@@ -374,6 +452,12 @@ pub struct CudaPagedKvSequenceSnapshot {
     pub native_committed_tokens: Option<u32>,
     pub native_capacity_tokens: Option<u32>,
     pub native_block_ids: Option<Vec<u64>>,
+    #[serde(default)]
+    pub logical_mapping: Vec<CudaPagedKvLogicalBlockBinding>,
+    #[serde(default)]
+    pub created_tick: u64,
+    #[serde(default)]
+    pub last_used_tick: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -382,16 +466,42 @@ pub struct CudaPagedKvBlockSnapshot {
     pub block_generation: u64,
     pub resource_id: u64,
     pub resource_generation: u64,
+    #[serde(default)]
+    pub assignment_generation: u64,
     pub reservation_id: u64,
     pub k_bytes: u64,
     pub v_bytes: u64,
     pub sequence: Option<u32>,
     pub state: String,
     pub reservation_state: String,
+    #[serde(default)]
+    pub reusable: bool,
+    #[serde(default)]
+    pub reuse_rejection_reason: Option<String>,
+    #[serde(default)]
+    pub last_used_tick: u64,
+    #[serde(default)]
+    pub ever_mapped: bool,
     pub owner_k_buffer_id: Option<u64>,
     pub owner_v_buffer_id: Option<u64>,
     pub owner_k_generation: Option<u64>,
     pub owner_v_generation: Option<u64>,
+    #[serde(default)]
+    pub owner_k_view_count: Option<u32>,
+    #[serde(default)]
+    pub owner_v_view_count: Option<u32>,
+    #[serde(default)]
+    pub owner_k_active_readers: Option<u32>,
+    #[serde(default)]
+    pub owner_v_active_readers: Option<u32>,
+    #[serde(default)]
+    pub owner_k_active_writers: Option<u32>,
+    #[serde(default)]
+    pub owner_v_active_writers: Option<u32>,
+    #[serde(default)]
+    pub owner_k_pending_operations: Option<u32>,
+    #[serde(default)]
+    pub owner_v_pending_operations: Option<u32>,
     pub deferred_release: bool,
     pub native_observation: Option<CudaPagedKvBlockObservationSnapshot>,
 }
@@ -448,6 +558,84 @@ impl From<NativeStreamingState> for NativeStreamingStateSnapshot {
     }
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CudaPagedKvPoolCounts {
+    pub active_sequences: u32,
+    pub registered_blocks: u32,
+    pub free_blocks: u32,
+    pub reserved_blocks: u32,
+    pub mapped_blocks: u32,
+    pub pending_release_blocks: u32,
+    pub reusable_blocks: u32,
+    pub blocked_free_blocks: u32,
+    pub reserved_budget_entries: u64,
+    pub committed_budget_entries: u64,
+    pub pending_release_budget_entries: u64,
+    pub active_readers: u64,
+    pub active_writers: u64,
+    pub inflight_operations: u64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CudaPagedKvPoolCounters {
+    pub blocks_allocated_total: u64,
+    pub blocks_bound_total: u64,
+    pub blocks_reused_total: u64,
+    pub blocks_unbound_total: u64,
+    pub blocks_evicted_total: u64,
+    pub blocks_released_physical_total: u64,
+    pub blocks_pending_release_deferred_total: u64,
+    pub blocks_pending_release_drained_total: u64,
+    pub sequences_created_total: u64,
+    pub sequences_completed_total: u64,
+    pub sequences_cancelled_total: u64,
+    pub allocation_failures_total: u64,
+    pub budget_rejections_total: u64,
+    pub reuse_rejections_total: u64,
+    pub eviction_rejections_total: u64,
+    pub bind_failures_total: u64,
+    pub last_allocation_rejection: Option<String>,
+    pub last_reuse_rejection: Option<String>,
+    pub last_eviction_rejection: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CudaPagedKvConsistencyCheck {
+    pub ok: bool,
+    pub checked_sequences: u32,
+    pub checked_blocks: u32,
+    pub issues: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CudaPagedKvEvictionSkip {
+    pub block_id: u64,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CudaPagedKvEvictionReport {
+    pub schema_version: u32,
+    pub policy: CudaPagedKvEvictionPolicy,
+    pub candidates_considered: u32,
+    pub evicted_blocks: Vec<u64>,
+    pub pending_releases: Vec<u64>,
+    pub skipped: Vec<CudaPagedKvEvictionSkip>,
+    pub bytes_release_requested: u64,
+    pub bytes_finalized: u64,
+    pub free_blocks_before: u32,
+    pub free_blocks_after: u32,
+    pub reusable_blocks_after: u32,
+    pub errors: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CudaPagedKvCowCapability {
+    pub supported: bool,
+    pub required_native_contract: String,
+    pub reason: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CudaPagedKvSnapshot {
     pub schema_version: u32,
@@ -460,6 +648,16 @@ pub struct CudaPagedKvSnapshot {
     pub pending_release_blocks: Vec<u64>,
     pub native_state: Option<CudaPagedKvNativeStateSnapshot>,
     pub native_blocks: Vec<CudaPagedKvBlockObservationSnapshot>,
+    #[serde(default)]
+    pub pool_counts: CudaPagedKvPoolCounts,
+    #[serde(default)]
+    pub counters: CudaPagedKvPoolCounters,
+    #[serde(default)]
+    pub pending_release_bytes: u64,
+    #[serde(default)]
+    pub clean: bool,
+    #[serde(default)]
+    pub consistency: Option<CudaPagedKvConsistencyCheck>,
     pub cpu_baseline_spread_policy: String,
 }
 
@@ -468,6 +666,14 @@ pub struct CudaPagedKvSequenceReleaseReport {
     pub sequence: u32,
     pub blocks_released: u32,
     pub pending_releases: u32,
+    #[serde(default)]
+    pub blocks_returned_to_pool: u32,
+    #[serde(default)]
+    pub blocks_evicted: u32,
+    #[serde(default)]
+    pub free_blocks_after: u32,
+    #[serde(default)]
+    pub reusable_blocks_after: u32,
     pub errors: Vec<String>,
 }
 
@@ -507,25 +713,21 @@ pub struct CudaPagedKvCleanupReport {
     pub budget_after: DeviceBudgetSnapshot,
     pub budget_accounting_ok: bool,
     pub native_state_after: Option<CudaPagedKvNativeStateSnapshot>,
+    #[serde(default)]
+    pub pool_counts_after: Option<CudaPagedKvPoolCounts>,
     pub errors: Vec<String>,
     pub complete: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum BlockState {
-    Registered,
-    Mapped,
-    PendingRelease,
-}
-
-impl BlockState {
-    fn label(&self) -> &'static str {
-        match self {
-            Self::Registered => "registered",
-            Self::Mapped => "mapped",
-            Self::PendingRelease => "pending-release",
-        }
-    }
+#[derive(Debug, Clone)]
+struct SequenceBlockBinding {
+    logical_index: u32,
+    logical_start_position: u32,
+    block_id: u64,
+    block_generation: u64,
+    resource_id: u64,
+    resource_generation: u64,
+    assignment_generation: u64,
 }
 
 struct DeviceBlock {
@@ -533,21 +735,35 @@ struct DeviceBlock {
     block_generation: u64,
     resource_id: u64,
     resource_generation: u64,
+    assignment_generation: u64,
     reservation_id: u64,
     k_bytes: u64,
     v_bytes: u64,
     owner_k: GpuBuffer,
     owner_v: GpuBuffer,
-    sequence: Option<u32>,
-    state: BlockState,
+    owner_sequence: Option<u32>,
+    last_owner_sequence: Option<u32>,
+    state: CudaPagedKvBlockState,
+    last_used_tick: u64,
+    ever_mapped: bool,
+    deferred_release: bool,
+    reuse_rejection_reason: Option<String>,
 }
 
 #[derive(Debug, Clone)]
 struct DeviceSequence {
     generation: u64,
-    block_ids: Vec<u64>,
+    blocks: Vec<SequenceBlockBinding>,
     committed_tokens: u32,
     capacity_tokens: u32,
+    created_tick: u64,
+    last_used_tick: u64,
+}
+
+impl DeviceSequence {
+    fn block_ids(&self) -> Vec<u64> {
+        self.blocks.iter().map(|binding| binding.block_id).collect()
+    }
 }
 
 /// RAMforge-owned device-tier paged-KV block and sequence manager.
@@ -562,6 +778,10 @@ pub struct CudaPagedKvManager {
     sequences: BTreeMap<u32, DeviceSequence>,
     next_block_id: u64,
     next_resource_id: u64,
+    tick: u64,
+    max_free_blocks: u32,
+    eviction_policy: CudaPagedKvEvictionPolicy,
+    counters: CudaPagedKvPoolCounters,
 }
 
 impl CudaPagedKvManager {
@@ -589,7 +809,37 @@ impl CudaPagedKvManager {
             sequences: BTreeMap::new(),
             next_block_id: 1,
             next_resource_id: 1,
+            tick: 0,
+            max_free_blocks: 0,
+            eviction_policy: CudaPagedKvEvictionPolicy::EvictFreeLru,
+            counters: CudaPagedKvPoolCounters::default(),
         })
+    }
+
+    /// Configure sequence-end free-block retention and allocation eviction
+    /// policy. M1 defaults remain `max_free_blocks = 0` (release all blocks at
+    /// sequence end) and `EvictFreeLru` (only free quiescent blocks may be
+    /// evicted for new allocations).
+    pub fn with_policy(
+        mut self,
+        max_free_blocks: u32,
+        eviction_policy: CudaPagedKvEvictionPolicy,
+    ) -> Self {
+        self.max_free_blocks = max_free_blocks;
+        self.eviction_policy = eviction_policy;
+        self
+    }
+
+    pub fn max_free_blocks(&self) -> u32 {
+        self.max_free_blocks
+    }
+
+    pub fn eviction_policy(&self) -> CudaPagedKvEvictionPolicy {
+        self.eviction_policy
+    }
+
+    pub fn counters(&self) -> CudaPagedKvPoolCounters {
+        self.counters.clone()
     }
 
     pub fn device_id(&self) -> GpuDeviceId {
@@ -620,6 +870,20 @@ impl CudaPagedKvManager {
         self.runtime.stats().map_err(CudaPagedKvError::from)
     }
 
+    fn next_tick(&mut self) -> u64 {
+        self.tick = self.tick.saturating_add(1);
+        self.tick
+    }
+
+    fn block_total_bytes(&self) -> Result<u64, CudaPagedKvError> {
+        self.derived
+            .block_bytes_k
+            .checked_add(self.derived.block_bytes_v)
+            .ok_or_else(|| {
+                CudaPagedKvError::InvalidLayout("block byte total overflow".to_string())
+            })
+    }
+
     fn block_ids_for_tokens(&self, tokens: u32) -> u32 {
         if tokens == 0 {
             0
@@ -628,40 +892,400 @@ impl CudaPagedKvManager {
         }
     }
 
-    fn sequence_refs_internal(&self, block_id: u64) -> usize {
-        self.sequences
-            .values()
-            .filter(|sequence| sequence.block_ids.contains(&block_id))
-            .count()
+    fn validate_sequence_slot(
+        &self,
+        session: &ForgeCoreSession,
+        sequence: u32,
+    ) -> Result<(), CudaPagedKvError> {
+        let max_sequences = session.effective_sequence_max();
+        if sequence >= max_sequences {
+            return Err(CudaPagedKvError::InvalidSequence(format!(
+                "sequence {sequence} is outside context n_seq_max {max_sequences}"
+            )));
+        }
+        Ok(())
     }
 
-    /// Allocate one registered external block through R12.0/R12.4.
-    ///
-    /// The returned block is registered and unbound; it can be bound via
-    /// `bind_new_sequence` or `create_sequence`. Unique mutable blocks only.
-    pub fn allocate_block(
+    /// Return the first unused native sequence slot below the context's
+    /// `n_seq_max`. Multi-sequence callers can use this to avoid accidentally
+    /// reusing an active sequence id.
+    pub fn allocate_sequence_slot(
+        &mut self,
+        session: &ForgeCoreSession,
+    ) -> Result<u32, CudaPagedKvError> {
+        let max_sequences = session.effective_sequence_max();
+        for sequence in 0..max_sequences {
+            if !self.sequences.contains_key(&sequence) {
+                return Ok(sequence);
+            }
+        }
+        Err(CudaPagedKvError::InvalidSequence(format!(
+            "no free CUDA paged-KV sequence slot below n_seq_max {max_sequences}"
+        )))
+    }
+
+    fn owner_buffer_state(&self, block: &DeviceBlock) -> (Option<u32>, Option<u32>, Option<String>) {
+        let k_info = block.owner_k.info();
+        let v_info = block.owner_v.info();
+        let (k_views, v_views) = match (&k_info, &v_info) {
+            (Ok(k), Ok(v)) => (Some(k.view_count), Some(v.view_count)),
+            (Err(error), _) => return (None, None, Some(format!("K owner buffer unavailable: {error}"))),
+            (_, Err(error)) => return (None, None, Some(format!("V owner buffer unavailable: {error}"))),
+        };
+        let mut issues = Vec::new();
+        if k_info.as_ref().is_ok_and(|info| {
+            info.active_readers > 0 || info.active_writers > 0 || info.pending_operations > 0
+        }) || v_info.as_ref().is_ok_and(|info| {
+            info.active_readers > 0 || info.active_writers > 0 || info.pending_operations > 0
+        }) {
+            issues.push("owner buffers have active readers/writers/operations".to_string());
+        }
+        let reason = (!issues.is_empty()).then(|| issues.join("; "));
+        (k_views, v_views, reason)
+    }
+
+    fn block_native_quiescence(
+        &self,
+        session: &ForgeCoreSession,
+        block: &DeviceBlock,
+    ) -> (bool, Option<String>) {
+        let observation = match session
+            .gpu_paged_kv_resource_observation(block.resource_id, block.resource_generation)
+        {
+            Ok(observation) => observation,
+            Err(error) => {
+                return (
+                    false,
+                    Some(format!(
+                        "native resource observation unavailable for block {}: {error}",
+                        block.block_id
+                    )),
+                )
+            }
+        };
+        let mut reasons = Vec::new();
+        if observation.observation.release_requested {
+            reasons.push("native release already requested".to_string());
+        }
+        if observation.sequence_refs > 0 {
+            reasons.push(format!(
+                "block still referenced by {} sequence table(s)",
+                observation.sequence_refs
+            ));
+        }
+        if observation.observation.active_readers > 0 {
+            reasons.push(format!(
+                "{} active shared-read lease(s)",
+                observation.observation.active_readers
+            ));
+        }
+        if observation.observation.active_writers > 0 {
+            reasons.push(format!(
+                "{} active exclusive-write lease(s)",
+                observation.observation.active_writers
+            ));
+        }
+        if observation.observation.inflight_operations > 0 {
+            reasons.push(format!(
+                "{} in-flight native operation(s)",
+                observation.observation.inflight_operations
+            ));
+        }
+        if observation.observation.immutable {
+            reasons.push("block is immutable; mutable reuse requires COW".to_string());
+        }
+        let (k_views, v_views, owner_reason) = self.owner_buffer_state(block);
+        if let Some(reason) = owner_reason {
+            reasons.push(reason);
+        }
+        if k_views == Some(0) || v_views == Some(0) {
+            reasons.push("native owner view is no longer present (release pending completion)"
+                .to_string());
+        }
+        if reasons.is_empty() {
+            (true, None)
+        } else {
+            (false, Some(reasons.join("; ")))
+        }
+    }
+
+    fn block_reuse_state(
+        &self,
+        session: &ForgeCoreSession,
+        block: &DeviceBlock,
+    ) -> (bool, Option<String>) {
+        let mut reasons = Vec::new();
+        if block.owner_sequence.is_some() {
+            reasons.push(format!(
+                "block is owned by sequence {}",
+                block.owner_sequence.unwrap_or(u32::MAX)
+            ));
+        }
+        match block.state {
+            CudaPagedKvBlockState::Free => {}
+            CudaPagedKvBlockState::Reserved => {
+                reasons.push("block is reserved for pending sequence binding".to_string())
+            }
+            CudaPagedKvBlockState::Mapped => reasons.push("block is mapped to a sequence".to_string()),
+            CudaPagedKvBlockState::PendingRelease => {
+                reasons.push("block is pending physical release".to_string())
+            }
+        }
+        if block.deferred_release {
+            reasons.push("deferred release is still active".to_string());
+        }
+        if !reasons.is_empty() {
+            return (false, Some(reasons.join("; ")));
+        }
+        self.block_native_quiescence(session, block)
+    }
+
+    fn free_blocks_lru(&self) -> Vec<u64> {
+        let mut candidates = self
+            .blocks
+            .values()
+            .filter(|block| {
+                block.state == CudaPagedKvBlockState::Free && block.owner_sequence.is_none()
+            })
+            .map(|block| (block.last_used_tick, block.block_id))
+            .collect::<Vec<_>>();
+        candidates.sort_unstable();
+        candidates.into_iter().map(|(_, block_id)| block_id).collect()
+    }
+
+    fn block_reuse_state_from_native(
+        &self,
+        block: &DeviceBlock,
+        native_blocks: &BTreeMap<(u64, u64), CudaPagedKvBlockObservationSnapshot>,
+    ) -> (bool, Option<String>) {
+        let mut reasons = Vec::new();
+        if block.owner_sequence.is_some() {
+            reasons.push(format!(
+                "block is owned by sequence {}",
+                block.owner_sequence.unwrap_or(u32::MAX)
+            ));
+        }
+        match block.state {
+            CudaPagedKvBlockState::Free => {}
+            CudaPagedKvBlockState::Reserved => {
+                reasons.push("block is reserved for pending sequence binding".to_string())
+            }
+            CudaPagedKvBlockState::Mapped => reasons.push("block is mapped to a sequence".to_string()),
+            CudaPagedKvBlockState::PendingRelease => {
+                reasons.push("block is pending physical release".to_string())
+            }
+        }
+        if block.deferred_release {
+            reasons.push("deferred release is still active".to_string());
+        }
+        if !reasons.is_empty() {
+            return (false, Some(reasons.join("; ")));
+        }
+        let Some(observation) = native_blocks.get(&(block.resource_id, block.resource_generation))
+        else {
+            return (
+                false,
+                Some("native resource observation unavailable".to_string()),
+            );
+        };
+        if observation.sequence_refs > 0 {
+            reasons.push("block still referenced by a sequence table".to_string());
+        }
+        if observation.observation.active_readers > 0
+            || observation.observation.active_writers > 0
+            || observation.observation.inflight_operations > 0
+        {
+            reasons.push("active native lease or in-flight operation".to_string());
+        }
+        if observation.observation.release_requested {
+            reasons.push("native release already requested".to_string());
+        }
+        if observation.observation.immutable {
+            reasons.push("block is immutable".to_string());
+        }
+        let (k_views, v_views, owner_reason) = self.owner_buffer_state(block);
+        if let Some(reason) = owner_reason {
+            reasons.push(reason);
+        }
+        if k_views == Some(0) || v_views == Some(0) {
+            reasons.push("native owner view is no longer present".to_string());
+        }
+        if reasons.is_empty() {
+            (true, None)
+        } else {
+            (false, Some(reasons.join("; ")))
+        }
+    }
+
+    /// Attempt to acquire an already registered free block without allocating
+    /// new device memory. The block becomes `reserved` until bound to a
+    /// sequence or explicitly released/rolled back.
+    fn acquire_free_reusable_block(
+        &mut self,
+        session: &ForgeCoreSession,
+    ) -> Result<Option<u64>, CudaPagedKvError> {
+        let candidates = self.free_blocks_lru();
+        let mut blocked = Vec::new();
+        for block_id in candidates {
+            let Some(block) = self.blocks.get(&block_id) else {
+                continue;
+            };
+            let (reusable, reason) = self.block_reuse_state(session, block);
+            if reusable {
+                if let Some(block) = self.blocks.get_mut(&block_id) {
+                    block.state = CudaPagedKvBlockState::Reserved;
+                    block.owner_sequence = None;
+                    block.reuse_rejection_reason = None;
+                }
+                return Ok(Some(block_id));
+            }
+            blocked.push(format!(
+                "block {block_id}: {}",
+                reason.unwrap_or_else(|| "not reusable".to_string())
+            ));
+        }
+        if !blocked.is_empty() {
+            self.counters.reuse_rejections_total = self
+                .counters
+                .reuse_rejections_total
+                .saturating_add(1);
+            let message = blocked.join("; ");
+            self.counters.last_reuse_rejection = Some(message);
+        }
+        Ok(None)
+    }
+
+    fn ensure_budget_for_new_block(
+        &mut self,
+        session: &mut ForgeCoreSession,
+    ) -> Result<(), CudaPagedKvError> {
+        let total = self.block_total_bytes()?;
+        let snapshot = self.budget.snapshot()?;
+        if snapshot.available_bytes >= total {
+            return Ok(());
+        }
+        if self.eviction_policy == CudaPagedKvEvictionPolicy::Reject {
+            let message = format!(
+                "insufficient VRAM capacity for one {total}-byte block: available={} capacity={} used={} reserved={} committed={} pending_release={} active_sequences={} free_blocks={} (eviction policy reject)",
+                snapshot.available_bytes,
+                snapshot.capacity_bytes,
+                snapshot.used_bytes,
+                snapshot.reserved_bytes,
+                snapshot.committed_bytes,
+                snapshot.pending_release_bytes,
+                self.sequences.len(),
+                self.free_blocks_lru().len()
+            );
+            self.counters.budget_rejections_total =
+                self.counters.budget_rejections_total.saturating_add(1);
+            self.counters.eviction_rejections_total =
+                self.counters.eviction_rejections_total.saturating_add(1);
+            self.counters.last_eviction_rejection = Some(message.clone());
+            self.counters.last_allocation_rejection = Some(message.clone());
+            return Err(CudaPagedKvError::Budget(message));
+        }
+        let candidates = self.free_blocks_lru();
+        let mut reclaimable = 0u64;
+        let mut reusable_candidates = Vec::new();
+        let mut skipped = Vec::new();
+        for block_id in candidates {
+            let Some(block) = self.blocks.get(&block_id) else {
+                continue;
+            };
+            let (reusable, reason) = self.block_reuse_state(session, block);
+            if reusable {
+                reclaimable = reclaimable.saturating_add(block.k_bytes.saturating_add(block.v_bytes));
+                reusable_candidates.push(block_id);
+            } else {
+                skipped.push(format!(
+                    "block {block_id}: {}",
+                    reason.unwrap_or_else(|| "not reusable".to_string())
+                ));
+            }
+        }
+        if snapshot.available_bytes.saturating_add(reclaimable) < total {
+            let message = format!(
+                "insufficient VRAM capacity for one {total}-byte block: available={} reclaimable_free={} capacity={} used={} active_sequences={} pending_release_bytes={} blocked_free=[{}]",
+                snapshot.available_bytes,
+                reclaimable,
+                snapshot.capacity_bytes,
+                snapshot.used_bytes,
+                self.sequences.len(),
+                snapshot.pending_release_bytes,
+                skipped.join("; ")
+            );
+            self.counters.budget_rejections_total =
+                self.counters.budget_rejections_total.saturating_add(1);
+            self.counters.eviction_rejections_total =
+                self.counters.eviction_rejections_total.saturating_add(1);
+            self.counters.last_eviction_rejection = Some(message.clone());
+            self.counters.last_allocation_rejection = Some(message.clone());
+            return Err(CudaPagedKvError::Budget(message));
+        }
+        for block_id in reusable_candidates {
+            let available = self.budget.snapshot()?.available_bytes;
+            if available >= total {
+                break;
+            }
+            self.counters.blocks_evicted_total =
+                self.counters.blocks_evicted_total.saturating_add(1);
+            if let Err(error) = self.release_block_internal(session, block_id, ReleaseReason::Eviction)
+            {
+                let message = format!("eviction of free block {block_id} failed: {error}");
+                self.counters.last_eviction_rejection = Some(message.clone());
+                self.counters.last_allocation_rejection = Some(message.clone());
+                self.counters.eviction_rejections_total =
+                    self.counters.eviction_rejections_total.saturating_add(1);
+                return Err(CudaPagedKvError::Budget(message));
+            }
+        }
+        let after = self.budget.snapshot()?;
+        if after.available_bytes < total {
+            let message = format!(
+                "insufficient VRAM capacity after deterministic free-block eviction for one {total}-byte block: available={} used={} pending_release={} active_sequences={}",
+                after.available_bytes,
+                after.used_bytes,
+                after.pending_release_bytes,
+                self.sequences.len()
+            );
+            self.counters.budget_rejections_total =
+                self.counters.budget_rejections_total.saturating_add(1);
+            self.counters.eviction_rejections_total =
+                self.counters.eviction_rejections_total.saturating_add(1);
+            self.counters.last_eviction_rejection = Some(message.clone());
+            self.counters.last_allocation_rejection = Some(message.clone());
+            return Err(CudaPagedKvError::Budget(message));
+        }
+        Ok(())
+    }
+
+    fn allocate_fresh_block(
         &mut self,
         session: &mut ForgeCoreSession,
     ) -> Result<u64, CudaPagedKvError> {
         if self.runtime.is_shutdown() {
             return Err(CudaPagedKvError::Shutdown);
         }
-        let total_bytes = self
-            .derived
-            .block_bytes_k
-            .checked_add(self.derived.block_bytes_v)
-            .ok_or_else(|| {
-                CudaPagedKvError::InvalidLayout("block byte total overflow".to_string())
-            })?;
+        let total_bytes = self.block_total_bytes()?;
         let next_block_id = self.next_block_id;
         let next_resource_id = self.next_resource_id;
-        let reservation_id = self.budget.reserve(
+        let reservation_id = match self.budget.reserve(
             format!(
                 "kv:gpu:{}:block:{}",
                 self.device_snapshot.ordinal, next_block_id
             ),
             total_bytes,
-        )?;
+        ) {
+            Ok(id) => id,
+            Err(error) => {
+                self.counters.allocation_failures_total =
+                    self.counters.allocation_failures_total.saturating_add(1);
+                self.counters.budget_rejections_total =
+                    self.counters.budget_rejections_total.saturating_add(1);
+                self.counters.last_allocation_rejection = Some(error.to_string());
+                return Err(error.into());
+            }
+        };
         let owner_k = match self
             .runtime
             .allocate_device(self.device, self.derived.block_bytes_k)
@@ -669,6 +1293,9 @@ impl CudaPagedKvManager {
             Ok(buffer) => buffer,
             Err(error) => {
                 let _ = self.budget.cancel_reservation(reservation_id);
+                self.counters.allocation_failures_total =
+                    self.counters.allocation_failures_total.saturating_add(1);
+                self.counters.last_allocation_rejection = Some(error.to_string());
                 return Err(error.into());
             }
         };
@@ -680,6 +1307,9 @@ impl CudaPagedKvManager {
             Err(error) => {
                 drop(owner_k);
                 let _ = self.budget.cancel_reservation(reservation_id);
+                self.counters.allocation_failures_total =
+                    self.counters.allocation_failures_total.saturating_add(1);
+                self.counters.last_allocation_rejection = Some(error.to_string());
                 return Err(error.into());
             }
         };
@@ -690,6 +1320,9 @@ impl CudaPagedKvManager {
                     drop(owner_v);
                     drop(owner_k);
                     let _ = self.budget.cancel_reservation(reservation_id);
+                    self.counters.allocation_failures_total =
+                        self.counters.allocation_failures_total.saturating_add(1);
+                    self.counters.last_allocation_rejection = Some(error.to_string());
                     return Err(error.into());
                 }
             };
@@ -701,6 +1334,9 @@ impl CudaPagedKvManager {
                     drop(owner_v);
                     drop(owner_k);
                     let _ = self.budget.cancel_reservation(reservation_id);
+                    self.counters.allocation_failures_total =
+                        self.counters.allocation_failures_total.saturating_add(1);
+                    self.counters.last_allocation_rejection = Some(error.to_string());
                     return Err(error.into());
                 }
             };
@@ -711,18 +1347,24 @@ impl CudaPagedKvManager {
             drop(owner_v);
             drop(owner_k);
             let _ = self.budget.cancel_reservation(reservation_id);
-            return Err(CudaPagedKvError::Native(format!(
-                "register paged-KV block {next_block_id}: {error}"
-            )));
+            self.counters.allocation_failures_total =
+                self.counters.allocation_failures_total.saturating_add(1);
+            let message = format!("register paged-KV block {next_block_id}: {error}");
+            self.counters.last_allocation_rejection = Some(message.clone());
+            return Err(CudaPagedKvError::Native(message));
         }
         if let Err(error) = self.budget.commit(reservation_id) {
             let _ = session.gpu_paged_kv_release_block(next_resource_id, 1);
             drop(owner_v);
             drop(owner_k);
+            self.counters.allocation_failures_total =
+                self.counters.allocation_failures_total.saturating_add(1);
+            self.counters.last_allocation_rejection = Some(error.to_string());
             return Err(error.into());
         }
         self.next_block_id = self.next_block_id.saturating_add(1);
         self.next_resource_id = self.next_resource_id.saturating_add(1);
+        let tick = self.next_tick();
         self.blocks.insert(
             next_block_id,
             DeviceBlock {
@@ -730,19 +1372,47 @@ impl CudaPagedKvManager {
                 block_generation: 1,
                 resource_id: next_resource_id,
                 resource_generation: 1,
+                assignment_generation: 0,
                 reservation_id,
                 k_bytes: self.derived.block_bytes_k,
                 v_bytes: self.derived.block_bytes_v,
                 owner_k,
                 owner_v,
-                sequence: None,
-                state: BlockState::Registered,
+                owner_sequence: None,
+                last_owner_sequence: None,
+                state: CudaPagedKvBlockState::Reserved,
+                last_used_tick: tick,
+                ever_mapped: false,
+                deferred_release: false,
+                reuse_rejection_reason: None,
             },
         );
+        self.counters.blocks_allocated_total =
+            self.counters.blocks_allocated_total.saturating_add(1);
         Ok(next_block_id)
     }
 
-    /// Allocate `count` registered blocks atomically with rollback on failure.
+    /// Acquire one block for a sequence binding: reuse a free quiescent block
+    /// when available, otherwise evict free quiescent blocks under the
+    /// configured policy and allocate a fresh registered block.
+    pub fn allocate_block(
+        &mut self,
+        session: &mut ForgeCoreSession,
+    ) -> Result<u64, CudaPagedKvError> {
+        if self.runtime.is_shutdown() {
+            return Err(CudaPagedKvError::Shutdown);
+        }
+        self.drain_pending_releases(session)?;
+        if let Some(block_id) = self.acquire_free_reusable_block(session)? {
+            return Ok(block_id);
+        }
+        self.ensure_budget_for_new_block(session)?;
+        self.allocate_fresh_block(session)
+    }
+
+    /// Acquire `count` blocks atomically with rollback on failure. Rollback
+    /// physically releases reserved blocks (never returns a partially
+    /// prepared/failed path to the reusable pool).
     pub fn allocate_blocks(
         &mut self,
         session: &mut ForgeCoreSession,
@@ -753,7 +1423,7 @@ impl CudaPagedKvManager {
             match self.allocate_block(session) {
                 Ok(block_id) => allocated.push(block_id),
                 Err(error) => {
-                    let rollback_errors = self.rollback_unbound_blocks(session, &allocated);
+                    let rollback_errors = self.rollback_reserved_blocks(session, &allocated);
                     if !rollback_errors.is_empty() {
                         return Err(CudaPagedKvError::Internal(format!(
                             "{error}; rollback errors: {}",
@@ -767,21 +1437,26 @@ impl CudaPagedKvManager {
         Ok(allocated)
     }
 
-    fn rollback_unbound_blocks(
+    fn rollback_reserved_blocks(
         &mut self,
         session: &mut ForgeCoreSession,
         block_ids: &[u64],
     ) -> Vec<String> {
         let mut errors = Vec::new();
         for block_id in block_ids.iter().rev() {
-            if let Err(error) = self.release_block(session, *block_id) {
-                errors.push(format!("release block {block_id}: {error}"));
+            match self.release_block_internal(session, *block_id, ReleaseReason::Rollback) {
+                Ok(_) => {}
+                Err(error) => errors.push(format!("release block {block_id}: {error}")),
             }
         }
         errors
     }
 
-    fn validate_unique_unbound_blocks(&self, block_ids: &[u64]) -> Result<(), CudaPagedKvError> {
+    fn validate_reserved_block_table(
+        &self,
+        session: &ForgeCoreSession,
+        block_ids: &[u64],
+    ) -> Result<(), CudaPagedKvError> {
         if block_ids.is_empty() {
             return Err(CudaPagedKvError::InvalidSequence(
                 "sequence block table cannot be empty".to_string(),
@@ -797,22 +1472,127 @@ impl CudaPagedKvManager {
             let block = self.blocks.get(block_id).ok_or_else(|| {
                 CudaPagedKvError::BlockNotFound(format!("block id {block_id} is not registered"))
             })?;
-            if block.sequence.is_some() || block.state != BlockState::Registered {
+            if block.owner_sequence.is_some()
+                || block.state != CudaPagedKvBlockState::Reserved
+            {
                 return Err(CudaPagedKvError::BlockInUse(format!(
-                    "block id {block_id} is already mapped or pending release"
+                    "block id {block_id} is not a reserved unowned block (state={}, owner={:?})",
+                    block.state.label(),
+                    block.owner_sequence
+                )));
+            }
+            let (quiescent, reason) = self.block_native_quiescence(session, block);
+            if !quiescent {
+                return Err(CudaPagedKvError::Busy(format!(
+                    "block id {block_id} is not natively quiescent: {}",
+                    reason.unwrap_or_else(|| "unknown".to_string())
                 )));
             }
         }
         Ok(())
     }
 
-    fn mark_blocks_mapped(&mut self, sequence: u32, block_ids: &[u64]) {
+    fn precheck_assignment_generations(&self, block_ids: &[u64]) -> Result<(), CudaPagedKvError> {
         for block_id in block_ids {
-            if let Some(block) = self.blocks.get_mut(block_id) {
-                block.sequence = Some(sequence);
-                block.state = BlockState::Mapped;
+            let block = self.blocks.get(block_id).ok_or_else(|| {
+                CudaPagedKvError::BlockNotFound(format!("block id {block_id} is not registered"))
+            })?;
+            if block.assignment_generation == u64::MAX {
+                return Err(CudaPagedKvError::Internal(format!(
+                    "block {block_id} assignment generation overflow"
+                )));
             }
         }
+        Ok(())
+    }
+
+    fn mark_blocks_mapped(
+        &mut self,
+        sequence: u32,
+        block_ids: &[u64],
+    ) -> Result<Vec<SequenceBlockBinding>, CudaPagedKvError> {
+        let tick = self.next_tick();
+        let mut bindings = Vec::with_capacity(block_ids.len());
+        for (index, block_id) in block_ids.iter().copied().enumerate() {
+            let block = self.blocks.get_mut(&block_id).ok_or_else(|| {
+                CudaPagedKvError::Internal(format!("block {block_id} disappeared during bind"))
+            })?;
+            let assignment_generation = block
+                .assignment_generation
+                .checked_add(1)
+                .ok_or_else(|| {
+                    CudaPagedKvError::Internal(format!(
+                        "block {block_id} assignment generation overflow"
+                    ))
+                })?;
+            if block.ever_mapped {
+                self.counters.blocks_reused_total =
+                    self.counters.blocks_reused_total.saturating_add(1);
+            }
+            block.assignment_generation = assignment_generation;
+            block.owner_sequence = Some(sequence);
+            block.last_owner_sequence = Some(sequence);
+            block.state = CudaPagedKvBlockState::Mapped;
+            block.last_used_tick = tick;
+            block.ever_mapped = true;
+            block.deferred_release = false;
+            block.reuse_rejection_reason = None;
+            self.counters.blocks_bound_total =
+                self.counters.blocks_bound_total.saturating_add(1);
+            bindings.push(SequenceBlockBinding {
+                logical_index: index as u32,
+                logical_start_position: (index as u32).saturating_mul(self.layout.block_tokens),
+                block_id,
+                block_generation: block.block_generation,
+                resource_id: block.resource_id,
+                resource_generation: block.resource_generation,
+                assignment_generation,
+            });
+        }
+        Ok(bindings)
+    }
+
+    fn validate_sequence_owned(
+        &self,
+        record: &DeviceSequence,
+        sequence: u32,
+    ) -> Result<(), CudaPagedKvError> {
+        let mut seen = BTreeSet::new();
+        for binding in &record.blocks {
+            if !seen.insert(binding.block_id) {
+                return Err(CudaPagedKvError::InvalidSequence(format!(
+                    "sequence {sequence} has duplicate block {}",
+                    binding.block_id
+                )));
+            }
+            let Some(block) = self.blocks.get(&binding.block_id) else {
+                return Err(CudaPagedKvError::BlockNotFound(format!(
+                    "sequence {sequence} references missing block {}",
+                    binding.block_id
+                )));
+            };
+            if block.owner_sequence != Some(sequence)
+                || block.state != CudaPagedKvBlockState::Mapped
+            {
+                return Err(CudaPagedKvError::BlockInUse(format!(
+                    "sequence {sequence} lost unique ownership of block {} (owner={:?}, state={})",
+                    binding.block_id,
+                    block.owner_sequence,
+                    block.state.label()
+                )));
+            }
+            if block.assignment_generation != binding.assignment_generation
+                || block.resource_id != binding.resource_id
+                || block.resource_generation != binding.resource_generation
+                || block.block_generation != binding.block_generation
+            {
+                return Err(CudaPagedKvError::StaleGeneration(format!(
+                    "sequence {sequence} block {} binding identity/generation is stale",
+                    binding.block_id
+                )));
+            }
+        }
+        Ok(())
     }
 
     pub fn sequence_snapshot(&self, sequence: u32) -> Option<CudaPagedKvSequenceSnapshot> {
@@ -820,13 +1600,28 @@ impl CudaPagedKvManager {
         Some(CudaPagedKvSequenceSnapshot {
             sequence,
             managed_generation: record.generation,
-            managed_block_ids: record.block_ids.clone(),
+            managed_block_ids: record.block_ids(),
             managed_committed_tokens: record.committed_tokens,
             capacity_tokens: record.capacity_tokens,
             native_generation: None,
             native_committed_tokens: None,
             native_capacity_tokens: None,
             native_block_ids: None,
+            logical_mapping: record
+                .blocks
+                .iter()
+                .map(|binding| CudaPagedKvLogicalBlockBinding {
+                    logical_index: binding.logical_index,
+                    logical_start_position: binding.logical_start_position,
+                    block_id: binding.block_id,
+                    block_generation: binding.block_generation,
+                    resource_id: binding.resource_id,
+                    resource_generation: binding.resource_generation,
+                    assignment_generation: binding.assignment_generation,
+                })
+                .collect(),
+            created_tick: record.created_tick,
+            last_used_tick: record.last_used_tick,
         })
     }
 
@@ -837,6 +1632,7 @@ impl CudaPagedKvManager {
         required_tokens: u32,
         committed_tokens: u32,
     ) -> Result<CudaPagedKvSequenceSnapshot, CudaPagedKvError> {
+        self.validate_sequence_slot(session, sequence)?;
         if self.sequences.contains_key(&sequence) {
             return Err(CudaPagedKvError::InvalidSequence(format!(
                 "sequence {sequence} is already bound"
@@ -851,7 +1647,7 @@ impl CudaPagedKvManager {
         let block_ids = self.allocate_blocks(session, blocks_needed)?;
         if let Err(error) = self.bind_new_sequence(session, sequence, &block_ids, committed_tokens)
         {
-            let rollback_errors = self.rollback_unbound_blocks(session, &block_ids);
+            let rollback_errors = self.rollback_reserved_blocks(session, &block_ids);
             if !rollback_errors.is_empty() {
                 return Err(CudaPagedKvError::Internal(format!(
                     "{error}; rollback errors: {}",
@@ -865,9 +1661,10 @@ impl CudaPagedKvManager {
         })
     }
 
-    /// Bind an explicit list of registered, unbound blocks as a new sequence.
-    /// This supports deterministic physical-block ordering tests while leaving
-    /// all native generation/table validation to forgeCORE.
+    /// Bind an explicit list of reserved, unowned blocks as a new sequence.
+    /// Manager-side ownership, table identity/generation and native
+    /// quiescence are validated before native binding; forgeCORE still owns
+    /// native table/generation validation.
     pub fn bind_new_sequence(
         &mut self,
         session: &mut ForgeCoreSession,
@@ -875,12 +1672,14 @@ impl CudaPagedKvManager {
         block_ids: &[u64],
         committed_tokens: u32,
     ) -> Result<CudaPagedKvSequenceSnapshot, CudaPagedKvError> {
+        self.validate_sequence_slot(session, sequence)?;
         if self.sequences.contains_key(&sequence) {
             return Err(CudaPagedKvError::InvalidSequence(format!(
                 "sequence {sequence} is already bound"
             )));
         }
-        self.validate_unique_unbound_blocks(block_ids)?;
+        self.validate_reserved_block_table(session, block_ids)?;
+        self.precheck_assignment_generations(block_ids)?;
         let capacity_tokens = u32::try_from(block_ids.len())
             .unwrap_or(u32::MAX)
             .saturating_mul(self.layout.block_tokens);
@@ -890,30 +1689,52 @@ impl CudaPagedKvManager {
             )));
         }
         session.synchronize();
-        let observation = session
-            .gpu_paged_kv_bind_sequence(sequence, 1, 0, block_ids, committed_tokens)
-            .map_err(|error| {
-                map_forge_gpu_error(&format!("bind new sequence {sequence}"), error)
-            })?;
-        self.mark_blocks_mapped(sequence, block_ids);
+        let observation = match session.gpu_paged_kv_bind_sequence(
+            sequence,
+            1,
+            0,
+            block_ids,
+            committed_tokens,
+        ) {
+            Ok(observation) => observation,
+            Err(error) => {
+                self.counters.bind_failures_total =
+                    self.counters.bind_failures_total.saturating_add(1);
+                return Err(map_forge_gpu_error(
+                    &format!("bind new sequence {sequence}"),
+                    error,
+                ));
+            }
+        };
+        let bindings = match self.mark_blocks_mapped(sequence, block_ids) {
+            Ok(bindings) => bindings,
+            Err(error) => {
+                let _ = session.gpu_paged_kv_unbind_sequence(sequence, observation.generation.max(1));
+                return Err(error);
+            }
+        };
+        let tick = self.next_tick();
         self.sequences.insert(
             sequence,
             DeviceSequence {
                 generation: observation.generation.max(1),
-                block_ids: block_ids.to_vec(),
+                blocks: bindings,
                 committed_tokens: observation.committed_tokens,
                 capacity_tokens: observation.capacity_tokens.max(capacity_tokens),
+                created_tick: tick,
+                last_used_tick: tick,
             },
         );
+        self.counters.sequences_created_total =
+            self.counters.sequences_created_total.saturating_add(1);
         self.sequence_snapshot(sequence).ok_or_else(|| {
             CudaPagedKvError::Internal("sequence disappeared after binding".to_string())
         })
     }
 
     /// Extend a sequence's logical block table to cover `required_tokens`,
-    /// allocating unique blocks and rebinding with a new generation only at
-    /// page boundaries. `committed_tokens` is the number of native cells
-    /// already committed before the next decode.
+    /// acquiring blocks from the reuse pool or allocating unique blocks and
+    /// rebinding with a new generation only at page boundaries.
     pub fn ensure_sequence_capacity(
         &mut self,
         session: &mut ForgeCoreSession,
@@ -921,16 +1742,18 @@ impl CudaPagedKvManager {
         required_tokens: u32,
         committed_tokens: u32,
     ) -> Result<CudaPagedKvSequenceSnapshot, CudaPagedKvError> {
+        self.validate_sequence_slot(session, sequence)?;
         let record = self.sequences.get(&sequence).cloned().ok_or_else(|| {
             CudaPagedKvError::InvalidSequence(format!("sequence {sequence} is not bound"))
         })?;
+        self.validate_sequence_owned(&record, sequence)?;
         if required_tokens <= record.capacity_tokens {
             return self
                 .sequence_snapshot(sequence)
                 .ok_or_else(|| CudaPagedKvError::Internal("sequence disappeared".to_string()));
         }
         let blocks_needed = self.block_ids_for_tokens(required_tokens);
-        let current_blocks = u32::try_from(record.block_ids.len()).unwrap_or(u32::MAX);
+        let current_blocks = u32::try_from(record.blocks.len()).unwrap_or(u32::MAX);
         let additional = blocks_needed.saturating_sub(current_blocks);
         if additional == 0 {
             return self
@@ -938,8 +1761,18 @@ impl CudaPagedKvManager {
                 .ok_or_else(|| CudaPagedKvError::Internal("sequence disappeared".to_string()));
         }
         let new_blocks = self.allocate_blocks(session, additional)?;
-        let mut extended_blocks = record.block_ids.clone();
-        extended_blocks.extend_from_slice(&new_blocks);
+        if let Err(error) = self.precheck_assignment_generations(&new_blocks) {
+            let rollback_errors = self.rollback_reserved_blocks(session, &new_blocks);
+            if rollback_errors.is_empty() {
+                return Err(error);
+            }
+            return Err(CudaPagedKvError::Internal(format!(
+                "{error}; rollback errors: {}",
+                rollback_errors.join("; ")
+            )));
+        }
+        let mut extended_ids = record.block_ids();
+        extended_ids.extend_from_slice(&new_blocks);
         let expected_generation = record.generation;
         let next_generation = expected_generation.checked_add(1).ok_or_else(|| {
             CudaPagedKvError::Internal("sequence generation overflow".to_string())
@@ -949,14 +1782,16 @@ impl CudaPagedKvManager {
             sequence,
             next_generation,
             expected_generation,
-            &extended_blocks,
+            &extended_ids,
             committed_tokens,
         ) {
             Ok(observation) => observation,
             Err(error) => {
                 let mapped_error =
                     map_forge_gpu_error(&format!("extend sequence {sequence}"), error);
-                let rollback_errors = self.rollback_unbound_blocks(session, &new_blocks);
+                self.counters.bind_failures_total =
+                    self.counters.bind_failures_total.saturating_add(1);
+                let rollback_errors = self.rollback_reserved_blocks(session, &new_blocks);
                 let message = mapped_error.to_string();
                 if rollback_errors.is_empty() {
                     return Err(mapped_error);
@@ -967,14 +1802,43 @@ impl CudaPagedKvManager {
                 )));
             }
         };
-        self.mark_blocks_mapped(sequence, &new_blocks);
+        let mut blocks = record.blocks.clone();
+        let new_bindings = match self.mark_blocks_mapped(sequence, &new_blocks) {
+            Ok(bindings) => bindings,
+            Err(error) => {
+                // Best-effort restore of the prior native table generation.
+                let restore_generation = observation.generation.saturating_add(1);
+                let restore_committed = record.committed_tokens;
+                let restore_ids = record.block_ids();
+                let restore = session.gpu_paged_kv_bind_sequence(
+                    sequence,
+                    restore_generation,
+                    observation.generation,
+                    &restore_ids,
+                    restore_committed,
+                );
+                let rollback_errors = self.rollback_reserved_blocks(session, &new_blocks);
+                if restore.is_err() || !rollback_errors.is_empty() {
+                    return Err(CudaPagedKvError::Internal(format!(
+                        "{error}; restore={:?}; rollback errors: {}",
+                        restore.err().map(|e| e.to_string()),
+                        rollback_errors.join("; ")
+                    )));
+                }
+                return Err(error);
+            }
+        };
+        blocks.extend(new_bindings);
+        let tick = self.next_tick();
         let updated = DeviceSequence {
             generation: observation.generation.max(next_generation),
-            block_ids: extended_blocks,
+            blocks,
             committed_tokens: observation.committed_tokens,
             capacity_tokens: observation
                 .capacity_tokens
                 .max(blocks_needed.saturating_mul(self.layout.block_tokens)),
+            created_tick: record.created_tick,
+            last_used_tick: tick,
         };
         self.sequences.insert(sequence, updated);
         self.sequence_snapshot(sequence).ok_or_else(|| {
@@ -999,6 +1863,8 @@ impl CudaPagedKvManager {
             )));
         }
         record.committed_tokens = committed_tokens;
+        record.last_used_tick = self.tick.saturating_add(1);
+        self.tick = self.tick.saturating_add(1);
         Ok(())
     }
 
@@ -1011,20 +1877,21 @@ impl CudaPagedKvManager {
             })
     }
 
-    pub fn release_block(
+    fn release_block_internal(
         &mut self,
         session: &mut ForgeCoreSession,
         block_id: u64,
+        _reason: ReleaseReason,
     ) -> Result<NativeStreamingReleaseOutcome, CudaPagedKvError> {
         let block = self.blocks.get(&block_id).ok_or_else(|| {
             CudaPagedKvError::BlockNotFound(format!("block id {block_id} is not registered"))
         })?;
-        if block.sequence.is_some() {
+        if block.owner_sequence.is_some() || block.state == CudaPagedKvBlockState::Mapped {
             return Err(CudaPagedKvError::Busy(format!(
                 "block id {block_id} is referenced by a sequence mapping; unbind the sequence first"
             )));
         }
-        if block.state == BlockState::PendingRelease {
+        if block.state == CudaPagedKvBlockState::PendingRelease {
             return Err(CudaPagedKvError::BlockInUse(format!(
                 "block id {block_id} is already pending deferred release"
             )));
@@ -1037,10 +1904,19 @@ impl CudaPagedKvManager {
             .gpu_paged_kv_release_block(resource_id, resource_generation)
             .map_err(|error| map_forge_gpu_error(&format!("release block {block_id}"), error))?;
         if outcome.deferred {
+            let tick = self.next_tick();
             if let Some(block) = self.blocks.get_mut(&block_id) {
-                block.state = BlockState::PendingRelease;
+                block.state = CudaPagedKvBlockState::PendingRelease;
+                block.deferred_release = true;
+                block.owner_sequence = None;
+                block.last_used_tick = tick;
+                block.reuse_rejection_reason = Some("pending deferred release".to_string());
             }
             self.budget.mark_pending_release(reservation_id)?;
+            self.counters.blocks_pending_release_deferred_total = self
+                .counters
+                .blocks_pending_release_deferred_total
+                .saturating_add(1);
             return Ok(outcome);
         }
         // Native resource is gone. Drop owner allocations before finalizing
@@ -1052,11 +1928,144 @@ impl CudaPagedKvManager {
         drop(removed.owner_k);
         drop(removed.owner_v);
         self.budget.finalize_release(reservation_id)?;
+        self.counters.blocks_released_physical_total = self
+            .counters
+            .blocks_released_physical_total
+            .saturating_add(1);
         Ok(outcome)
     }
 
-    /// Drain pending deferred releases whose native resources are no longer
-    /// present in forgeCORE's shared registry.
+    pub fn release_block(
+        &mut self,
+        session: &mut ForgeCoreSession,
+        block_id: u64,
+    ) -> Result<NativeStreamingReleaseOutcome, CudaPagedKvError> {
+        self.release_block_internal(session, block_id, ReleaseReason::Manual)
+    }
+
+    /// Deterministic eviction of free, quiescent blocks in LRU order
+    /// (`last_used_tick`, then `block_id`). Mapped, reserved, blocked-by-lease
+    /// and pending-release blocks are never evicted. Deferred physical releases
+    /// remain pending and charged until their native views drain.
+    ///
+    /// The configured [`CudaPagedKvEvictionPolicy`] governs this explicit
+    /// eviction request: `Reject` reports a skip and evicts nothing;
+    /// `EvictFreeLru` reclaims eligible free blocks deterministically.
+    pub fn evict_free_blocks(
+        &mut self,
+        session: &mut ForgeCoreSession,
+        max_blocks: Option<u32>,
+    ) -> Result<CudaPagedKvEvictionReport, CudaPagedKvError> {
+        self.evict_free_blocks_internal(session, max_blocks, true)
+    }
+
+    fn evict_free_blocks_internal(
+        &mut self,
+        session: &mut ForgeCoreSession,
+        max_blocks: Option<u32>,
+        respect_policy: bool,
+    ) -> Result<CudaPagedKvEvictionReport, CudaPagedKvError> {
+        let free_before = self
+            .blocks
+            .values()
+            .filter(|block| block.state == CudaPagedKvBlockState::Free)
+            .count() as u32;
+        let candidates = self.free_blocks_lru();
+        let mut report = CudaPagedKvEvictionReport {
+            schema_version: CUDA_PAGED_KV_SCHEMA_VERSION,
+            policy: self.eviction_policy,
+            candidates_considered: 0,
+            evicted_blocks: Vec::new(),
+            pending_releases: Vec::new(),
+            skipped: Vec::new(),
+            bytes_release_requested: 0,
+            bytes_finalized: 0,
+            free_blocks_before: free_before,
+            free_blocks_after: free_before,
+            reusable_blocks_after: 0,
+            errors: Vec::new(),
+        };
+        if respect_policy && self.eviction_policy == CudaPagedKvEvictionPolicy::Reject {
+            report.skipped.push(CudaPagedKvEvictionSkip {
+                block_id: 0,
+                reason: "eviction policy reject".to_string(),
+            });
+            report.reusable_blocks_after = self
+                .blocks
+                .values()
+                .filter(|block| {
+                    block.state == CudaPagedKvBlockState::Free
+                        && self.block_reuse_state(session, block).0
+                })
+                .count() as u32;
+            return Ok(report);
+        }
+        let limit = max_blocks.unwrap_or(u32::MAX);
+        let mut attempted = 0u32;
+        for block_id in candidates {
+            if attempted >= limit {
+                break;
+            }
+            let Some(block) = self.blocks.get(&block_id) else {
+                continue;
+            };
+            report.candidates_considered = report.candidates_considered.saturating_add(1);
+            let bytes = block.k_bytes.saturating_add(block.v_bytes);
+            let (reusable, reason) = self.block_reuse_state(session, block);
+            if !reusable {
+                let reason = reason.unwrap_or_else(|| "not reusable".to_string());
+                report.skipped.push(CudaPagedKvEvictionSkip {
+                    block_id,
+                    reason: reason.clone(),
+                });
+                self.counters.reuse_rejections_total =
+                    self.counters.reuse_rejections_total.saturating_add(1);
+                self.counters.last_reuse_rejection = Some(format!("block {block_id}: {reason}"));
+                continue;
+            }
+            attempted = attempted.saturating_add(1);
+            self.counters.blocks_evicted_total =
+                self.counters.blocks_evicted_total.saturating_add(1);
+            match self.release_block_internal(session, block_id, ReleaseReason::Eviction) {
+                Ok(outcome) => {
+                    report.evicted_blocks.push(block_id);
+                    report.bytes_release_requested =
+                        report.bytes_release_requested.saturating_add(bytes);
+                    if outcome.deferred {
+                        report.pending_releases.push(block_id);
+                    } else {
+                        report.bytes_finalized = report.bytes_finalized.saturating_add(bytes);
+                    }
+                }
+                Err(error) => {
+                    self.counters.eviction_rejections_total =
+                        self.counters.eviction_rejections_total.saturating_add(1);
+                    self.counters.last_eviction_rejection =
+                        Some(format!("block {block_id}: {error}"));
+                    report.errors.push(format!("block {block_id}: {error}"));
+                }
+            }
+        }
+        report.free_blocks_after = self
+            .blocks
+            .values()
+            .filter(|block| block.state == CudaPagedKvBlockState::Free)
+            .count() as u32;
+        report.reusable_blocks_after = self
+            .blocks
+            .values()
+            .filter(|block| {
+                block.state == CudaPagedKvBlockState::Free
+                    && self.block_reuse_state(session, block).0
+            })
+            .count() as u32;
+        Ok(report)
+    }
+
+    /// Drain pending deferred releases whose native views have actually
+    /// drained. Owner buffer `view_count == 0` (plus zero active R12.0
+    /// users/operations on the owner) proves the forgeCORE payload dropped its
+    /// view; only then are owners dropped and VRAM reservations finalized.
     pub fn drain_pending_releases(
         &mut self,
         session: &mut ForgeCoreSession,
@@ -1064,13 +2073,12 @@ impl CudaPagedKvManager {
         let pending = self
             .blocks
             .iter()
-            .filter(|(_, block)| block.state == BlockState::PendingRelease)
+            .filter(|(_, block)| block.state == CudaPagedKvBlockState::PendingRelease)
             .map(|(block_id, block)| {
                 (
                     *block_id,
-                    block.resource_id,
-                    block.resource_generation,
                     block.reservation_id,
+                    block.k_bytes.saturating_add(block.v_bytes),
                 )
             })
             .collect::<Vec<_>>();
@@ -1078,21 +2086,27 @@ impl CudaPagedKvManager {
             return Ok(0);
         }
         session.synchronize();
-        let live = session.gpu_paged_kv_resources().map_err(|error| {
-            CudaPagedKvError::Native(format!("query paged-KV resources: {error}"))
-        })?;
-        let live_refs = live
-            .iter()
-            .map(|block| {
-                (
-                    block.observation.resource_id,
-                    block.observation.resource_generation,
-                )
-            })
-            .collect::<BTreeSet<_>>();
         let mut finalized = 0u32;
-        for (block_id, resource_id, resource_generation, reservation_id) in pending {
-            if live_refs.contains(&(resource_id, resource_generation)) {
+        for (block_id, reservation_id, _bytes) in pending {
+            let Some(block) = self.blocks.get(&block_id) else {
+                continue;
+            };
+            let k_info = block.owner_k.info();
+            let v_info = block.owner_v.info();
+            let drained = match (k_info, v_info) {
+                (Ok(k), Ok(v)) => {
+                    k.view_count == 0
+                        && v.view_count == 0
+                        && k.active_readers == 0
+                        && k.active_writers == 0
+                        && k.pending_operations == 0
+                        && v.active_readers == 0
+                        && v.active_writers == 0
+                        && v.pending_operations == 0
+                }
+                _ => false,
+            };
+            if !drained {
                 continue;
             }
             let removed = self.blocks.remove(&block_id).ok_or_else(|| {
@@ -1101,25 +2115,39 @@ impl CudaPagedKvManager {
             drop(removed.owner_k);
             drop(removed.owner_v);
             self.budget.finalize_release(reservation_id)?;
+            self.counters.blocks_released_physical_total = self
+                .counters
+                .blocks_released_physical_total
+                .saturating_add(1);
+            self.counters.blocks_pending_release_drained_total = self
+                .counters
+                .blocks_pending_release_drained_total
+                .saturating_add(1);
             finalized = finalized.saturating_add(1);
         }
         Ok(finalized)
     }
 
-    /// Unbind a sequence and release its unique blocks. Shared mutable blocks
-    /// and GPU COW are deliberately unsupported in this milestone.
-    pub fn unbind_and_release_sequence(
+    fn unbind_sequence_core(
         &mut self,
         session: &mut ForgeCoreSession,
         sequence: u32,
+        retain_blocks: bool,
     ) -> Result<CudaPagedKvSequenceReleaseReport, CudaPagedKvError> {
         let record = self.sequences.get(&sequence).cloned().ok_or_else(|| {
             CudaPagedKvError::InvalidSequence(format!("sequence {sequence} is not bound"))
         })?;
-        for block_id in &record.block_ids {
-            if self.sequence_refs_internal(*block_id) > 1 {
+        self.validate_sequence_owned(&record, sequence)?;
+        for binding in &record.blocks {
+            let refs = self
+                .sequences
+                .values()
+                .filter(|seq| seq.blocks.iter().any(|b| b.block_id == binding.block_id))
+                .count();
+            if refs > 1 {
                 return Err(CudaPagedKvError::UnsupportedCow(format!(
-                    "block id {block_id} is shared by multiple sequences; GPU COW is unsupported"
+                    "block id {} is shared by multiple sequences; GPU COW is unsupported",
+                    binding.block_id
                 )));
             }
         }
@@ -1128,28 +2156,93 @@ impl CudaPagedKvManager {
             .gpu_paged_kv_unbind_sequence(sequence, record.generation)
             .map_err(|error| map_forge_gpu_error(&format!("unbind sequence {sequence}"), error))?;
         self.sequences.remove(&sequence);
-        for block_id in &record.block_ids {
-            if let Some(block) = self.blocks.get_mut(block_id) {
-                block.sequence = None;
-                block.state = BlockState::Registered;
+        let tick = self.next_tick();
+        for binding in &record.blocks {
+            if let Some(block) = self.blocks.get_mut(&binding.block_id) {
+                block.owner_sequence = None;
+                block.last_owner_sequence = Some(sequence);
+                block.state = CudaPagedKvBlockState::Free;
+                block.last_used_tick = tick;
+                block.deferred_release = false;
+                block.reuse_rejection_reason = None;
+                self.counters.blocks_unbound_total =
+                    self.counters.blocks_unbound_total.saturating_add(1);
             }
         }
         let mut report = CudaPagedKvSequenceReleaseReport {
             sequence,
             blocks_released: 0,
             pending_releases: 0,
+            blocks_returned_to_pool: 0,
+            blocks_evicted: 0,
+            free_blocks_after: 0,
+            reusable_blocks_after: 0,
             errors: Vec::new(),
         };
-        for block_id in &record.block_ids {
-            match self.release_block(session, *block_id) {
-                Ok(outcome) => {
-                    report.blocks_released = report.blocks_released.saturating_add(1);
-                    if outcome.deferred {
-                        report.pending_releases = report.pending_releases.saturating_add(1);
-                    }
-                }
-                Err(error) => report.errors.push(format!("block {block_id}: {error}")),
+        if retain_blocks {
+            // Bound by policy: keep at most max_free_blocks free blocks,
+            // evicting excess reusable free blocks in deterministic LRU order.
+            let free_blocks = self
+                .blocks
+                .values()
+                .filter(|b| b.state == CudaPagedKvBlockState::Free)
+                .count() as u32;
+            let excess = free_blocks.saturating_sub(self.max_free_blocks);
+            if excess > 0 {
+                // The retention bound is a pool invariant: trimming excess
+                // free blocks to max_free_blocks is always deterministic LRU
+                // regardless of the allocation-pressure eviction policy.
+                let eviction = self.evict_free_blocks_internal(session, Some(excess), false)?;
+                report.blocks_released = eviction.evicted_blocks.len() as u32;
+                report.blocks_evicted = eviction.evicted_blocks.len() as u32;
+                report.pending_releases = eviction.pending_releases.len() as u32;
+                report.errors.extend(eviction.errors);
             }
+            report.free_blocks_after = self
+                .blocks
+                .values()
+                .filter(|b| b.state == CudaPagedKvBlockState::Free)
+                .count() as u32;
+            report.reusable_blocks_after = self
+                .blocks
+                .values()
+                .filter(|b| {
+                    b.state == CudaPagedKvBlockState::Free
+                        && self.block_reuse_state(session, b).0
+                })
+                .count() as u32;
+            report.blocks_returned_to_pool = report.free_blocks_after;
+        } else {
+            for binding in &record.blocks {
+                match self.release_block_internal(
+                    session,
+                    binding.block_id,
+                    ReleaseReason::SequenceRelease,
+                ) {
+                    Ok(outcome) => {
+                        report.blocks_released = report.blocks_released.saturating_add(1);
+                        if outcome.deferred {
+                            report.pending_releases = report.pending_releases.saturating_add(1);
+                        }
+                    }
+                    Err(error) => report
+                        .errors
+                        .push(format!("block {}: {error}", binding.block_id)),
+                }
+            }
+            report.free_blocks_after = self
+                .blocks
+                .values()
+                .filter(|b| b.state == CudaPagedKvBlockState::Free)
+                .count() as u32;
+            report.reusable_blocks_after = self
+                .blocks
+                .values()
+                .filter(|b| {
+                    b.state == CudaPagedKvBlockState::Free
+                        && self.block_reuse_state(session, b).0
+                })
+                .count() as u32;
         }
         if report.errors.is_empty() {
             Ok(report)
@@ -1159,6 +2252,43 @@ impl CudaPagedKvManager {
                 report.errors.join("; ")
             )))
         }
+    }
+
+    /// Unbind a sequence and release all of its blocks physically (M1
+    /// behavior; used for explicit release/cleanup paths).
+    pub fn unbind_and_release_sequence(
+        &mut self,
+        session: &mut ForgeCoreSession,
+        sequence: u32,
+    ) -> Result<CudaPagedKvSequenceReleaseReport, CudaPagedKvError> {
+        self.unbind_sequence_core(session, sequence, false)
+    }
+
+    /// Unbind a normally completed sequence, returning its blocks to the
+    /// bounded free reuse pool (evicting excess in deterministic LRU order).
+    pub fn unbind_sequence_to_pool(
+        &mut self,
+        session: &mut ForgeCoreSession,
+        sequence: u32,
+    ) -> Result<CudaPagedKvSequenceReleaseReport, CudaPagedKvError> {
+        let report = self.unbind_sequence_core(session, sequence, true)?;
+        self.counters.sequences_completed_total =
+            self.counters.sequences_completed_total.saturating_add(1);
+        Ok(report)
+    }
+
+    /// Cancel/fail a sequence: release its blocks physically rather than
+    /// returning potentially failed-path blocks to the free pool.
+    pub fn cancel_sequence(
+        &mut self,
+        session: &mut ForgeCoreSession,
+        sequence: u32,
+    ) -> Result<CudaPagedKvSequenceReleaseReport, CudaPagedKvError> {
+        let report = self.unbind_sequence_core(session, sequence, false)?;
+        self.counters.sequences_cancelled_total =
+            self.counters.sequences_cancelled_total.saturating_add(1);
+        let _ = self.drain_pending_releases(session);
+        Ok(report)
     }
 
     pub fn acquire_read_lease(
@@ -1221,13 +2351,12 @@ impl CudaPagedKvManager {
         let mut stream = self
             .runtime
             .create_stream(self.device, GpuStreamKind::Transfer)?;
-        let mut host = self.runtime.allocate_host_pinned(self.device, max_bytes)?;
-        let zeros = vec![
-            0u8;
-            usize::try_from(max_bytes).map_err(|_| {
-                CudaPagedKvError::InvalidLayout("block size exceeds usize".to_string())
-            })?
-        ];
+        let mut host = self
+            .runtime
+            .allocate_host_pinned(self.device, max_bytes)?;
+        let zeros = vec![0u8; usize::try_from(max_bytes).map_err(|_| {
+            CudaPagedKvError::InvalidLayout("block size exceeds usize".to_string())
+        })?];
         host.write_host(0, &zeros)?;
         let report = self
             .runtime
@@ -1258,6 +2387,179 @@ impl CudaPagedKvManager {
         Ok(())
     }
 
+    /// Inspect manager bookkeeping against native state. This is read-only and
+    /// intended for diagnostics/tests before and after lifecycle operations.
+    pub fn verify_consistency(
+        &self,
+        session: &ForgeCoreSession,
+    ) -> Result<CudaPagedKvConsistencyCheck, CudaPagedKvError> {
+        let mut issues = Vec::new();
+        let mut checked_sequences = 0u32;
+        let mut checked_blocks = 0u32;
+        let native_sequences = session
+            .gpu_paged_kv_sequences()
+            .map_err(|error| map_forge_gpu_error("query native sequences", error))?;
+        let native_by_sequence = native_sequences
+            .iter()
+            .map(|observation| (observation.sequence, observation.clone()))
+            .collect::<BTreeMap<_, _>>();
+        let native_resources = session
+            .gpu_paged_kv_resources()
+            .map_err(|error| map_forge_gpu_error("query native resources", error))?;
+        let native_by_resource = native_resources
+            .iter()
+            .map(|observation| {
+                (
+                    (
+                        observation.observation.resource_id,
+                        observation.observation.resource_generation,
+                    ),
+                    observation.clone(),
+                )
+            })
+            .collect::<BTreeMap<_, _>>();
+        for (sequence, record) in &self.sequences {
+            checked_sequences = checked_sequences.saturating_add(1);
+            if let Err(error) = self.validate_sequence_owned(record, *sequence) {
+                issues.push(format!("sequence {sequence}: {error}"));
+            }
+            match native_by_sequence.get(sequence) {
+                Some(native) => {
+                    if native.generation != record.generation {
+                        issues.push(format!(
+                            "sequence {sequence} generation mismatch: managed={} native={}",
+                            record.generation, native.generation
+                        ));
+                    }
+                    if native.committed_tokens != record.committed_tokens {
+                        issues.push(format!(
+                            "sequence {sequence} committed mismatch: managed={} native={}",
+                            record.committed_tokens, native.committed_tokens
+                        ));
+                    }
+                    let managed_blocks = record.block_ids();
+                    if native.block_ids != managed_blocks {
+                        issues.push(format!(
+                            "sequence {sequence} block table mismatch: managed={:?} native={:?}",
+                            managed_blocks, native.block_ids
+                        ));
+                    }
+                }
+                None => issues.push(format!(
+                    "managed sequence {sequence} is absent from native state"
+                )),
+            }
+        }
+        for native in &native_sequences {
+            if !self.sequences.contains_key(&native.sequence) {
+                issues.push(format!(
+                    "native sequence {} is not managed by RAMforge",
+                    native.sequence
+                ));
+            }
+        }
+        for (block_id, block) in &self.blocks {
+            checked_blocks = checked_blocks.saturating_add(1);
+            if let Some(owner) = block.owner_sequence {
+                let Some(sequence) = self.sequences.get(&owner) else {
+                    issues.push(format!(
+                        "block {block_id} is owned by missing sequence {owner}"
+                    ));
+                    continue;
+                };
+                let matches = sequence
+                    .blocks
+                    .iter()
+                    .filter(|binding| binding.block_id == *block_id)
+                    .count();
+                if matches != 1 {
+                    issues.push(format!(
+                        "block {block_id} has {matches} bindings in owner sequence {owner}"
+                    ));
+                }
+            } else if block.state == CudaPagedKvBlockState::Mapped {
+                issues.push(format!("mapped block {block_id} has no owner sequence"));
+            }
+            match native_by_resource.get(&(block.resource_id, block.resource_generation)) {
+                Some(native) => {
+                    if block.state == CudaPagedKvBlockState::PendingRelease {
+                        issues.push(format!(
+                            "pending-release block {block_id} is still present in native resources"
+                        ));
+                    }
+                    if native.block_id != block.block_id
+                        || native.block_generation != block.block_generation
+                    {
+                        issues.push(format!(
+                            "block {block_id} native identity mismatch: block={}/{} native={}/{}",
+                            block.block_id,
+                            block.block_generation,
+                            native.block_id,
+                            native.block_generation
+                        ));
+                    }
+                    let expected_refs = match block.state {
+                        CudaPagedKvBlockState::Mapped => 1,
+                        _ => 0,
+                    };
+                    if native.sequence_refs != expected_refs {
+                        issues.push(format!(
+                            "block {block_id} native sequence_refs {} != expected {expected_refs} for state {}",
+                            native.sequence_refs,
+                            block.state.label()
+                        ));
+                    }
+                    if native.observation.immutable {
+                        issues.push(format!("block {block_id} is unexpectedly immutable"));
+                    }
+                }
+                None => {
+                    if block.state != CudaPagedKvBlockState::PendingRelease {
+                        issues.push(format!(
+                            "block {block_id} ({}) is missing from native resources",
+                            block.state.label()
+                        ));
+                    }
+                }
+            }
+        }
+        let budget = self.budget.snapshot()?;
+        let accounting = self.budget.verify_accounting()?;
+        if !accounting.ok {
+            issues.extend(accounting.issues.iter().cloned());
+        }
+        for block in self.blocks.values() {
+            let Some(entry) = budget
+                .entries
+                .iter()
+                .find(|entry| entry.reservation_id == block.reservation_id)
+            else {
+                issues.push(format!(
+                    "block {} reservation {} is missing from device budget",
+                    block.block_id, block.reservation_id
+                ));
+                continue;
+            };
+            let expected_state = if block.state == CudaPagedKvBlockState::PendingRelease {
+                crate::device_budget::DeviceReservationState::PendingRelease
+            } else {
+                crate::device_budget::DeviceReservationState::Committed
+            };
+            if entry.state != expected_state {
+                issues.push(format!(
+                    "block {} reservation state {:?} != expected {:?}",
+                    block.block_id, entry.state, expected_state
+                ));
+            }
+        }
+        Ok(CudaPagedKvConsistencyCheck {
+            ok: issues.is_empty(),
+            checked_sequences,
+            checked_blocks,
+            issues,
+        })
+    }
+
     /// Clean up every sequence and block on the owner thread. All native
     /// mutations happen through public forgeCORE APIs in safe order.
     pub fn cleanup(
@@ -1284,12 +2586,14 @@ impl CudaPagedKvManager {
             .blocks
             .iter()
             .filter(|(_, block)| {
-                block.sequence.is_none() && block.state != BlockState::PendingRelease
+                block.state != CudaPagedKvBlockState::PendingRelease
+                    && block.state != CudaPagedKvBlockState::Mapped
+                    && block.owner_sequence.is_none()
             })
             .map(|(block_id, _)| *block_id)
             .collect::<Vec<_>>();
         for block_id in bound_blocks {
-            match self.release_block(session, block_id) {
+            match self.release_block_internal(session, block_id, ReleaseReason::Cleanup) {
                 Ok(outcome) => {
                     blocks_released = blocks_released.saturating_add(1);
                     if outcome.deferred {
@@ -1312,6 +2616,12 @@ impl CudaPagedKvManager {
             .gpu_paged_kv_state()
             .ok()
             .map(|state| self.native_state_snapshot(&state));
+        let consistency = self.verify_consistency(session).ok();
+        if let Some(check) = consistency.as_ref() {
+            if !check.ok {
+                errors.extend(check.issues.iter().cloned());
+            }
+        }
         let sequences_remaining = self.sequences.len() as u32;
         let blocks_remaining = self.blocks.len() as u32;
         let native_clean = native_state.as_ref().is_some_and(|state| {
@@ -1325,6 +2635,7 @@ impl CudaPagedKvManager {
         if !accounting.ok {
             errors.extend(accounting.issues.iter().cloned());
         }
+        let pool_counts_after = self.pool_counts_from_current_state(session);
         let complete = errors.is_empty()
             && sequences_remaining == 0
             && blocks_remaining == 0
@@ -1342,6 +2653,7 @@ impl CudaPagedKvManager {
             budget_after,
             budget_accounting_ok: accounting.ok,
             native_state_after: native_state,
+            pool_counts_after: Some(pool_counts_after),
             errors,
             complete,
         })
@@ -1356,6 +2668,10 @@ impl CudaPagedKvManager {
                 drop(block.owner_k);
                 drop(block.owner_v);
                 let _ = self.budget.finalize_release(block.reservation_id);
+                self.counters.blocks_released_physical_total = self
+                    .counters
+                    .blocks_released_physical_total
+                    .saturating_add(1);
             }
         }
         self.sequences.clear();
@@ -1375,6 +2691,69 @@ impl CudaPagedKvManager {
             last_table_generation: state.last_table_generation,
             registry: NativeStreamingStateSnapshot::from(state.registry),
         }
+    }
+
+    fn pool_counts_from_current_state(
+        &self,
+        session: &ForgeCoreSession,
+    ) -> CudaPagedKvPoolCounts {
+        let mut counts = CudaPagedKvPoolCounts {
+            active_sequences: self.sequences.len() as u32,
+            registered_blocks: self.blocks.len() as u32,
+            ..CudaPagedKvPoolCounts::default()
+        };
+        for block in self.blocks.values() {
+            match block.state {
+                CudaPagedKvBlockState::Free => {
+                    counts.free_blocks = counts.free_blocks.saturating_add(1);
+                    if self.block_reuse_state(session, block).0 {
+                        counts.reusable_blocks = counts.reusable_blocks.saturating_add(1);
+                    } else {
+                        counts.blocked_free_blocks =
+                            counts.blocked_free_blocks.saturating_add(1);
+                    }
+                }
+                CudaPagedKvBlockState::Reserved => {
+                    counts.reserved_blocks = counts.reserved_blocks.saturating_add(1)
+                }
+                CudaPagedKvBlockState::Mapped => {
+                    counts.mapped_blocks = counts.mapped_blocks.saturating_add(1)
+                }
+                CudaPagedKvBlockState::PendingRelease => {
+                    counts.pending_release_blocks =
+                        counts.pending_release_blocks.saturating_add(1)
+                }
+            }
+        }
+        if let Ok(budget) = self.budget.snapshot() {
+            counts.reserved_budget_entries = budget
+                .entries
+                .iter()
+                .filter(|entry| {
+                    entry.state == crate::device_budget::DeviceReservationState::Reserved
+                })
+                .count() as u64;
+            counts.committed_budget_entries = budget
+                .entries
+                .iter()
+                .filter(|entry| {
+                    entry.state == crate::device_budget::DeviceReservationState::Committed
+                })
+                .count() as u64;
+            counts.pending_release_budget_entries = budget
+                .entries
+                .iter()
+                .filter(|entry| {
+                    entry.state == crate::device_budget::DeviceReservationState::PendingRelease
+                })
+                .count() as u64;
+        }
+        if let Ok(state) = session.gpu_paged_kv_state() {
+            counts.active_readers = u64::from(state.registry.active_readers);
+            counts.active_writers = u64::from(state.registry.active_writers);
+            counts.inflight_operations = u64::from(state.registry.inflight_operations);
+        }
+        counts
     }
 
     pub fn snapshot(
@@ -1401,6 +2780,17 @@ impl CudaPagedKvManager {
                 .collect::<Vec<_>>(),
             None => Vec::new(),
         };
+        let native_sequences = match session {
+            Some(session) => session
+                .gpu_paged_kv_sequences()
+                .map_err(|error| {
+                    CudaPagedKvError::Native(format!("query paged-KV sequences: {error}"))
+                })?
+                .into_iter()
+                .map(|observation| (observation.sequence, observation))
+                .collect::<BTreeMap<_, _>>(),
+            None => BTreeMap::new(),
+        };
         let native_by_resource = native_blocks
             .iter()
             .map(|block| {
@@ -1415,51 +2805,188 @@ impl CudaPagedKvManager {
             .iter()
             .map(|entry| (entry.reservation_id, entry.state))
             .collect::<BTreeMap<_, _>>();
+        let mut pool_counts = CudaPagedKvPoolCounts {
+            active_sequences: self.sequences.len() as u32,
+            registered_blocks: self.blocks.len() as u32,
+            ..CudaPagedKvPoolCounts::default()
+        };
+        pool_counts.reserved_budget_entries = budget
+            .entries
+            .iter()
+            .filter(|entry| entry.state == crate::device_budget::DeviceReservationState::Reserved)
+            .count() as u64;
+        pool_counts.committed_budget_entries = budget
+            .entries
+            .iter()
+            .filter(|entry| entry.state == crate::device_budget::DeviceReservationState::Committed)
+            .count() as u64;
+        pool_counts.pending_release_budget_entries = budget
+            .entries
+            .iter()
+            .filter(|entry| {
+                entry.state == crate::device_budget::DeviceReservationState::PendingRelease
+            })
+            .count() as u64;
+        if let Some(state) = native_state.as_ref() {
+            pool_counts.active_readers = u64::from(state.registry.active_readers);
+            pool_counts.active_writers = u64::from(state.registry.active_writers);
+            pool_counts.inflight_operations = u64::from(state.registry.inflight_operations);
+        }
+        let mut pending_release_bytes = 0u64;
         let blocks = self
             .blocks
             .values()
-            .map(|block| CudaPagedKvBlockSnapshot {
-                block_id: block.block_id,
-                block_generation: block.block_generation,
-                resource_id: block.resource_id,
-                resource_generation: block.resource_generation,
-                reservation_id: block.reservation_id,
-                k_bytes: block.k_bytes,
-                v_bytes: block.v_bytes,
-                sequence: block.sequence,
-                state: block.state.label().to_string(),
-                reservation_state: reservation_states
-                    .get(&block.reservation_id)
-                    .map(|state| match state {
-                        crate::device_budget::DeviceReservationState::Reserved => "reserved",
-                        crate::device_budget::DeviceReservationState::Committed => "committed",
-                        crate::device_budget::DeviceReservationState::PendingRelease => {
-                            "pending-release"
+            .map(|block| {
+                let (reusable, reason) = if block.state == CudaPagedKvBlockState::Free {
+                    match session {
+                        Some(_) => self.block_reuse_state_from_native(block, &native_by_resource),
+                        None => (
+                            false,
+                            Some("native session unavailable for quiescence check".to_string()),
+                        ),
+                    }
+                } else {
+                    (
+                        false,
+                        Some(match block.state {
+                            CudaPagedKvBlockState::Reserved => {
+                                "block is reserved for pending sequence binding".to_string()
+                            }
+                            CudaPagedKvBlockState::Mapped => format!(
+                                "block is owned by sequence {}",
+                                block.owner_sequence.unwrap_or(u32::MAX)
+                            ),
+                            CudaPagedKvBlockState::PendingRelease => {
+                                "block is pending physical release".to_string()
+                            }
+                            CudaPagedKvBlockState::Free => "not reusable".to_string(),
+                        }),
+                    )
+                };
+                match block.state {
+                    CudaPagedKvBlockState::Free => {
+                        pool_counts.free_blocks = pool_counts.free_blocks.saturating_add(1);
+                        if reusable {
+                            pool_counts.reusable_blocks =
+                                pool_counts.reusable_blocks.saturating_add(1);
+                        } else {
+                            pool_counts.blocked_free_blocks =
+                                pool_counts.blocked_free_blocks.saturating_add(1);
                         }
-                    })
-                    .unwrap_or("unknown")
-                    .to_string(),
-                owner_k_buffer_id: block.owner_k.info().ok().map(|info| info.resource_id.get()),
-                owner_v_buffer_id: block.owner_v.info().ok().map(|info| info.resource_id.get()),
-                owner_k_generation: block.owner_k.info().ok().map(|info| info.generation),
-                owner_v_generation: block.owner_v.info().ok().map(|info| info.generation),
-                deferred_release: block.state == BlockState::PendingRelease,
-                native_observation: native_by_resource
-                    .get(&(block.resource_id, block.resource_generation))
-                    .cloned(),
+                    }
+                    CudaPagedKvBlockState::Reserved => {
+                        pool_counts.reserved_blocks = pool_counts.reserved_blocks.saturating_add(1)
+                    }
+                    CudaPagedKvBlockState::Mapped => {
+                        pool_counts.mapped_blocks = pool_counts.mapped_blocks.saturating_add(1)
+                    }
+                    CudaPagedKvBlockState::PendingRelease => {
+                        pool_counts.pending_release_blocks =
+                            pool_counts.pending_release_blocks.saturating_add(1);
+                        pending_release_bytes =
+                            pending_release_bytes.saturating_add(block.k_bytes.saturating_add(block.v_bytes));
+                    }
+                }
+                let k_info = block.owner_k.info().ok();
+                let v_info = block.owner_v.info().ok();
+                CudaPagedKvBlockSnapshot {
+                    block_id: block.block_id,
+                    block_generation: block.block_generation,
+                    resource_id: block.resource_id,
+                    resource_generation: block.resource_generation,
+                    assignment_generation: block.assignment_generation,
+                    reservation_id: block.reservation_id,
+                    k_bytes: block.k_bytes,
+                    v_bytes: block.v_bytes,
+                    sequence: block.owner_sequence,
+                    state: block.state.label().to_string(),
+                    reservation_state: reservation_states
+                        .get(&block.reservation_id)
+                        .map(|state| state.label().to_string())
+                        .unwrap_or_else(|| "unknown".to_string()),
+                    reusable,
+                    reuse_rejection_reason: reason,
+                    last_used_tick: block.last_used_tick,
+                    ever_mapped: block.ever_mapped,
+                    owner_k_buffer_id: k_info.as_ref().map(|info| info.resource_id.get()),
+                    owner_v_buffer_id: v_info.as_ref().map(|info| info.resource_id.get()),
+                    owner_k_generation: k_info.as_ref().map(|info| info.generation),
+                    owner_v_generation: v_info.as_ref().map(|info| info.generation),
+                    owner_k_view_count: k_info.as_ref().map(|info| info.view_count),
+                    owner_v_view_count: v_info.as_ref().map(|info| info.view_count),
+                    owner_k_active_readers: k_info.as_ref().map(|info| info.active_readers),
+                    owner_v_active_readers: v_info.as_ref().map(|info| info.active_readers),
+                    owner_k_active_writers: k_info.as_ref().map(|info| info.active_writers),
+                    owner_v_active_writers: v_info.as_ref().map(|info| info.active_writers),
+                    owner_k_pending_operations: k_info
+                        .as_ref()
+                        .map(|info| info.pending_operations),
+                    owner_v_pending_operations: v_info
+                        .as_ref()
+                        .map(|info| info.pending_operations),
+                    deferred_release: block.state == CudaPagedKvBlockState::PendingRelease,
+                    native_observation: native_by_resource
+                        .get(&(block.resource_id, block.resource_generation))
+                        .cloned(),
+                }
             })
             .collect::<Vec<_>>();
         let sequences = self
             .sequences
-            .keys()
-            .filter_map(|sequence| self.sequence_snapshot(*sequence))
+            .iter()
+            .map(|(sequence, record)| {
+                let mut snapshot = self.sequence_snapshot(*sequence).unwrap_or_else(|| {
+                    CudaPagedKvSequenceSnapshot {
+                        sequence: *sequence,
+                        managed_generation: record.generation,
+                        managed_block_ids: record.block_ids(),
+                        managed_committed_tokens: record.committed_tokens,
+                        capacity_tokens: record.capacity_tokens,
+                        native_generation: None,
+                        native_committed_tokens: None,
+                        native_capacity_tokens: None,
+                        native_block_ids: None,
+                        logical_mapping: Vec::new(),
+                        created_tick: record.created_tick,
+                        last_used_tick: record.last_used_tick,
+                    }
+                });
+                if let Some(native) = native_sequences.get(sequence) {
+                    snapshot.native_generation = Some(native.generation);
+                    snapshot.native_committed_tokens = Some(native.committed_tokens);
+                    snapshot.native_capacity_tokens = Some(native.capacity_tokens);
+                    snapshot.native_block_ids = Some(native.block_ids.clone());
+                }
+                snapshot
+            })
             .collect::<Vec<_>>();
         let pending_release_blocks = self
             .blocks
             .values()
-            .filter(|block| block.state == BlockState::PendingRelease)
+            .filter(|block| block.state == CudaPagedKvBlockState::PendingRelease)
             .map(|block| block.block_id)
             .collect::<Vec<_>>();
+        let consistency = session.map(|session| {
+            self.verify_consistency(session).unwrap_or(CudaPagedKvConsistencyCheck {
+                ok: false,
+                checked_sequences: self.sequences.len() as u32,
+                checked_blocks: self.blocks.len() as u32,
+                issues: vec!["consistency verification query failed".to_string()],
+            })
+        });
+        let native_clean = native_state.as_ref().is_none_or(|state| {
+            state.registered_blocks == 0
+                && state.mapped_blocks == 0
+                && state.active_sequences == 0
+                && state.registry.live_resources == 0
+                && state.registry.bound_resources == 0
+                && state.registry.inflight_operations == 0
+        });
+        let clean = self.sequences.is_empty()
+            && self.blocks.is_empty()
+            && budget.used_bytes == 0
+            && native_clean
+            && consistency.as_ref().is_none_or(|check| check.ok);
         Ok(CudaPagedKvSnapshot {
             schema_version: CUDA_PAGED_KV_SCHEMA_VERSION,
             contract_version: CUDA_PAGED_KV_CONTRACT_VERSION,
@@ -1471,6 +2998,11 @@ impl CudaPagedKvManager {
             pending_release_blocks,
             native_state,
             native_blocks,
+            pool_counts,
+            counters: self.counters.clone(),
+            pending_release_bytes,
+            clean,
+            consistency,
             cpu_baseline_spread_policy:
                 "Qwen2.5-1.5B Q4_0 behavioral comparison only; strict logit parity is not claimed"
                     .to_string(),
@@ -1511,6 +3043,42 @@ impl CudaPagedKvManager {
             .gpu_paged_kv_sequences()
             .map_err(|error| CudaPagedKvError::Native(format!("query paged-KV sequences: {error}")))
     }
+
+    /// R12.4 has no native GPU paged-KV block-copy/COW operation. This method
+    /// exposes the explicit unsupported capability instead of faking a copy.
+    pub fn cow_capability(&self) -> CudaPagedKvCowCapability {
+        CudaPagedKvCowCapability {
+            supported: false,
+            required_native_contract:
+                "forgeCORE safe device-to-device paged-KV block copy (source/destination resource ids+generations, same layout/device/runtime, native D2D copy or kernel with synchronization, copy-byte counters, lease/operation tokens, rollback and explicit errors)"
+                    .to_string(),
+            reason:
+                "R12.4 exposes registration, remapping, leases and native store/attention but no GPU block-copy/COW operation; RAMforge does not perform hidden host staging copies"
+                    .to_string(),
+        }
+    }
+
+    /// Explicitly reject a future COW copy request until forgeCORE exposes a
+    /// native-safe GPU block-copy contract.
+    pub fn copy_block_for_cow(
+        &mut self,
+        _session: &mut ForgeCoreSession,
+        _source_block_id: u64,
+        _destination_block_id: u64,
+    ) -> Result<(), CudaPagedKvError> {
+        Err(CudaPagedKvError::UnsupportedCow(
+            self.cow_capability().required_native_contract,
+        ))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReleaseReason {
+    Manual,
+    Eviction,
+    SequenceRelease,
+    Cleanup,
+    Rollback,
 }
 
 /// Runtime + manager attachment owned by the inference service on the decode
@@ -1773,6 +3341,27 @@ mod tests {
             validate_model_preflight(&gguf, None, &config),
             Err(CudaPagedKvError::Unsupported(_))
         ));
+    }
+
+    #[test]
+    fn m2_policy_defaults_and_eviction_policy_parsing() {
+        let config = CudaPagedKvConfig::default();
+        assert_eq!(config.max_free_blocks, 0);
+        assert_eq!(config.eviction_policy, CudaPagedKvEvictionPolicy::EvictFreeLru);
+        assert_eq!(
+            CudaPagedKvEvictionPolicy::parse("evict-free-lru"),
+            Some(CudaPagedKvEvictionPolicy::EvictFreeLru)
+        );
+        assert_eq!(
+            CudaPagedKvEvictionPolicy::parse("reject"),
+            Some(CudaPagedKvEvictionPolicy::Reject)
+        );
+        assert_eq!(CudaPagedKvEvictionPolicy::parse("bogus"), None);
+        assert_eq!(CudaPagedKvEvictionPolicy::Reject.label(), "reject");
+        assert_eq!(
+            CudaPagedKvEvictionPolicy::EvictFreeLru.label(),
+            "evict-free-lru"
+        );
     }
 
     #[test]

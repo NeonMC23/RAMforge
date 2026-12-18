@@ -186,7 +186,7 @@ impl SharedMemoryBudget {
     }
 }
 
-fn classify_charge_name(name: &str) -> BudgetCategory {
+pub(crate) fn classify_charge_name(name: &str) -> BudgetCategory {
     if name.starts_with("kv:") || name.contains(":kv:") {
         BudgetCategory::KvCache
     } else if name.ends_with(":staging") || name.contains(":staging:") {

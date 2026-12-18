@@ -6,17 +6,20 @@
 //! Optional tiny fixture:
 //!   FORGE_TINY_QWEN2MOE=/path/to/tiny-qwen2moe.gguf ...
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use forge_core::{GpuMemoryAccess, GpuPagedKvBlockDescriptor, GpuPagedKvLayout};
 use ramforge_runtime::{
-    cuda_paged_kv_benchmark_plan, layout_for_model, run_cuda_paged_kv_benchmark,
-    CudaPagedKvBenchmarkInput, CudaPagedKvConfig, CudaPagedKvError, CudaPagedKvManager,
-    DeviceMemoryBudget, DeviceRegistry, DeviceSelection, ExecutionConfig, FlashAttentionMode,
-    ForgeCoreContextOptions, ForgeCoreModel, ForgeCoreModelOptions, GenerationOptions,
-    InferenceService, KvCacheType, R12GpuRuntime, ServiceError,
+    cuda_paged_kv_benchmark_plan, cuda_paged_kv_benchmark_plan_with_sequence_max,
+    layout_for_model, run_cuda_paged_kv_benchmark, run_cuda_paged_kv_m2_benchmark,
+    CudaPagedKvBenchmarkInput, CudaPagedKvConfig,
+    CudaPagedKvError, CudaPagedKvEvictionPolicy, CudaPagedKvManager, DeviceMemoryBudget,
+    DeviceRegistry, DeviceSelection, ExecutionConfig, FlashAttentionMode, ForgeCoreContextOptions,
+    ForgeCoreModel, ForgeCoreModelOptions, GenerationOptions, InferenceService, KvCacheType,
+    R12GpuRuntime, ServiceError, SharedMemoryBudget,
 };
 
 fn model_path() -> Option<PathBuf> {
@@ -42,6 +45,29 @@ fn benchmark_input(path: &std::path::Path) -> CudaPagedKvBenchmarkInput {
         no_repack: true,
         no_prefetch: true,
     }
+}
+
+fn paged_block_bytes(path: &std::path::Path, input: &CudaPagedKvBenchmarkInput) -> u64 {
+    let plan = cuda_paged_kv_benchmark_plan(path, input, FlashAttentionMode::Disabled, true)
+        .expect("plan for block bytes");
+    let arch = plan.architecture.as_ref().expect("architecture");
+    let layers = arch.layer_count.expect("layers") as u32;
+    let heads = arch.head_count.expect("heads") as u32;
+    let heads_kv = arch.head_count_kv.expect("kv heads") as u32;
+    let embd = arch.embedding_length.expect("embedding") as u32;
+    let head_dim = embd / heads;
+    let layout = GpuPagedKvLayout {
+        n_layer: layers,
+        n_head: heads,
+        n_head_kv: heads_kv,
+        head_dim_k: head_dim,
+        head_dim_v: head_dim,
+        block_tokens: input.block_tokens,
+        dtype_k: forge_core::DType::F16,
+        dtype_v: forge_core::DType::F16,
+    };
+    let derived = layout.validate().expect("layout validate");
+    derived.block_bytes_k + derived.block_bytes_v
 }
 
 fn build_direct_session_and_manager(
@@ -105,6 +131,7 @@ fn build_direct_session_and_manager(
         vram_budget_bytes: None,
         vram_headroom_bytes: 128 * 1024 * 1024,
         device_selector: input.device_selector.clone(),
+            ..CudaPagedKvConfig::default()
     };
     let layout = layout_for_model(model.metadata(), &config).expect("layout");
     let runtime = R12GpuRuntime::open(input.device_selector.as_deref()).expect("R12 runtime");
@@ -193,6 +220,66 @@ fn cuda_paged_kv_qwen_real_benchmark_passes() {
 
 #[test]
 #[ignore = "requires FORGE_TEST_MODEL=<Qwen2.5-1.5B Q4_0 GGUF>, CUDA R12.4 native build and RTX 3050"]
+fn cuda_paged_kv_m2_qwen_benchmark_passes() {
+    let Some(path) = model_path() else {
+        eprintln!("SKIP: FORGE_TEST_MODEL/FORGE_PAGED_KV_MODEL not set");
+        return;
+    };
+    let input = benchmark_input(&path);
+    let report = run_cuda_paged_kv_m2_benchmark(
+        &input,
+        "The capital of Germany is",
+        8,
+        CudaPagedKvEvictionPolicy::EvictFreeLru,
+    )
+    .expect("M2 benchmark");
+    assert!(
+        report.verification_passed,
+        "M2 verification failures: {:?}",
+        report.failure_events
+    );
+    assert!(report.multi_sequence.initial_blocks_disjoint);
+    assert!(report.multi_sequence.tokens_match_baseline_a);
+    assert!(report.multi_sequence.tokens_match_baseline_b);
+    assert!(report.multi_sequence.active_consistency_ok);
+    assert!(report.completion_and_reuse.reuse_matches_finished_blocks);
+    assert!(report.completion_and_reuse.blocks_reused_counter > 0);
+    assert!(report.completion_and_reuse.reused_assignment_generations.iter().all(|g| *g >= 2));
+    assert_eq!(report.eviction.explicit_eviction.evicted_blocks.len(), 1);
+    assert!(report.eviction.consistency_ok);
+    assert!(!report.cow.capability.supported);
+    assert!(report.cow.copy_rejected);
+    assert!(report.budget_failure.second_sequence_rejected);
+    assert!(report.budget_failure.consistency_after_failure_ok);
+    assert!(report.budget_failure.first_sequence_next_token_matches_baseline_a);
+    assert!(report.budget_failure.snapshot_after_cancel.clean);
+    assert!(report.budget_failure.cleanup_complete);
+    let cleanup = report.final_cleanup.as_ref().expect("final cleanup");
+    assert!(cleanup.complete, "{:?}", cleanup.errors);
+    assert_eq!(cleanup.budget_after.used_bytes, 0);
+    assert_eq!(cleanup.blocks_remaining, 0);
+    assert_eq!(cleanup.sequences_remaining, 0);
+    let native_after = cleanup.native_state_after.as_ref().expect("native after");
+    assert_eq!(native_after.registry.copied_bytes, 0);
+    assert_eq!(native_after.registry.live_resources, 0);
+    assert_eq!(native_after.active_sequences, 0);
+    assert!(report.host_budget_attached_empty);
+    assert_eq!(report.host_budget_bytes_used, 0);
+    assert!(report.device_budget_bytes_used > 0);
+    eprintln!(
+        "cuda paged KV M2 Qwen OK: tokens_a={:?} tokens_b={:?} reused={:?} reused_counter={} evicted={:?} failure_rejected={} cleanup={}",
+        report.multi_sequence.interleaved_tokens_a,
+        report.multi_sequence.interleaved_tokens_b,
+        report.completion_and_reuse.reused_blocks_a,
+        report.completion_and_reuse.blocks_reused_counter,
+        report.eviction.explicit_eviction.evicted_blocks,
+        report.budget_failure.second_sequence_rejected,
+        cleanup.complete
+    );
+}
+
+#[test]
+#[ignore = "requires FORGE_TEST_MODEL=<Qwen2.5-1.5B Q4_0 GGUF>, CUDA R12.4 native build and RTX 3050"]
 fn cuda_paged_kv_service_cancellation_failure_and_repeated_lifecycle() {
     let Some(path) = model_path() else {
         eprintln!("SKIP: model not set");
@@ -229,6 +316,7 @@ fn cuda_paged_kv_service_cancellation_failure_and_repeated_lifecycle() {
         vram_budget_bytes: Some(block_bytes * 2),
         vram_headroom_bytes: 0,
         device_selector: Some("cuda:0".to_string()),
+            ..CudaPagedKvConfig::default()
     };
     let mut service = InferenceService::new(plan)
         .expect("service")
@@ -572,6 +660,690 @@ fn cuda_paged_kv_manager_negative_tables_leases_and_cleanup() {
     assert_eq!(stats.current_registered_bytes, 0);
     assert_eq!(stats.inflight_operations, 0);
     runtime.shutdown().expect("runtime shutdown");
+}
+
+#[test]
+#[ignore = "requires FORGE_TEST_MODEL=<Qwen2.5-1.5B Q4_0 GGUF>, CUDA R12.4 native build and RTX 3050"]
+fn cuda_paged_kv_manager_reuse_lru_quiescence_and_deferred_release() {
+    let Some(path) = model_path() else {
+        eprintln!("SKIP: model not set");
+        return;
+    };
+    let input = benchmark_input(&path);
+    let (_model, mut session, runtime, manager) =
+        build_direct_session_and_manager(&path, &input, 4, None);
+    let mut manager = manager.with_policy(2, CudaPagedKvEvictionPolicy::EvictFreeLru);
+    let block_bytes = manager
+        .derived()
+        .block_bytes_k
+        .saturating_add(manager.derived().block_bytes_v);
+
+    // Three concurrent independent sequences own distinct blocks.
+    let seq0 = manager.create_sequence(&mut session, 0, 1, 0).expect("seq0");
+    let seq1 = manager.create_sequence(&mut session, 1, 1, 0).expect("seq1");
+    let seq2 = manager.create_sequence(&mut session, 2, 1, 0).expect("seq2");
+    let b0 = seq0.managed_block_ids[0];
+    let b1 = seq1.managed_block_ids[0];
+    let b2 = seq2.managed_block_ids[0];
+    assert_eq!(BTreeSet::from([b0, b1, b2]).len(), 3, "blocks must be unique");
+    let snapshot = manager.snapshot(Some(&session)).expect("active snapshot");
+    assert_eq!(snapshot.pool_counts.active_sequences, 3);
+    assert_eq!(snapshot.pool_counts.mapped_blocks, 3);
+    assert_eq!(snapshot.blocks.len(), 3);
+    for block in &snapshot.blocks {
+        assert_eq!(block.state, "mapped");
+        assert_eq!(block.owner_k_view_count, Some(1));
+        assert_eq!(block.owner_v_view_count, Some(1));
+    }
+
+    // Finishing seq0 and seq1 populates the bounded free pool (2 blocks).
+    let r0 = manager
+        .unbind_sequence_to_pool(&mut session, 0)
+        .expect("finish seq0");
+    assert_eq!(r0.free_blocks_after, 1);
+    let r1 = manager
+        .unbind_sequence_to_pool(&mut session, 1)
+        .expect("finish seq1");
+    assert_eq!(r1.free_blocks_after, 2);
+    assert_eq!(r1.blocks_evicted, 0);
+
+    // Finishing seq2 exceeds max_free_blocks=2: deterministic LRU trim must
+    // physically evict the oldest free block (b0, unbound first).
+    let r2 = manager
+        .unbind_sequence_to_pool(&mut session, 2)
+        .expect("finish seq2");
+    assert_eq!(r2.blocks_evicted, 1);
+    assert_eq!(r2.pending_releases, 0);
+    assert_eq!(r2.free_blocks_after, 2);
+    let snapshot = manager.snapshot(Some(&session)).expect("trim snapshot");
+    assert!(snapshot.blocks.iter().all(|block| block.block_id != b0));
+    let free_ids = snapshot
+        .blocks
+        .iter()
+        .filter(|block| block.state == "free")
+        .map(|block| block.block_id)
+        .collect::<Vec<_>>();
+    assert_eq!(free_ids, vec![b1, b2]);
+    assert!(snapshot.blocks.iter().all(|block| block.reusable));
+    assert_eq!(snapshot.counters.blocks_evicted_total, 1);
+    assert_eq!(snapshot.budget.used_bytes, block_bytes * 2);
+    assert!(snapshot.consistency.as_ref().is_some_and(|check| check.ok));
+
+    // Explicit LRU eviction picks b1 next and leaves b2.
+    let eviction = manager
+        .evict_free_blocks(&mut session, Some(1))
+        .expect("explicit eviction");
+    assert_eq!(eviction.evicted_blocks, vec![b1]);
+    assert_eq!(eviction.free_blocks_after, 1);
+    assert_eq!(eviction.bytes_finalized, block_bytes);
+    assert!(eviction.pending_releases.is_empty());
+    let snapshot = manager.snapshot(Some(&session)).expect("post-evict");
+    assert_eq!(snapshot.blocks.len(), 1);
+    assert_eq!(snapshot.blocks[0].block_id, b2);
+    assert_eq!(snapshot.budget.used_bytes, block_bytes);
+
+    // Reuse of b2 increments assignment generation (ABA guard) and does not
+    // allocate new VRAM.
+    let seq3 = manager.create_sequence(&mut session, 0, 1, 0).expect("seq3 reuse");
+    assert_eq!(seq3.managed_block_ids, vec![b2]);
+    let snapshot = manager.snapshot(Some(&session)).expect("reuse snapshot");
+    let reused = snapshot
+        .blocks
+        .iter()
+        .find(|block| block.block_id == b2)
+        .expect("reused block");
+    assert_eq!(reused.state, "mapped");
+    assert_eq!(reused.sequence, Some(0));
+    assert_eq!(reused.assignment_generation, 2);
+    assert!(reused.ever_mapped);
+    assert_eq!(snapshot.counters.blocks_reused_total, 1);
+    assert_eq!(snapshot.budget.used_bytes, block_bytes);
+    assert!(snapshot.consistency.as_ref().is_some_and(|check| check.ok));
+    manager
+        .unbind_sequence_to_pool(&mut session, 0)
+        .expect("finish seq3");
+
+    // A free block under a native read lease must not be reused or evicted.
+    let read_lease = manager
+        .acquire_read_lease(&session, b2)
+        .expect("read lease on free block");
+    let fresh = manager
+        .allocate_block(&mut session)
+        .expect("allocation skips leased free block");
+    assert_ne!(fresh, b2);
+    let snapshot = manager.snapshot(Some(&session)).expect("blocked reuse");
+    assert!(snapshot.counters.reuse_rejections_total >= 1);
+    assert!(snapshot
+        .counters
+        .last_reuse_rejection
+        .as_ref()
+        .is_some_and(|reason| reason.contains("lease")));
+    manager
+        .release_block(&mut session, fresh)
+        .expect("release fresh block");
+    drop(read_lease);
+    let reused = manager
+        .allocate_block(&mut session)
+        .expect("reuse after lease release");
+    assert_eq!(reused, b2);
+
+    // Deferred release stays charged until the native operation lease drops
+    // and the owner view_count reaches zero; drain never frees early.
+    let operation_lease = manager
+        .acquire_operation_lease(&session, &[b2])
+        .expect("operation lease");
+    let deferred = manager
+        .release_block(&mut session, b2)
+        .expect("deferred release");
+    assert!(deferred.deferred);
+    let pending_snapshot = manager.snapshot(Some(&session)).expect("pending snapshot");
+    let pending = pending_snapshot
+        .blocks
+        .iter()
+        .find(|block| block.block_id == b2)
+        .expect("pending block");
+    assert_eq!(pending.state, "pending-release");
+    assert!(!pending.reusable);
+    assert_eq!(pending.owner_k_view_count, Some(1));
+    assert_eq!(pending.owner_v_view_count, Some(1));
+    assert_eq!(pending_snapshot.budget.pending_release_bytes, block_bytes);
+    assert_eq!(pending_snapshot.budget.used_bytes, block_bytes);
+    assert_eq!(
+        manager
+            .drain_pending_releases(&mut session)
+            .expect("drain under lease"),
+        0,
+        "pending release must not finalize while lease is alive"
+    );
+    assert_eq!(
+        manager.snapshot(Some(&session)).expect("still pending").budget.used_bytes,
+        block_bytes
+    );
+    // Dropping the lease removes the native payload views but the manager
+    // still holds the pending record/budget until drain finalizes it.
+    drop(operation_lease);
+    let after_lease = manager.snapshot(Some(&session)).expect("after lease drop");
+    let pending = after_lease
+        .blocks
+        .iter()
+        .find(|block| block.block_id == b2)
+        .expect("pending remains");
+    assert_eq!(pending.owner_k_view_count, Some(0));
+    assert_eq!(pending.owner_v_view_count, Some(0));
+    assert_eq!(after_lease.budget.used_bytes, block_bytes);
+    assert_eq!(
+        manager
+            .drain_pending_releases(&mut session)
+            .expect("drain after lease drop"),
+        1
+    );
+    let drained = manager.snapshot(Some(&session)).expect("drained snapshot");
+    assert!(drained.blocks.is_empty());
+    assert_eq!(drained.budget.used_bytes, 0);
+    assert_eq!(drained.budget.pending_release_bytes, 0);
+    assert!(drained.clean);
+
+    // COW is explicitly unsupported and rejected before any copy attempt.
+    let capability = manager.cow_capability();
+    assert!(!capability.supported);
+    assert!(matches!(
+        manager.copy_block_for_cow(&mut session, 1, 2),
+        Err(CudaPagedKvError::UnsupportedCow(_))
+    ));
+
+    let cleanup = manager.cleanup(&mut session).expect("cleanup");
+    assert!(cleanup.complete, "{:?}", cleanup.errors);
+    assert_eq!(cleanup.budget_after.used_bytes, 0);
+    assert!(cleanup.budget_accounting_ok);
+    let state = session.gpu_paged_kv_state().expect("native state");
+    assert_eq!(state.registered_blocks, 0);
+    assert_eq!(state.active_sequences, 0);
+    assert_eq!(state.registry.live_resources, 0);
+    drop(session);
+    drop(_model);
+    let stats = runtime.runtime().stats().expect("runtime stats");
+    assert_eq!(stats.current_owned_bytes, 0);
+    assert_eq!(stats.current_registered_bytes, 0);
+    runtime.shutdown().expect("runtime shutdown");
+}
+
+#[test]
+#[ignore = "requires FORGE_TEST_MODEL=<Qwen2.5-1.5B Q4_0 GGUF>, CUDA R12.4 native build and RTX 3050"]
+fn cuda_paged_kv_manager_partial_failure_and_low_budget_rollback() {
+    let Some(path) = model_path() else {
+        eprintln!("SKIP: model not set");
+        return;
+    };
+    let input = benchmark_input(&path);
+    let block_bytes = paged_block_bytes(&path, &input);
+    let (_model, mut session, runtime, manager) = build_direct_session_and_manager(
+        &path,
+        &input,
+        3,
+        Some(block_bytes * 2),
+    );
+    let mut manager = manager.with_policy(1, CudaPagedKvEvictionPolicy::EvictFreeLru);
+    let seq0 = manager.create_sequence(&mut session, 0, 1, 0).expect("seq0");
+    let b0 = seq0.managed_block_ids[0];
+    assert_eq!(manager.budget().snapshot().unwrap().used_bytes, block_bytes);
+
+    // Mutable ownership is exclusive: a second sequence cannot bind a block
+    // already owned by sequence 0, duplicate tables are rejected, and an
+    // out-of-range native sequence slot is rejected before allocation.
+    assert!(matches!(
+        manager.bind_new_sequence(&mut session, 1, &[b0], 0),
+        Err(CudaPagedKvError::BlockInUse(_))
+    ));
+    let reserved = manager
+        .allocate_block(&mut session)
+        .expect("reserved block for duplicate-table rejection");
+    assert!(matches!(
+        manager.bind_new_sequence(&mut session, 1, &[reserved, reserved], 0),
+        Err(CudaPagedKvError::InvalidSequence(_))
+    ));
+    manager
+        .release_block(&mut session, reserved)
+        .expect("release reserved block");
+    assert_eq!(manager.budget().snapshot().unwrap().used_bytes, block_bytes);
+    assert!(matches!(
+        manager.create_sequence(&mut session, 9, 1, 0),
+        Err(CudaPagedKvError::InvalidSequence(_))
+    ));
+
+    // Sequence 1 needs two blocks but only one block of capacity remains.
+    // Partial allocation must roll back cleanly and leave sequence 0 valid.
+    let error = manager
+        .create_sequence(&mut session, 1, 4, 0)
+        .expect_err("second sequence must fail under two-block budget");
+    assert!(matches!(error, CudaPagedKvError::Budget(_)), "{error}");
+    let snapshot = manager.snapshot(Some(&session)).expect("rollback snapshot");
+    assert_eq!(snapshot.sequences.len(), 1);
+    assert_eq!(snapshot.sequences[0].sequence, 0);
+    assert_eq!(snapshot.blocks.len(), 1);
+    assert_eq!(snapshot.blocks[0].block_id, b0);
+    assert_eq!(snapshot.blocks[0].sequence, Some(0));
+    assert_eq!(snapshot.budget.used_bytes, block_bytes);
+    assert_eq!(snapshot.budget.reserved_bytes, 0);
+    assert_eq!(snapshot.budget.pending_release_bytes, 0);
+    assert!(snapshot.counters.budget_rejections_total >= 1);
+    assert!(snapshot.counters.last_allocation_rejection.is_some());
+    assert!(snapshot.consistency.as_ref().is_some_and(|check| check.ok));
+    // Sequence 0 remains decodable after the failed sibling allocation.
+    let logits = session
+        .decode_sequence_tokens(&[1], 0, 0)
+        .expect("seq0 still decodes");
+    assert!(!logits.values().is_empty());
+    session.synchronize();
+    manager
+        .note_committed_tokens(0, 1)
+        .expect("note seq0 token");
+    let consistency = manager.verify_consistency(&session).expect("consistency");
+    assert!(consistency.ok, "{:?}", consistency.issues);
+
+    // Explicit COW request is rejected, not faked.
+    assert!(matches!(
+        manager.copy_block_for_cow(&mut session, b0, b0),
+        Err(CudaPagedKvError::UnsupportedCow(_))
+    ));
+
+    let cleanup = manager.cleanup(&mut session).expect("cleanup");
+    assert!(cleanup.complete, "{:?}", cleanup.errors);
+    assert_eq!(cleanup.budget_after.used_bytes, 0);
+    drop(session);
+    drop(_model);
+    let stats = runtime.runtime().stats().expect("runtime stats");
+    assert_eq!(stats.current_owned_bytes, 0);
+    assert_eq!(stats.current_registered_bytes, 0);
+    assert_eq!(stats.inflight_operations, 0);
+    runtime.shutdown().expect("runtime shutdown");
+}
+
+#[test]
+#[ignore = "requires FORGE_TEST_MODEL=<Qwen2.5-1.5B Q4_0 GGUF>, CUDA R12.4 native build and RTX 3050"]
+fn cuda_paged_kv_service_multisequence_reuse_cancel_and_budget_failure() {
+    let Some(path) = model_path() else {
+        eprintln!("SKIP: model not set");
+        return;
+    };
+    let input = benchmark_input(&path);
+    let prompt_a = "The capital of France is";
+    let prompt_b = "The capital of Germany is";
+    let max_tokens = 4;
+
+    // Contiguous single-sequence baselines for both prompts (real service).
+    let baseline_plan =
+        cuda_paged_kv_benchmark_plan(&path, &input, FlashAttentionMode::Disabled, false)
+            .expect("baseline plan");
+    let mut baseline = InferenceService::new(baseline_plan).expect("baseline service");
+    baseline.load().expect("baseline load");
+    baseline.create_session().expect("baseline session");
+    let baseline_a = baseline
+        .generate(
+            &GenerationOptions {
+                prompt: prompt_a.to_string(),
+                max_tokens: max_tokens + 1,
+                temperature: 0.0,
+                top_k: None,
+                top_p: None,
+            },
+            &AtomicBool::new(false),
+            |_| Ok(()),
+        )
+        .expect("baseline A")
+        .token_ids;
+    let baseline_b = baseline
+        .generate(
+            &GenerationOptions {
+                prompt: prompt_b.to_string(),
+                max_tokens: max_tokens + 1,
+                temperature: 0.0,
+                top_k: None,
+                top_p: None,
+            },
+            &AtomicBool::new(false),
+            |_| Ok(()),
+        )
+        .expect("baseline B")
+        .token_ids;
+    assert_eq!(baseline_a.len(), max_tokens as usize + 1, "A={baseline_a:?}");
+    assert_eq!(baseline_b.len(), max_tokens as usize + 1, "B={baseline_b:?}");
+    baseline.unload();
+    drop(baseline);
+
+    let plan = cuda_paged_kv_benchmark_plan_with_sequence_max(
+        &path,
+        &input,
+        FlashAttentionMode::Disabled,
+        true,
+        2,
+    )
+    .expect("multi-sequence paged plan");
+    let config = CudaPagedKvConfig {
+        block_tokens: input.block_tokens,
+        kv_type_k: input.kv_type,
+        kv_type_v: input.kv_type,
+        vram_budget_bytes: None,
+        vram_headroom_bytes: input.vram_headroom_bytes,
+        device_selector: input.device_selector.clone(),
+        max_free_blocks: 6,
+        eviction_policy: CudaPagedKvEvictionPolicy::EvictFreeLru,
+    };
+    let host_budget = Arc::new(SharedMemoryBudget::new(4096).expect("host budget"));
+    host_budget
+        .allocate("kv:host:evidence", 1024)
+        .expect("host charge");
+    let mut service = InferenceService::new(plan)
+        .expect("service")
+        .with_cuda_paged_kv(config)
+        .expect("attach paged KV")
+        .with_cuda_paged_kv_host_budget(host_budget.clone());
+    service.load().expect("load");
+    service.create_session().expect("session");
+
+    let reply0 = service
+        .cuda_paged_kv_begin_sequence_prompt(prompt_a, None, None)
+        .expect("begin seq0");
+    let reply1 = service
+        .cuda_paged_kv_begin_sequence_prompt(prompt_b, None, None)
+        .expect("begin seq1");
+    assert_eq!(reply0.sequence, 0);
+    assert_eq!(reply1.sequence, 1);
+    let a_blocks = reply0.block_ids.clone();
+    let b_blocks = reply1.block_ids.clone();
+    assert!(!a_blocks.is_empty() && !b_blocks.is_empty());
+    let a_set = a_blocks.iter().copied().collect::<BTreeSet<_>>();
+    let b_set = b_blocks.iter().copied().collect::<BTreeSet<_>>();
+    assert!(a_set.is_disjoint(&b_set), "sequences must not share blocks");
+
+    let snapshot = service
+        .cuda_paged_kv_snapshot()
+        .expect("snapshot")
+        .expect("attached");
+    assert_eq!(snapshot.pool_counts.active_sequences, 2);
+    assert_eq!(
+        snapshot.pool_counts.mapped_blocks,
+        (a_blocks.len() + b_blocks.len()) as u32
+    );
+    assert_eq!(snapshot.pool_counts.free_blocks, 0);
+    assert_eq!(snapshot.budget.used_bytes, snapshot.budget.committed_bytes);
+    assert!(snapshot.consistency.as_ref().is_some_and(|check| check.ok));
+    let native_sequences = snapshot
+        .sequences
+        .iter()
+        .map(|sequence| sequence.sequence)
+        .collect::<Vec<_>>();
+    assert_eq!(native_sequences, vec![0, 1]);
+    for sequence in &snapshot.sequences {
+        assert!(!sequence.logical_mapping.is_empty());
+        assert!(sequence
+            .logical_mapping
+            .iter()
+            .all(|binding| binding.assignment_generation >= 1));
+        assert_eq!(sequence.native_generation, Some(1));
+    }
+    let combined = service
+        .cuda_paged_kv_combined_budget()
+        .expect("combined")
+        .expect("combined budget");
+    assert!(combined.host.attached);
+    assert_eq!(combined.host.snapshot.as_ref().unwrap().used_bytes, 1024);
+    assert_eq!(combined.devices.len(), 1);
+    assert_eq!(
+        combined.devices[0].snapshot.used_bytes,
+        snapshot.budget.used_bytes
+    );
+    assert!(!combined.native_model_context_allocations_included);
+    let status = service.status();
+    assert_eq!(
+        status
+            .cuda_paged_kv_pool_counts
+            .as_ref()
+            .map(|counts| counts.active_sequences),
+        Some(2)
+    );
+    assert_eq!(status.cuda_paged_kv_pending_release_bytes, 0);
+    assert_eq!(status.cuda_paged_kv_clean, Some(false));
+    let diagnostics = service
+        .cuda_paged_kv_diagnostics()
+        .expect("diagnostics")
+        .expect("diagnostics attachment");
+    assert!(diagnostics.paged_kv.is_some());
+    assert!(diagnostics.combined_budget.is_some());
+    assert!(diagnostics.cow_capability.is_some_and(|cow| !cow.supported));
+
+    // Interleave independent greedy decodes for the two sequences.
+    let mut logits_a = reply0.last_logits.clone();
+    let mut logits_b = reply1.last_logits.clone();
+    let mut tokens_a = Vec::new();
+    let mut tokens_b = Vec::new();
+    for step in 0..max_tokens as usize {
+        let token_a = argmax_u32(&logits_a);
+        let token_b = argmax_u32(&logits_b);
+        tokens_a.push(token_a);
+        tokens_b.push(token_b);
+        if step + 1 < max_tokens as usize {
+            let next_a = service
+                .cuda_paged_kv_decode_sequence(0, &[token_a])
+                .expect("decode seq0");
+            let next_b = service
+                .cuda_paged_kv_decode_sequence(1, &[token_b])
+                .expect("decode seq1");
+            logits_a = next_a.last_logits;
+            logits_b = next_b.last_logits;
+        }
+    }
+    assert_eq!(tokens_a, baseline_a[..max_tokens as usize], "sequence 0 must be isolated and exact");
+    assert_eq!(tokens_b, baseline_b[..max_tokens as usize], "sequence 1 must be isolated and exact");
+    let snapshot = service
+        .cuda_paged_kv_snapshot()
+        .expect("snapshot")
+        .expect("attached");
+    assert_eq!(snapshot.pool_counts.active_sequences, 2);
+    assert!(snapshot.consistency.as_ref().is_some_and(|check| check.ok));
+    let a_final_blocks = snapshot
+        .sequences
+        .iter()
+        .find(|sequence| sequence.sequence == 0)
+        .expect("seq0 snapshot")
+        .managed_block_ids
+        .clone();
+    let b_final_blocks = snapshot
+        .sequences
+        .iter()
+        .find(|sequence| sequence.sequence == 1)
+        .expect("seq1 snapshot")
+        .managed_block_ids
+        .clone();
+    let a_final_set = a_final_blocks.iter().copied().collect::<BTreeSet<_>>();
+    let b_final_set = b_final_blocks.iter().copied().collect::<BTreeSet<_>>();
+    assert!(!a_final_set.is_empty() && a_final_set.is_disjoint(&b_final_set));
+    let total_blocks_before_finish = (a_final_blocks.len() + b_final_blocks.len()) as u64;
+
+    // Finish seq0 into the reuse pool; seq1 remains mapped and untouched.
+    let release0 = service
+        .cuda_paged_kv_finish_sequence(0)
+        .expect("finish seq0");
+    assert_eq!(release0.sequence, 0);
+    assert_eq!(release0.pending_releases, 0);
+    assert_eq!(release0.free_blocks_after as usize, a_final_blocks.len());
+    let snapshot = service
+        .cuda_paged_kv_snapshot()
+        .expect("snapshot")
+        .expect("attached");
+    assert_eq!(snapshot.pool_counts.active_sequences, 1);
+    assert_eq!(snapshot.sequences[0].sequence, 1);
+    let mut still_b = BTreeSet::new();
+    for block in &snapshot.blocks {
+        if block.sequence == Some(1) {
+            still_b.insert(block.block_id);
+        }
+    }
+    assert_eq!(still_b, b_final_set);
+    for block in snapshot
+        .blocks
+        .iter()
+        .filter(|block| a_final_set.contains(&block.block_id))
+    {
+        assert_eq!(block.state, "free");
+        assert!(block.reusable);
+    }
+    assert_eq!(
+        snapshot.budget.used_bytes,
+        total_blocks_before_finish * snapshot.layout.total_block_bytes
+    );
+    assert!(snapshot.consistency.as_ref().is_some_and(|check| check.ok));
+
+    // A new independent sequence reuses seq0's freed physical blocks. The
+    // expected capacity requests the same number of blocks as seq0 grew to.
+    let expected_reuse_tokens = (a_final_blocks.len() as u32) * input.block_tokens;
+    let reply2 = service
+        .cuda_paged_kv_begin_sequence_prompt(prompt_a, None, Some(expected_reuse_tokens))
+        .expect("begin seq2 reusing blocks");
+    assert_eq!(reply2.sequence, 0, "lowest free native sequence slot");
+    let reused_set = reply2.block_ids.iter().copied().collect::<BTreeSet<_>>();
+    assert_eq!(reused_set, a_final_set, "free pool should provide seq0 blocks");
+    assert!(reused_set.is_disjoint(&b_final_set));
+    let snapshot = service
+        .cuda_paged_kv_snapshot()
+        .expect("snapshot")
+        .expect("attached");
+    assert!(snapshot.counters.blocks_reused_total >= a_final_blocks.len() as u64);
+    assert_eq!(snapshot.pool_counts.free_blocks, 0);
+    for sequence in &snapshot.sequences {
+        if sequence.sequence == 0 {
+            assert!(sequence
+                .logical_mapping
+                .iter()
+                .all(|binding| binding.assignment_generation >= 2));
+        }
+    }
+    let next_a = service
+        .cuda_paged_kv_decode_sequence(0, &[argmax_u32(&reply2.last_logits)])
+        .expect("reused seq decodes");
+    assert_eq!(argmax_u32(&next_a.last_logits), baseline_a[1]);
+    let next_b = service
+        .cuda_paged_kv_decode_sequence(1, &[argmax_u32(&logits_b)])
+        .expect("seq1 still decodes after sibling reuse");
+    assert_eq!(argmax_u32(&next_b.last_logits), baseline_b[max_tokens as usize]);
+
+    // Cancel seq1: its blocks are physically released; reused seq0 remains.
+    let cancel1 = service
+        .cuda_paged_kv_cancel_sequence(1)
+        .expect("cancel seq1");
+    assert!(cancel1.blocks_released > 0);
+    let snapshot = service
+        .cuda_paged_kv_snapshot()
+        .expect("snapshot")
+        .expect("attached");
+    assert_eq!(snapshot.pool_counts.active_sequences, 1);
+    assert_eq!(snapshot.sequences[0].sequence, 0);
+    assert!(snapshot.consistency.as_ref().is_some_and(|check| check.ok));
+    assert!(snapshot
+        .blocks
+        .iter()
+        .filter(|block| reused_set.contains(&block.block_id))
+        .all(|block| block.sequence == Some(0) && block.state == "mapped"));
+    let cancel0 = service
+        .cuda_paged_kv_cancel_sequence(0)
+        .expect("cancel seq0");
+    assert!(cancel0.blocks_released > 0);
+    let snapshot = service
+        .cuda_paged_kv_snapshot()
+        .expect("snapshot")
+        .expect("attached");
+    assert_eq!(snapshot.pool_counts.active_sequences, 0);
+    assert_eq!(snapshot.budget.used_bytes, 0);
+    assert!(snapshot.clean);
+    assert!(snapshot.counters.sequences_cancelled_total >= 2);
+
+    // Service-level COW rejection stays explicit.
+    assert!(matches!(
+        service.cuda_paged_kv_copy_block(1, 2),
+        Err(ServiceError::UnsupportedExecution(_))
+    ));
+
+    let cleanup = service
+        .cuda_paged_kv_cleanup()
+        .expect("cleanup")
+        .expect("cleanup report");
+    assert!(cleanup.complete);
+    assert_eq!(cleanup.budget_after.used_bytes, 0);
+    service.unload();
+    drop(service);
+
+    // Low-budget two-sequence failure: seq0 remains valid when seq1 allocation
+    // fails, and cleanup still returns the runtime/budget to zero.
+    let block_bytes = paged_block_bytes(&path, &input);
+    let low_plan = cuda_paged_kv_benchmark_plan_with_sequence_max(
+        &path,
+        &input,
+        FlashAttentionMode::Disabled,
+        true,
+        2,
+    )
+    .expect("low budget plan");
+    let low_config = CudaPagedKvConfig {
+        block_tokens: input.block_tokens,
+        kv_type_k: input.kv_type,
+        kv_type_v: input.kv_type,
+        vram_budget_bytes: Some(block_bytes * (reply0.block_ids.len() as u64)),
+        vram_headroom_bytes: 0,
+        device_selector: input.device_selector.clone(),
+        max_free_blocks: 0,
+        eviction_policy: CudaPagedKvEvictionPolicy::EvictFreeLru,
+    };
+    let mut low = InferenceService::new(low_plan)
+        .expect("low service")
+        .with_cuda_paged_kv(low_config)
+        .expect("low attach");
+    low.load().expect("low load");
+    low.create_session().expect("low session");
+    let low0 = low
+        .cuda_paged_kv_begin_sequence_prompt(prompt_a, None, None)
+        .expect("low seq0 fits");
+    assert_eq!(low0.block_ids.len(), reply0.block_ids.len());
+    let low_error = low
+        .cuda_paged_kv_begin_sequence_prompt(prompt_b, None, None)
+        .expect_err("second sequence must be rejected under budget");
+    let low_message = low_error.to_string();
+    assert!(
+        low_message.to_ascii_lowercase().contains("budget")
+            || low_message.to_ascii_lowercase().contains("insufficient"),
+        "unexpected low budget error: {low_message}"
+    );
+    let low_snapshot = low
+        .cuda_paged_kv_snapshot()
+        .expect("low snapshot")
+        .expect("attached");
+    assert_eq!(low_snapshot.pool_counts.active_sequences, 1);
+    assert_eq!(low_snapshot.sequences[0].sequence, 0);
+    assert_eq!(
+        low_snapshot.budget.used_bytes,
+        low0.block_ids.len() as u64 * block_bytes
+    );
+    assert!(low_snapshot.consistency.as_ref().is_some_and(|check| check.ok));
+    let low_next = low
+        .cuda_paged_kv_decode_sequence(0, &[argmax_u32(&low0.last_logits)])
+        .expect("low seq0 still decodes after rejected sibling");
+    assert_eq!(argmax_u32(&low_next.last_logits), baseline_a[1]);
+    // Unload while the surviving sequence is still active: cleanup must
+    // unbind/release it, zero budget/native state, then shut down the runtime.
+    low.unload();
+    let low_status = low.status();
+    assert_eq!(low.state(), ramforge_runtime::ServiceState::Terminated);
+    assert!(!low_status.cuda_paged_kv_attached);
+    assert_eq!(low_status.cuda_paged_kv_last_cleanup_complete, Some(true));
+    assert!(low_status.errors.is_empty(), "{:?}", low_status.errors);
+}
+
+fn argmax_u32(values: &[f32]) -> u32 {
+    let mut best = 0usize;
+    for (index, value) in values.iter().enumerate() {
+        if *value > values[best] {
+            best = index;
+        }
+    }
+    best as u32
 }
 
 #[test]
