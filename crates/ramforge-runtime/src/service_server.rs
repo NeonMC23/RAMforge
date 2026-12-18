@@ -393,6 +393,8 @@ fn error_kind(error: &ServiceError) -> &'static str {
         ServiceError::Replacement { .. } => "replacement",
         ServiceError::Cancelled => "cancelled",
         ServiceError::Sink(_) => "transport",
+        ServiceError::Operational(_) => "operational",
+        ServiceError::AdmissionRejected(_) => "admission_rejected",
     }
 }
 

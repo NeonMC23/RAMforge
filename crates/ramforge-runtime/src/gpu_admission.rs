@@ -99,6 +99,7 @@ pub struct GpuAdmissionContext {
     pub runtime_device: Option<GpuDeviceSnapshot>,
     pub configured_device_selector: Option<String>,
     pub manager_device_matches_runtime: bool,
+    pub managed_state_consistent: bool,
     pub block_tokens: u32,
     pub block_bytes: u64,
     pub context_per_sequence: u32,
@@ -125,6 +126,7 @@ pub enum GpuAdmissionRejectionCode {
     ContextLimitExceeded,
     BlockGeometryInvalid,
     PoolCapacityExceeded,
+    ManagedStateInconsistent,
     BudgetInsufficient,
     PendingReleaseReserved,
     BoundaryRevalidationFailed,
@@ -142,6 +144,7 @@ impl GpuAdmissionRejectionCode {
             Self::ContextLimitExceeded => "context_limit_exceeded",
             Self::BlockGeometryInvalid => "block_geometry_invalid",
             Self::PoolCapacityExceeded => "pool_capacity_exceeded",
+            Self::ManagedStateInconsistent => "managed_state_inconsistent",
             Self::BudgetInsufficient => "budget_insufficient",
             Self::PendingReleaseReserved => "pending_release_reserved",
             Self::BoundaryRevalidationFailed => "boundary_revalidation_failed",
@@ -455,6 +458,21 @@ pub fn evaluate_gpu_paged_kv_admission(
                 ),
             );
         }
+    }
+
+    if !context.managed_state_consistent {
+        return base.reject(
+            context,
+            base_rejection(
+                context,
+                GpuAdmissionRejectionCode::ManagedStateInconsistent,
+                "managed/native paged-KV consistency check failed before admission".to_string(),
+                sequence_from_request(request),
+                0,
+                0,
+                0,
+            ),
+        );
     }
 
     // 4. Block geometry and context bounds.
@@ -804,6 +822,71 @@ pub fn evaluate_gpu_paged_kv_admission(
     base.accept()
 }
 
+/// Build an explicit rejection when no live attached session/manager is
+/// available for full context evaluation. Read-only inspection paths use this
+/// instead of inventing device/pool/budget facts.
+pub fn reject_admission_without_runtime(
+    operational_state: GpuOperationalState,
+    lifecycle_generation: u64,
+    reason: String,
+    request: &GpuPagedKvAdmissionRequest,
+) -> GpuAdmissionDecision {
+    let operation = request.operation();
+    let code = if operational_state == GpuOperationalState::Ready {
+        GpuAdmissionRejectionCode::CapabilityUnavailable
+    } else {
+        GpuAdmissionRejectionCode::RuntimeNotReady
+    };
+    let message = if operational_state == GpuOperationalState::Ready {
+        format!(
+            "GPU admission cannot evaluate live paged-KV context for {}: {}",
+            operation.label(),
+            reason
+        )
+    } else {
+        format!(
+            "GPU runtime is not ready for {}: state={}, reason={}",
+            operation.label(),
+            operational_state.label(),
+            reason
+        )
+    };
+    let rejection = GpuAdmissionRejection {
+        code,
+        message,
+        operational_state: Some(operational_state),
+        native_paged_kv_capability: None,
+        sequence: sequence_from_request(request),
+        required_new_blocks: 0,
+        reusable_free_blocks_applied: 0,
+        required_new_bytes: 0,
+        available_bytes: None,
+        capacity_bytes: None,
+        pending_release_bytes: None,
+        reusable_free_blocks_available: None,
+        active_sequences: None,
+        sequence_limit: None,
+    };
+    GpuAdmissionDecision {
+        schema_version: GPU_ADMISSION_SCHEMA_VERSION,
+        accepted: false,
+        operation,
+        evaluated_state: operational_state,
+        lifecycle_generation,
+        reusable_free_blocks_applied: 0,
+        new_blocks_required: 0,
+        new_bytes_required: 0,
+        available_bytes_at_evaluation: 0,
+        pending_release_bytes_reserved: 0,
+        active_sequences_at_evaluation: 0,
+        rejection: Some(rejection),
+        notes: vec![
+            "No live initialized paged-KV attachment/session was available; no device, pool or budget facts were fabricated."
+                .to_string(),
+        ],
+    }
+}
+
 fn sequence_from_request(request: &GpuPagedKvAdmissionRequest) -> Option<u32> {
     match request {
         GpuPagedKvAdmissionRequest::BeginSequence { sequence, .. } => *sequence,
@@ -989,6 +1072,7 @@ mod tests {
             runtime_device: Some(device()),
             configured_device_selector: Some("cuda:0".to_string()),
             manager_device_matches_runtime: true,
+            managed_state_consistent: true,
             block_tokens: 3,
             block_bytes: BLOCK_BYTES,
             context_per_sequence: 64,
@@ -1247,6 +1331,40 @@ mod tests {
         assert_eq!(
             decision.rejection.unwrap().code,
             GpuAdmissionRejectionCode::InvalidConfiguration
+        );
+    }
+
+    #[test]
+    fn managed_inconsistency_and_absent_runtime_rejections_are_explicit() {
+        let mut ctx = context();
+        ctx.managed_state_consistent = false;
+        let decision = evaluate_gpu_paged_kv_admission(&ctx, &begin(None, 3));
+        assert_eq!(
+            decision.rejection.unwrap().code,
+            GpuAdmissionRejectionCode::ManagedStateInconsistent
+        );
+
+        let request = begin(None, 3);
+        let rejected = reject_admission_without_runtime(
+            GpuOperationalState::Uninitialized,
+            0,
+            "no live attachment".to_string(),
+            &request,
+        );
+        assert!(!rejected.accepted);
+        let rejection = rejected.rejection.unwrap();
+        assert_eq!(rejection.code, GpuAdmissionRejectionCode::RuntimeNotReady);
+        assert!(rejection.message.contains("no live attachment"));
+
+        let ready_without_context = reject_admission_without_runtime(
+            GpuOperationalState::Ready,
+            1,
+            "live snapshot unavailable".to_string(),
+            &request,
+        );
+        assert_eq!(
+            ready_without_context.rejection.unwrap().code,
+            GpuAdmissionRejectionCode::CapabilityUnavailable
         );
     }
 

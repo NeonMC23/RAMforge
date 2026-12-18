@@ -603,6 +603,33 @@ enum KvCommands {
         #[arg(long)]
         json: bool,
     },
+    /// Read-only GPU/paged-KV operational, readiness and model compatibility status
+    CudaPagedStatus {
+        /// Path to the GGUF model file
+        model: PathBuf,
+        /// R12.0/R15 CUDA device selector (cuda:0, ordinal/index, name/UUID substring)
+        #[arg(long, default_value = "cuda:0")]
+        device: String,
+        /// Optional configured VRAM budget for RAMforge-owned paged-KV blocks
+        #[arg(long)]
+        vram: Option<String>,
+        /// Configured VRAM headroom below capacity
+        #[arg(long, default_value = "128MiB")]
+        vram_headroom: String,
+        #[arg(long, default_value_t = 3)]
+        block_tokens: u32,
+        /// KV dtype (f32, f16, bf16; equal K/V; quantized rejected)
+        #[arg(long, default_value = "f16")]
+        kv_type: String,
+        /// Maximum free registered blocks retained for reuse
+        #[arg(long, default_value_t = 0)]
+        max_free_blocks: u32,
+        /// Eviction policy (evict-free-lru or reject)
+        #[arg(long, default_value = "evict-free-lru")]
+        eviction_policy: String,
+        #[arg(long)]
+        json: bool,
+    },
     /// Show persisted KV allocation, quality and reuse evidence
     History {
         #[arg(long, value_name = "PATH")]
@@ -18366,6 +18393,130 @@ fn run_kv(command: KvCommands) -> anyhow::Result<()> {
                     "CUDA paged-KV M2 verification failed: {:?}",
                     report.failure_events
                 ));
+            }
+            Ok(())
+        }
+        KvCommands::CudaPagedStatus {
+            model,
+            device,
+            vram,
+            vram_headroom,
+            block_tokens,
+            kv_type,
+            max_free_blocks,
+            eviction_policy,
+            json,
+        } => {
+            let kv_type = ramforge_runtime::KvCacheType::parse(&kv_type)
+                .map_err(|error| anyhow::anyhow!(error))?;
+            let eviction_policy =
+                ramforge_runtime::CudaPagedKvEvictionPolicy::parse(&eviction_policy)
+                    .ok_or_else(|| {
+                        anyhow::anyhow!(
+                            "invalid --eviction-policy '{}'; expected evict-free-lru or reject",
+                            eviction_policy
+                        )
+                    })?;
+            let vram_budget_bytes = vram
+                .as_deref()
+                .map(parse_memory_size)
+                .transpose()
+                .map_err(|error| anyhow::anyhow!("invalid --vram: {error}"))?;
+            let vram_headroom_bytes = parse_memory_size(&vram_headroom)
+                .map_err(|error| anyhow::anyhow!("invalid --vram-headroom: {error}"))?;
+            let config = ramforge_runtime::CudaPagedKvConfig {
+                block_tokens,
+                kv_type_k: kv_type,
+                kv_type_v: kv_type,
+                vram_budget_bytes,
+                vram_headroom_bytes,
+                device_selector: Some(device.clone()),
+                max_free_blocks,
+                eviction_policy,
+            };
+            let report = ramforge_runtime::inspect_cuda_paged_kv_readiness(
+                &model,
+                &config,
+                Some(&device),
+            )
+            .map_err(|error| anyhow::anyhow!(error))?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                println!(
+                    "CUDA paged KV read-only status (no runtime initialized/mutated): model={} size={} tensors={} architecture={:?}",
+                    report.model_path,
+                    format_bytes(report.model_size_bytes),
+                    report.tensor_count,
+                    report.architecture.as_ref().and_then(|value| value.architecture.clone())
+                );
+                println!(
+                    "  config: block_tokens={} kv={} max_free_blocks={} eviction={} vram_budget={:?} headroom={}",
+                    report.config.block_tokens,
+                    report.config.kv_type_k.label(),
+                    report.config.max_free_blocks,
+                    report.config.eviction_policy.label(),
+                    report.config.vram_budget_bytes.map(format_bytes),
+                    format_bytes(report.config.vram_headroom_bytes)
+                );
+                println!(
+                    "  model_configuration: state={} reason={:?} layout_block_bytes={:?}",
+                    report.model_configuration_capability.label(),
+                    report.model_configuration_reason,
+                    report.layout.as_ref().map(|layout| layout.total_block_bytes)
+                );
+                if let Some(discovery) = report.device_discovery.as_ref() {
+                    println!(
+                        "  device_discovery: driver_available={} driver_version={} cuda_devices={} selected={} selection_error={:?}",
+                        discovery.driver_available,
+                        discovery.driver_version,
+                        discovery.cuda_device_count,
+                        discovery
+                            .selected_device
+                            .as_ref()
+                            .map(|device| format!("cuda:{} {} uuid={}", device.ordinal, device.name, device.uuid))
+                            .unwrap_or_else(|| "none".to_string()),
+                        discovery.selection_error
+                    );
+                } else {
+                    println!("  device_discovery: unavailable error={:?}", report.discovery_error);
+                }
+                println!(
+                    "  device_readiness: discovered={} initialized={} available={} healthy={} state={} reasons={:?}",
+                    report.device_readiness_at_discovery.device_discovered,
+                    report.device_readiness_at_discovery.device_initialized,
+                    report.device_readiness_at_discovery.device_available,
+                    report.device_readiness_at_discovery.device_healthy,
+                    report.device_readiness_at_discovery.device_state,
+                    report.device_readiness_at_discovery.reasons
+                );
+                println!(
+                    "  operational: state={} runtime_initialized={} execution_usable={}",
+                    report.operational_state.label(),
+                    report.runtime_initialized,
+                    report.execution_usable
+                );
+                println!(
+                    "  native_paged_kv: capability={} reason={:?}",
+                    report.native_paged_kv_capability.label(),
+                    report.native_paged_kv_reason
+                );
+                println!(
+                    "  admission: evaluated={} preflight={:?} note={}",
+                    report.admission_evaluated,
+                    report.admission_preflight.is_some(),
+                    report.admission_note
+                );
+                if !report.loaded_cuda_library_paths.is_empty() {
+                    println!(
+                        "  loaded_cuda_library: paths={:?} sha256={:?}",
+                        report.loaded_cuda_library_paths,
+                        report.loaded_cuda_library_sha256
+                    );
+                }
+                for note in &report.notes {
+                    println!("  note: {note}");
+                }
             }
             Ok(())
         }

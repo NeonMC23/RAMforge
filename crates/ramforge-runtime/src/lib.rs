@@ -246,15 +246,17 @@ pub use crate::device_budget::{
     DEVICE_BUDGET_AUDIT_CAPACITY, DEVICE_BUDGET_SCHEMA_VERSION,
 };
 pub use crate::gpu_admission::{
-    evaluate_gpu_paged_kv_admission, GpuAdmissionContext, GpuAdmissionDecision,
-    GpuAdmissionOperation, GpuAdmissionRejection, GpuAdmissionRejectionCode,
-    GpuAdmissionSequenceState, GpuAdmissionSnapshot, GpuAdmissionState,
-    GpuPagedKvAdmissionRequest, GPU_ADMISSION_SCHEMA_VERSION,
+    evaluate_gpu_paged_kv_admission, reject_admission_without_runtime, GpuAdmissionContext,
+    GpuAdmissionDecision, GpuAdmissionOperation, GpuAdmissionRejection,
+    GpuAdmissionRejectionCode, GpuAdmissionSequenceState, GpuAdmissionSnapshot,
+    GpuAdmissionState, GpuPagedKvAdmissionRequest, GPU_ADMISSION_SCHEMA_VERSION,
 };
 pub use crate::gpu_operational::{
-    GpuCapabilityAssessment, GpuDeviceReadiness, GpuOperationalError, GpuOperationalFault,
-    GpuOperationalSnapshot, GpuOperationalState, GpuOperationalTracker, GpuOperationalTransition,
-    GpuOperationalTrigger, GpuRecoveryOutcome, GPU_OPERATIONAL_HISTORY_CAPACITY,
+    inspect_cuda_paged_kv_readiness, orchestrate_paged_kv_cleanup, CudaPagedKvReadinessReport,
+    GpuCapabilityAssessment, GpuCleanupFailure, GpuCleanupStage, GpuDeviceReadiness,
+    GpuOperationalError, GpuOperationalFault, GpuOperationalSnapshot, GpuOperationalState,
+    GpuOperationalTracker, GpuOperationalTransition, GpuOperationalTrigger,
+    GpuReadinessInspectionError, GpuRecoveryOutcome, GPU_OPERATIONAL_HISTORY_CAPACITY,
     GPU_OPERATIONAL_SCHEMA_VERSION,
 };
 pub use crate::gpu_runtime::{
@@ -387,7 +389,8 @@ pub use runtime_measurement::{
 pub use inference_service::{
     BatchedGenerationOutput, BatchedGenerationReport, BatchedGenerationRequest,
     ContinuousGenerationInput, ContinuousGenerationRequest, CudaPagedKvDiagnosticsSnapshot,
-    CudaPagedKvSequenceReply, GenerationOptions, GenerationReport, GenerationStats,
+    CudaPagedKvRecoveryReport, CudaPagedKvSequenceReply, GenerationOptions, GenerationReport,
+    GenerationStats,
     InferenceService, PipelineCommitReport, SequenceGenerationOutput, SequenceGenerationReport,
     SequenceProbeOutput, SequenceProbeReport, ServiceCapabilities, ServiceError, ServiceState,
     ServiceStatus, StagedLayerStatus, StagingLifecycleStatus, INFERENCE_SERVICE_API_VERSION,

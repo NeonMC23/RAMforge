@@ -305,7 +305,7 @@ pub struct CudaPagedKvLayoutSnapshot {
 }
 
 impl CudaPagedKvLayoutSnapshot {
-    fn from_layout(layout: &GpuPagedKvLayout, derived: &GpuPagedKvLayoutDerived) -> Self {
+    pub(crate) fn from_layout(layout: &GpuPagedKvLayout, derived: &GpuPagedKvLayoutDerived) -> Self {
         Self {
             n_layer: layout.n_layer,
             n_head: layout.n_head,
@@ -910,7 +910,7 @@ impl CudaPagedKvManager {
     /// `n_seq_max`. Multi-sequence callers can use this to avoid accidentally
     /// reusing an active sequence id.
     pub fn allocate_sequence_slot(
-        &mut self,
+        &self,
         session: &ForgeCoreSession,
     ) -> Result<u32, CudaPagedKvError> {
         let max_sequences = session.effective_sequence_max();

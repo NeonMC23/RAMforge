@@ -27,7 +27,19 @@ use crate::cuda_paged_kv::{
     LogitProbeStep,
 };
 use crate::device_budget::DeviceMemoryBudget;
-use crate::gpu_runtime::{R12CapabilityState, R12GpuRuntime, R12GpuRuntimeReport, R12PagedKvProbeResult};
+use crate::gpu_admission::{
+    evaluate_gpu_paged_kv_admission, reject_admission_without_runtime, GpuAdmissionContext,
+    GpuAdmissionDecision, GpuAdmissionSequenceState, GpuAdmissionSnapshot, GpuAdmissionState,
+    GpuPagedKvAdmissionRequest,
+};
+use crate::gpu_operational::{
+    orchestrate_paged_kv_cleanup, GpuCapabilityAssessment, GpuOperationalError,
+    GpuOperationalFault, GpuOperationalSnapshot, GpuOperationalState, GpuOperationalTracker,
+    GpuRecoveryOutcome, GPU_OPERATIONAL_SCHEMA_VERSION,
+};
+use crate::gpu_runtime::{
+    R12CapabilityState, R12GpuRuntime, R12GpuRuntimeReport, R12PagedKvProbeResult,
+};
 use crate::expert_boundary::{
     verify_bridge_model, ExpertBoundaryBridge, ExpertBoundaryStats, StaticExpertPlacementReport,
 };
@@ -316,6 +328,28 @@ pub struct ServiceStatus {
     pub cuda_paged_kv_clean: Option<bool>,
     #[serde(default)]
     pub cuda_paged_kv_combined_budget: Option<HostDeviceBudgetSnapshot>,
+    #[serde(default)]
+    pub cuda_paged_kv_operational_state: Option<GpuOperationalState>,
+    #[serde(default)]
+    pub cuda_paged_kv_operational_generation: Option<u64>,
+    #[serde(default)]
+    pub cuda_paged_kv_operational: Option<GpuOperationalSnapshot>,
+    #[serde(default)]
+    pub cuda_paged_kv_capability: Option<GpuCapabilityAssessment>,
+    #[serde(default)]
+    pub cuda_paged_kv_admission_requests_total: u64,
+    #[serde(default)]
+    pub cuda_paged_kv_admission_accepted_total: u64,
+    #[serde(default)]
+    pub cuda_paged_kv_admission_rejected_total: u64,
+    #[serde(default)]
+    pub cuda_paged_kv_admission_boundary_rejections_total: u64,
+    #[serde(default)]
+    pub cuda_paged_kv_last_admission_rejection: Option<crate::gpu_admission::GpuAdmissionRejection>,
+    #[serde(default)]
+    pub cuda_paged_kv_operational_fault: Option<GpuOperationalFault>,
+    #[serde(default)]
+    pub cuda_paged_kv_last_operational_error: Option<String>,
     pub model_instance_id: Option<u64>,
     pub context_id: Option<u64>,
     pub rss_bytes: Option<u64>,
@@ -342,6 +376,23 @@ pub struct CudaPagedKvDiagnosticsSnapshot {
     pub runtime: Option<R12GpuRuntimeReport>,
     pub last_cleanup: Option<CudaPagedKvCleanupReport>,
     pub cow_capability: Option<CudaPagedKvCowCapability>,
+    #[serde(default)]
+    pub operational: Option<GpuOperationalSnapshot>,
+    #[serde(default)]
+    pub capability: Option<GpuCapabilityAssessment>,
+    #[serde(default)]
+    pub admission: Option<GpuAdmissionSnapshot>,
+    #[serde(default)]
+    pub last_cleanup_failure: Option<GpuOperationalFault>,
+    #[serde(default)]
+    pub last_recovery_outcome: Option<GpuRecoveryOutcome>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CudaPagedKvRecoveryReport {
+    pub schema_version: u32,
+    pub outcome: GpuRecoveryOutcome,
+    pub cleanup_report: Option<CudaPagedKvCleanupReport>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -582,6 +633,8 @@ pub enum ServiceError {
     },
     Cancelled,
     Sink(String),
+    Operational(GpuOperationalError),
+    AdmissionRejected(GpuAdmissionDecision),
 }
 
 impl std::fmt::Display for ServiceError {
@@ -616,6 +669,10 @@ impl std::fmt::Display for ServiceError {
             }
             Self::Cancelled => formatter.write_str("generation cancelled"),
             Self::Sink(message) => write!(formatter, "stream sink: {message}"),
+            Self::Operational(error) => write!(formatter, "GPU operational error: {error}"),
+            Self::AdmissionRejected(decision) => {
+                write!(formatter, "GPU paged-KV admission rejected: {decision}")
+            }
         }
     }
 }
@@ -671,6 +728,262 @@ fn cuda_paged_kv_reply(
         last_logits: logits.to_vec(),
         argmax: argmax(logits),
     })
+}
+
+fn build_gpu_admission_context(
+    operational: &GpuOperationalTracker,
+    assessment: Option<&GpuCapabilityAssessment>,
+    config: Option<&CudaPagedKvConfig>,
+    session: &ForgeCoreSession,
+    attachment: &CudaPagedKvAttachment,
+    snapshot: &CudaPagedKvSnapshot,
+) -> GpuAdmissionContext {
+    let runtime_device = attachment.runtime.device_snapshot();
+    let runtime_initialized = assessment.is_some_and(|value| value.readiness.runtime_initialized);
+    let execution_usable = assessment.is_some_and(|value| value.readiness.execution_usable);
+    let native_paged_kv_capability = assessment
+        .map(|value| value.native_paged_kv_capability)
+        .unwrap_or(R12CapabilityState::RequiresProbe);
+    let native_paged_kv_reason = assessment.and_then(|value| value.native_paged_kv_reason.clone());
+    let operational_reason = operational
+        .last_fault()
+        .map(|fault| format!("{}: {}", fault.code, fault.message))
+        .or_else(|| operational.last_operation_error().map(str::to_string))
+        .or_else(|| {
+            (operational.state() != GpuOperationalState::Ready).then(|| {
+                format!(
+                    "operational state is {}",
+                    operational.state().label()
+                )
+            })
+        });
+    let active_sequences = snapshot
+        .sequences
+        .iter()
+        .map(|sequence| GpuAdmissionSequenceState {
+            sequence: sequence.sequence,
+            capacity_tokens: sequence.capacity_tokens,
+            committed_tokens: sequence.managed_committed_tokens,
+            blocks: u32::try_from(sequence.managed_block_ids.len()).unwrap_or(u32::MAX),
+        })
+        .collect::<Vec<_>>();
+    let next_free_sequence_slot = attachment.manager.allocate_sequence_slot(session).ok();
+    let managed_state_consistent = snapshot
+        .consistency
+        .as_ref()
+        .is_none_or(|check| check.ok);
+    GpuAdmissionContext {
+        operational_state: operational.state(),
+        operational_generation: operational.lifecycle_generation(),
+        operational_reason,
+        runtime_initialized,
+        execution_usable,
+        native_paged_kv_capability,
+        native_paged_kv_reason,
+        runtime_device: Some(runtime_device.clone()),
+        configured_device_selector: config.and_then(|value| value.device_selector.clone()),
+        manager_device_matches_runtime: attachment.manager.device_id()
+            == attachment.runtime.device_id(),
+        managed_state_consistent,
+        block_tokens: snapshot.layout.block_tokens,
+        block_bytes: snapshot.layout.total_block_bytes,
+        context_per_sequence: session.context_length_per_sequence(),
+        sequence_max: session.effective_sequence_max(),
+        active_sequences,
+        next_free_sequence_slot,
+        reusable_free_blocks: snapshot.pool_counts.reusable_blocks,
+        free_blocks: snapshot.pool_counts.free_blocks,
+        blocked_free_blocks: snapshot.pool_counts.blocked_free_blocks,
+        pending_release_blocks: snapshot.pool_counts.pending_release_blocks,
+        budget: snapshot.budget.clone(),
+        eviction_policy: attachment.manager.eviction_policy(),
+    }
+}
+
+fn evaluate_gpu_admission_live(
+    operational: &GpuOperationalTracker,
+    assessment: Option<&GpuCapabilityAssessment>,
+    config: Option<&CudaPagedKvConfig>,
+    session: &ForgeCoreSession,
+    attachment: &CudaPagedKvAttachment,
+    request: &GpuPagedKvAdmissionRequest,
+) -> GpuAdmissionDecision {
+    match attachment.manager.snapshot(Some(session)) {
+        Ok(snapshot) => {
+            let context = build_gpu_admission_context(
+                operational,
+                assessment,
+                config,
+                session,
+                attachment,
+                &snapshot,
+            );
+            evaluate_gpu_paged_kv_admission(&context, request)
+        }
+        Err(error) => reject_admission_without_runtime(
+            operational.state(),
+            operational.lifecycle_generation(),
+            format!("unable to observe live paged-KV pool/budget/consistency state for admission: {error}"),
+            request,
+        ),
+    }
+}
+
+fn admission_without_live_state(
+    operational: &GpuOperationalTracker,
+    reason: String,
+    request: &GpuPagedKvAdmissionRequest,
+) -> GpuAdmissionDecision {
+    let state = operational.state();
+    let effective_reason = if state == GpuOperationalState::Ready {
+        format!(
+            "{reason}; live attachment/session unavailable ({})",
+            operational
+                .last_operation_error()
+                .unwrap_or("no further operational detail")
+        )
+    } else {
+        operational
+            .last_fault()
+            .map(|fault| format!("{}: {}", fault.code, fault.message))
+            .or_else(|| operational.last_operation_error().map(str::to_string))
+            .unwrap_or(reason)
+    };
+    reject_admission_without_runtime(
+        state,
+        operational.lifecycle_generation(),
+        effective_reason,
+        request,
+    )
+}
+
+fn escalate_operation_failure(
+    operational: &mut GpuOperationalTracker,
+    operation: &str,
+    original: String,
+    code: &str,
+    escalation: String,
+) -> ServiceError {
+    let _ = operational.mark_degraded(code, escalation.clone());
+    let state = operational.state();
+    ServiceError::Operational(GpuOperationalError::OperationEscalated {
+        operation: operation.to_string(),
+        state,
+        original,
+        escalation,
+    })
+}
+
+fn isolate_sequence_failure(
+    operational: &mut GpuOperationalTracker,
+    manager: &mut CudaPagedKvManager,
+    session: &mut ForgeCoreSession,
+    sequence: u32,
+    operation: &str,
+    original_message: String,
+) -> ServiceError {
+    let original = original_message.clone();
+    match manager.cancel_sequence(session, sequence) {
+        Ok(report) if report.errors.is_empty() => match manager.verify_consistency(session) {
+            Ok(check) if check.ok => {
+                let detail = format!(
+                    "{original_message}; isolated sequence {sequence}: cancelled, blocks_released={}, pending_releases={}, managed/native consistency=ok; sibling sequences preserved",
+                    report.blocks_released, report.pending_releases
+                );
+                operational.record_operation_error(operation, &detail);
+                ServiceError::Execution(detail)
+            }
+            Ok(check) => escalate_operation_failure(
+                operational,
+                operation,
+                original,
+                "sequence_isolation_inconsistent",
+                format!(
+                    "sequence {sequence} cancelled but managed/native consistency check failed: {:?}",
+                    check.issues
+                ),
+            ),
+            Err(error) => escalate_operation_failure(
+                operational,
+                operation,
+                original,
+                "sequence_isolation_inconsistent",
+                format!(
+                    "sequence {sequence} cancelled but consistency verification query failed: {error}"
+                ),
+            ),
+        },
+        Ok(report) => {
+            let escalation = format!(
+                "sequence {sequence} cancellation completed with errors: {:?}; pending_releases={}",
+                report.errors, report.pending_releases
+            );
+            escalate_operation_failure(
+                operational,
+                operation,
+                original,
+                "sequence_cancel_failed",
+                escalation,
+            )
+        }
+        Err(error) => {
+            let escalation = format!(
+                "sequence {sequence} cancellation failed after {operation} error: {error}"
+            );
+            escalate_operation_failure(
+                operational,
+                operation,
+                original,
+                "sequence_cancel_failed",
+                escalation,
+            )
+        }
+    }
+}
+
+fn cleanup_pool_after_generate_error(
+    operational: &mut GpuOperationalTracker,
+    session: &mut ForgeCoreSession,
+    attachment: &mut CudaPagedKvAttachment,
+    operation: &str,
+    original: ServiceError,
+) -> (ServiceError, Option<CudaPagedKvCleanupReport>) {
+    match attachment.manager.cleanup(session) {
+        Ok(report) if report.complete => {
+            operational.record_operation_error(operation, &original.to_string());
+            (original, Some(report))
+        }
+        Ok(report) => {
+            let escalation = format!(
+                "sequence/pool cleanup incomplete after {operation}: blocks_remaining={}, sequences_remaining={}, budget_used={}, errors={:?}",
+                report.blocks_remaining,
+                report.sequences_remaining,
+                report.budget_after.used_bytes,
+                report.errors
+            );
+            let error = escalate_operation_failure(
+                operational,
+                operation,
+                original.to_string(),
+                "generate_cleanup_incomplete",
+                escalation,
+            );
+            (error, Some(report))
+        }
+        Err(cleanup_error) => {
+            let escalation = format!(
+                "sequence/pool cleanup failed after {operation}: {cleanup_error}"
+            );
+            let error = escalate_operation_failure(
+                operational,
+                operation,
+                original.to_string(),
+                "generate_cleanup_failed",
+                escalation,
+            );
+            (error, None)
+        }
+    }
 }
 
 fn cleanup_cuda_paged_kv_probe_error(
@@ -733,6 +1046,9 @@ pub struct InferenceService {
     cuda_paged_kv_config: Option<CudaPagedKvConfig>,
     cuda_paged_kv: Option<CudaPagedKvAttachment>,
     cuda_paged_kv_host_budget: Option<Arc<SharedMemoryBudget>>,
+    cuda_paged_kv_operational: GpuOperationalTracker,
+    cuda_paged_kv_capability: Option<GpuCapabilityAssessment>,
+    cuda_paged_kv_admission: GpuAdmissionState,
     last_cuda_paged_kv_cleanup: Option<CudaPagedKvCleanupReport>,
     expert_boundary: Option<Arc<ExpertBoundaryBridge>>,
     /// Target weights exceed the resident window; used to seed adaptive K.
@@ -862,6 +1178,9 @@ impl InferenceService {
             cuda_paged_kv_config: None,
             cuda_paged_kv: None,
             cuda_paged_kv_host_budget: None,
+            cuda_paged_kv_operational: GpuOperationalTracker::new(),
+            cuda_paged_kv_capability: None,
+            cuda_paged_kv_admission: GpuAdmissionState::new(),
             last_cuda_paged_kv_cleanup: None,
             expert_boundary: None,
             storage_bound: false,
@@ -879,7 +1198,10 @@ impl InferenceService {
     pub fn capabilities(&self) -> ServiceCapabilities {
         let mut capabilities = ServiceCapabilities::for_plan(&self.plan);
         capabilities.cuda_paged_kv_requested = self.cuda_paged_kv_config.is_some();
-        if self.cuda_paged_kv.is_some() {
+        if let Some(assessment) = self.cuda_paged_kv_capability.as_ref() {
+            capabilities.r12_cuda_paged_kv = assessment.native_paged_kv_capability;
+            capabilities.r12_support_reason = assessment.native_paged_kv_reason.clone();
+        } else if self.cuda_paged_kv.is_some() {
             capabilities.r12_cuda_paged_kv = R12CapabilityState::Supported;
             capabilities.r12_support_reason = Some(
                 "model-level CUDA paged-KV session opened through forgeCORE R12.4".to_string(),
@@ -1086,10 +1408,14 @@ impl InferenceService {
             .map_err(cuda_paged_kv_service_error)
     }
 
-    /// Probe R12.4 native procedures only if an R12.0 runtime is already
-    /// attached. Without one, capability reporting remains `requires_probe`.
+    /// Return the R12.4 native procedure probe captured when the live R12.0
+    /// runtime was initialized. Without a live attachment this stays absent;
+    /// read-only diagnostics never trigger a new native probe.
     pub fn cuda_paged_kv_probe(&self) -> Option<R12PagedKvProbeResult> {
-        self.cuda_paged_kv.as_ref().map(|attachment| attachment.probe())
+        self.cuda_paged_kv.as_ref()?;
+        self.cuda_paged_kv_capability
+            .as_ref()
+            .and_then(|assessment| assessment.probe_result.clone())
     }
 
     /// Explicitly unbind/release all paged-KV sequences/blocks, verify zero
@@ -1108,9 +1434,199 @@ impl InferenceService {
         self
     }
 
+    pub fn cuda_paged_kv_operational_snapshot(&self) -> GpuOperationalSnapshot {
+        self.cuda_paged_kv_operational.snapshot()
+    }
+
+    pub fn cuda_paged_kv_capability_assessment(&self) -> Option<GpuCapabilityAssessment> {
+        self.cuda_paged_kv_capability.clone()
+    }
+
+    pub fn cuda_paged_kv_admission_snapshot(&self) -> GpuAdmissionSnapshot {
+        self.cuda_paged_kv_admission.snapshot()
+    }
+
+    fn require_cuda_paged_kv_ready(&self, operation: &str) -> Result<(), ServiceError> {
+        let state = self.cuda_paged_kv_operational.state();
+        if state != GpuOperationalState::Ready {
+            let reason = self
+                .cuda_paged_kv_operational
+                .last_fault()
+                .map(|fault| format!("{}: {}", fault.code, fault.message))
+                .or_else(|| {
+                    self.cuda_paged_kv_operational
+                        .last_operation_error()
+                        .map(str::to_string)
+                })
+                .unwrap_or_else(|| format!("operational state is {}", state.label()));
+            return Err(ServiceError::Operational(GpuOperationalError::NotReady {
+                operation: operation.to_string(),
+                state,
+                reason,
+            }));
+        }
+        if self.cuda_paged_kv.is_none() || self.session.is_none() {
+            return Err(ServiceError::Operational(GpuOperationalError::NotReady {
+                operation: operation.to_string(),
+                state,
+                reason: "live CUDA paged-KV attachment/session is unavailable".to_string(),
+            }));
+        }
+        Ok(())
+    }
+
+    /// Read-only admission evaluation against the live operational state,
+    /// verified capability, device identity, pool and device budget snapshot.
+    /// Does not allocate, mutate native state or increment admission counters.
+    pub fn cuda_paged_kv_preflight(
+        &self,
+        request: &GpuPagedKvAdmissionRequest,
+    ) -> GpuAdmissionDecision {
+        match (self.session.as_ref(), self.cuda_paged_kv.as_ref()) {
+            (Some(session), Some(attachment)) => evaluate_gpu_admission_live(
+                &self.cuda_paged_kv_operational,
+                self.cuda_paged_kv_capability.as_ref(),
+                self.cuda_paged_kv_config.as_ref(),
+                session,
+                attachment,
+                request,
+            ),
+            _ => admission_without_live_state(
+                &self.cuda_paged_kv_operational,
+                "no live CUDA paged-KV attachment/session".to_string(),
+                request,
+            ),
+        }
+    }
+
+    fn admit_cuda_paged_kv_request(
+        &mut self,
+        request: &GpuPagedKvAdmissionRequest,
+    ) -> Result<GpuAdmissionDecision, ServiceError> {
+        let decision = self.cuda_paged_kv_preflight(request);
+        if !decision.accepted {
+            if let Some(rejection) = decision.rejection.as_ref() {
+                self.cuda_paged_kv_operational.record_operation_rejection(
+                    request.operation().label(),
+                    &rejection.message,
+                );
+            }
+        }
+        self.cuda_paged_kv_admission.record_decision(decision.clone());
+        if !decision.accepted {
+            return Err(ServiceError::AdmissionRejected(decision));
+        }
+        Ok(decision)
+    }
+
+    /// Explicit recovery attempt for `Degraded`/`Failed` operational states.
+    ///
+    /// RAMforge recovery only retries verified RAMforge cleanup/shutdown (or
+    /// clears a failed initialization with no live attachment) and records its
+    /// outcome. forgeCORE exposes no device reset, context recovery or kernel
+    /// cancellation API, so this method never claims to restore a healthy
+    /// native runtime in place; reinitialization remains an explicit new
+    /// initialization request after cleanup reaches `Shutdown`.
+    pub fn cuda_paged_kv_recover(&mut self) -> Result<CudaPagedKvRecoveryReport, ServiceError> {
+        let from_state = self.cuda_paged_kv_operational.state();
+        match from_state {
+            GpuOperationalState::Degraded | GpuOperationalState::Failed => {}
+            GpuOperationalState::Ready
+            | GpuOperationalState::Uninitialized
+            | GpuOperationalState::Shutdown => {
+                let detail = format!(
+                    "recovery not required in operational state {}",
+                    from_state.label()
+                );
+                return Ok(CudaPagedKvRecoveryReport {
+                    schema_version: GPU_OPERATIONAL_SCHEMA_VERSION,
+                    outcome: GpuRecoveryOutcome {
+                        schema_version: GPU_OPERATIONAL_SCHEMA_VERSION,
+                        attempt_id: 0,
+                        from_state,
+                        to_state: from_state,
+                        success: true,
+                        detail,
+                    },
+                    cleanup_report: None,
+                });
+            }
+            GpuOperationalState::Initializing
+            | GpuOperationalState::Draining
+            | GpuOperationalState::CleaningUp => {
+                return Err(ServiceError::Operational(
+                    GpuOperationalError::RecoveryUnavailable {
+                        state: from_state,
+                        reason: "recovery cannot run while initialization/cleanup is active"
+                            .to_string(),
+                    },
+                ));
+            }
+        }
+        let attempt_id = self
+            .cuda_paged_kv_operational
+            .begin_recovery_attempt()
+            .map_err(ServiceError::Operational)?;
+        let result = orchestrate_paged_kv_cleanup(
+            &mut self.cuda_paged_kv_operational,
+            &mut self.cuda_paged_kv,
+            self.session.as_mut(),
+        );
+        match result {
+            Ok(report) => {
+                if let Some(report) = report.as_ref() {
+                    self.last_cuda_paged_kv_cleanup = Some(report.clone());
+                }
+                let detail = format!(
+                    "explicit recovery completed verified cleanup/shutdown to state {}; no native device/context reset performed",
+                    self.cuda_paged_kv_operational.state().label()
+                );
+                self.cuda_paged_kv_operational.finish_recovery_attempt(
+                    attempt_id,
+                    from_state,
+                    true,
+                    detail,
+                );
+                let outcome = self
+                    .cuda_paged_kv_operational
+                    .last_recovery_outcome()
+                    .cloned()
+                    .ok_or_else(|| {
+                        ServiceError::Operational(GpuOperationalError::RecoveryUnavailable {
+                            state: self.cuda_paged_kv_operational.state(),
+                            reason: "recovery outcome was not recorded".to_string(),
+                        })
+                    })?;
+                Ok(CudaPagedKvRecoveryReport {
+                    schema_version: GPU_OPERATIONAL_SCHEMA_VERSION,
+                    outcome,
+                    cleanup_report: report,
+                })
+            }
+            Err(failure) => {
+                if let Some(report) = failure.report.as_ref() {
+                    self.last_cuda_paged_kv_cleanup = Some(report.clone());
+                }
+                let detail = format!(
+                    "explicit recovery cleanup failed at stage {}: {}",
+                    failure.stage.label(),
+                    failure.error
+                );
+                self.cuda_paged_kv_operational.finish_recovery_attempt(
+                    attempt_id,
+                    from_state,
+                    false,
+                    detail,
+                );
+                Err(ServiceError::Operational(failure.error))
+            }
+        }
+    }
+
     /// Begin an independent CUDA paged-KV sequence and prefill `prompt_tokens`
-    /// through the real native model decode path. Each active sequence owns
-    /// unique mutable blocks; no prefix sharing or COW is performed.
+    /// through the real native model decode path after RAMforge admission.
+    /// Each active sequence owns unique mutable blocks; no prefix sharing or
+    /// COW is performed.
     pub fn cuda_paged_kv_begin_sequence(
         &mut self,
         prompt_tokens: &[u32],
@@ -1152,6 +1668,13 @@ impl InferenceService {
                 "sequence capacity {required_tokens} exceeds per-sequence context {per_sequence_context}"
             )));
         }
+        let request = GpuPagedKvAdmissionRequest::BeginSequence {
+            sequence,
+            required_tokens,
+            device_selector: None,
+        };
+        self.admit_cuda_paged_kv_request(&request)?;
+
         let session = self
             .session
             .as_mut()
@@ -1167,30 +1690,44 @@ impl InferenceService {
         })?;
         let sequence = match sequence {
             Some(sequence) => sequence,
-            None => attachment
-                .manager
-                .allocate_sequence_slot(session)
-                .map_err(cuda_paged_kv_service_error)?,
+            None => match attachment.manager.allocate_sequence_slot(session) {
+                Ok(sequence) => sequence,
+                Err(error) => {
+                    let mapped = cuda_paged_kv_service_error(error);
+                    self.cuda_paged_kv_admission
+                        .record_boundary_rejection("begin_sequence", &mapped.to_string());
+                    self.cuda_paged_kv_operational
+                        .record_operation_error("begin_sequence", &mapped.to_string());
+                    return Err(mapped);
+                }
+            },
         };
-        attachment
-            .manager
-            .create_sequence(session, sequence, required_tokens, 0)
-            .map_err(cuda_paged_kv_service_error)?;
+        if let Err(error) =
+            attachment
+                .manager
+                .create_sequence(session, sequence, required_tokens, 0)
+        {
+            let mapped = cuda_paged_kv_service_error(error);
+            self.cuda_paged_kv_admission
+                .record_boundary_rejection("begin_sequence", &mapped.to_string());
+            self.cuda_paged_kv_operational
+                .record_operation_error("begin_sequence", &mapped.to_string());
+            return Err(mapped);
+        }
         let logits = match session.decode_sequence_tokens(prompt_tokens, 0, sequence) {
             Ok(logits) => logits,
             Err(error) => {
-                let cleanup = match attachment.manager.cancel_sequence(session, sequence) {
-                    Ok(report) => format!(
-                        "cancelled sequence {sequence}: released={} pending={} errors={:?}",
-                        report.blocks_released, report.pending_releases, report.errors
-                    ),
-                    Err(cancel_error) => format!(
-                        "failed to cancel sequence {sequence} after prompt error: {cancel_error}"
-                    ),
-                };
-                return Err(ServiceError::Execution(format!(
-                    "CUDA paged KV prompt decode failed on sequence {sequence}: {error}; {cleanup}"
-                )));
+                let original = format!(
+                    "CUDA paged KV prompt decode failed on sequence {sequence}: {error}"
+                );
+                return Err(isolate_sequence_failure(
+                    &mut self.cuda_paged_kv_operational,
+                    &mut attachment.manager,
+                    session,
+                    sequence,
+                    "begin_sequence.prompt_decode",
+                    original,
+                ));
             }
         };
         session.synchronize();
@@ -1198,18 +1735,17 @@ impl InferenceService {
             .manager
             .note_committed_tokens(sequence, prompt_len)
         {
-            let cleanup = match attachment.manager.cancel_sequence(session, sequence) {
-                Ok(report) => format!(
-                    "cancelled sequence {sequence}: released={} pending={} errors={:?}",
-                    report.blocks_released, report.pending_releases, report.errors
-                ),
-                Err(cancel_error) => format!(
-                    "failed to cancel sequence {sequence} after bookkeeping error: {cancel_error}"
-                ),
-            };
-            return Err(ServiceError::Execution(format!(
-                "CUDA paged KV prompt bookkeeping failed on sequence {sequence}: {error}; {cleanup}"
-            )));
+            let original = format!(
+                "CUDA paged KV prompt bookkeeping failed on sequence {sequence}: {error}"
+            );
+            return Err(isolate_sequence_failure(
+                &mut self.cuda_paged_kv_operational,
+                &mut attachment.manager,
+                session,
+                sequence,
+                "begin_sequence.bookkeeping",
+                original,
+            ));
         }
         cuda_paged_kv_reply(&attachment.manager, sequence, logits.values())
     }
@@ -1242,9 +1778,11 @@ impl InferenceService {
         self.cuda_paged_kv_begin_sequence(&tokens, sequence, expected_total_tokens)
     }
 
-    /// Decode continuation tokens for one active independent sequence. On a
-    /// native decode failure the failing sequence is cancelled/released while
-    /// other active sequences and valid pool state remain intact.
+    /// Decode continuation tokens for one active independent sequence after
+    /// admission/preflight. Capacity/budget rejection leaves the sequence valid
+    /// at its previous committed length. A native decode failure cancels only
+    /// the failing sequence when isolation/consistency verification succeeds;
+    /// otherwise the runtime is explicitly degraded and blocks new admissions.
     pub fn cuda_paged_kv_decode_sequence(
         &mut self,
         sequence: u32,
@@ -1263,6 +1801,13 @@ impl InferenceService {
         }
         let token_count = u32::try_from(tokens.len())
             .map_err(|_| ServiceError::Configuration("token count exceeds u32".to_string()))?;
+        let request = GpuPagedKvAdmissionRequest::DecodeSequence {
+            sequence,
+            continuation_tokens: token_count,
+            device_selector: None,
+        };
+        self.admit_cuda_paged_kv_request(&request)?;
+
         let session = self
             .session
             .as_mut()
@@ -1276,18 +1821,28 @@ impl InferenceService {
                 actual: self.state,
             }
         })?;
-        let committed = attachment
-            .manager
-            .sequence_committed_tokens(sequence)
-            .map_err(cuda_paged_kv_service_error)?;
+        let committed = match attachment.manager.sequence_committed_tokens(sequence) {
+            Ok(committed) => committed,
+            Err(error) => {
+                let mapped = cuda_paged_kv_service_error(error);
+                self.cuda_paged_kv_admission
+                    .record_boundary_rejection("decode_sequence", &mapped.to_string());
+                self.cuda_paged_kv_operational
+                    .record_operation_error("decode_sequence", &mapped.to_string());
+                return Err(mapped);
+            }
+        };
         let total_tokens = committed
             .checked_add(token_count)
             .ok_or_else(|| ServiceError::Configuration("sequence length overflow".to_string()))?;
         let per_sequence_context = session.context_length_per_sequence();
         if total_tokens > per_sequence_context {
-            return Err(ServiceError::Configuration(format!(
+            let error = ServiceError::Configuration(format!(
                 "sequence {sequence} would reach {total_tokens} tokens, above per-sequence context {per_sequence_context}"
-            )));
+            ));
+            self.cuda_paged_kv_admission
+                .record_boundary_rejection("decode_sequence", &error.to_string());
+            return Err(error);
         }
         if let Err(error) = attachment.manager.ensure_sequence_capacity(
             session,
@@ -1295,25 +1850,30 @@ impl InferenceService {
             total_tokens,
             committed,
         ) {
-            // Capacity/budget failure happens before native decode and leaves
-            // the sequence valid at its previous committed length.
-            return Err(cuda_paged_kv_service_error(error));
+            // Boundary revalidation failed despite accepted preflight. The
+            // manager rolled back before native decode and the sequence remains
+            // valid at its previous committed length.
+            let mapped = cuda_paged_kv_service_error(error);
+            self.cuda_paged_kv_admission
+                .record_boundary_rejection("decode_sequence", &mapped.to_string());
+            self.cuda_paged_kv_operational
+                .record_operation_error("decode_sequence", &mapped.to_string());
+            return Err(mapped);
         }
         let logits = match session.decode_sequence_tokens(tokens, committed, sequence) {
             Ok(logits) => logits,
             Err(error) => {
-                let cleanup = match attachment.manager.cancel_sequence(session, sequence) {
-                    Ok(report) => format!(
-                        "cancelled sequence {sequence}: released={} pending={} errors={:?}",
-                        report.blocks_released, report.pending_releases, report.errors
-                    ),
-                    Err(cancel_error) => format!(
-                        "failed to cancel sequence {sequence} after decode error: {cancel_error}"
-                    ),
-                };
-                return Err(ServiceError::Execution(format!(
-                    "CUDA paged KV decode failed on sequence {sequence}: {error}; {cleanup}"
-                )));
+                let original = format!(
+                    "CUDA paged KV decode failed on sequence {sequence}: {error}"
+                );
+                return Err(isolate_sequence_failure(
+                    &mut self.cuda_paged_kv_operational,
+                    &mut attachment.manager,
+                    session,
+                    sequence,
+                    "decode_sequence",
+                    original,
+                ));
             }
         };
         session.synchronize();
@@ -1321,18 +1881,17 @@ impl InferenceService {
             .manager
             .note_committed_tokens(sequence, total_tokens)
         {
-            let cleanup = match attachment.manager.cancel_sequence(session, sequence) {
-                Ok(report) => format!(
-                    "cancelled sequence {sequence}: released={} pending={} errors={:?}",
-                    report.blocks_released, report.pending_releases, report.errors
-                ),
-                Err(cancel_error) => format!(
-                    "failed to cancel sequence {sequence} after bookkeeping error: {cancel_error}"
-                ),
-            };
-            return Err(ServiceError::Execution(format!(
-                "CUDA paged KV decode bookkeeping failed on sequence {sequence}: {error}; {cleanup}"
-            )));
+            let original = format!(
+                "CUDA paged KV decode bookkeeping failed on sequence {sequence}: {error}"
+            );
+            return Err(isolate_sequence_failure(
+                &mut self.cuda_paged_kv_operational,
+                &mut attachment.manager,
+                session,
+                sequence,
+                "decode_sequence.bookkeeping",
+                original,
+            ));
         }
         cuda_paged_kv_reply(&attachment.manager, sequence, logits.values())
     }
@@ -1350,6 +1909,7 @@ impl InferenceService {
                 actual: self.state,
             });
         }
+        self.require_cuda_paged_kv_ready("finish_sequence")?;
         let session = self
             .session
             .as_mut()
@@ -1363,11 +1923,24 @@ impl InferenceService {
                 actual: self.state,
             }
         })?;
-        let report = attachment
+        let report = match attachment
             .manager
             .unbind_sequence_to_pool(session, sequence)
-            .map_err(cuda_paged_kv_service_error)?;
-        let _ = attachment.manager.drain_pending_releases(session);
+        {
+            Ok(report) => report,
+            Err(error) => {
+                let mapped = cuda_paged_kv_service_error(error);
+                self.cuda_paged_kv_operational
+                    .record_operation_error("finish_sequence", &mapped.to_string());
+                return Err(mapped);
+            }
+        };
+        if let Err(error) = attachment.manager.drain_pending_releases(session) {
+            self.cuda_paged_kv_operational.record_operation_error(
+                "finish_sequence.drain_pending",
+                &error.to_string(),
+            );
+        }
         Ok(report)
     }
 
@@ -1383,6 +1956,7 @@ impl InferenceService {
                 actual: self.state,
             });
         }
+        self.require_cuda_paged_kv_ready("cancel_sequence")?;
         let session = self
             .session
             .as_mut()
@@ -1396,10 +1970,33 @@ impl InferenceService {
                 actual: self.state,
             }
         })?;
-        attachment
-            .manager
-            .cancel_sequence(session, sequence)
-            .map_err(cuda_paged_kv_service_error)
+        match attachment.manager.cancel_sequence(session, sequence) {
+            Ok(report) => Ok(report),
+            Err(error) => {
+                let local = matches!(
+                    error,
+                    CudaPagedKvError::InvalidSequence(_)
+                        | CudaPagedKvError::BlockNotFound(_)
+                        | CudaPagedKvError::InvalidConfiguration(_)
+                        | CudaPagedKvError::Unsupported(_)
+                );
+                let original = error.to_string();
+                let mapped = cuda_paged_kv_service_error(error);
+                if local {
+                    self.cuda_paged_kv_operational
+                        .record_operation_error("cancel_sequence", &original);
+                    Err(mapped)
+                } else {
+                    Err(escalate_operation_failure(
+                        &mut self.cuda_paged_kv_operational,
+                        "cancel_sequence",
+                        original.clone(),
+                        "sequence_cancel_failed",
+                        format!("cancel_sequence failed with runtime-level error: {original}"),
+                    ))
+                }
+            }
+        }
     }
 
     /// Deterministically evict free quiescent blocks according to the
@@ -1414,6 +2011,7 @@ impl InferenceService {
                 actual: self.state,
             });
         }
+        self.require_cuda_paged_kv_ready("evict_free_blocks")?;
         let session = self
             .session
             .as_mut()
@@ -1427,15 +2025,36 @@ impl InferenceService {
                 actual: self.state,
             }
         })?;
-        attachment
-            .manager
-            .evict_free_blocks(session, max_blocks)
-            .map_err(cuda_paged_kv_service_error)
+        match attachment.manager.evict_free_blocks(session, max_blocks) {
+            Ok(report) => {
+                if !report.errors.is_empty() {
+                    self.cuda_paged_kv_operational.record_operation_error(
+                        "evict_free_blocks",
+                        &format!("eviction report errors: {:?}", report.errors),
+                    );
+                }
+                Ok(report)
+            }
+            Err(error) => {
+                let original = error.to_string();
+                let mapped = cuda_paged_kv_service_error(error);
+                self.cuda_paged_kv_operational
+                    .record_operation_error("evict_free_blocks", &original);
+                Err(mapped)
+            }
+        }
     }
 
     /// Drain deferred releases whose native views/leases have completed.
     /// Blocks whose native owner views remain alive stay charged.
     pub fn cuda_paged_kv_drain_pending_releases(&mut self) -> Result<u32, ServiceError> {
+        if self.state != ServiceState::Ready {
+            return Err(ServiceError::InvalidState {
+                expected: "ready".to_string(),
+                actual: self.state,
+            });
+        }
+        self.require_cuda_paged_kv_ready("drain_pending_releases")?;
         let session = self
             .session
             .as_mut()
@@ -1452,7 +2071,16 @@ impl InferenceService {
         attachment
             .manager
             .drain_pending_releases(session)
-            .map_err(cuda_paged_kv_service_error)
+            .map_err(|error| {
+                let original = error.to_string();
+                escalate_operation_failure(
+                    &mut self.cuda_paged_kv_operational,
+                    "drain_pending_releases",
+                    original.clone(),
+                    "pending_release_drain_failed",
+                    format!("pending-release drain failed; accounting may be incomplete: {original}"),
+                )
+            })
     }
 
     pub fn cuda_paged_kv_verify_consistency(
@@ -1487,6 +2115,7 @@ impl InferenceService {
         source_block_id: u64,
         destination_block_id: u64,
     ) -> Result<(), ServiceError> {
+        self.require_cuda_paged_kv_ready("copy_block")?;
         let session = self
             .session
             .as_mut()
@@ -1500,10 +2129,15 @@ impl InferenceService {
                 actual: self.state,
             }
         })?;
-        attachment
+        let result = attachment
             .manager
             .copy_block_for_cow(session, source_block_id, destination_block_id)
-            .map_err(cuda_paged_kv_service_error)
+            .map_err(cuda_paged_kv_service_error);
+        if let Err(error) = result.as_ref() {
+            self.cuda_paged_kv_operational
+                .record_operation_error("copy_block", &error.to_string());
+        }
+        result
     }
 
     /// Combined host + per-device diagnostic budget snapshot. Host and device
@@ -1539,82 +2173,84 @@ impl InferenceService {
     pub fn cuda_paged_kv_diagnostics(
         &self,
     ) -> Result<Option<CudaPagedKvDiagnosticsSnapshot>, ServiceError> {
-        let Some(attachment) = self.cuda_paged_kv.as_ref() else {
+        let operational = self.cuda_paged_kv_operational.snapshot();
+        if self.cuda_paged_kv.is_none()
+            && self.cuda_paged_kv_config.is_none()
+            && operational.state == GpuOperationalState::Uninitialized
+        {
             return Ok(None);
-        };
-        let paged_kv = attachment
-            .snapshot(self.session.as_ref())
-            .map_err(cuda_paged_kv_service_error)?;
-        let combined_budget = self.cuda_paged_kv_combined_budget()?;
-        let runtime = attachment
-            .runtime_report()
-            .map_err(cuda_paged_kv_service_error)?;
+        }
+        let (paged_kv, combined_budget, runtime, cow_capability) =
+            if let Some(attachment) = self.cuda_paged_kv.as_ref() {
+                let paged_kv = attachment
+                    .snapshot(self.session.as_ref())
+                    .map_err(cuda_paged_kv_service_error)?;
+                let combined_budget = self.cuda_paged_kv_combined_budget()?;
+                let runtime = attachment
+                    .runtime_report()
+                    .map_err(cuda_paged_kv_service_error)?;
+                (
+                    Some(paged_kv),
+                    combined_budget,
+                    Some(runtime),
+                    Some(attachment.manager.cow_capability()),
+                )
+            } else {
+                (None, None, None, None)
+            };
         Ok(Some(CudaPagedKvDiagnosticsSnapshot {
             schema_version: 1,
             service_state: self.state,
-            paged_kv: Some(paged_kv),
+            paged_kv,
             combined_budget,
-            runtime: Some(runtime),
+            runtime,
             last_cleanup: self.last_cuda_paged_kv_cleanup.clone(),
-            cow_capability: Some(attachment.manager.cow_capability()),
+            cow_capability,
+            operational: Some(operational.clone()),
+            capability: self.cuda_paged_kv_capability.clone(),
+            admission: Some(self.cuda_paged_kv_admission.snapshot()),
+            last_cleanup_failure: operational.last_cleanup_failure,
+            last_recovery_outcome: operational.last_recovery_outcome,
         }))
     }
 
     fn cleanup_cuda_paged_kv_attachment(
         &mut self,
     ) -> Result<Option<CudaPagedKvCleanupReport>, ServiceError> {
-        if self.cuda_paged_kv.is_none() {
-            return Ok(None);
-        }
-        let report = if let Some(session) = self.session.as_mut() {
-            let attachment = self
-                .cuda_paged_kv
-                .as_mut()
-                .expect("attachment checked above");
-            let report = attachment
-                .manager
-                .cleanup(session)
-                .map_err(cuda_paged_kv_service_error)?;
-            if !report.complete {
-                return Err(ServiceError::Execution(format!(
-                    "CUDA paged-KV cleanup incomplete: blocks_remaining={} sequences_remaining={} budget_used={} errors={:?}",
-                    report.blocks_remaining,
-                    report.sequences_remaining,
-                    report.budget_after.used_bytes,
-                    report.errors
-                )));
+        let result = orchestrate_paged_kv_cleanup(
+            &mut self.cuda_paged_kv_operational,
+            &mut self.cuda_paged_kv,
+            self.session.as_mut(),
+        );
+        match result {
+            Ok(report) => {
+                if let Some(report) = report.as_ref() {
+                    self.last_cuda_paged_kv_cleanup = Some(report.clone());
+                }
+                Ok(report)
             }
-            report
-        } else {
-            let attachment = self
-                .cuda_paged_kv
-                .as_mut()
-                .expect("attachment checked above");
-            attachment.manager.finalize_after_context_drop();
-            let runtime = &attachment.runtime;
-            runtime
-                .shutdown()
-                .map_err(|error| ServiceError::Execution(format!("shutdown R12 GPU runtime: {error}")))?;
-            self.cuda_paged_kv = None;
-            return Ok(None);
-        };
-        if let Some(attachment) = self.cuda_paged_kv.as_ref() {
-            attachment
-                .runtime
-                .shutdown()
-                .map_err(|error| {
-                    ServiceError::Execution(format!("shutdown R12 GPU runtime: {error}"))
-                })?;
+            Err(failure) => {
+                if let Some(report) = failure.report.as_ref() {
+                    self.last_cuda_paged_kv_cleanup = Some(report.clone());
+                }
+                Err(ServiceError::Operational(failure.error))
+            }
         }
-        self.cuda_paged_kv = None;
-        self.last_cuda_paged_kv_cleanup = Some(report.clone());
-        Ok(Some(report))
     }
 
     fn open_cuda_paged_kv_attachment(&mut self) -> Result<(), ServiceError> {
         let Some(config) = self.cuda_paged_kv_config.clone() else {
             return Ok(());
         };
+        if self.cuda_paged_kv.is_some() {
+            return Err(ServiceError::Operational(
+                GpuOperationalError::LifecycleConflict {
+                    state: self.cuda_paged_kv_operational.state(),
+                    detail: "CUDA paged-KV attachment already exists; cleanup is required before reinitialization"
+                        .to_string(),
+                },
+            ));
+        }
         let layout = {
             let model = self.model.as_ref().ok_or_else(|| {
                 ServiceError::InvalidState {
@@ -1624,60 +2260,172 @@ impl InferenceService {
             })?;
             layout_for_model(model.metadata(), &config).map_err(cuda_paged_kv_service_error)?
         };
-        let runtime = R12GpuRuntime::open(config.device_selector.as_deref())
-            .map_err(|error| cuda_paged_kv_service_error(error.into()))?;
-        let observed = runtime
-            .device_memory()
-            .map_err(|error| cuda_paged_kv_service_error(error.into()))?;
-        let capacity = match config.vram_budget_bytes {
-            Some(capacity) => capacity,
-            None => observed.free_bytes,
+        self.cuda_paged_kv_operational
+            .request_initialization(false)
+            .map_err(ServiceError::Operational)?;
+        self.cuda_paged_kv_capability = None;
+
+        let runtime = match R12GpuRuntime::open(config.device_selector.as_deref()) {
+            Ok(runtime) => runtime,
+            Err(error) => {
+                let mapped = cuda_paged_kv_service_error(error.into());
+                let _ = self
+                    .cuda_paged_kv_operational
+                    .initialization_failed(mapped.to_string());
+                return Err(mapped);
+            }
         };
-        if let Some(capacity) = config.vram_budget_bytes {
-            if capacity > runtime.device().total_bytes {
-                return Err(ServiceError::Configuration(format!(
-                    "configured CUDA paged-KV VRAM budget {capacity} exceeds device total {}",
-                    runtime.device().total_bytes
-                )));
+        let mut provisional_assessment: Option<GpuCapabilityAssessment> = None;
+        let init_result: Result<(CudaPagedKvManager, GpuCapabilityAssessment), ServiceError> = (|| {
+            let device_snapshot = runtime.device_snapshot();
+            let probe = runtime.probe_cuda_paged_kv();
+            let runtime_report = runtime
+                .report()
+                .map_err(|error| cuda_paged_kv_service_error(error.into()))?;
+            let provisional = GpuCapabilityAssessment::from_probe(
+                config.device_selector.as_deref(),
+                &device_snapshot,
+                runtime_report.runtime_contract_version,
+                &probe,
+                false,
+            );
+            provisional_assessment = Some(provisional.clone());
+            if !provisional.device_identity_valid {
+                return Err(ServiceError::Operational(
+                    GpuOperationalError::CapabilityUnavailable {
+                        capability: "r12_cuda_paged_kv".to_string(),
+                        state: provisional.native_paged_kv_capability,
+                        reason: provisional
+                            .native_paged_kv_reason
+                            .clone()
+                            .unwrap_or_else(|| "configured device selector mismatch".to_string()),
+                    },
+                ));
             }
-        }
-        if capacity == 0 {
-            return Err(ServiceError::Configuration(
-                "CUDA paged-KV effective VRAM capacity is zero (no free device memory or zero configured budget)"
-                    .to_string(),
-            ));
-        }
-        let budget = Arc::new(
-            DeviceMemoryBudget::new(
-                format!("cuda:{} {}", runtime.device().ordinal, runtime.device().name),
-                capacity,
-                config.vram_headroom_bytes,
-            )
-            .map_err(|error| cuda_paged_kv_service_error(error.into()))?,
-        );
-        let device_snapshot = runtime.device_snapshot();
-        let session = self.session.as_mut().ok_or_else(|| {
-            ServiceError::InvalidState {
-                expected: "session ready".to_string(),
-                actual: self.state,
+            if !provisional.readiness.execution_usable {
+                return Err(ServiceError::Operational(
+                    GpuOperationalError::CapabilityUnavailable {
+                        capability: "r12_gpu_execution".to_string(),
+                        state: provisional.native_paged_kv_capability,
+                        reason: format!(
+                            "initialized device is not execution-usable: {}",
+                            provisional.readiness.reasons.join("; ")
+                        ),
+                    },
+                ));
             }
-        })?;
-        session
-            .gpu_paged_kv_open(runtime.runtime(), runtime.device_id(), layout)
-            .map_err(|error| {
-                ServiceError::Execution(format!("open CUDA paged KV: {error}"))
+            if probe.state != R12CapabilityState::Supported {
+                return Err(ServiceError::Operational(
+                    GpuOperationalError::CapabilityUnavailable {
+                        capability: "r12_cuda_paged_kv".to_string(),
+                        state: probe.state,
+                        reason: probe.error.clone().unwrap_or_else(|| {
+                            "native R12.4 paged-KV procedure probe did not report supported"
+                                .to_string()
+                        }),
+                    },
+                ));
+            }
+            let observed = runtime
+                .device_memory()
+                .map_err(|error| cuda_paged_kv_service_error(error.into()))?;
+            let capacity = match config.vram_budget_bytes {
+                Some(capacity) => capacity,
+                None => observed.free_bytes,
+            };
+            if let Some(capacity) = config.vram_budget_bytes {
+                if capacity > runtime.device().total_bytes {
+                    return Err(ServiceError::Configuration(format!(
+                        "configured CUDA paged-KV VRAM budget {capacity} exceeds device total {}",
+                        runtime.device().total_bytes
+                    )));
+                }
+            }
+            if capacity == 0 {
+                return Err(ServiceError::Configuration(
+                    "CUDA paged-KV effective VRAM capacity is zero (no free device memory or zero configured budget)"
+                        .to_string(),
+                ));
+            }
+            let budget = Arc::new(
+                DeviceMemoryBudget::new(
+                    format!(
+                        "cuda:{} {}",
+                        runtime.device().ordinal,
+                        runtime.device().name
+                    ),
+                    capacity,
+                    config.vram_headroom_bytes,
+                )
+                .map_err(|error| cuda_paged_kv_service_error(error.into()))?,
+            );
+            let session = self.session.as_mut().ok_or_else(|| {
+                ServiceError::InvalidState {
+                    expected: "session ready".to_string(),
+                    actual: self.state,
+                }
             })?;
-        let manager = CudaPagedKvManager::new(
-            runtime.runtime_arc(),
-            runtime.device_id(),
-            device_snapshot,
-            layout,
-            budget,
-        )
-        .map_err(cuda_paged_kv_service_error)?
-        .with_policy(config.max_free_blocks, config.eviction_policy);
-        self.cuda_paged_kv = Some(CudaPagedKvAttachment { runtime, manager });
-        Ok(())
+            session
+                .gpu_paged_kv_open(runtime.runtime(), runtime.device_id(), layout)
+                .map_err(|error| {
+                    ServiceError::Execution(format!("open CUDA paged KV: {error}"))
+                })?;
+            let manager = CudaPagedKvManager::new(
+                runtime.runtime_arc(),
+                runtime.device_id(),
+                device_snapshot.clone(),
+                layout,
+                budget,
+            )
+            .map_err(cuda_paged_kv_service_error)?
+            .with_policy(config.max_free_blocks, config.eviction_policy);
+            let final_assessment = GpuCapabilityAssessment::from_probe(
+                config.device_selector.as_deref(),
+                &device_snapshot,
+                runtime_report.runtime_contract_version,
+                &probe,
+                true,
+            );
+            Ok((manager, final_assessment))
+        })();
+        match init_result {
+            Ok((manager, assessment)) => {
+                self.cuda_paged_kv_capability = Some(assessment);
+                self.cuda_paged_kv = Some(CudaPagedKvAttachment { runtime, manager });
+                if let Err(error) = self.cuda_paged_kv_operational.initialization_succeeded(
+                    "R12.0 runtime device initialized, R12.4 paged-KV probe/context verified, RAMforge manager ready"
+                        .to_string(),
+                ) {
+                    return Err(ServiceError::Operational(error));
+                }
+                Ok(())
+            }
+            Err(error) => {
+                self.cuda_paged_kv_capability = provisional_assessment;
+                let original = error.to_string();
+                let shutdown_error = runtime.shutdown().err();
+                let message = match shutdown_error.as_ref() {
+                    Some(shutdown) => format!(
+                        "{original}; initialization rollback R12 runtime shutdown failed: {shutdown}"
+                    ),
+                    None => original.clone(),
+                };
+                let _ = self
+                    .cuda_paged_kv_operational
+                    .initialization_failed(message.clone());
+                if shutdown_error.is_some() {
+                    Err(ServiceError::Operational(
+                        GpuOperationalError::CleanupFailed {
+                            state: self.cuda_paged_kv_operational.state(),
+                            stage: "initialization_rollback".to_string(),
+                            detail: message,
+                        },
+                    ))
+                } else {
+                    Err(error)
+                }
+            }
+        }
     }
 
     /// Attach a real native expert-boundary bridge. On session creation the
@@ -2505,6 +3253,12 @@ impl InferenceService {
                 None => (None, None, 0, None),
             };
         let paged_combined_budget = self.cuda_paged_kv_combined_budget().ok().flatten();
+        let paged_operational_snapshot = self.cuda_paged_kv_operational.snapshot();
+        let paged_operational_exposed = self.cuda_paged_kv_config.is_some()
+            || self.cuda_paged_kv.is_some()
+            || self.cuda_paged_kv_capability.is_some()
+            || paged_operational_snapshot.state != GpuOperationalState::Uninitialized;
+        let paged_admission_snapshot = self.cuda_paged_kv_admission.snapshot();
         let model_id = self
             .model
             .as_ref()
@@ -2629,6 +3383,25 @@ impl InferenceService {
             cuda_paged_kv_pending_release_bytes: paged_pending_bytes,
             cuda_paged_kv_clean: paged_clean,
             cuda_paged_kv_combined_budget: paged_combined_budget,
+            cuda_paged_kv_operational_state: paged_operational_exposed
+                .then_some(paged_operational_snapshot.state),
+            cuda_paged_kv_operational_generation: paged_operational_exposed
+                .then_some(paged_operational_snapshot.lifecycle_generation),
+            cuda_paged_kv_operational: paged_operational_exposed
+                .then(|| paged_operational_snapshot.clone()),
+            cuda_paged_kv_capability: if paged_operational_exposed {
+                self.cuda_paged_kv_capability.clone()
+            } else {
+                None
+            },
+            cuda_paged_kv_admission_requests_total: paged_admission_snapshot.requests_total,
+            cuda_paged_kv_admission_accepted_total: paged_admission_snapshot.accepted_total,
+            cuda_paged_kv_admission_rejected_total: paged_admission_snapshot.rejected_total,
+            cuda_paged_kv_admission_boundary_rejections_total: paged_admission_snapshot
+                .boundary_rejections_total,
+            cuda_paged_kv_last_admission_rejection: paged_admission_snapshot.last_rejection,
+            cuda_paged_kv_operational_fault: paged_operational_snapshot.last_fault.clone(),
+            cuda_paged_kv_last_operational_error: paged_operational_snapshot.last_operation_error,
             model_instance_id: model_id,
             context_id,
             rss_bytes: process_rss(),
@@ -4908,6 +5681,7 @@ impl InferenceService {
                 actual: self.state,
             });
         }
+        self.require_cuda_paged_kv_ready("logit_probe")?;
         if prompt.is_empty() {
             return Err(ServiceError::Configuration("prompt is empty".to_string()));
         }
@@ -4932,6 +5706,12 @@ impl InferenceService {
         }
         let prompt_len = prompt_tokens.len();
         let total_tokens = prompt_len.saturating_add(continuation_tokens.len());
+        let request = GpuPagedKvAdmissionRequest::BeginSequence {
+            sequence: Some(0),
+            required_tokens: u32::try_from(total_tokens).unwrap_or(u32::MAX),
+            device_selector: None,
+        };
+        self.admit_cuda_paged_kv_request(&request)?;
         let session = self
             .session
             .as_mut()
@@ -5169,17 +5949,19 @@ impl InferenceService {
                 actual: self.state,
             });
         }
+        self.require_cuda_paged_kv_ready("generate")?;
         if options.prompt.is_empty() {
             return Err(ServiceError::Configuration("prompt is empty".to_string()));
         }
-        let tokenizer = self
-            .tokenizer
-            .as_ref()
-            .ok_or_else(|| ServiceError::InvalidState {
-                expected: "tokenizer loaded".to_string(),
-                actual: self.state,
+        let prompt_tokens = {
+            let tokenizer = self.tokenizer.as_ref().ok_or_else(|| {
+                ServiceError::InvalidState {
+                    expected: "tokenizer loaded".to_string(),
+                    actual: self.state,
+                }
             })?;
-        let prompt_tokens = tokenizer.encode(&options.prompt, true);
+            tokenizer.encode(&options.prompt, true)
+        };
         if prompt_tokens.is_empty() {
             return Err(ServiceError::Tokenizer(
                 "prompt tokenization produced no tokens".to_string(),
@@ -5201,6 +5983,19 @@ impl InferenceService {
             )));
         }
         let prompt_len = prompt_tokens.len();
+        let begin_request = GpuPagedKvAdmissionRequest::BeginSequence {
+            sequence: Some(0),
+            required_tokens: u32::try_from(prompt_len).unwrap_or(u32::MAX),
+            device_selector: None,
+        };
+        self.admit_cuda_paged_kv_request(&begin_request)?;
+        let tokenizer = self
+            .tokenizer
+            .as_ref()
+            .ok_or_else(|| ServiceError::InvalidState {
+                expected: "tokenizer loaded".to_string(),
+                actual: self.state,
+            })?;
         let eos = tokenizer.eos_id;
         let mut decoder = tokenizer.decoder();
         let session = self
@@ -5231,12 +6026,23 @@ impl InferenceService {
                 .manager
                 .create_sequence(session, 0, prompt_len as u32, 0)
         {
-            let cleanup = attachment.manager.cleanup(session).ok();
-            if let Some(report) = cleanup {
+            let mapped = cuda_paged_kv_service_error(error);
+            self.cuda_paged_kv_admission.record_boundary_rejection(
+                "generate.begin_sequence",
+                &mapped.to_string(),
+            );
+            let (error, report) = cleanup_pool_after_generate_error(
+                &mut self.cuda_paged_kv_operational,
+                session,
+                attachment,
+                "generate.begin_sequence",
+                mapped,
+            );
+            if let Some(report) = report {
                 self.last_cuda_paged_kv_cleanup = Some(report);
             }
             self.state = ServiceState::Ready;
-            return Err(cuda_paged_kv_service_error(error));
+            return Err(error);
         }
         self.state = ServiceState::Generating;
         let rss_before = process_rss();
@@ -5249,12 +6055,19 @@ impl InferenceService {
         let mut logits = match session.decode_tokens(&prompt_tokens, 0) {
             Ok(logits) => logits,
             Err(error) => {
-                let cleanup = attachment.manager.cleanup(session).ok();
-                if let Some(report) = cleanup {
+                let original = ServiceError::Execution(error.to_string());
+                let (error, report) = cleanup_pool_after_generate_error(
+                    &mut self.cuda_paged_kv_operational,
+                    session,
+                    attachment,
+                    "generate.prompt_decode",
+                    original,
+                );
+                if let Some(report) = report {
                     self.last_cuda_paged_kv_cleanup = Some(report);
                 }
                 self.state = ServiceState::Ready;
-                return Err(ServiceError::Execution(error.to_string()));
+                return Err(error);
             }
         };
         session.synchronize();
@@ -5262,12 +6075,19 @@ impl InferenceService {
             .manager
             .note_committed_tokens(0, prompt_len as u32)
         {
-            let cleanup = attachment.manager.cleanup(session).ok();
-            if let Some(report) = cleanup {
+            let mapped = cuda_paged_kv_service_error(error);
+            let (error, report) = cleanup_pool_after_generate_error(
+                &mut self.cuda_paged_kv_operational,
+                session,
+                attachment,
+                "generate.prompt_bookkeeping",
+                mapped,
+            );
+            if let Some(report) = report {
                 self.last_cuda_paged_kv_cleanup = Some(report);
             }
             self.state = ServiceState::Ready;
-            return Err(cuda_paged_kv_service_error(error));
+            return Err(error);
         }
         let prompt_ns = duration_ns(prompt_started.elapsed());
         token_io.push(token_io_sample(
@@ -5314,12 +6134,19 @@ impl InferenceService {
             if !piece.is_empty() {
                 text.push_str(&piece);
                 if let Err(error) = sink(&piece) {
-                    let cleanup = attachment.manager.cleanup(session).ok();
-                    if let Some(report) = cleanup {
+                    let original = ServiceError::Sink(error);
+                    let (error, report) = cleanup_pool_after_generate_error(
+                        &mut self.cuda_paged_kv_operational,
+                        session,
+                        attachment,
+                        "generate.stream_sink",
+                        original,
+                    );
+                    if let Some(report) = report {
                         self.last_cuda_paged_kv_cleanup = Some(report);
                     }
                     self.state = ServiceState::Ready;
-                    return Err(ServiceError::Sink(error));
+                    return Err(error);
                 }
             }
             if token_ids.len() >= max_tokens {
@@ -5337,18 +6164,65 @@ impl InferenceService {
                 break;
             }
             let required_tokens = next_position.saturating_add(1);
+            let decode_request = GpuPagedKvAdmissionRequest::DecodeSequence {
+                sequence: 0,
+                continuation_tokens: 1,
+                device_selector: None,
+            };
+            let decision = evaluate_gpu_admission_live(
+                &self.cuda_paged_kv_operational,
+                self.cuda_paged_kv_capability.as_ref(),
+                self.cuda_paged_kv_config.as_ref(),
+                session,
+                attachment,
+                &decode_request,
+            );
+            self.cuda_paged_kv_admission
+                .record_decision(decision.clone());
+            if !decision.accepted {
+                if let Some(rejection) = decision.rejection.as_ref() {
+                    self.cuda_paged_kv_operational.record_operation_rejection(
+                        "generate.decode_sequence",
+                        &rejection.message,
+                    );
+                }
+                let original = ServiceError::AdmissionRejected(decision);
+                let (error, report) = cleanup_pool_after_generate_error(
+                    &mut self.cuda_paged_kv_operational,
+                    session,
+                    attachment,
+                    "generate.decode_sequence",
+                    original,
+                );
+                if let Some(report) = report {
+                    self.last_cuda_paged_kv_cleanup = Some(report);
+                }
+                self.state = ServiceState::Ready;
+                return Err(error);
+            }
             if let Err(error) = attachment.manager.ensure_sequence_capacity(
                 session,
                 0,
                 required_tokens,
                 next_position,
             ) {
-                let cleanup = attachment.manager.cleanup(session).ok();
-                if let Some(report) = cleanup {
+                let mapped = cuda_paged_kv_service_error(error);
+                self.cuda_paged_kv_admission.record_boundary_rejection(
+                    "generate.decode_sequence",
+                    &mapped.to_string(),
+                );
+                let (error, report) = cleanup_pool_after_generate_error(
+                    &mut self.cuda_paged_kv_operational,
+                    session,
+                    attachment,
+                    "generate.decode_sequence",
+                    mapped,
+                );
+                if let Some(report) = report {
                     self.last_cuda_paged_kv_cleanup = Some(report);
                 }
                 self.state = ServiceState::Ready;
-                return Err(cuda_paged_kv_service_error(error));
+                return Err(error);
             }
             let decode_io_before = process_io();
             let decode_faults_before = process_faults();
@@ -5356,12 +6230,19 @@ impl InferenceService {
             logits = match session.decode_tokens(&[next], next_position) {
                 Ok(logits) => logits,
                 Err(error) => {
-                    let cleanup = attachment.manager.cleanup(session).ok();
-                    if let Some(report) = cleanup {
+                    let original = ServiceError::Execution(error.to_string());
+                    let (error, report) = cleanup_pool_after_generate_error(
+                        &mut self.cuda_paged_kv_operational,
+                        session,
+                        attachment,
+                        "generate.decode",
+                        original,
+                    );
+                    if let Some(report) = report {
                         self.last_cuda_paged_kv_cleanup = Some(report);
                     }
                     self.state = ServiceState::Ready;
-                    return Err(ServiceError::Execution(error.to_string()));
+                    return Err(error);
                 }
             };
             session.synchronize();
@@ -5369,12 +6250,19 @@ impl InferenceService {
                 .manager
                 .note_committed_tokens(0, required_tokens)
             {
-                let cleanup = attachment.manager.cleanup(session).ok();
-                if let Some(report) = cleanup {
+                let mapped = cuda_paged_kv_service_error(error);
+                let (error, report) = cleanup_pool_after_generate_error(
+                    &mut self.cuda_paged_kv_operational,
+                    session,
+                    attachment,
+                    "generate.decode_bookkeeping",
+                    mapped,
+                );
+                if let Some(report) = report {
                     self.last_cuda_paged_kv_cleanup = Some(report);
                 }
                 self.state = ServiceState::Ready;
-                return Err(cuda_paged_kv_service_error(error));
+                return Err(error);
             }
             token_io.push(token_io_sample(
                 TokenPhase::Decode,
@@ -5392,19 +6280,35 @@ impl InferenceService {
             let cleanup = match attachment.manager.cleanup(session) {
                 Ok(report) if report.complete => report,
                 Ok(report) => {
-                    self.last_cuda_paged_kv_cleanup = Some(report.clone());
-                    self.state = ServiceState::Ready;
-                    return Err(ServiceError::Execution(format!(
+                    let original = format!(
                         "CUDA paged-KV cleanup incomplete after generation: blocks_remaining={} sequences_remaining={} budget_used={} errors={:?}",
                         report.blocks_remaining,
                         report.sequences_remaining,
                         report.budget_after.used_bytes,
                         report.errors
-                    )));
+                    );
+                    let error = escalate_operation_failure(
+                        &mut self.cuda_paged_kv_operational,
+                        "generate.cleanup",
+                        original.clone(),
+                        "generate_cleanup_incomplete",
+                        format!("normal generation cleanup incomplete: {original}"),
+                    );
+                    self.last_cuda_paged_kv_cleanup = Some(report);
+                    self.state = ServiceState::Ready;
+                    return Err(error);
                 }
                 Err(error) => {
+                    let original = error.to_string();
+                    let error = escalate_operation_failure(
+                        &mut self.cuda_paged_kv_operational,
+                        "generate.cleanup",
+                        original.clone(),
+                        "generate_cleanup_failed",
+                        format!("normal generation cleanup failed: {original}"),
+                    );
                     self.state = ServiceState::Ready;
-                    return Err(cuda_paged_kv_service_error(error));
+                    return Err(error);
                 }
             };
             self.last_cuda_paged_kv_cleanup = Some(cleanup);
@@ -5412,8 +6316,16 @@ impl InferenceService {
             // Cancellation uses physical release rather than returning a
             // cancelled path to the reusable pool.
             if let Err(error) = attachment.manager.cancel_sequence(session, 0) {
+                let original = error.to_string();
+                let error = escalate_operation_failure(
+                    &mut self.cuda_paged_kv_operational,
+                    "generate.cancel_sequence",
+                    original.clone(),
+                    "sequence_cancel_failed",
+                    format!("cancelled generate sequence cleanup failed: {original}"),
+                );
                 self.state = ServiceState::Ready;
-                return Err(cuda_paged_kv_service_error(error));
+                return Err(error);
             }
             let _ = attachment.manager.drain_pending_releases(session);
             self.last_cuda_paged_kv_cleanup = None;
@@ -5424,15 +6336,31 @@ impl InferenceService {
                     self.last_cuda_paged_kv_cleanup = None;
                 }
                 Ok(report) => {
-                    self.state = ServiceState::Ready;
-                    return Err(ServiceError::Execution(format!(
+                    let original = format!(
                         "CUDA paged-KV sequence release after generation had errors: {:?}",
                         report.errors
-                    )));
+                    );
+                    let error = escalate_operation_failure(
+                        &mut self.cuda_paged_kv_operational,
+                        "generate.release_sequence",
+                        original.clone(),
+                        "generate_release_failed",
+                        format!("normal generation sequence release incomplete: {original}"),
+                    );
+                    self.state = ServiceState::Ready;
+                    return Err(error);
                 }
                 Err(error) => {
+                    let original = error.to_string();
+                    let error = escalate_operation_failure(
+                        &mut self.cuda_paged_kv_operational,
+                        "generate.release_sequence",
+                        original.clone(),
+                        "generate_release_failed",
+                        format!("normal generation sequence release failed: {original}"),
+                    );
                     self.state = ServiceState::Ready;
-                    return Err(cuda_paged_kv_service_error(error));
+                    return Err(error);
                 }
             }
         }
@@ -5734,19 +6662,57 @@ impl InferenceService {
         Ok(report)
     }
 
+    fn force_finalize_cuda_paged_kv_unload(&mut self) {
+        if let Some(mut attachment) = self.cuda_paged_kv.take() {
+            // Cleanup failed before taking the runtime. Drop the context first
+            // so native context destruction occurs, then finalize RAMforge owner
+            // records and shut down the runtime. This fallback is explicitly not
+            // reported as verified native paged-KV cleanup.
+            self.session = None;
+            attachment.manager.finalize_after_context_drop();
+            let pre_stats = attachment.runtime.stats().ok();
+            match attachment.runtime.shutdown() {
+                Ok(()) => {
+                    let stats_note = pre_stats
+                        .map(|stats| {
+                            format!(
+                                "stats_before_shutdown(owned={},registered={},device={},leases={},bindings={},inflight={})",
+                                stats.current_owned_bytes,
+                                stats.current_registered_bytes,
+                                stats.current_device_bytes,
+                                stats.active_leases,
+                                stats.active_bindings,
+                                stats.inflight_operations
+                            )
+                        })
+                        .unwrap_or_else(|| "stats_before_shutdown=unavailable".to_string());
+                    let detail = format!(
+                        "forced unload after cleanup failure: context dropped, RAMforge owner records finalized without native paged observations; {stats_note}; R12 runtime shutdown succeeded; native cleanup before context drop was not verified"
+                    );
+                    let _ = self
+                        .cuda_paged_kv_operational
+                        .force_shutdown_after_context_drop(true, detail);
+                }
+                Err(error) => {
+                    let detail = format!(
+                        "forced unload after cleanup failure: context dropped and owner records finalized, but R12 runtime shutdown failed: {error}"
+                    );
+                    self.errors.push(detail.clone());
+                    let _ = self
+                        .cuda_paged_kv_operational
+                        .force_shutdown_after_context_drop(false, detail);
+                }
+            }
+        }
+    }
+
     /// Drop the context and model; the service can be loaded again.
     pub fn unload(&mut self) {
         let _ = self.abort_staged_pipeline();
         if let Err(error) = self.cleanup_cuda_paged_kv_attachment() {
             self.errors.push(error.to_string());
         }
-        if let Some(mut attachment) = self.cuda_paged_kv.take() {
-            // Cleanup failed before taking the runtime: drop the context first
-            // so native resources are gone before finalizing owner records.
-            self.session = None;
-            attachment.manager.finalize_after_context_drop();
-            let _ = attachment.runtime.shutdown();
-        }
+        self.force_finalize_cuda_paged_kv_unload();
         self.pinned_pool.clear();
         self.session = None;
         self.draft_session = None;
@@ -5767,11 +6733,7 @@ impl Drop for InferenceService {
         if self.cuda_paged_kv.is_some()
             && self.cleanup_cuda_paged_kv_attachment().is_err()
         {
-            if let Some(mut attachment) = self.cuda_paged_kv.take() {
-                self.session = None;
-                attachment.manager.finalize_after_context_drop();
-                let _ = attachment.runtime.shutdown();
-            }
+            self.force_finalize_cuda_paged_kv_unload();
         }
     }
 }
@@ -6067,6 +7029,47 @@ mod tests {
                 .with_native_kv_cache(bad),
             Err(ServiceError::Configuration(_))
         ));
+    }
+
+    #[test]
+    fn r15_operational_and_read_only_preflight_are_explicit_before_runtime() {
+        let service = InferenceService::new(plan()).expect("service");
+        assert!(service.cuda_paged_kv_operational_snapshot().state == GpuOperationalState::Uninitialized);
+        assert!(service.cuda_paged_kv_operational_snapshot().transitions_total == 0);
+        assert!(service.cuda_paged_kv_diagnostics().expect("diag").is_none());
+        assert!(service.status().cuda_paged_kv_operational_state.is_none());
+
+        let service = service
+            .with_cuda_paged_kv(CudaPagedKvConfig::default())
+            .expect("paged config");
+        let status = service.status();
+        assert_eq!(
+            status.cuda_paged_kv_operational_state,
+            Some(GpuOperationalState::Uninitialized)
+        );
+        assert!(status.cuda_paged_kv_capability.is_none());
+        assert_eq!(status.cuda_paged_kv_admission_requests_total, 0);
+        let request = GpuPagedKvAdmissionRequest::BeginSequence {
+            sequence: None,
+            required_tokens: 3,
+            device_selector: None,
+        };
+        let decision = service.cuda_paged_kv_preflight(&request);
+        assert!(!decision.accepted);
+        assert_eq!(
+            decision.rejection.as_ref().expect("rejection").code,
+            crate::gpu_admission::GpuAdmissionRejectionCode::RuntimeNotReady
+        );
+        assert_eq!(decision.evaluated_state, GpuOperationalState::Uninitialized);
+        assert_eq!(service.cuda_paged_kv_admission_snapshot().requests_total, 0);
+        let diagnostics = service
+            .cuda_paged_kv_diagnostics()
+            .expect("diag")
+            .expect("requested config diagnostics");
+        assert!(diagnostics.paged_kv.is_none());
+        assert!(diagnostics.operational.is_some());
+        assert!(diagnostics.admission.is_some());
+        assert!(diagnostics.capability.is_none());
     }
 
     #[test]

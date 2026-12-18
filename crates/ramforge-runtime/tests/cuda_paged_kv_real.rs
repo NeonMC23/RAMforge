@@ -14,12 +14,15 @@ use std::sync::Arc;
 use forge_core::{GpuMemoryAccess, GpuPagedKvBlockDescriptor, GpuPagedKvLayout};
 use ramforge_runtime::{
     cuda_paged_kv_benchmark_plan, cuda_paged_kv_benchmark_plan_with_sequence_max,
-    layout_for_model, run_cuda_paged_kv_benchmark, run_cuda_paged_kv_m2_benchmark,
-    CudaPagedKvBenchmarkInput, CudaPagedKvConfig,
-    CudaPagedKvError, CudaPagedKvEvictionPolicy, CudaPagedKvManager, DeviceMemoryBudget,
-    DeviceRegistry, DeviceSelection, ExecutionConfig, FlashAttentionMode, ForgeCoreContextOptions,
-    ForgeCoreModel, ForgeCoreModelOptions, GenerationOptions, InferenceService, KvCacheType,
-    R12GpuRuntime, ServiceError, SharedMemoryBudget,
+    evaluate_gpu_paged_kv_admission, inspect_cuda_paged_kv_readiness, layout_for_model,
+    orchestrate_paged_kv_cleanup, run_cuda_paged_kv_benchmark, run_cuda_paged_kv_m2_benchmark,
+    CudaPagedKvAttachment, CudaPagedKvBenchmarkInput, CudaPagedKvConfig, CudaPagedKvError,
+    CudaPagedKvEvictionPolicy, CudaPagedKvManager, DeviceMemoryBudget, DeviceRegistry,
+    DeviceSelection, ExecutionConfig, FlashAttentionMode, ForgeCoreContextOptions,
+    ForgeCoreModel, ForgeCoreModelOptions, GenerationOptions, GpuAdmissionContext,
+    GpuAdmissionRejectionCode, GpuCapabilityAssessment, GpuCleanupStage, GpuOperationalState,
+    GpuOperationalTracker, GpuPagedKvAdmissionRequest, InferenceService, KvCacheType,
+    R12CapabilityState, R12GpuRuntime, ServiceError, SharedMemoryBudget,
 };
 
 fn model_path() -> Option<PathBuf> {
@@ -1344,6 +1347,702 @@ fn argmax_u32(values: &[f32]) -> u32 {
         }
     }
     best as u32
+}
+
+#[test]
+#[ignore = "requires FORGE_TEST_MODEL=<Qwen2.5-1.5B Q4_0 GGUF>, CUDA R12.4 native build and RTX 3050"]
+fn cuda_paged_kv_r15_service_operational_admission_and_repeated_cleanup() {
+    let Some(path) = model_path() else {
+        eprintln!("SKIP: model not set");
+        return;
+    };
+    let input = benchmark_input(&path);
+    let block_bytes = paged_block_bytes(&path, &input);
+    let plan = cuda_paged_kv_benchmark_plan_with_sequence_max(
+        &path,
+        &input,
+        FlashAttentionMode::Disabled,
+        true,
+        2,
+    )
+    .expect("plan");
+    let config = CudaPagedKvConfig {
+        block_tokens: input.block_tokens,
+        kv_type_k: input.kv_type,
+        kv_type_v: input.kv_type,
+        vram_budget_bytes: Some(block_bytes * 2),
+        vram_headroom_bytes: 0,
+        device_selector: Some("cuda:0".to_string()),
+        max_free_blocks: 2,
+        eviction_policy: CudaPagedKvEvictionPolicy::EvictFreeLru,
+    };
+    let mut service = InferenceService::new(plan)
+        .expect("service")
+        .with_cuda_paged_kv(config)
+        .expect("attach paged KV");
+    service.load().expect("load");
+    service.create_session().expect("session");
+
+    let status = service.status();
+    assert_eq!(
+        status.cuda_paged_kv_operational_state,
+        Some(GpuOperationalState::Ready)
+    );
+    assert_eq!(status.cuda_paged_kv_operational_generation, Some(1));
+    let operational = service.cuda_paged_kv_operational_snapshot();
+    assert_eq!(operational.state, GpuOperationalState::Ready);
+    assert_eq!(operational.initialization_attempts, 1);
+    assert_eq!(operational.initialization_failures, 0);
+    assert_eq!(operational.transitions_total, 2);
+    let assessment = service
+        .cuda_paged_kv_capability_assessment()
+        .expect("capability assessment");
+    assert!(assessment.device_identity_valid);
+    assert!(assessment.readiness.runtime_initialized);
+    assert!(assessment.readiness.execution_usable);
+    assert_eq!(
+        assessment.native_paged_kv_capability,
+        R12CapabilityState::Supported
+    );
+    assert!(assessment.native_paged_kv_probe_performed);
+    assert!(assessment.native_paged_kv_context_open_verified);
+    assert!(service.cuda_paged_kv_probe().is_some());
+
+    // Read-only preflight: device mismatch is rejected without counters or
+    // allocations, and live preflight does not mutate admission counters.
+    let wrong_device = service.cuda_paged_kv_preflight(&GpuPagedKvAdmissionRequest::BeginSequence {
+        sequence: None,
+        required_tokens: 3,
+        device_selector: Some("GPU-WRONG".to_string()),
+    });
+    assert!(!wrong_device.accepted);
+    assert_eq!(
+        wrong_device.rejection.as_ref().unwrap().code,
+        GpuAdmissionRejectionCode::DeviceMismatch
+    );
+    assert_eq!(service.cuda_paged_kv_admission_snapshot().requests_total, 0);
+
+    let reply0 = service
+        .cuda_paged_kv_begin_sequence_prompt("The capital of France is", None, None)
+        .expect("begin seq0 budget fits");
+    assert_eq!(reply0.block_ids.len(), 2);
+    let admission = service.cuda_paged_kv_admission_snapshot();
+    assert_eq!(admission.requests_total, 1);
+    assert_eq!(admission.accepted_total, 1);
+    assert_eq!(admission.rejected_total, 0);
+    assert_eq!(admission.boundary_rejections_total, 0);
+
+    // Under a full two-block budget a sibling sequence is rejected in RAMforge
+    // admission before the manager/ledger attempts any avoidable allocation.
+    let rejected = service
+        .cuda_paged_kv_begin_sequence_prompt("The capital of Germany is", None, None)
+        .expect_err("sibling must be rejected under full budget");
+    assert!(matches!(rejected, ServiceError::AdmissionRejected(_)), "{rejected}");
+
+    let admission = service.cuda_paged_kv_admission_snapshot();
+    assert_eq!(admission.rejected_total, 1);
+    assert_eq!(admission.boundary_rejections_total, 0);
+    assert_eq!(
+        admission
+            .last_rejection
+            .as_ref()
+            .map(|rejection| rejection.code),
+        Some(GpuAdmissionRejectionCode::BudgetInsufficient)
+    );
+    let snapshot = service
+        .cuda_paged_kv_snapshot()
+        .expect("snapshot")
+        .expect("attached");
+    assert_eq!(snapshot.pool_counts.active_sequences, 1);
+    assert_eq!(snapshot.pool_counts.mapped_blocks, 2);
+    assert_eq!(snapshot.blocks.len(), 2);
+    assert_eq!(snapshot.counters.blocks_allocated_total, 2);
+    assert_eq!(snapshot.counters.budget_rejections_total, 0);
+    assert!(snapshot.consistency.as_ref().is_some_and(|check| check.ok));
+
+    // The admitted surviving sequence remains valid after sibling rejection.
+    let next0 = service
+        .cuda_paged_kv_decode_sequence(0, &[reply0.argmax])
+        .expect("seq0 remains decodable");
+    assert!(!next0.last_logits.is_empty());
+
+    // Finish seq0: two blocks are retained free/reusable but still charged.
+    let finish0 = service
+        .cuda_paged_kv_finish_sequence(0)
+        .expect("finish seq0");
+    assert_eq!(finish0.free_blocks_after, 2);
+    let finish_snapshot = service
+        .cuda_paged_kv_snapshot()
+        .expect("snapshot")
+        .expect("attached");
+    assert_eq!(finish_snapshot.budget.used_bytes, block_bytes * 2);
+    assert_eq!(finish_snapshot.pool_counts.reusable_blocks, 2);
+
+    // With no available budget headroom, admission accounts reusable free
+    // blocks and admits a new sequence without allocating new blocks.
+    let reply1 = service
+        .cuda_paged_kv_begin_sequence_prompt("The capital of Germany is", None, None)
+        .expect("begin seq1 reusing free blocks under full budget");
+    assert_eq!(reply1.block_ids.len(), 2);
+    let admission = service.cuda_paged_kv_admission_snapshot();
+    assert_eq!(admission.requests_total, 4);
+    assert_eq!(admission.accepted_total, 3);
+    assert_eq!(admission.rejected_total, 1);
+    let last_decision = admission.last_decision.as_ref().expect("last decision");
+    assert!(last_decision.accepted);
+    assert_eq!(last_decision.reusable_free_blocks_applied, 2);
+    assert_eq!(last_decision.new_blocks_required, 0);
+    let reuse_snapshot = service
+        .cuda_paged_kv_snapshot()
+        .expect("snapshot")
+        .expect("attached");
+    assert_eq!(reuse_snapshot.counters.blocks_allocated_total, 2);
+    assert_eq!(reuse_snapshot.counters.blocks_reused_total, 2);
+    assert_eq!(reuse_snapshot.counters.budget_rejections_total, 0);
+    assert_eq!(reuse_snapshot.pool_counts.free_blocks, 0);
+    assert!(reuse_snapshot.consistency.as_ref().is_some_and(|check| check.ok));
+
+    assert_eq!(reply1.sequence, 0, "lowest free native slot is reused");
+    let cancel1 = service
+        .cuda_paged_kv_cancel_sequence(reply1.sequence)
+        .expect("cancel seq1");
+    assert!(cancel1.blocks_released > 0);
+    let clean_snapshot = service
+        .cuda_paged_kv_snapshot()
+        .expect("snapshot")
+        .expect("attached");
+    assert_eq!(clean_snapshot.pool_counts.active_sequences, 0);
+    assert_eq!(clean_snapshot.budget.used_bytes, 0);
+    assert!(clean_snapshot.clean);
+
+    // Deterministic shutdown: Draining -> CleaningUp -> Shutdown, repeated
+    // cleanup is idempotent, diagnostics remain available after shutdown.
+    let cleanup = service
+        .cuda_paged_kv_cleanup()
+        .expect("cleanup")
+        .expect("cleanup report");
+    assert!(cleanup.complete);
+    assert_eq!(cleanup.budget_after.used_bytes, 0);
+    let shutdown_ops = service.cuda_paged_kv_operational_snapshot();
+    assert_eq!(shutdown_ops.state, GpuOperationalState::Shutdown);
+    assert_eq!(shutdown_ops.cleanup_attempts, 1);
+    assert_eq!(shutdown_ops.cleanup_successes, 1);
+    assert_eq!(shutdown_ops.shutdown_successes, 1);
+    let transitions_at_shutdown = shutdown_ops.transitions_total;
+    let diagnostics = service
+        .cuda_paged_kv_diagnostics()
+        .expect("diagnostics")
+        .expect("diagnostics after shutdown");
+    assert!(diagnostics.paged_kv.is_none());
+    assert!(diagnostics.operational.is_some());
+    assert!(diagnostics.capability.is_some());
+    assert!(diagnostics.admission.is_some());
+    assert!(diagnostics
+        .last_cleanup
+        .as_ref()
+        .is_some_and(|report| report.complete));
+
+    let idempotent_before = shutdown_ops.idempotent_cleanup_requests;
+    let repeated = service
+        .cuda_paged_kv_cleanup()
+        .expect("repeated cleanup deterministic");
+    assert!(repeated.is_none());
+    let shutdown_ops = service.cuda_paged_kv_operational_snapshot();
+    assert_eq!(shutdown_ops.state, GpuOperationalState::Shutdown);
+    assert_eq!(shutdown_ops.transitions_total, transitions_at_shutdown);
+    assert_eq!(
+        shutdown_ops.idempotent_cleanup_requests,
+        idempotent_before + 1
+    );
+
+    let admission_before = service.cuda_paged_kv_admission_snapshot();
+    let post_shutdown = service.cuda_paged_kv_preflight(&GpuPagedKvAdmissionRequest::BeginSequence {
+        sequence: None,
+        required_tokens: 3,
+        device_selector: None,
+    });
+    assert!(!post_shutdown.accepted);
+    assert_eq!(
+        post_shutdown.rejection.as_ref().unwrap().code,
+        GpuAdmissionRejectionCode::RuntimeNotReady
+    );
+    assert_eq!(
+        service.cuda_paged_kv_admission_snapshot().requests_total,
+        admission_before.requests_total
+    );
+
+    let recovery = service
+        .cuda_paged_kv_recover()
+        .expect("recovery not required after clean shutdown");
+    assert_eq!(recovery.outcome.attempt_id, 0);
+    assert!(recovery.outcome.success);
+    assert!(recovery.cleanup_report.is_none());
+    assert_eq!(
+        service.cuda_paged_kv_operational_snapshot().recovery_attempts,
+        0
+    );
+
+    service.unload();
+    assert_eq!(service.status().state, ramforge_runtime::ServiceState::Terminated);
+}
+
+#[test]
+#[ignore = "requires FORGE_TEST_MODEL=<Qwen2.5-1.5B Q4_0 GGUF>, CUDA R12.4 native build and RTX 3050"]
+fn cuda_paged_kv_r15_initialization_failure_and_explicit_recovery() {
+    let Some(path) = model_path() else {
+        eprintln!("SKIP: model not set");
+        return;
+    };
+    let input = benchmark_input(&path);
+    let plan = cuda_paged_kv_benchmark_plan_with_sequence_max(
+        &path,
+        &input,
+        FlashAttentionMode::Disabled,
+        true,
+        1,
+    )
+    .expect("plan");
+    let config = CudaPagedKvConfig {
+        block_tokens: input.block_tokens,
+        kv_type_k: input.kv_type,
+        kv_type_v: input.kv_type,
+        vram_budget_bytes: None,
+        vram_headroom_bytes: input.vram_headroom_bytes,
+        device_selector: Some("cuda:99".to_string()),
+        max_free_blocks: 0,
+        eviction_policy: CudaPagedKvEvictionPolicy::EvictFreeLru,
+    };
+    let mut service = InferenceService::new(plan)
+        .expect("service")
+        .with_cuda_paged_kv(config)
+        .expect("attach paged KV");
+    service.load().expect("load");
+    let error = service
+        .create_session()
+        .expect_err("invalid device selector must fail initialization");
+    assert!(
+        matches!(error, ServiceError::UnsupportedExecution(_)),
+        "unexpected init error: {error}"
+    );
+    assert_eq!(service.state(), ramforge_runtime::ServiceState::ModelLoaded);
+    let status = service.status();
+    assert_eq!(status.cuda_paged_kv_operational_state, Some(GpuOperationalState::Failed));
+    assert!(!status.cuda_paged_kv_attached);
+    assert!(status.cuda_paged_kv_budget.is_none());
+    assert!(status.cuda_paged_kv_pool_counts.is_none());
+    assert!(status.cuda_paged_kv_capability.is_none());
+    assert!(status
+        .cuda_paged_kv_operational_fault
+        .as_ref()
+        .is_some_and(|fault| fault.code == "initialization_failed"));
+    let ops = service.cuda_paged_kv_operational_snapshot();
+    assert_eq!(ops.state, GpuOperationalState::Failed);
+    assert_eq!(ops.lifecycle_generation, 1);
+    assert_eq!(ops.initialization_attempts, 1);
+    assert_eq!(ops.initialization_failures, 1);
+    assert!(ops
+        .last_fault
+        .as_ref()
+        .is_some_and(|fault| fault.message.contains("cuda:99") || fault.message.contains("selector")));
+
+    let preflight = service.cuda_paged_kv_preflight(&GpuPagedKvAdmissionRequest::BeginSequence {
+        sequence: None,
+        required_tokens: 3,
+        device_selector: None,
+    });
+    assert!(!preflight.accepted);
+    assert_eq!(
+        preflight.rejection.as_ref().unwrap().code,
+        GpuAdmissionRejectionCode::RuntimeNotReady
+    );
+    assert_eq!(preflight.evaluated_state, GpuOperationalState::Failed);
+    assert_eq!(service.cuda_paged_kv_admission_snapshot().requests_total, 0);
+
+    // Explicit recovery clears the failed init without inventing native reset.
+    let recovered = service
+        .cuda_paged_kv_recover()
+        .expect("explicit recovery clears failed initialization");
+    assert!(recovered.outcome.success);
+    assert_eq!(recovered.outcome.from_state, GpuOperationalState::Failed);
+    assert_eq!(recovered.outcome.to_state, GpuOperationalState::Shutdown);
+    assert!(recovered.cleanup_report.is_none());
+    let ops = service.cuda_paged_kv_operational_snapshot();
+    assert_eq!(ops.state, GpuOperationalState::Shutdown);
+    assert_eq!(ops.recovery_attempts, 1);
+    assert_eq!(ops.recovery_successes, 1);
+    assert_eq!(ops.recovery_failures, 0);
+    assert!(ops.last_fault.is_some(), "fault history remains observable");
+
+    let repeated = service.cuda_paged_kv_recover().expect("repeated recovery");
+    assert_eq!(repeated.outcome.attempt_id, 0);
+    assert_eq!(
+        service.cuda_paged_kv_operational_snapshot().recovery_attempts,
+        1
+    );
+    assert!(service.cuda_paged_kv_cleanup().expect("cleanup").is_none());
+
+    // Explicit reinitialization retry is deterministic and records a second
+    // failed initialization generation without leaking an attachment/budget.
+    let retry = service
+        .create_session()
+        .expect_err("explicit retry with same invalid selector must fail");
+    assert!(matches!(retry, ServiceError::UnsupportedExecution(_)));
+    let ops = service.cuda_paged_kv_operational_snapshot();
+    assert_eq!(ops.state, GpuOperationalState::Failed);
+    assert_eq!(ops.lifecycle_generation, 2);
+    assert_eq!(ops.initialization_attempts, 2);
+    assert_eq!(ops.initialization_failures, 2);
+    assert!(service.status().cuda_paged_kv_budget.is_none());
+    service.unload();
+    let status = service.status();
+    assert_eq!(status.state, ramforge_runtime::ServiceState::Terminated);
+    assert_eq!(status.cuda_paged_kv_operational_state, Some(GpuOperationalState::Shutdown));
+    assert!(status.errors.is_empty(), "{:?}", status.errors);
+}
+
+#[test]
+#[ignore = "requires FORGE_TEST_MODEL=<Qwen2.5-1.5B Q4_0 GGUF>, CUDA R12.4 native build and RTX 3050"]
+fn cuda_paged_kv_r15_degraded_cleanup_with_lease_and_recovery() {
+    let Some(path) = model_path() else {
+        eprintln!("SKIP: model not set");
+        return;
+    };
+    let input = benchmark_input(&path);
+    let (_model, mut session, runtime, manager) =
+        build_direct_session_and_manager(&path, &input, 2, None);
+    let device = runtime.device_snapshot();
+    let probe = runtime.probe_cuda_paged_kv();
+    assert_eq!(probe.state, R12CapabilityState::Supported);
+    let runtime_report = runtime.report().expect("runtime report");
+    let assessment = GpuCapabilityAssessment::from_probe(
+        Some("cuda:0"),
+        &device,
+        runtime_report.runtime_contract_version,
+        &probe,
+        true,
+    );
+    assert_eq!(
+        assessment.native_paged_kv_capability,
+        R12CapabilityState::Supported
+    );
+    let mut tracker = GpuOperationalTracker::new();
+    tracker.request_initialization(false).expect("init");
+    tracker
+        .initialization_succeeded("direct GPU test ready".to_string())
+        .expect("ready");
+    let mut attachment = Some(CudaPagedKvAttachment { runtime, manager });
+    let sequence = attachment
+        .as_mut()
+        .unwrap()
+        .manager
+        .create_sequence(&mut session, 0, 1, 0)
+        .expect("sequence");
+    let block_id = sequence.managed_block_ids[0];
+    let lease = attachment
+        .as_mut()
+        .unwrap()
+        .manager
+        .acquire_operation_lease(&session, &[block_id])
+        .expect("operation lease");
+
+    let first = orchestrate_paged_kv_cleanup(
+        &mut tracker,
+        &mut attachment,
+        Some(&mut session),
+    )
+    .expect_err("lease must defer block destruction and make cleanup incomplete");
+    assert_eq!(first.stage, GpuCleanupStage::ManagerCleanup);
+    let first_report = first.report.as_ref().expect("incomplete cleanup report");
+    assert!(!first_report.complete);
+    assert!(first_report.blocks_remaining > 0);
+    assert!(first_report.budget_after.pending_release_bytes > 0);
+    assert!(attachment.is_some(), "unverified cleanup keeps attachment");
+    let ops = tracker.snapshot();
+    assert_eq!(ops.state, GpuOperationalState::Degraded);
+    assert_eq!(ops.cleanup_attempts, 1);
+    assert_eq!(ops.cleanup_incomplete_total, 1);
+    assert_eq!(ops.cleanup_failures, 0);
+    assert_eq!(
+        ops.last_cleanup_failure.as_ref().map(|fault| fault.code.as_str()),
+        Some("cleanup_incomplete")
+    );
+
+    // Runtime-wide degraded state blocks new admission; pending-release blocks
+    // remain counted/charged and no capacity is assumed from them.
+    let att = attachment.as_ref().expect("attachment retained");
+    let snapshot = att.manager.snapshot(Some(&session)).expect("snapshot");
+    assert!(snapshot.budget.pending_release_bytes > 0);
+    assert_eq!(snapshot.pool_counts.active_sequences, 0);
+    assert_eq!(snapshot.pool_counts.pending_release_blocks, 1);
+    assert!(!snapshot.clean);
+    let derived = att.manager.derived();
+    let context = GpuAdmissionContext {
+        operational_state: tracker.state(),
+        operational_generation: tracker.lifecycle_generation(),
+        operational_reason: tracker
+            .last_fault()
+            .map(|fault| format!("{}: {}", fault.code, fault.message)),
+        runtime_initialized: true,
+        execution_usable: true,
+        native_paged_kv_capability: assessment.native_paged_kv_capability,
+        native_paged_kv_reason: assessment.native_paged_kv_reason.clone(),
+        runtime_device: Some(att.runtime.device_snapshot()),
+        configured_device_selector: Some("cuda:0".to_string()),
+        manager_device_matches_runtime: att.manager.device_id() == att.runtime.device_id(),
+        managed_state_consistent: snapshot
+            .consistency
+            .as_ref()
+            .is_none_or(|check| check.ok),
+        block_tokens: att.manager.layout().block_tokens,
+        block_bytes: derived.block_bytes_k + derived.block_bytes_v,
+        context_per_sequence: session.context_length_per_sequence(),
+        sequence_max: session.effective_sequence_max(),
+        active_sequences: Vec::new(),
+        next_free_sequence_slot: att.manager.allocate_sequence_slot(&session).ok(),
+        reusable_free_blocks: snapshot.pool_counts.reusable_blocks,
+        free_blocks: snapshot.pool_counts.free_blocks,
+        blocked_free_blocks: snapshot.pool_counts.blocked_free_blocks,
+        pending_release_blocks: snapshot.pool_counts.pending_release_blocks,
+        budget: snapshot.budget.clone(),
+        eviction_policy: att.manager.eviction_policy(),
+    };
+    let rejected = evaluate_gpu_paged_kv_admission(
+        &context,
+        &GpuPagedKvAdmissionRequest::AllocateBlocks {
+            blocks: 1,
+            device_selector: Some("cuda:0".to_string()),
+        },
+    );
+    assert!(!rejected.accepted);
+    assert_eq!(
+        rejected.rejection.as_ref().unwrap().code,
+        GpuAdmissionRejectionCode::RuntimeNotReady
+    );
+    assert_eq!(rejected.evaluated_state, GpuOperationalState::Degraded);
+    assert!(rejected.pending_release_bytes_reserved > 0);
+
+    // Explicit recovery while the native lease is still held attempts cleanup,
+    // fails, records the failed recovery outcome and stays Degraded.
+    let failed_attempt = tracker.begin_recovery_attempt().expect("recovery attempt");
+    let retry = orchestrate_paged_kv_cleanup(
+        &mut tracker,
+        &mut attachment,
+        Some(&mut session),
+    )
+    .expect_err("recovery cannot finalize while native lease is alive");
+    assert_eq!(retry.stage, GpuCleanupStage::ManagerCleanup);
+    tracker.finish_recovery_attempt(
+        failed_attempt,
+        GpuOperationalState::Degraded,
+        false,
+        "lease still retained native owner views".to_string(),
+    );
+    let ops = tracker.snapshot();
+    assert_eq!(ops.state, GpuOperationalState::Degraded);
+    assert_eq!(ops.cleanup_attempts, 2);
+    assert_eq!(ops.cleanup_incomplete_total, 2);
+    assert_eq!(ops.recovery_attempts, 1);
+    assert_eq!(ops.recovery_successes, 0);
+    assert_eq!(ops.recovery_failures, 1);
+    assert!(ops
+        .last_recovery_outcome
+        .as_ref()
+        .is_some_and(|outcome| !outcome.success));
+
+    // After the native lease drops, explicit recovery drains and verifies
+    // budget/native/runtime state, shuts down deterministically and records
+    // success while preserving prior fault/cleanup diagnostics.
+    drop(lease);
+    let attempt = tracker.begin_recovery_attempt().expect("second attempt");
+    assert_eq!(attempt, 2);
+    let report = orchestrate_paged_kv_cleanup(
+        &mut tracker,
+        &mut attachment,
+        Some(&mut session),
+    )
+    .expect("recovery cleanup succeeds after lease drop")
+    .expect("cleanup report");
+    assert!(report.complete);
+    assert_eq!(report.blocks_remaining, 0);
+    assert_eq!(report.sequences_remaining, 0);
+    assert_eq!(report.budget_after.used_bytes, 0);
+    assert_eq!(report.budget_after.pending_release_bytes, 0);
+    let native_after = report.native_state_after.as_ref().expect("native state");
+    assert_eq!(native_after.registered_blocks, 0);
+    assert_eq!(native_after.active_sequences, 0);
+    assert_eq!(native_after.registry.live_resources, 0);
+    assert_eq!(native_after.registry.copied_bytes, 0);
+    assert!(attachment.is_none(), "verified cleanup consumes attachment");
+    tracker.finish_recovery_attempt(
+        attempt,
+        GpuOperationalState::Degraded,
+        true,
+        "native lease released; verified cleanup/shutdown".to_string(),
+    );
+    let ops = tracker.snapshot();
+    assert_eq!(ops.state, GpuOperationalState::Shutdown);
+    assert_eq!(ops.cleanup_attempts, 3);
+    assert_eq!(ops.cleanup_successes, 1);
+    assert_eq!(ops.cleanup_incomplete_total, 2);
+    assert_eq!(ops.recovery_attempts, 2);
+    assert_eq!(ops.recovery_successes, 1);
+    assert_eq!(ops.recovery_failures, 1);
+    assert_eq!(ops.shutdown_successes, 1);
+    assert!(ops.last_recovery_outcome.as_ref().is_some_and(|outcome| outcome.success));
+    assert!(ops.last_cleanup_failure.is_some());
+
+    // Repeated cleanup after Shutdown is idempotent.
+    let events = ops.transitions_total;
+    let idempotent = orchestrate_paged_kv_cleanup(
+        &mut tracker,
+        &mut attachment,
+        Some(&mut session),
+    )
+    .expect("idempotent cleanup");
+    assert!(idempotent.is_none());
+    let after = tracker.snapshot();
+    assert_eq!(after.state, GpuOperationalState::Shutdown);
+    assert_eq!(after.transitions_total, events);
+    assert_eq!(after.idempotent_cleanup_requests, 1);
+    assert_eq!(after.cleanup_attempts, 3);
+    drop(session);
+    drop(_model);
+}
+
+#[test]
+#[ignore = "requires FORGE_TEST_MODEL=<Qwen2.5-1.5B Q4_0 GGUF>, CUDA R12.4 native build and RTX 3050"]
+fn cuda_paged_kv_r15_sequence_local_failure_isolated_and_sibling_preserved() {
+    let Some(path) = model_path() else {
+        eprintln!("SKIP: model not set");
+        return;
+    };
+    let input = benchmark_input(&path);
+    let plan = cuda_paged_kv_benchmark_plan_with_sequence_max(
+        &path,
+        &input,
+        FlashAttentionMode::Disabled,
+        true,
+        2,
+    )
+    .expect("plan");
+    let config = CudaPagedKvConfig {
+        block_tokens: input.block_tokens,
+        kv_type_k: input.kv_type,
+        kv_type_v: input.kv_type,
+        vram_budget_bytes: None,
+        vram_headroom_bytes: input.vram_headroom_bytes,
+        device_selector: Some("cuda:0".to_string()),
+        max_free_blocks: 0,
+        eviction_policy: CudaPagedKvEvictionPolicy::EvictFreeLru,
+    };
+    let mut service = InferenceService::new(plan)
+        .expect("service")
+        .with_cuda_paged_kv(config)
+        .expect("attach paged KV");
+    service.load().expect("load");
+    service.create_session().expect("session");
+    let reply0 = service
+        .cuda_paged_kv_begin_sequence_prompt("The capital of France is", None, None)
+        .expect("begin seq0");
+    let reply1 = service
+        .cuda_paged_kv_begin_sequence_prompt("The capital of Germany is", None, None)
+        .expect("begin seq1");
+    assert_ne!(reply0.block_ids, reply1.block_ids);
+
+    // Out-of-vocabulary token reaches adapter batch validation after admission
+    // and native capacity setup; it fails only sequence 1, which is cancelled
+    // and verified while the healthy sibling remains mapped/decodable.
+    let error = service
+        .cuda_paged_kv_decode_sequence(1, &[u32::MAX])
+        .expect_err("invalid token decode must fail");
+    let message = error.to_string();
+    assert!(message.contains("isolated sequence 1"), "{message}");
+    assert!(message.contains("sibling sequences preserved"), "{message}");
+    assert!(matches!(error, ServiceError::Execution(_)), "{error:?}");
+
+    let ops = service.cuda_paged_kv_operational_snapshot();
+    assert_eq!(ops.state, GpuOperationalState::Ready);
+    assert!(ops.last_fault.is_none());
+    assert!(ops
+        .last_operation_error
+        .as_ref()
+        .is_some_and(|text| text.contains("isolated sequence 1")));
+    let snapshot = service
+        .cuda_paged_kv_snapshot()
+        .expect("snapshot")
+        .expect("attached");
+    assert_eq!(snapshot.pool_counts.active_sequences, 1);
+    assert_eq!(snapshot.sequences.len(), 1);
+    assert_eq!(snapshot.sequences[0].sequence, 0);
+    assert!(snapshot.consistency.as_ref().is_some_and(|check| check.ok));
+    let sibling = service
+        .cuda_paged_kv_decode_sequence(0, &[reply0.argmax])
+        .expect("healthy sibling still decodes");
+    assert!(!sibling.last_logits.is_empty());
+    let admission = service.cuda_paged_kv_admission_snapshot();
+    assert_eq!(admission.accepted_total, 4);
+    assert_eq!(admission.rejected_total, 0);
+    assert_eq!(admission.boundary_rejections_total, 0);
+
+    service
+        .cuda_paged_kv_cancel_sequence(0)
+        .expect("cancel sibling");
+    let cleanup = service
+        .cuda_paged_kv_cleanup()
+        .expect("cleanup")
+        .expect("cleanup report");
+    assert!(cleanup.complete);
+    assert_eq!(cleanup.budget_after.used_bytes, 0);
+    service.unload();
+}
+
+#[test]
+#[ignore = "requires FORGE_TEST_MODEL=<Qwen2.5-1.5B Q4_0 GGUF>, CUDA R12.4 native build and RTX 3050"]
+fn cuda_paged_kv_r15_read_only_readiness_inspection_reports_uninitialized() {
+    let Some(path) = model_path() else {
+        eprintln!("SKIP: model not set");
+        return;
+    };
+    let input = benchmark_input(&path);
+    let config = CudaPagedKvConfig {
+        block_tokens: input.block_tokens,
+        kv_type_k: input.kv_type,
+        kv_type_v: input.kv_type,
+        vram_budget_bytes: None,
+        vram_headroom_bytes: input.vram_headroom_bytes,
+        device_selector: Some("cuda:0".to_string()),
+        max_free_blocks: 0,
+        eviction_policy: CudaPagedKvEvictionPolicy::EvictFreeLru,
+    };
+    let report = inspect_cuda_paged_kv_readiness(&path, &config, Some("cuda:0"))
+        .expect("read-only readiness inspection");
+    assert_eq!(report.operational_state, GpuOperationalState::Uninitialized);
+    assert!(!report.runtime_initialized);
+    assert!(!report.execution_usable);
+    assert_eq!(
+        report.model_configuration_capability,
+        R12CapabilityState::Supported
+    );
+    assert!(report.layout.is_some());
+    assert_eq!(
+        report.native_paged_kv_capability,
+        R12CapabilityState::RequiresProbe
+    );
+    assert!(!report.admission_evaluated);
+    assert!(report.admission_preflight.is_none());
+    assert!(report.device_discovery.is_some());
+    let discovery = report.device_discovery.as_ref().expect("discovery");
+    assert!(!discovery.runtime_initialized);
+    assert!(!discovery.execution_usable);
+    assert!(discovery.selected_device.is_some());
+    assert_eq!(
+        discovery.native_paged_kv_capability,
+        R12CapabilityState::RequiresProbe
+    );
+    assert!(report
+        .notes
+        .iter()
+        .any(|note| note.contains("does not initialize")));
 }
 
 #[test]

@@ -7,13 +7,21 @@
 //! safely admit, drain, clean up or report shutdown.
 
 use std::collections::VecDeque;
+use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::gpu_runtime::{
-    GpuDeviceSnapshot, R12CapabilityState, R12PagedKvProbeResult,
+use crate::cuda_paged_kv::{
+    layout_for_model, validate_model_preflight, CudaPagedKvAttachment, CudaPagedKvCleanupReport,
+    CudaPagedKvConfig, CudaPagedKvLayoutSnapshot,
 };
+use crate::forgecore::{ForgeCoreModelMetadata, ForgeCoreSession};
+use crate::gpu_runtime::{
+    discover_r12_gpu, GpuDeviceSnapshot, R12CapabilityState, R12GpuDiscoveryReport,
+    R12PagedKvProbeResult,
+};
+use crate::model_architecture::inspect_architecture;
 
 pub const GPU_OPERATIONAL_SCHEMA_VERSION: u32 = 1;
 pub const GPU_OPERATIONAL_HISTORY_CAPACITY: usize = 64;
@@ -933,6 +941,405 @@ impl GpuCapabilityAssessment {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GpuCleanupStage {
+    OperationalGate,
+    ManagerCleanup,
+    NativeVerification,
+    RuntimeShutdown,
+}
+
+impl GpuCleanupStage {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::OperationalGate => "operational_gate",
+            Self::ManagerCleanup => "manager_cleanup",
+            Self::NativeVerification => "native_verification",
+            Self::RuntimeShutdown => "runtime_shutdown",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GpuCleanupFailure {
+    pub error: GpuOperationalError,
+    pub report: Option<CudaPagedKvCleanupReport>,
+    pub stage: GpuCleanupStage,
+}
+
+impl std::fmt::Display for GpuCleanupFailure {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "GPU cleanup failed at stage {}: {}",
+            self.stage.label(),
+            self.error
+        )
+    }
+}
+
+impl std::error::Error for GpuCleanupFailure {}
+
+/// Deterministic cleanup/shutdown orchestration around existing forgeCORE safe
+/// APIs. RAMforge stops admissions first (`Draining`/`CleaningUp`), asks the
+/// manager to unbind/release sequences/blocks, drain pending releases and verify
+/// managed/native consistency and its own budget, verifies public R12 runtime
+/// counters are zero, then calls `GpuRuntime::shutdown`. On incomplete or
+/// unverified cleanup the runtime remains attached and non-ready (`Degraded` or
+/// `Failed`) so a later explicit cleanup/recovery attempt can retry. No native
+/// resource is fabricated or force-freed by RAMforge.
+pub fn orchestrate_paged_kv_cleanup(
+    operational: &mut GpuOperationalTracker,
+    attachment: &mut Option<CudaPagedKvAttachment>,
+    session: Option<&mut ForgeCoreSession>,
+) -> Result<Option<CudaPagedKvCleanupReport>, GpuCleanupFailure> {
+    let state_before = operational.state();
+    if attachment.is_none() {
+        match state_before {
+            GpuOperationalState::Uninitialized | GpuOperationalState::Shutdown => {
+                let _ = operational.begin_cleanup();
+                return Ok(None);
+            }
+            GpuOperationalState::Degraded | GpuOperationalState::Failed => {
+                operational
+                    .begin_cleanup()
+                    .map_err(|error| GpuCleanupFailure {
+                        error,
+                        report: None,
+                        stage: GpuCleanupStage::OperationalGate,
+                    })?;
+                operational
+                    .cleanup_completed(
+                        "no live GPU attachment; failed/degraded state cleared after explicit cleanup"
+                            .to_string(),
+                    )
+                    .map_err(|error| GpuCleanupFailure {
+                        error,
+                        report: None,
+                        stage: GpuCleanupStage::OperationalGate,
+                    })?;
+                return Ok(None);
+            }
+            _ => {
+                return Err(GpuCleanupFailure {
+                    error: GpuOperationalError::LifecycleConflict {
+                        state: state_before,
+                        detail: "cleanup requested without a live attachment outside failed/degraded/shutdown/uninitialized state"
+                            .to_string(),
+                    },
+                    report: None,
+                    stage: GpuCleanupStage::OperationalGate,
+                })
+            }
+        }
+    }
+    operational
+        .begin_cleanup()
+        .map_err(|error| GpuCleanupFailure {
+            error,
+            report: None,
+            stage: GpuCleanupStage::OperationalGate,
+        })?;
+    let attachment_ref = attachment.as_mut().expect("attachment checked above");
+    let had_session = session.is_some();
+    let report = if let Some(session) = session {
+        match attachment_ref.manager.cleanup(session) {
+            Ok(report) if report.complete => Some(report),
+            Ok(report) => {
+                let summary = format!(
+                    "RAMforge paged-KV cleanup incomplete: blocks_remaining={}, sequences_remaining={}, budget_used={}, native_state_present={}, errors={:?}",
+                    report.blocks_remaining,
+                    report.sequences_remaining,
+                    report.budget_after.used_bytes,
+                    report.native_state_after.is_some(),
+                    report.errors
+                );
+                let _ = operational.cleanup_incomplete(summary.clone());
+                let error = GpuOperationalError::CleanupIncomplete {
+                    state: operational.state(),
+                    summary,
+                };
+                return Err(GpuCleanupFailure {
+                    error,
+                    report: Some(report),
+                    stage: GpuCleanupStage::ManagerCleanup,
+                });
+            }
+            Err(error) => {
+                let detail = format!("RAMforge paged-KV manager cleanup failed: {error}");
+                let _ = operational.cleanup_failed("cleanup_failed", "manager_cleanup", detail.clone());
+                let error = GpuOperationalError::CleanupFailed {
+                    state: operational.state(),
+                    stage: "manager_cleanup".to_string(),
+                    detail,
+                };
+                return Err(GpuCleanupFailure {
+                    error,
+                    report: None,
+                    stage: GpuCleanupStage::ManagerCleanup,
+                });
+            }
+        }
+    } else {
+        // The context was already dropped before unload; RAMforge owner records
+        // can be finalized, but native paged-KV observations are unavailable.
+        attachment_ref.manager.finalize_after_context_drop();
+        None
+    };
+
+    // Verify only public native facts that are still available before claiming
+    // successful shutdown. Context-dropped paths explicitly note unavailable
+    // native paged observations rather than fabricating them.
+    match attachment_ref.runtime.stats() {
+        Err(error) => {
+            let detail = format!(
+                "observed R12 runtime stats before shutdown failed: {error}"
+            );
+            let _ = operational.cleanup_failed("cleanup_verification_failed", "native_verification", detail.clone());
+            let error = GpuOperationalError::CleanupFailed {
+                state: operational.state(),
+                stage: "native_verification".to_string(),
+                detail,
+            };
+            return Err(GpuCleanupFailure {
+                error,
+                report,
+                stage: GpuCleanupStage::NativeVerification,
+            });
+        }
+        Ok(stats)
+            if stats.current_owned_bytes != 0
+                || stats.current_registered_bytes != 0
+                || stats.current_device_bytes != 0
+                || stats.inflight_operations != 0
+                || stats.active_leases != 0
+                || stats.active_bindings != 0 =>
+        {
+            let detail = format!(
+                "R12 runtime still reports non-zero state before shutdown: owned={}, registered={}, device={}, active_leases={}, active_bindings={}, inflight_operations={}; retry cleanup after native owners/leases/transfers release (forgeCORE exposes no native force-free/reset API)",
+                stats.current_owned_bytes,
+                stats.current_registered_bytes,
+                stats.current_device_bytes,
+                stats.active_leases,
+                stats.active_bindings,
+                stats.inflight_operations
+            );
+            let _ = operational.cleanup_incomplete(detail.clone());
+            let error = GpuOperationalError::CleanupIncomplete {
+                state: operational.state(),
+                summary: detail,
+            };
+            return Err(GpuCleanupFailure {
+                error,
+                report,
+                stage: GpuCleanupStage::NativeVerification,
+            });
+        }
+        Ok(_) => {}
+    }
+
+    if let Err(error) = attachment_ref.runtime.shutdown() {
+        let detail = format!("R12 runtime shutdown failed after manager cleanup: {error}");
+        let _ = operational.cleanup_failed("shutdown_failed", "runtime_shutdown", detail.clone());
+        let error = GpuOperationalError::CleanupFailed {
+            state: operational.state(),
+            stage: "runtime_shutdown".to_string(),
+            detail,
+        };
+        return Err(GpuCleanupFailure {
+            error,
+            report,
+            stage: GpuCleanupStage::RuntimeShutdown,
+        });
+    }
+
+    *attachment = None;
+    let detail = if had_session {
+        "RAMforge sequences/blocks/pending releases/budget and native observations verified clean; R12 runtime shutdown succeeded"
+            .to_string()
+    } else {
+        "context already dropped; RAMforge owner records finalized and R12 runtime stats/shutdown verified without native paged-KV observations"
+            .to_string()
+    };
+    if let Err(error) = operational.cleanup_completed(detail) {
+        return Err(GpuCleanupFailure {
+            error,
+            report,
+            stage: GpuCleanupStage::RuntimeShutdown,
+        });
+    }
+    Ok(report)
+}
+
+#[derive(Debug, Error, Clone, PartialEq, Eq)]
+pub enum GpuReadinessInspectionError {
+    #[error("model read failed: {0}")]
+    Model(String),
+    #[error("configuration error: {0}")]
+    Configuration(String),
+}
+
+/// Read-only readiness and model/config compatibility report for operators.
+/// It discovers devices through forgeCORE without initializing a runtime,
+/// allocating resources or probing native paged-KV procedures. Live admission
+/// is explicitly marked not evaluated because no live operational/ledger state
+/// exists in a read-only inspection.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CudaPagedKvReadinessReport {
+    pub schema_version: u32,
+    pub model_path: String,
+    pub model_size_bytes: u64,
+    pub tensor_count: usize,
+    pub architecture: Option<crate::model_architecture::ModelArchitecture>,
+    pub config: CudaPagedKvConfig,
+    pub layout: Option<CudaPagedKvLayoutSnapshot>,
+    pub model_configuration_capability: R12CapabilityState,
+    pub model_configuration_reason: Option<String>,
+    pub device_discovery: Option<R12GpuDiscoveryReport>,
+    pub discovery_error: Option<String>,
+    pub selected_cuda_device: Option<GpuDeviceSnapshot>,
+    pub device_readiness_at_discovery: GpuDeviceReadiness,
+    pub operational_state: GpuOperationalState,
+    pub runtime_initialized: bool,
+    pub execution_usable: bool,
+    pub native_paged_kv_capability: R12CapabilityState,
+    pub native_paged_kv_reason: Option<String>,
+    pub admission_evaluated: bool,
+    pub admission_preflight: Option<crate::gpu_admission::GpuAdmissionDecision>,
+    pub admission_note: String,
+    pub loaded_cuda_library_paths: Vec<String>,
+    pub loaded_cuda_library_sha256: Option<String>,
+    pub notes: Vec<String>,
+}
+
+pub fn inspect_cuda_paged_kv_readiness(
+    model_path: &Path,
+    config: &CudaPagedKvConfig,
+    selector: Option<&str>,
+) -> Result<CudaPagedKvReadinessReport, GpuReadinessInspectionError> {
+    config
+        .validate()
+        .map_err(|error| GpuReadinessInspectionError::Configuration(error.to_string()))?;
+    let model_set = ramforge_core::discover_model_set(model_path)
+        .map_err(|error| GpuReadinessInspectionError::Model(error.to_string()))?;
+    let gguf = model_set.merged_model();
+    let architecture = inspect_architecture(&gguf);
+    let metadata = ForgeCoreModelMetadata {
+        n_params: 0,
+        vocab_size: 0,
+        size_bytes: gguf.file_size,
+        context_length: 0,
+        embedding_length: u32::try_from(architecture.embedding_length.unwrap_or(0))
+            .unwrap_or(u32::MAX),
+        layer_count: u32::try_from(architecture.layer_count.unwrap_or(0)).unwrap_or(u32::MAX),
+        head_count: u32::try_from(architecture.head_count.unwrap_or(0)).unwrap_or(u32::MAX),
+        kv_head_count: u32::try_from(architecture.head_count_kv.unwrap_or(0))
+            .unwrap_or(u32::MAX),
+        load_mode: forge_core::ModelLoadMode::Mmap,
+        use_extra_bufts: false,
+        effective_gpu_layers: 0,
+        gpu_transformer_layers: 0,
+        cpu_transformer_layers: 0,
+        output_device_type: String::new(),
+        description: String::new(),
+    };
+    let (model_configuration_capability, model_configuration_reason, layout) =
+        match validate_model_preflight(&gguf, Some(&architecture), config)
+            .and_then(|_| layout_for_model(&metadata, config))
+        {
+            Ok(layout) => match layout.validate() {
+                Ok(derived) => (
+                    R12CapabilityState::Supported,
+                    None,
+                    Some(CudaPagedKvLayoutSnapshot::from_layout(&layout, &derived)),
+                ),
+                Err(error) => (
+                    R12CapabilityState::Unsupported,
+                    Some(error.to_string()),
+                    None,
+                ),
+            },
+            Err(error) => (
+                R12CapabilityState::Unsupported,
+                Some(error.to_string()),
+                None,
+            ),
+        };
+    let effective_selector = selector.or(config.device_selector.as_deref());
+    let (device_discovery, discovery_error, selected_cuda_device, device_readiness, native_paged_kv_capability, native_paged_kv_reason, paths, sha256) =
+        match discover_r12_gpu(effective_selector) {
+            Ok(report) => {
+                let readiness = GpuDeviceReadiness::from_snapshot(
+                    report.selected_device.as_ref(),
+                    false,
+                );
+                let native_capability = report.native_paged_kv_capability;
+                let native_reason = Some(report.native_paged_kv_reason.clone());
+                let paths = report.loaded_cuda_library_paths.clone();
+                let sha256 = report.loaded_cuda_library_sha256.clone();
+                let selected = report.selected_device.clone();
+                (
+                    Some(report),
+                    None,
+                    selected,
+                    readiness,
+                    native_capability,
+                    native_reason,
+                    paths,
+                    sha256,
+                )
+            }
+            Err(error) => {
+                let reason = format!("read-only forgeCORE GPU discovery failed: {error}");
+                (
+                    None,
+                    Some(reason.clone()),
+                    None,
+                    GpuDeviceReadiness::from_snapshot(None, false),
+                    R12CapabilityState::Unavailable,
+                    Some(reason),
+                    Vec::new(),
+                    None,
+                )
+            }
+        };
+    Ok(CudaPagedKvReadinessReport {
+        schema_version: GPU_OPERATIONAL_SCHEMA_VERSION,
+        model_path: model_path.to_string_lossy().into_owned(),
+        model_size_bytes: gguf.file_size,
+        tensor_count: gguf.tensors.len(),
+        architecture: Some(architecture),
+        config: config.clone(),
+        layout,
+        model_configuration_capability,
+        model_configuration_reason,
+        device_discovery,
+        discovery_error,
+        selected_cuda_device,
+        device_readiness_at_discovery: device_readiness,
+        operational_state: GpuOperationalState::Uninitialized,
+        runtime_initialized: false,
+        execution_usable: false,
+        native_paged_kv_capability,
+        native_paged_kv_reason,
+        admission_evaluated: false,
+        admission_preflight: None,
+        admission_note: "live admission requires an initialized service runtime with live ledger/pool observations; read-only inspection does not initialize a GPU runtime or fabricate budget/pool facts"
+            .to_string(),
+        loaded_cuda_library_paths: paths,
+        loaded_cuda_library_sha256: sha256,
+        notes: vec![
+            "Read-only inspection performs forgeCORE device discovery only; it does not initialize a device, open a runtime, allocate memory or probe native R12.4 paged-KV procedures."
+                .to_string(),
+            "model_configuration and device readiness/capability are reported separately; discovery or a compatible model layout does not claim native R12.4 support."
+                .to_string(),
+            "No live operational state, budget ledger or block pool exists in this inspection process; live admission is intentionally not evaluated."
+                .to_string(),
+        ],
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1160,6 +1567,22 @@ mod tests {
             .map(|event| event.event_id)
             .collect();
         assert!(ids.windows(2).all(|pair| pair[0] < pair[1]));
+    }
+
+    #[test]
+    fn readiness_inspection_reports_missing_model_and_configuration_error() {
+        let missing = std::path::Path::new("/definitely/not/a/model.gguf");
+        let error = inspect_cuda_paged_kv_readiness(missing, &CudaPagedKvConfig::default(), None)
+            .expect_err("missing model must fail");
+        assert!(matches!(error, GpuReadinessInspectionError::Model(_)));
+        let mut config = CudaPagedKvConfig::default();
+        config.block_tokens = 0;
+        let error = inspect_cuda_paged_kv_readiness(missing, &config, None)
+            .expect_err("invalid config must fail first");
+        assert!(matches!(
+            error,
+            GpuReadinessInspectionError::Configuration(_)
+        ));
     }
 
     #[test]
