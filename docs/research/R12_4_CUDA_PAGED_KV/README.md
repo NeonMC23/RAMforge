@@ -20,7 +20,13 @@ capacity calculation while retaining the manager allocation boundary as the
 authoritative check. M3.2 validates full-sequence multi-token/multi-fork COW
 execution and lifecycle on the documented Qwen2.5-1.5B/RTX 3050 scope and adds
 explicit sequence unload, drain-failure escalation and shared/private ownership
-visibility. This is a correctness/lifecycle milestone, not a performance claim.
+visibility. M3.3 adds multi-model compatibility and structured operational
+diagnostics: GGUF-authoritative plan/model/geometry checks, attention-layout
+feature classification (MLA/SWA/PLE/soft-cap/ALiBi/heterogeneous/explicit
+dimensions), capacity assessment, preserved rollback diagnostics, and real GPU
+paged-KV/fork/COW evidence for `llama` SmolLM2-135M and `qwen2moe` fixture
+F32/F16/BF16 alongside the Qwen2.5-1.5B `qwen2` baseline. This is a
+correctness/compatibility milestone, not a performance claim.
 
 > R15 continuation: operational state/readiness, admission/preflight, failure
 > isolation, cleanup/recovery orchestration and read-only CLI status are
@@ -31,7 +37,9 @@ visibility. This is a correctness/lifecycle milestone, not a performance claim.
 > admission accounting (M3.1) is in
 > [`M31_COW_AWARE_ADMISSION.md`](M31_COW_AWARE_ADMISSION.md). Full-sequence
 > multi-fork/multi-token COW execution and lifecycle evidence (M3.2) is in
-> [`M32_FULL_SEQUENCE_COW_LIFECYCLE.md`](M32_FULL_SEQUENCE_COW_LIFECYCLE.md). The M1/M2
+> [`M32_FULL_SEQUENCE_COW_LIFECYCLE.md`](M32_FULL_SEQUENCE_COW_LIFECYCLE.md).
+> Multi-model compatibility/diagnostics evidence (M3.3) is in
+> [`M33_MULTI_MODEL_COMPATIBILITY_DIAGNOSTICS.md`](M33_MULTI_MODEL_COMPATIBILITY_DIAGNOSTICS.md). The M1/M2
 > evidence below is historical at the R12.4 pin `c7d80731...`; the current
 > repository dependency pin is forgeCORE R14 `52dd15a...` with `native-r1211`.
 > M2 rejection statements below describe that historical pin, not the current
@@ -446,13 +454,14 @@ hardware evidence only). Remaining gaps/non-claims:
 
 - Quantized KV, MLA/SWA/PLE/multi-position paged attention, mixed CPU/CUDA
   paged placement, async COW commit scheduling, in-flight kernel cancellation
-  and shared stream/event adoption remain unsupported/open; broader real-model
-  and hardware validation beyond the Qwen2.5-1.5B Q4_0 RTX 3050 full-sequence
-  multi-fork evidence in M3.2 remains future work.
-- Broader real-model/hardware validation beyond Qwen2.5-1.5B Q4_0 F16 on
-  RTX 3050; M3.2 adds full-sequence multi-token/multi-fork/lifecycle evidence
-  for that scope, no performance claim is made and no later roadmap stage is
-  marked complete by M3.2.
+  and shared stream/event adoption remain unsupported/open. M3.3 classifies and
+  rejects these metadata features early with structured codes; broader
+  real-model/hardware execution beyond the documented Qwen2.5-1.5B, SmolLM2-135M
+  and qwen2moe fixture scope remains future work.
+- Broader real-model/hardware validation beyond Qwen2.5-1.5B Q4_0 F16,
+  SmolLM2-135M Q4_K_M and tiny-qwen2moe fixture on RTX 3050; Qwen2.5-7B/32B
+  exceed tested 4 GiB device capacity and are metadata/config only. M3.3 makes
+  no performance claim and marks no later roadmap stage complete.
 - Model-level external dense CUDA weights and quantized dense support; R12.2
   remains standalone F32 matrices.
 - Quantized/F16/BF16 CUDA expert hardware validation and a CUDA callback-scoped

@@ -1,0 +1,18 @@
+M3.3 read-only compatibility matrix (observed 2026-12-18; forgeCORE R14 pin 52dd15a; RTX 3050 read-only device total 3974103040 bytes)
+
+Scenario                          arch      layers heads kv ctx_max  artifact_bytes  model_cfg   diagnostic_code                detected_features                                                      capacity_code                                        highest_executed_level
+Qwen2.5-1.5B-Instruct-Q4_0        qwen2     28     12    2  32768    1066227232      supported   supported                      -                                                                      sufficient_artifact_lower_bound                      GPU paged-KV + fork/COW/lifecycle (M3.2/M3 suites)
+SmolLM2-135M-Instruct-Q4_K_M      llama     30     9     3  8192     105454432       supported   supported                      -                                                                      sufficient_artifact_lower_bound                      GPU paged-KV + full-sequence fork/COW/lifecycle
+tiny-qwen2moe fixture             qwen2moe  2      2     2  64       32768           supported   supported                      -                                                                      sufficient_artifact_lower_bound                      GPU paged-KV + fork/COW/lifecycle (F32/F16/BF16)
+Qwen2.5-7B-Instruct-Q4_K_M        qwen2     28     28    4  131072   4683073632      supported   supported                      -                                                                      insufficient_device_total_for_artifact_lower_bound  metadata/config only (not loaded/executed)
+Qwen2.5-Coder-32B-Instruct-Q4_K_M qwen2     64     40    8  131072   19851335872     supported   supported                      -                                                                      insufficient_device_total_for_artifact_lower_bound  metadata/config only (not loaded/executed)
+DeepSeek-Coder-V2-Lite-Q4_K_M     deepseek2 27     16    16 163840   10364416768     unsupported unsupported_architecture       mla,nonstandard_kv_head_dimensions                                     insufficient_device_total_for_artifact_lower_bound  metadata/config rejection only
+GPT-NeoX-20B-Q4_K_M               gptneox   44     64    -  2048     13135032320     unsupported unsupported_architecture       missing_kv_head_metadata                                               insufficient_device_total_for_artifact_lower_bound  metadata/config rejection only
+LFM3-1.7B-Q8_0                    lfm3      24     16    -  262144   1846238496      unsupported unsupported_architecture       sliding_window,heterogeneous_layer_geometry,missing_kv_head_metadata sufficient_artifact_lower_bound                      metadata/config rejection only
+Idol-Q8_0-0.9B                    idol      -      -     -  -        967253440       unsupported unsupported_architecture       missing_head_count_metadata,missing_kv_head_metadata,missing_geometry_metadata sufficient_artifact_lower_bound             metadata/config rejection only
+
+Notes:
+- Read-only discovery did not report initialized current-free bytes (null/unknown); capacity_assessment compares the artifact byte size as a conservative weight-storage lower bound against device total and does not initialize a runtime.
+- "supported" model_configuration means metadata/config geometry passed RAMforge/R14 preflight; it is not execution evidence.
+- Only models with highest_executed_level mentioning GPU paged-KV were executed through the CUDA paged-KV path on this RTX 3050.
+- No model/artifact downloads occurred; non-GGUF/custom phonon files and Whisper audio artifacts were not claimed as supported decoder paged-KV candidates.

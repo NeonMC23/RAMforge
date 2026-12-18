@@ -1,0 +1,57 @@
+M3.3 RTX 3050 validation (forgeCORE R14 52dd15a949915c27042aa3f603487ee4bf8dffba, native-r1211)
+Hardware: NVIDIA GeForce RTX 3050 Laptop GPU, CUDA device 0 (4 GiB class; read-only total 3974103040 bytes)
+Native artifacts: CPU libllama.so.0.5.0 SHA-256 2ecd6269c94a5b8441b59818e39697a407551998fd292bf577dd959208e65a1b;
+CUDA libggml-cuda.so.0.25.1 SHA-256 64c614ddb7d64d018861fc3d6efe36383e2643d6ba6d51a57217736c430cb192
+Executed model families:
+- Qwen2.5-1.5B-Instruct Q4_0 (qwen2) mandatory regression model
+- SmolLM2-135M-Instruct Q4_K_M (llama)
+- tiny-qwen2moe fixture (qwen2moe; F32/F16/BF16)
+Metadata/config boundary inspection only (not loaded/executed):
+- DeepSeek-Coder-V2-Lite-Instruct Q4_K_M (deepseek2), GPT-NeoX-20B Q4_K_M (gptneox),
+  LFM3-1.7B Q8_0 (lfm3), Idol-Q8_0-0.9B (idol), Qwen2.5-7B Q4_K_M (qwen2),
+  Qwen2.5-Coder-32B Q4_K_M (qwen2)
+R11.7 preserved regression model: local DeepSeek-Coder-V2-Lite-Instruct Q4_K_M MoE GGUF
+
+$ cargo test -p ramforge-runtime --test cuda_paged_kv_m33_real --locked -- --ignored --nocapture --test-threads=1
+test cuda_paged_kv_m33_excessive_headroom_fails_cleanly_and_recovers ... ok
+test cuda_paged_kv_m33_full_sequence_cleanup_is_idempotent_after_failure ... ok
+test cuda_paged_kv_m33_llama_full_sequence_fork_cow_lifecycle ... ok
+test cuda_paged_kv_m33_metadata_readiness_boundaries ... ok (6 models inspected)
+test cuda_paged_kv_m33_qwen2moe_fixture_fork_cow_kv_dtypes ... ok (F32/F16/BF16)
+test result: ok. 5 passed; 0 failed; 0 ignored; finished in 6.70s
+
+$ cargo test -p ramforge-runtime --test cuda_paged_kv_m32_real --locked -- --ignored --nocapture --test-threads=1
+test result: ok. 4 passed; 0 failed; 0 ignored; finished in 13.50s (mandatory Qwen2.5-1.5B M3.2 baseline)
+
+$ cargo test -p ramforge-runtime --test cuda_paged_kv_m3_real --locked -- --ignored --nocapture --test-threads=1
+test result: ok. 6 passed; 0 failed; 0 ignored; finished in 5.98s
+
+$ cargo test -p ramforge-runtime --test cuda_paged_kv_real --locked -- --ignored --nocapture --test-threads=1
+test result: ok. 13 passed; 0 failed; 0 ignored; finished in 23.35s (tiny-qwen2moe fixture executed)
+
+$ cargo test -p ramforge-cli --test cuda_paged_status --locked -- --nocapture
+test cuda_paged_status_rejects_missing_model_without_runtime_init ... ok
+test cuda_paged_status_rejects_invalid_kv_and_block_config_without_model_load ... ok
+test result: ok. 2 passed; 0 failed; 1 ignored; finished in 0.20s
+
+$ cargo test -p ramforge-cli --test cuda_paged_status --locked -- --ignored --nocapture --test-threads=1
+test cuda_paged_status_json_is_read_only_and_reports_uninitialized ... ok
+test result: ok. 1 passed; 0 failed; 0 ignored; finished in 0.53s
+CLI JSON and human output include model_diagnostic and capacity_assessment fields/lines.
+
+$ cargo test -p ramforge-runtime --test native_kv_state_real --locked -- --ignored --nocapture --test-threads=1
+test result: ok. 3 passed; 0 failed; 0 ignored; finished in 8.32s
+R11.6 preserved: split logit diff=0e0; greedy_equal_split=true; state_bytes=115432
+
+$ cargo test -p ramforge-runtime --test native_streaming_execution_real --locked -- --ignored --nocapture --test-threads=1
+test result: ok. 1 passed; 0 failed; 0 ignored; finished in 30.28s
+R11.7 preserved: baseline/first/second=[8913]; budget 291117788 -> 0
+
+Numerical tolerances documented in M33_MULTI_MODEL_COMPATIBILITY_DIAGNOSTICS.md:
+- SmolLM2 llama: contiguous adaptive 2*spread+0.25 (small logit scale), top-10 overlap >=7,
+  near-tie argmax rule; same-kernel standalone paged-KV parity <=1e-3.
+- qwen2moe fixture: standalone paged-KV parity <=1e-3 for F32/F16 and <=5e-3 for BF16
+  (observed BF16 tiny-fixture rounding variation), across fork/COW interleaved chunks.
+Failure paths automated: invalid token after automatic COW, low ledger budget admission,
+excessive VRAM headroom init rollback/recovery, unsupported metadata/config rejection.
+Manual validation: NOT TESTED (automated real-GPU evidence only).

@@ -1,0 +1,19 @@
+M3.3 CPU validation (forgeCORE R14 52dd15a949915c27042aa3f603487ee4bf8dffba, native-r1211 build)
+
+$ cargo check --workspace --all-targets --locked
+exit 0; pre-existing workspace warnings only (no new M3.3 warnings)
+
+$ cargo clippy --workspace --all-targets --locked
+exit 0; no new M3.3 warnings in changed code/tests; pre-existing workspace warnings remain
+
+$ cargo test --workspace --locked --lib --tests -- --test-threads=1
+TOTAL across 36 test suites (serial): 1260 passed; 0 failed; 124 ignored
+
+$ cargo test --workspace --locked --lib --tests
+TOTAL across 36 test suites (default parallel): 1260 passed; 0 failed; 124 ignored
+
+New non-ignored coverage includes:
+- cuda_paged_kv compatibility/capacity/binding diagnostic unit tests
+- gpu_operational capacity-assessment classification unit test
+- CLI invalid-KV/block configuration diagnostics without model/runtime load
+Ignored total increased by the 5 new M3.3 real-GPU/metadata tests.
