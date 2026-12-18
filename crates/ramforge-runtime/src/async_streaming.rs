@@ -1854,15 +1854,20 @@ mod tests {
     #[test]
     fn concurrent_loads_complete_and_duplicate_requests_coalesce() {
         let (_model, _source, budget, manager, runtime) = setup(8 * 1024, 1024, 64 * 1024, 2, 8);
+        // Hold a worker until the duplicate is submitted so coalescing does
+        // not race with an already-completed first load on a busy machine.
+        runtime.set_worker_hold(true);
         let first = runtime
             .submit(tensor("blk.0.attn_q.weight"), AsyncLoadOptions::demand())
             .unwrap();
+        runtime.wait_for_held_workers(1);
         let duplicate = runtime
             .submit(tensor("blk.0.attn_q.weight"), AsyncLoadOptions::demand())
             .unwrap();
         assert_eq!(first.request_id(), duplicate.request_id());
         assert!(!first.joined_existing());
         assert!(duplicate.joined_existing());
+        runtime.set_worker_hold(false);
         let tickets = [
             first,
             duplicate,
