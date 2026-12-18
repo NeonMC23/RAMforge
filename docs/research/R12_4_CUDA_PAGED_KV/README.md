@@ -17,8 +17,10 @@ native D2D copy, sequence fork/shared ownership and transactional synchronous
 COW preparation. M3.1 adds COW-aware admission planning so shared/immutable
 pages touched by a decode write reserve COW spare-block demand in the admission
 capacity calculation while retaining the manager allocation boundary as the
-authoritative check. This is a correctness/lifecycle milestone, not a
-performance claim.
+authoritative check. M3.2 validates full-sequence multi-token/multi-fork COW
+execution and lifecycle on the documented Qwen2.5-1.5B/RTX 3050 scope and adds
+explicit sequence unload, drain-failure escalation and shared/private ownership
+visibility. This is a correctness/lifecycle milestone, not a performance claim.
 
 > R15 continuation: operational state/readiness, admission/preflight, failure
 > isolation, cleanup/recovery orchestration and read-only CLI status are
@@ -27,7 +29,9 @@ performance claim.
 > M3 R14 ownership/copy/fork/COW integration and RTX 3050 evidence are in
 > [`M3_R14_OWNERSHIP_AND_COW.md`](M3_R14_OWNERSHIP_AND_COW.md); COW-aware
 > admission accounting (M3.1) is in
-> [`M31_COW_AWARE_ADMISSION.md`](M31_COW_AWARE_ADMISSION.md). The M1/M2
+> [`M31_COW_AWARE_ADMISSION.md`](M31_COW_AWARE_ADMISSION.md). Full-sequence
+> multi-fork/multi-token COW execution and lifecycle evidence (M3.2) is in
+> [`M32_FULL_SEQUENCE_COW_LIFECYCLE.md`](M32_FULL_SEQUENCE_COW_LIFECYCLE.md). The M1/M2
 > evidence below is historical at the R12.4 pin `c7d80731...`; the current
 > repository dependency pin is forgeCORE R14 `52dd15a...` with `native-r1211`.
 > M2 rejection statements below describe that historical pin, not the current
@@ -443,11 +447,12 @@ hardware evidence only). Remaining gaps/non-claims:
 - Quantized KV, MLA/SWA/PLE/multi-position paged attention, mixed CPU/CUDA
   paged placement, async COW commit scheduling, in-flight kernel cancellation
   and shared stream/event adoption remain unsupported/open; broader real-model
-  and hardware validation (beyond the narrow Qwen2.5-1.5B Q4_0 RTX 3050 fork/
-  one-token auto-COW evidence) remains future work.
+  and hardware validation beyond the Qwen2.5-1.5B Q4_0 RTX 3050 full-sequence
+  multi-fork evidence in M3.2 remains future work.
 - Broader real-model/hardware validation beyond Qwen2.5-1.5B Q4_0 F16 on
-  RTX 3050; no performance claim is made and no later roadmap stage is marked
-  complete by M2.
+  RTX 3050; M3.2 adds full-sequence multi-token/multi-fork/lifecycle evidence
+  for that scope, no performance claim is made and no later roadmap stage is
+  marked complete by M3.2.
 - Model-level external dense CUDA weights and quantized dense support; R12.2
   remains standalone F32 matrices.
 - Quantized/F16/BF16 CUDA expert hardware validation and a CUDA callback-scoped

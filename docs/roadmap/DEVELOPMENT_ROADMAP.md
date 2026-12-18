@@ -94,6 +94,7 @@ direction is not merely "run a model", but:
 | R12.4 M2 — Paged-KV policy hardening & ownership coordination | implemented (documented scope) | Extended `CudaPagedKvManager` with free/reserved/mapped/pending-release pool states, unique mutable sequence ownership, table/generation validation, bounded free reuse (`max_free_blocks`), deterministic free-LRU eviction, rejection counters/reasons and owner-`view_count`-verified deferred release. Added bounded audited `DeviceMemoryBudget` transitions and separate-ledger `BudgetCoordinator` combined host/per-device snapshots; service status/diagnostics and multi-sequence begin/decode/finish/cancel/unload APIs; CLI `kv cuda-paged-m2`; explicit GPU COW copy rejection and contract note. Real Qwen2.5-1.5B Q4_0 F16 RTX 3050 evidence: two disjoint interleaved sequences match contiguous baseline tokens, freed blocks reused with assignment generations/counters while sibling stays mapped, LRU eviction, low-budget second-sequence rejection with surviving parity, deferred/lease/quiescence tests, separate host/device accounting and zero residue cleanup. M2 itself had no GPU COW/prefix sharing (later M3 adopts forgeCORE R14 copy/fork/COW), still no quantized KV, MLA/SWA/PLE, arbitrary-model GPU inference, async kernel cancellation, overlap or performance claim. Evidence: `docs/research/R12_4_CUDA_PAGED_KV/results/qwen1_5b_cuda_paged_kv_m2.json` |
 | R12.4 M3 — forgeCORE R14 ownership, release completion and paged-KV copy/fork/COW | implemented (documented scope) | Adopted forgeCORE R14 `52dd15a...` stable APIs through the safe adapter: exact per-resource deferred-release completion (`gpu_paged_kv_release_block_with_completion`, `NativeStreamingReleaseCompletion`) stored per pending block and finalized only on `Destroyed` plus owner-buffer quiescence; native D2D `gpu_paged_kv_copy_block` (zero host staging, targeted waits, D2D accounting/rollback); sequence fork/shared-prefix ownership (`gpu_paged_kv_fork_sequence`, per-block owner sets, native shared-block observations) with public `Memory::copy_seq` native cell-metadata sync for committed model-level prefixes; transactional synchronous COW preparation (`gpu_paged_kv_cow_prepare_write`) with budgeted spare allocation, prevalidation, rollback, private no-op and automatic pre-write COW in `cuda_paged_kv_decode_sequence`. Added service diagnostics/APIs for reserve/release/wait/pending-release/shared/fork/COW; adapted M2 benchmark capability observation. Validated on RTX 3050 with native-r1211 and local Qwen2.5-1.5B Q4_0: M3 real 5/5 (including deterministic sync-failure/stale-placeholder rollback and context-drop completion tests), existing `cuda_paged_kv_real` 13/13 with tiny-qwen2moe fixture executed, CLI status 1/1, workspace CPU libs/tests 1249 passed/0 failed/114 ignored (serial and default parallel). COW is synchronous with targeted waits; no async commit scheduling, in-flight kernel cancellation, host-staged fallback, quantized KV, MLA/SWA/PLE/mixed placement, `Send + Sync` handle claim, full real-model COW decode proof or performance claim. Evidence: `docs/research/R12_4_CUDA_PAGED_KV/M3_R14_OWNERSHIP_AND_COW.md` |
 | R12.4 M3.1 — COW-aware paged-KV admission and budget planning | implemented (documented scope) | Added COW-aware decode admission planning over the existing manager snapshot: `GpuAdmissionCowBlock` metadata derived from live sequence logical mappings plus block ownership (`owners.len()>1`) and native immutable observations; deduplicated physical COW destination demand for planned continuation positions (logical-growth pages require no COW); separate `logical_blocks_required`/`logical_new_blocks`/`cow_blocks_required`/`planned_physical_new_blocks`/`planned_physical_blocks_total` plus reusable-free-block, pending-release and byte accounting; explicit `cow_spare_capacity_insufficient` rejection when COW spare demand is the specific shortfall (preserving existing pending/budget codes); read-only pure planning without new reservation/scheduler or native duplication. Manager/budget allocation boundary remains authoritative and revalidates changed capacity/COW demand. Deterministic CPU tests cover no-shared, one/multiple shared, position/metadata dedup, growth+COW sufficiency, COW-specific shortage, reusable/pending capacity, no-reservation/rollback, concurrent budget competition and non-COW preservation; real RTX 3050 M3 real suite 6/6 including COW-aware admission and allocation-boundary enforcement, `cuda_paged_kv_real` 13/13 with tiny fixture, CLI status 1/1, R11.6 3/3, R11.7 1/1, workspace 1255 passed/0 failed/115 ignored (serial and default parallel). No forgeCORE/root Forge changes, quantized KV, async COW scheduling or hardware fault injection claim; manual validation NOT TESTED. Evidence: `docs/research/R12_4_CUDA_PAGED_KV/M31_COW_AWARE_ADMISSION.md` |
+| R12.4 M3.2 — Full-sequence GPU paged-KV COW execution and lifecycle (`M3.2-A..E`, `M3.2-V`) | implemented (documented scope) | Extended RAMforge integration over the existing R14 APIs without changing forgeCORE: explicit `unload_sequence`/`cuda_paged_kv_unload_sequence` with physical unique-block release, retained sibling ownership, pending-release drain and `sequences_unloaded_total`; finish-sequence drain failures now escalate instead of returning clean `Ok`; additive bounded diagnostics for per-sequence shared/private blocks, reply ownership counts and shared/private mapped pool counts. Stability IDs/acceptance: `M3.2-A` full-sequence multi-token/multi-chunk decode on committed shared prefix and forks with baseline/isolation validation; `M3.2-B` multiple forks, fork-of-mixed-fork, multi-block COW and ownership transitions; `M3.2-C` finish/cancel/unload/fork-destruction orders, failure cleanup and deferred-release lease/quiescence lifecycle; `M3.2-D` read-only COW-aware admission and authoritative budget reconciliation (multi-block COW and `cow_spare_capacity_insufficient`); `M3.2-E` shared/private ownership visibility in diagnostics/replies; `M3.2-V` preserved workspace/CUDA/R11.6/R11.7/CLI regressions. Real RTX 3050 Qwen2.5-1.5B Q4_0 F16 evidence: new `cuda_paged_kv_m32_real` 4/4 (full-sequence fork decode vs contiguous adaptive tolerance/top-10 + standalone paged `1e-3`; multi-fork lifecycle and repeated reuse/unload; multi-block COW admission/failure isolation; shared-fork deferred-release lease quiescence); M3 real 6/6, `cuda_paged_kv_real` 13/13 with tiny fixture, CLI status 1/1, R11.6 3/3, R11.7 1/1, workspace 1255 passed/0 failed/119 ignored serial and default parallel; check/clippy exit 0. No host-staged fallback, quantized KV, MLA/SWA/PLE, mixed placement, async/in-flight cancellation, hardware fault injection, broader model/hardware coverage or performance claim. Manual validation: NOT TESTED. Evidence: `docs/research/R12_4_CUDA_PAGED_KV/M32_FULL_SEQUENCE_COW_LIFECYCLE.md` |
 | R15 — GPU runtime operational reliability & orchestration | implemented (documented scope) | Added RAMforge operational state model (`uninitialized/initializing/ready/degraded/draining/cleaning_up/shutdown/failed`) with bounded transition/fault/recovery history; read-only forgeCORE device discovery and capability/readiness assessment separating discovery, initialization, execution usability and native R12.4 paged-KV probe/context support; typed admission/preflight with conservative pending-release/blocked-free/reusable-block/device-budget checks, reservation-boundary revalidation and counters; sequence-local isolation/consistency verification and Degraded/Failed admission blocking; deterministic staged cleanup/shutdown verification plus explicit recovery outcome tracking; ServiceStatus/diagnostics operational fields and read-only CLI `kv cuda-paged-status`. Preserved M1/M2, R11.6 and R11.7 behavior. Validated on current forgeCORE R14 pin `52dd15a...` with `native-r1211`: workspace serial 1249 passed/0 failed/109 ignored, 13/13 RTX 3050 GPU tests, CLI status ignored 1/1, R11.6 3/3, R11.7 1/1. R15 added no native device reset/context recovery/kernel cancellation or GPU COW itself, and no performance claim; M3 separately adopts the R14 ownership/copy/fork/COW APIs. Evidence: `docs/research/R15_GPU_OPERATIONAL_RELIABILITY/` |
 
 ## 2.2 Current test and evidence baseline
@@ -5781,7 +5782,7 @@ a written technical/evidence case.
 - In-flight interruption: forgeCORE abort contract; native callback is CPU-only
   and CUDA has no abort registration.
 - Native eviction/reclaim: native release API and observation.
-- Controlled CPU/GPU out-of-core streaming: forgeCORE provides R12.0 device primitives and R12.2 standalone F32 dense matrices, and R12.4 model-level external paged KV for the documented scope; M3 integrates R14 paged-KV copy/fork/COW and deferred-release completion, while model-level dense weight streaming, quantized dense support, quantized KV, mixed placement, async COW scheduling and in-flight kernel cancellation remain open. Broader real-model/hardware COW validation and performance evidence remain open RAMforge work.
+- Controlled CPU/GPU out-of-core streaming: forgeCORE provides R12.0 device primitives and R12.2 standalone F32 dense matrices, and R12.4 model-level external paged KV for the documented scope; M3 integrates R14 paged-KV copy/fork/COW and deferred-release completion, and M3.2 validates full-sequence multi-token/multi-fork COW execution and lifecycle on the documented Qwen2.5-1.5B/RTX 3050 scope. Model-level dense weight streaming, quantized dense support, quantized KV, mixed placement, async COW scheduling, in-flight kernel cancellation, broader model/hardware validation and performance evidence remain open RAMforge work.
 - Dynamic weight/KV migration: native relocation API.
 - Expert movement: native expert allocation/transfer API.
 - Multi-GPU: real hardware and per-device capability.
@@ -5858,6 +5859,12 @@ falsely assigning it to R9/R10.
 - R12.4 M3: `docs/research/R12_4_CUDA_PAGED_KV/M3_R14_OWNERSHIP_AND_COW.md`,
   `docs/research/R12_4_CUDA_PAGED_KV/results/m3_rtx3050_tests.log`,
   `docs/research/R12_4_CUDA_PAGED_KV/results/m3_cpu_tests_summary.log`
+- R12.4 M3.1: `docs/research/R12_4_CUDA_PAGED_KV/M31_COW_AWARE_ADMISSION.md`,
+  `docs/research/R12_4_CUDA_PAGED_KV/results/m31_rtx3050_tests.log`,
+  `docs/research/R12_4_CUDA_PAGED_KV/results/m31_cpu_tests_summary.log`
+- R12.4 M3.2: `docs/research/R12_4_CUDA_PAGED_KV/M32_FULL_SEQUENCE_COW_LIFECYCLE.md`,
+  `docs/research/R12_4_CUDA_PAGED_KV/results/m32_rtx3050_tests.log`,
+  `docs/research/R12_4_CUDA_PAGED_KV/results/m32_cpu_tests_summary.log`
 - R15: `docs/research/R15_GPU_OPERATIONAL_RELIABILITY/`,
   `docs/research/R15_GPU_OPERATIONAL_RELIABILITY/results/qwen1_5b_cuda_paged_status.json`,
   `docs/research/R15_GPU_OPERATIONAL_RELIABILITY/results/r15_gpu_tests.log`,
@@ -6028,6 +6035,54 @@ safely if capacity or COW ownership changes after planning. Explicit low-level
 prepare/copy/manager operations are not admission-gated. Hardware evidence is
 automated on RTX 3050; manual validation is **NOT TESTED**. Details:
 `docs/research/R12_4_CUDA_PAGED_KV/M31_COW_AWARE_ADMISSION.md`.
+
+Current verification baseline (R12.4 M3.2 full-sequence GPU paged-KV COW
+execution and lifecycle, 2026-12-18, forgeCORE pin
+`52dd15a949915c27042aa3f603487ee4bf8dffba` with `native-r1211`):
+
+```text
+cargo check --workspace --all-targets --locked
+passed; pre-existing warnings only
+
+cargo clippy --workspace --all-targets --locked
+exit 0; no warnings in changed M3.2 code; pre-existing workspace warnings remain
+
+cargo test --workspace --locked --lib --tests
+1255 passed; 0 failed; 119 ignored
+
+cargo test --workspace --locked --lib --tests -- --test-threads=1
+1255 passed; 0 failed; 119 ignored
+
+cuda_paged_kv_m32_real (real RTX 3050, ignored GPU suite): 4 passed
+cuda_paged_kv_m3_real (real RTX 3050, ignored GPU suite): 6 passed
+cuda_paged_kv_real (real RTX 3050, ignored GPU suite): 13 passed (tiny-qwen2moe fixture executed)
+cuda_paged_status CLI ignored read-only test: 1 passed
+preserved R11.6 Qwen native KV state regression: 3 passed
+preserved R11.7 DeepSeek CPU streaming execution regression: 1 passed
+```
+
+M3.2 acceptance criteria: **M3.2-A** full-sequence multi-token/multi-chunk
+decode on a committed shared prefix and forks must match independent contiguous
+behavior within the documented adaptive tolerance/top-10 overlap and a
+standalone paged-KV baseline within `1e-3`, with source/fork isolation;
+**M3.2-B** multiple forks (including fork of a mixed private/shared fork) must
+share committed prefix pages, COW every touched shared block before mutation,
+and make written destinations private with consistent ownership/generations;
+**M3.2-C** normal finish, cancel, explicit unload, fork destruction orders,
+failure cleanup and deferred release under an active native lease must retain
+only blocks still owned/pending exact completion, release unique blocks, and
+reconcile cleanly (repeated slot reuse included); **M3.2-D** COW-aware
+admission must remain read-only, account separately for logical growth and
+multi-block COW destinations with `cow_spare_capacity_insufficient` rejection,
+and reconcile actual manager/budget allocations; **M3.2-E** diagnostics/replies
+must expose shared/private block ownership and pending/cleanup state without
+parallel telemetry; **M3.2-V** all preserved suites must remain green with
+forgeCORE/Studio untouched. M3.2 adds explicit sequence unload, finish-drain
+failure escalation and additive ownership counts on existing snapshot/reply
+structures. COW remains synchronous/transactional over forgeCORE R14 public
+APIs; hardware asynchronous copy failure and `Failed` release-completion
+injection remain validation gaps. Manual validation is **NOT TESTED**. Details:
+`docs/research/R12_4_CUDA_PAGED_KV/M32_FULL_SEQUENCE_COW_LIFECYCLE.md`.
 
 R7/R8 real hardware tests and transfer measurements are recorded in their
 correction handoffs. R9 has genuine legacy CPU out-of-core evidence; ForgeCore

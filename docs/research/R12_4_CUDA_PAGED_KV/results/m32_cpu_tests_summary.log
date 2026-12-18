@@ -1,0 +1,16 @@
+M3.2 CPU validation (forgeCORE R14 52dd15a949915c27042aa3f603487ee4bf8dffba, native-r1211 build)
+
+$ cargo check --workspace --all-targets --locked
+exit 0; pre-existing workspace warnings only (no new M3.2 warnings)
+
+$ cargo clippy --workspace --all-targets --locked
+exit 0; no warnings in new/changed M3.2 code; pre-existing workspace warnings remain
+
+$ cargo test --workspace --locked --lib --tests
+TOTAL across 35 test binaries (default parallel): 1255 passed; 0 failed; 119 ignored
+
+$ cargo test --workspace --locked --lib --tests -- --test-threads=1
+TOTAL across 35 test binaries (serial): 1255 passed; 0 failed; 119 ignored
+
+Ignored count includes the 4 new M3.2 real-GPU tests in cuda_paged_kv_m32_real.
+No forgeCORE, Studio or root Forge files were modified by M3.2.

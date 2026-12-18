@@ -1,0 +1,41 @@
+M3.2 RTX 3050 validation (forgeCORE R14 52dd15a949915c27042aa3f603487ee4bf8dffba, native-r1211)
+Model: local Qwen2.5-1.5B-Instruct Q4_0 GGUF (1,066,227,232 bytes), F16 KV, block_tokens=3, context=64
+Hardware: NVIDIA GeForce RTX 3050 Laptop GPU, CUDA device 0 (3790 MiB free reported at init)
+Native artifacts: CPU libllama.so.0.5.0 SHA-256 2ecd6269c94a5b8441b59818e39697a407551998fd292bf577dd959208e65a1b;
+CUDA libggml-cuda.so.0.25.1 SHA-256 64c614ddb7d64d018861fc3d6efe36383e2643d6ba6d51a57217736c430cb192
+Tiny fixture (executed for existing M2/M3 fixture test): tiny-qwen2moe.gguf
+R11.7 preserved-suite model: local DeepSeek-Coder-V2-Lite-Instruct Q4_K_M MoE GGUF
+
+$ cargo test -p ramforge-runtime --test cuda_paged_kv_m32_real --locked -- --ignored --nocapture --test-threads=1
+test cuda_paged_kv_m32_full_sequence_fork_decode_isolation_and_baselines ... ok
+test cuda_paged_kv_m32_multiblock_admission_failure_cleanup_isolation ... ok
+test cuda_paged_kv_m32_multiple_forks_unload_and_repeated_lifecycle ... ok
+test cuda_paged_kv_m32_shared_fork_deferred_release_and_lease_quiescence ... ok
+test result: ok. 4 passed; 0 failed; 0 ignored; finished in 14.04s
+
+$ cargo test -p ramforge-runtime --test cuda_paged_kv_m3_real --locked -- --ignored --nocapture --test-threads=1
+test result: ok. 6 passed; 0 failed; 0 ignored; finished in 6.68s
+
+$ cargo test -p ramforge-runtime --test cuda_paged_kv_real --locked -- --ignored --nocapture --test-threads=1
+test result: ok. 13 passed; 0 failed; 0 ignored; finished in 24.16s
+cuda_paged_kv_m2_qwen_benchmark_passes ... ok (tiny-qwen2moe fixture executed)
+cuda_paged_kv_qwen_real_benchmark_passes ... ok
+
+$ cargo test -p ramforge-cli --test cuda_paged_status --locked -- --ignored --nocapture --test-threads=1
+test result: ok. 1 passed; 0 failed; 0 ignored; finished in 0.52s
+cuda paged KV read-only status CLI OK: state=uninitialized runtime_initialized=false admission_evaluated=false
+
+$ cargo test -p ramforge-runtime --test native_kv_state_real --locked -- --ignored --nocapture --test-threads=1
+test result: ok. 3 passed; 0 failed; 0 ignored; finished in 8.94s (R11.6 preserved; split logit diff=0e0, state_bytes=115432)
+
+$ cargo test -p ramforge-runtime --test native_streaming_execution_real --locked -- --ignored --nocapture --test-threads=1
+test result: ok. 1 passed; 0 failed; 0 ignored; finished in 29.26s (R11.7 preserved; budget before 291117788 -> after 0)
+
+M3.2 validation methodology: contiguous disabled-flash baseline with enabled-flash
+spread adaptive tolerance (1.5*spread+0.25), top-10 overlap >=8, near-tie argmax
+reorder allowed only within tolerance; standalone paged-KV baseline max logit diff
+<=1e-3 for every fork/source chunk; behavioral divergence >1e-2 across distinct
+continuations. Failure-injection note: decode failure after successful multi-block
+COW (invalid token) validated; async D2D failure and native Failed completion
+injection remain unavailable through public forgeCORE R14 hooks.
+Manual validation: NOT TESTED (automated real-GPU evidence only).
