@@ -19,16 +19,20 @@ use forge_core::{
 
 pub const R12_GPU_ADAPTER_SCHEMA_VERSION: u32 = 1;
 
-/// Reference R12.4 CUDA artifact recorded by forgeCORE evidence. The runtime
+/// Reference CUDA artifact SHA-256 for the pinned 13-patch native build
+/// (`v0.5.0` plus forgeCORE native patch series at current pin). The runtime
 /// adapter does not reject another independently rebuilt artifact by hash;
 /// build verification records and checks the actual artifact separately.
 pub const R12_4_REFERENCE_CUDA_ARTIFACT_SHA256: &str =
-    "73436fe3d063f07f2764ca8e7a2c1dd4cb7056cad6405b13414d3d9beb90d2fd";
+    "3e7319f0c166835d5d303b1d031ef199c14d1f58ced470caf27b7f1517c74071";
 
 pub const R12_4_NATIVE_UPSTREAM_PIN: &str = "7fe450e19305b828c199d602c23a8337aaa1f03b";
 
-/// forgeCORE R12.4 dependency revision pinned by RAMforge.
-pub const R12_4_FORGECORE_REV: &str = "c7d80731e0aabf830e402f87699c1d6dacb0509f";
+/// forgeCORE dependency revision pinned by RAMforge. Benchmark report fields
+/// emit this current pin; historical campaign evidence records the pin that
+/// each campaign actually executed (for example earlier R12.4 M1 evidence at
+/// `c7d80731e0aabf830e402f87699c1d6dacb0509f`).
+pub const R12_4_FORGECORE_REV: &str = "55166f98327187c45be245c7b734e90555ab2192";
 
 /// Required native procedure symbols for R12.2, R12.3 and R12.4.
 pub const R12_NATIVE_REQUIRED_PROCS: &[&str] = &[

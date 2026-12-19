@@ -9,6 +9,7 @@ Last R15 update: 2026-12-18
 Last M3.4 update: 2026-12-18
 Last NIGHT-CUDA-DEMAND-STREAMING update: 2026-12-19
 Last REAL-MOE-CUDA-VALIDATION update: 2026-12-19
+Last ENGINEERING-STABILIZATION-HARMONIZATION update: 2026-12-19
 Native pin: `7fe450e19305b828c199d602c23a8337aaa1f03b` (forgeCORE 13-patch / 29-file series; patch 0013 adds fallback/coverage counters)
 forgeCORE: `55166f98327187c45be245c7b734e90555ab2192` (NIGHT-CUDA public callback-scoped CUDA demand + fallback contract; earlier R14 `52dd15a...`, M1/M2 `c7d80731...`)
 Root forge: `1ff9cda`
@@ -17,6 +18,19 @@ This document is the single source of truth for RAMforge's current state,
 development sequence, validated capabilities, remaining work, dependencies and
 long-term engineering intent. It must remain usable by a new contributor
 without access to historical conversations.
+
+> **Engineering stabilization & harmonization (2026-12-19):** read-only baseline
+> audit (`F-001..F-022`) and justified P0/P1 remediation on top of `1bb3cfe`
+> covering supervisor/journal ownership and torn-tail integrity, host-staging
+> error propagation and staged-pipeline cleanup, prefix-cache epoch
+> invalidation, continuous release accounting, expert/CUDA dynamic cleanup,
+> static/overwrite quiescence, paged-KV rollback and release ordering, and
+> async streaming cancellation/pin/accounting paths. See
+> [`docs/research/ENGINEERING_STABILIZATION_HARMONIZATION_2026-12-19/`](../research/ENGINEERING_STABILIZATION_HARMONIZATION_2026-12-19/ENGINEERING_STABILIZATION_AUDIT.md)
+> for the baseline, remediation report, async SSD→RAM→VRAM pipeline readiness
+> verdict and cross-repository contract matrix. Notes below remain dated
+> historical milestones; current dependency pin is forgeCORE
+> `55166f98327187c45be245c7b734e90555ab2192`.
 
 ---
 
