@@ -2,18 +2,21 @@
 
 **Campaign tracking:** https://github.com/NeonMC23/RAMforge/issues/11  
 **RAMforge-owned contract handoff:** https://github.com/NeonMC23/RAMforge/issues/10
-(Project #6 item `PVTI_lAHOBCifs84BwXpczhS6AXg`, open/Deferred)  
-**forgeCORE proposed contract:** https://github.com/NeonMC23/forgeCORE/issues/2
-(OPEN/Backlog; not implemented)  
-**RAMforge pin:** forgeCORE R14
-`52dd15a949915c27042aa3f603487ee4bf8dffba` (`native-r1211`), unchanged.  
-**Latest public forgeCORE observed:** `98dfd56e73ace4dd47bbe22f1877c5af538b28ca`
-(20 commits above `52dd15a`, 0 behind; not adopted by RAMforge). No public
-callback-scoped CUDA demand contract exists at either revision.  
+(Project #6 item `PVTI_lAHOBCifs84BwXpczhS6AXg`, open/Deferred; resolution
+comment records the public contract publication and RAMforge adoption)  
+**forgeCORE contract issue:** https://github.com/NeonMC23/forgeCORE/issues/3
+(completed by public revision `55166f9`; related proposed issue #2).  
+**RAMforge final pin / contract revision (updated after verification):** forgeCORE
+`55166f98327187c45be245c7b734e90555ab2192` — public `main` published during
+the campaign, adding callback-scoped CUDA expert demand and native fallback
+observations (`CUDA_EXPERT_DEMAND_STREAMING_CONTRACT_VERSION=1`,
+`EXPERT_FALLBACK_CONTRACT_VERSION=1`, native patch 0013, 13 patches/29 files).
+The earlier pin `52dd15a949915c27042aa3f603487ee4bf8dffba` and initial audit at
+`98dfd56` are preserved in the audit matrix history.  
 **Evidence basis:** [`CONTRACT_AUDIT_MATRIX.md`](CONTRACT_AUDIT_MATRIX.md),
-[`ADAPTER_DESIGN.md`](ADAPTER_DESIGN.md), and existing
-`docs/research/NIGHT_DYNAMIC_EXPERT_2026-12-19/` evidence. Manual validation
-is **NOT TESTED**.
+[`ADAPTER_DESIGN.md`](ADAPTER_DESIGN.md),
+[`results/VALIDATION_SUMMARY.md`](results/VALIDATION_SUMMARY.md). Manual
+validation is **NOT TESTED**.
 
 ## 1. What is needed from forgeCORE before RAMforge can implement active-decode CUDA demand
 
@@ -129,3 +132,25 @@ This campaign therefore records the contract matrix/design, delivers bounded
 RAMforge-owned admission/budget/lifecycle hardening and real RTX 3050
 quiescent-boundary regression evidence, and publishes this handoff through the
 Hub and tracking issue #11 / handoff issue #10.
+
+
+## 5. Resolution — contract published and adopted (`2026-12-19`)
+
+forgeCORE published public revision
+`55166f98327187c45be245c7b734e90555ab2192` with the additive callback-scoped
+CUDA demand contract and native model-storage fallback counters, backed by
+RTX 3050 F32 `tiny-qwen2moe` hardware tests (`cuda_expert_demand_streaming_real`
+3/3) and R12.3/R13/R15 regressions. RAMforge independently inspected the
+public API/docs/native patch/tests, rebuilt a manifest-verified 13-patch native
+toolchain, updated its pin, and implemented the callback-scoped CUDA adapter
+and service integration. RTX 3050 evidence now proves actual post-top-k demand,
+native external consumption (`78` consumptions, `copied_bytes=0`), GPU/CPU
+parity, corrupt-upload sensitivity, fallback zero on full binding and positive
+on partial binding (`9` consumptions/`4608` bytes), failure/stale-generation/
+budget rollback, and zero native/host/device residue.
+
+Remaining non-goals/limitations: non-fixture F32 real-model callback
+validation; F16/BF16/quantized CUDA external-expert parity; async
+SSD→RAM→VRAM overlap; in-flight decode cancellation hardware test;
+performance claim. Manual validation NOT TESTED. The contract requirements
+above are retained as the acceptance specification that was satisfied.

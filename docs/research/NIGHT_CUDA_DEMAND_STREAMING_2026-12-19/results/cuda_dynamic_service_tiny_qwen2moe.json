@@ -1,0 +1,14 @@
+{
+  "callback_resources_registered": 60,
+  "demand_requests": 10,
+  "device_budget_used_after_close": 0,
+  "fallback_bytes": 0,
+  "fallback_consumptions": 0,
+  "host_budget_used_after_close": 0,
+  "label": "service-callback-scoped-cuda-dynamic-expert",
+  "native_consume_total": 60,
+  "native_copied_bytes_total": 0,
+  "token_ids": [
+    8
+  ]
+}

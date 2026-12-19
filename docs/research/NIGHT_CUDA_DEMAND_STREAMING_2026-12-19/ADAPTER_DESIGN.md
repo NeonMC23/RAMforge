@@ -1,11 +1,13 @@
 # NIGHT-CUDA-DEMAND-STREAMING-2026-12-19 — RAMforge adapter design (blocked on public contract)
 
-**Status:** DESIGN / NOT IMPLEMENTED. No callback-scoped CUDA demand API exists
-in the verified public forgeCORE `52dd15a` or `98dfd56` revisions (see
-[`CONTRACT_AUDIT_MATRIX.md`](CONTRACT_AUDIT_MATRIX.md)). This document defines
-the smallest coherent RAMforge integration to build **only after** a verified,
-public, additive forgeCORE contract is published, reviewed, coordinated and
-validated. It does not request or assume private/raw/CUDA FFI access.
+**Status:** **IMPLEMENTED** in `crates/ramforge-runtime/src/cuda_dynamic_expert.rs`
+and integrated through `InferenceService` over the verified public forgeCORE
+contract revision `55166f98327187c45be245c7b734e90555ab2192`
+(`CUDA_EXPERT_DEMAND_STREAMING_CONTRACT_VERSION = 1`,
+`EXPERT_FALLBACK_CONTRACT_VERSION = 1`, patch 0013). This document preserves
+the adapter design that preceded publication (when public `52dd15a`/`98dfd56`
+lacked the contract) and maps it to the implemented seam. It uses only safe
+public `forge-core` APIs, no raw/private CUDA FFI.
 
 ## 1. Target dataflow
 
@@ -217,3 +219,42 @@ No pin change is proposed in this campaign. A later RAMforge adapter requires:
 Until all four hold, RAMforge keeps `52dd15a` unchanged and continues to expose
 only the verified quiescent-boundary CUDA manager plus the existing CPU
 callback path.
+
+
+## 7. Implementation mapping (completed after public contract publication)
+
+Public forgeCORE revision `55166f9` provided the proposed seam as:
+`GpuExpertDemandHandler`, `GpuExpertDemandExecution<'_>`,
+`GpuExpertUploadReport`, `Context::{set,clear}_gpu_expert_demand_handler`,
+`ExpertFallbackObservation`/
+`Context::expert_fallback_observation` / handle `fallback_observation`, and
+native patch 0013 fallback counters. The implemented RAMforge mapping is:
+
+- **Module:** `crates/ramforge-runtime/src/cuda_dynamic_expert.rs` —
+  `CudaDynamicExpertBridge`/`CudaDynamicExpertHandler`, with cached host
+  loading via `ExpertCacheManager` + `SharedMemoryBudget` and separate device
+  reservations via `DeviceMemoryBudget`. `allocate_device_buffer` /
+  `upload_host_bytes` / `register_expert_buffer` / `bind_expert_group` /
+  `unbind_expert_buffer` / `release_expert_buffer_with_completion` are issued
+  exclusively through the callback-scoped public handle.
+- **Adapter:** `forgecore.rs` safe methods for handler install/clear and
+  fallback observations; `inference_service.rs`
+  `with_cuda_dynamic_expert_boundary` + model mismatch/conflict checks +
+  session install/evidence.
+- **Window algorithm:** actual demand -> cache window loading -> per slice
+  device-budget reserve + staging-budget reserve -> callback device allocate/
+  upload report verify -> register observation verify -> commit device budget
+  -> atomic tensor-group bind with generation tracking -> release callback
+  resource observation verification (consume_count > 0 and copied_bytes == 0
+  on completed bound resources) -> fallback observation -> explicit
+  unbind/release-with-completion -> budget finalize only after owner view
+  quiescence/owner release -> cache window complete/cancel.
+- **Diagnostics:** bounded `CudaDynamicExpertStats`/window/resource/fallback
+  snapshots plus `CudaDynamicExpertEvidenceSnapshot` combining bridge, native
+  streaming state/resources and context fallback observation.
+- **Hardware evidence:** RTX 3050 F32 `tiny-qwen2moe` direct + service tests
+  in `tests/cuda_dynamic_expert_real.rs`; results in
+  [`results/VALIDATION_SUMMARY.md`](results/VALIDATION_SUMMARY.md).
+- **Explicit non-goals preserved:** F32 tiny-fixture scope only; no async
+  upload overlap, no performance claim, no quantized/F16/BF16 CUDA claim, no
+  hidden global sync from RAMforge; Manual validation NOT TESTED.

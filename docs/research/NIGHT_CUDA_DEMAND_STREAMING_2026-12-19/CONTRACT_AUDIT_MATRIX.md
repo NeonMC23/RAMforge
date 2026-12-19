@@ -18,6 +18,14 @@ issue https://github.com/NeonMC23/forgeCORE/issues/2 remains
 series; no capability was inferred from API names. Manual validation remains
 NOT TESTED.
 
+> **Post-audit public publication and integration update (`2026-12-19T08:22Z`):**
+> forgeCORE subsequently published public `main`
+> `55166f98327187c45be245c7b734e90555ab2192` (3 commits above `98dfd56`:
+> `115aac5` callback-scoped CUDA expert demand + native fallback counters,
+> `1be6327` non-owning internal runtime views, `55166f9` docs/evidence). The
+> sections below preserve the initial T+30 audit at `52dd15a`/`98dfd56`.
+> Section 5 records the verified public contract update and RAMforge adoption.
+
 ## 1. Contract matrix
 
 | Capability | Pinned `52dd15a` | Public `98dfd56` | Verified public source / test facts | RAMforge integration implication |
@@ -77,3 +85,35 @@ Therefore RAMforge must not implement an active-decode CUDA demand adapter
 against private or unpublished APIs. It should keep the pin unchanged and
 deliver the adapter design plus the concrete forgeCORE contract handoff in
 this evidence directory and https://github.com/NeonMC23/RAMforge/issues/10.
+
+
+## 5. Public contract update — `55166f98327187c45be245c7b734e90555ab2192` (adopted by RAMforge)
+
+After the initial audit, forgeCORE published public `main` at
+`55166f98327187c45be245c7b734e90555ab2192` (public compare
+`52dd15a...55166f9`: 23 commits ahead, 0 behind; tree
+`b553a9d2b781b3328baf583a88a68d48a0f099df`; public branches only `main`;
+RAMforge audited exact public source/docs/tests/evidence and rebuilt the
+13-patch / 29-file native toolchain). forgeCORE issue #3 final report is the
+public handoff. RAMforge updated its pin to this revision and implemented
+`cuda_dynamic_expert.rs` + service integration + RTX 3050 validation.
+
+| Capability | `55166f9` verified public contract / evidence | RAMforge integration result |
+|---|---|---|
+| Callback-scoped CUDA demand notification | **Available:** `GpuExpertDemandHandler` (`on_expert_demand`/`on_expert_release`), `GpuExpertDemandExecution<'_>`, `Context::set_gpu_expert_demand_handler` / `clear_gpu_expert_demand_handler`; GPU-offloaded model + `gpu_expert_streaming_open` required; synchronous decode-thread after `ffn_moe_topk-<layer>` sync, before routed CUDA `MUL_MAT_ID`; Rust lifetime keeps handle callback-scoped; reentrancy/sole-active context enforced; forgeCORE RTX 3050 tests 3/3 passed. | Implemented `DynamicCudaExpertBridge` handler installed by `install_on_session`/`InferenceService`; real 12-window direct test + 10-window service test recorded actual demand. |
+| Expert identity and selection | **Available:** existing `ExpertDemandRequest` fields (`execution_generation`, `layer`, `selected_experts`, `unique_experts`, `n_expert_used`, `n_tokens`) delivered on CUDA decode; callback handle binds per tensor group. | RAMforge builds per-layer routed tensor metadata from GGUF descriptors (F32-only validated scope) and selects actual unique experts per demand; no pre-decode full-model bind. |
+| Device-buffer allocation/upload | **Available:** `execution.allocate_device_buffer(byte_len)`, `upload_host_bytes(&target, offset, bytes)` -> targeted default-stream H2D + temporary pinned staging, returns `GpuExpertUploadReport`; no global sync; native `copied_bytes=0`; `register_expert_buffer`/`bind_expert_group` inside callback; runtime non-owning internal views fixed in `1be6327`. | RAMforge reserves device budget before allocation and host staging budget before upload; uses callback upload helper only; verifies observation/report; tracks explicit upload bytes/wait; strict 0-copy native accounting. |
+| Binding while decode active | **Available:** callback handle `bind_expert_group`/`unbind_expert_group`/`unbind_expert_buffer`/`release_expert_buffer(_with_completion)` accepted for sole active/in-flight context inside native callback; stale/duplicate/invalid rejected atomically; forgeCORE 3/3 hardware tests include atomic replacement/probe cleanup. | Implemented in `on_expert_demand` per window with generation tracking; injected stale binding rejected with zero residue; real parity/corruption evidence proves active-decode bind consumption. |
+| Synchronization/completion/leases | **Available:** callback H2D targeted wait (stream_wait_ns in report); `GpuExpertDemandExecution` state/observation/resources/fallback; `release_expert_buffer_with_completion` returns exact `NativeStreamingReleaseCompletion`; deferred release completion query/wait semantics; sole-context/conditional mutation gate. No async SSD→RAM→VRAM overlap or in-flight decode cancellation API is claimed. | RAMforge uses H2D report and exact release completions; explicit owner view-count/lease quiescence, strict release, pending-release list/drain and mandatory buffered balance; no hidden global sync; preserves R12.0 device budget separation. |
+| Unbind and deferred release | **Available:** callback handle unbind/release-with-completion; auto trampoline cleanup unbinds/releases callback-window resources on demand error/panic/release completion; public test explicit completion `is_destroyed()==true`, auto cleanup zero residue. | RAMforge explicitly unbinds/releases each resource, finalizes device budget only after completion+dissociation/owner release, retains pending completions if deferred; tests cover normal/budget/post-bind failure/stale cleanup. |
+| Cancellation/failure rollback | **Available:** contract reports error/panic in demand rolls back callback-created resources and aborts decode; release callback runs on `Completed`/`Cancelled`; auto-cleanup after handler; release error/panic cleanup; sole-context task `Busy` in forgeCORE test. | RAMforge injected post-bind failure and stale generation roll back cache/native/budgets to zero; release handler implements both outcomes; adapter-specific Cancelled hardware trigger not separately tested (forgeCORE test covers contract safety). |
+| Native external consumption counters | **Available:** per-resource `consume_count`, `NativeStreamingState.total_consumptions`, `copied_bytes=0`; native patch 0010/0013; forgeCORE test 27 external consumptions in 28 resources with probe untouched. | RAMforge evidence: 96 callback resources, 78 native consumptions total across 12 windows, every bound completed resource consumed, `native_copied_bytes_total=0`; service 60 consumptions/60 resources. |
+| Native model-storage fallback counters | **Available (new):** `EXPERT_FALLBACK_CONTRACT_VERSION=1`, `ExpertFallbackObservation`/`ExpertFallbackTensorObservation`, `Context::expert_fallback_observation`, `GpuExpertDemandExecution::fallback_observation`; native patch 0013 creates tracked slots and counts actual selected model-storage fallback; forgeCORE partial test 13 fallback/6656 bytes then 25 cumulative, full binding 0. | RAMforge evidence: full binding fallback `0/0`, partial binding (`max_experts_per_tensor=1`) fallback **9/4608** with per-tensor byte arithmetic and 6 bound external consumptions; subsequent full binding kept fallback unchanged while external consumption increased. |
+| Supported dtypes/hardware | **F32 RTX 3050 `tiny-qwen2moe`** hardware-validated for CUDA callback demand (forgeCORE tests 3/3 plus R12.3 4/4); F16/BF16/quantized callback CUDA explicitly unclaimed (descriptor validator supports set but no hardware proof). | RAMforge rejects non-F32 routed metadata before budget/device work; hardware evidence limited to F32 tiny fixture; CPU R11.8 DeepSeek Q4_K_M real regression on new pin passed (3/3). |
+
+**Revised verdict:** The public `55166f9` contract is sufficient for a bounded,
+safe RAMforge callback-scoped CUDA demand integration in the validated F32
+`tiny-qwen2moe` scope. Remaining gaps/non-goals (non-fixture F32 real-model
+validation, F16/BF16/quantized CUDA callback, async SSD→RAM→VRAM overlap,
+in-flight cancellation, performance) remain separate; no claim beyond tested
+scope.

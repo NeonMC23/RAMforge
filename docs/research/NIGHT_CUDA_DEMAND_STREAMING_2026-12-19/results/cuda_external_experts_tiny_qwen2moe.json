@@ -8,7 +8,7 @@
   "consumed_resources": 15,
   "consumed_resources_after_corrupt": 15,
   "corrupt_max_logit_diff": 0.04974506,
-  "elapsed_ms": 208,
+  "elapsed_ms": 201,
   "model_architecture": "qwen2moe ?B (guessed) all F32",
   "native_consume_total": 30,
   "native_copied_bytes": 0,

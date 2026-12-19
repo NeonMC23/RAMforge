@@ -1,6 +1,6 @@
 # forgeCORE → RAMforge integration contract
 
-**Status:** current reference (2026-12-18; forgeCORE R14 dependency pin with R12.4 CUDA paged-KV M1/M2 hardening, R15 GPU operational orchestration and M3 R14 ownership/copy/fork/COW integration).
+**Status:** current reference (2026-12-19; forgeCORE `55166f98...` dependency pin with callback-scoped CUDA expert demand and native fallback observations, preserving prior R14/R15/R12.4 CUDA paged-KV integration and M3 R14 ownership/copy/fork/COW behavior).
 
 RAMforge consumes the safe Rust facade of the independent
 [forgeCORE](https://github.com/NeonMC23/forgeCORE) repository. This document
@@ -14,7 +14,7 @@ RAMforge declares one direct forgeCORE dependency in the workspace manifest:
 
 ```toml
 [workspace.dependencies]
-forge-core = { git = "https://github.com/NeonMC23/forgeCORE.git", rev = "52dd15a949915c27042aa3f603487ee4bf8dffba", package = "forge-core" }
+forge-core = { git = "https://github.com/NeonMC23/forgeCORE.git", rev = "55166f98327187c45be245c7b734e90555ab2192", package = "forge-core" }
 ```
 
 - The revision is an **immutable full 40-character commit SHA**, not a branch
@@ -31,6 +31,11 @@ forge-core = { git = "https://github.com/NeonMC23/forgeCORE.git", rev = "52dd15a
 - R14 supplies the stable ownership extension used by M3:
   `NATIVE_STREAMING_RELEASE_COMPLETION_CONTRACT_VERSION = 1` and
   `CUDA_PAGED_KV_OWNERSHIP_CONTRACT_VERSION = 1`.
+- Public revision `55166f98...` adds callback-scoped CUDA external-expert
+  demand (`CUDA_EXPERT_DEMAND_STREAMING_CONTRACT_VERSION = 1`) and native
+  model-storage fallback observations (`EXPERT_FALLBACK_CONTRACT_VERSION = 1`,
+  native patch 0013 / 13-patch 29-file series) without changing prior public
+  contract versions.
 - The pin is guarded by
   `crates/ramforge-runtime/tests/forgecore_dependency_contract.rs`.
 

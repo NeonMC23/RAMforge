@@ -26,7 +26,7 @@
   "corrupt_max_logit_diff": 1.8157065e-05,
   "dynamic_token0_argmax": 28,
   "dynamic_token1_argmax": 18,
-  "elapsed_ms": 16,
+  "elapsed_ms": 8,
   "external_bytes_outstanding": 0,
   "external_bytes_peak": 3072,
   "external_bytes_released_total": 27648,
