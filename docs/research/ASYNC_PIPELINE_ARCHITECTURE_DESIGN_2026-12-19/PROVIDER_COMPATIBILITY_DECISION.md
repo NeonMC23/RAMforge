@@ -1,9 +1,9 @@
 # Provider Compatibility Decision — RAMforge Pin `55166f9` vs forgeCORE Public `635cc40`
 
-**Campaign:** `ASYNC-PIPELINE-ARCHITECTURE-DESIGN` — RAMforge workstream  
-**Status:** **PROPOSED RECOMMENDATION / NO PIN CHANGE AUTHORIZED OR PERFORMED**  
-**Inspected revisions:** RAMforge `main` `49b25214df0058e1ce81e680a4f1c01e24190ead` (pin `55166f98327187c45be245c7b734e90555ab2192`); forgeCORE public `main` `635cc40de1f7661694439f9933b3e6122aa7c35c` (code/contract baseline `55166f98327187c45be245c7b734e90555ab2192`, read-only reference).  
-**Native substrate:** upstream llama.cpp/ggml `v0.5.0` `7fe450e19305b828c199d602c23a8337aaa1f03b`. RAMforge pinned tree: 13 forgeCORE patches / 29 changed files (last patch 0013; verifier expectations reported at that revision). forgeCORE public `main`: 14 patches / 29 changed files after additive `0014-paged-kv-metadata-stream-ordering.patch`.  
+**Campaign:** `ASYNC-PIPELINE-ARCHITECTURE-DESIGN` — RAMforge workstream
+**Status:** **PROPOSED RECOMMENDATION / NO PIN CHANGE AUTHORIZED OR PERFORMED**
+**Observed state:** RAMforge `main` `dc84cb1c407ef203de552696f7566408e9e75de2` (docs design publication; `49b25214df0058e1ce81e680a4f1c01e24190ead` base) pin `55166f98327187c45be245c7b734e90555ab2192`; forgeCORE public `main` at architecture inspection `635cc40de1f7661694439f9933b3e6122aa7c35c` (code/contract baseline `55166f98327187c45be245c7b734e90555ab2192`, read-only) and later docs-only independent provider proposal at `fe7bb2efc0de59d41c35396fd2b084b581fc2ed4`. Initial stabilization/tree observations are dated to the inspected commits below; no forgeCORE or RAMforge code/pin/native changes were made here.
+**Native substrate:** upstream llama.cpp/ggml `v0.5.0` `7fe450e19305b828c199d602c23a8337aaa1f03b`. RAMforge pinned tree: 13 forgeCORE patches / 29 changed files (last patch 0013; verifier expectations reported at that revision). forgeCORE public `main`: 14 patches / 29 changed files after additive `0014-paged-kv-metadata-stream-ordering.patch`.
 **Manual validation:** **NOT TESTED**. No builds, tests, native replay, pin/lock edits, model loads or hardware runs were executed in this design mission.
 
 ## 1. Decision summary
@@ -18,6 +18,8 @@
 | Explicit recommendation | **Keep the current pin `55166f9` during this bounded architecture-design phase. Before any async contract or pipeline implementation (and before overlap work relies on corrected native lifecycle/ordering), conduct a separately authorized RAMforge provider-adoption phase to adopt forgeCORE `635cc40` (or an independently verified equivalent) with a rebuilt/verified 14-patch native tree and regression validation. Otherwise implementation relying on those corrected behaviors remains NO-GO / requires explicit documented risk acceptance in a separate decision.** |
 
 > **Boundary of this recommendation:** it is not authorization to change the pin, build, tests, lockfile, native verifier, patches, or runtime code. It is a proposal for a separate decision/phase. Design documents are written to be **baseline-conditional**: statements about corrected provider behavior describe public `635cc40`, not what RAMforge currently builds at `55166f9`.
+
+**Provider-side corroboration observed after initial inspection:** forgeCORE's docs-only independent proposal at `fe7bb2efc0de59d41c35396fd2b084b581fc2ed4` includes `docs/PROVIDER_COMPATIBILITY_DECISION.md`, whose explicit outcome is **`ADOPTION REQUIRED BEFORE IMPLEMENTATION`** (rejecting `CURRENT PIN SUFFICIENT`/`CONDITIONAL` and explaining fixture/RTX matrix, native rebuild steps and risk). This independently aligns with RAMforge's recommendation: keep pin during design, separately authorize provider adoption/native rebuild/validation before implementation relies on corrected provider behavior. No pin/native change is made or authorized here.
 
 ## 2. Exact provider change set above pin
 

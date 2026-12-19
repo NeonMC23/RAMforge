@@ -40,10 +40,13 @@ without access to historical conversations.
 > [`docs/research/ASYNC_PIPELINE_ARCHITECTURE_DESIGN_2026-12-19/`](../research/ASYNC_PIPELINE_ARCHITECTURE_DESIGN_2026-12-19/RAMFORGE_ARCHITECTURE.md).
 > This is architecture/documentation only: no async pipeline, scheduler,
 > prefetch engine, transfer job/queue, API/ABI, pin/native code or runtime
-> behavior is implemented or authorized. Shared boundary elements remain
-> proposed/unresolved pending forgeCORE response; bounded design remains GO
-> WITH PREREQUISITES and contract/pipeline/overlap/production implementation
-> remains NO-GO. Current dependency pin remains forgeCORE
+> behavior is implemented or authorized. forgeCORE's independent proposal at
+> `fe7bb2ef...` has been compared preliminarily; most semantics align with
+> conditions, while host-staging ownership, shutdown/drain handshake and
+> explicit D2D scope remain unresolved and exclusions remain provisional
+> pending complete provider response and mutual acknowledgment. Bounded design
+> remains GO WITH PREREQUISITES and contract/pipeline/overlap/production
+> implementation remains NO-GO. Current dependency pin remains forgeCORE
 > `55166f98327187c45be245c7b734e90555ab2192`, with provider-main `635cc40`
 > fixes/native patch 0014 not adopted; no milestone below is advanced by this
 > design record.
