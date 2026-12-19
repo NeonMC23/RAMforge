@@ -2338,6 +2338,9 @@ impl CudaPagedKvManager {
             || completion_failed.is_some()
             || !owner_quiescent;
         if must_wait {
+            // Transition the budget reservation before mutating block state
+            // so a failed transition cannot leave the block ledger divergent.
+            self.budget.mark_pending_release(reservation_id)?;
             let tick = self.next_tick();
             if let Some(block) = self.blocks.get_mut(&block_id) {
                 block.state = CudaPagedKvBlockState::PendingRelease;
@@ -2348,7 +2351,6 @@ impl CudaPagedKvManager {
                 block.last_used_tick = tick;
                 block.reuse_rejection_reason = Some("pending deferred release".to_string());
             }
-            self.budget.mark_pending_release(reservation_id)?;
             self.counters.blocks_pending_release_deferred_total = self
                 .counters
                 .blocks_pending_release_deferred_total
@@ -2361,19 +2363,20 @@ impl CudaPagedKvManager {
             return Ok(outcome);
         }
         // Native deferred-release completion reports Destroyed and owner
-        // buffers are quiescent. Drop owners before finalizing the budget.
+        // buffers are quiescent. Transition and finalize the budget before
+        // removing the block so a failed transition cannot orphan the charge.
         self.counters.release_completions_destroyed_total = self
             .counters
             .release_completions_destroyed_total
             .saturating_add(1);
         self.budget.mark_pending_release(reservation_id)?;
+        self.budget.finalize_release(reservation_id)?;
         let removed = self.blocks.remove(&block_id).ok_or_else(|| {
             CudaPagedKvError::Internal("block disappeared during release".to_string())
         })?;
         drop(removed.release_completion);
         drop(removed.owner_k);
         drop(removed.owner_v);
-        self.budget.finalize_release(reservation_id)?;
         self.counters.blocks_released_physical_total = self
             .counters
             .blocks_released_physical_total
@@ -2532,6 +2535,7 @@ impl CudaPagedKvManager {
             return Ok(0);
         }
         let mut finalized = 0u32;
+        let mut errors = Vec::new();
         for (block_id, reservation_id, _bytes) in pending {
             let Some(block) = self.blocks.get(&block_id) else {
                 continue;
@@ -2541,24 +2545,35 @@ impl CudaPagedKvManager {
             };
             let observation = completion.query();
             if let NativeStreamingReleaseState::Failed(message) = &observation.state {
-                return Err(CudaPagedKvError::Native(format!(
+                // Keep this block pending/charged, but do not wedge draining of
+                // other pending blocks behind one failed completion.
+                errors.push(format!(
                     "pending release completion for block {block_id} failed: {message}"
-                )));
+                ));
+                continue;
             }
             if !observation.destroyed || !self.owner_buffers_quiescent(block) {
+                continue;
+            }
+            if let Err(error) = self.budget.finalize_release(reservation_id) {
+                errors.push(format!(
+                    "finalize pending release budget for block {block_id}: {error}"
+                ));
                 continue;
             }
             self.counters.release_completions_destroyed_total = self
                 .counters
                 .release_completions_destroyed_total
                 .saturating_add(1);
-            let removed = self.blocks.remove(&block_id).ok_or_else(|| {
-                CudaPagedKvError::Internal("pending block disappeared during drain".to_string())
-            })?;
+            let Some(removed) = self.blocks.remove(&block_id) else {
+                errors.push(format!(
+                    "pending block {block_id} disappeared during drain after budget finalization"
+                ));
+                continue;
+            };
             drop(removed.release_completion);
             drop(removed.owner_k);
             drop(removed.owner_v);
-            self.budget.finalize_release(reservation_id)?;
             self.counters.blocks_released_physical_total = self
                 .counters
                 .blocks_released_physical_total
@@ -2568,6 +2583,12 @@ impl CudaPagedKvManager {
                 .blocks_pending_release_drained_total
                 .saturating_add(1);
             finalized = finalized.saturating_add(1);
+        }
+        if !errors.is_empty() {
+            return Err(CudaPagedKvError::Native(format!(
+                "pending release drain completed {finalized} block(s) with errors: {}",
+                errors.join("; ")
+            )));
         }
         Ok(finalized)
     }
@@ -4000,10 +4021,18 @@ impl CudaPagedKvManager {
                     binding.block_id
                 ))
             })?;
-            let natively_immutable = session
-                .gpu_paged_kv_resource_observation(binding.resource_id, binding.resource_generation)
-                .map(|observation| observation.observation.immutable)
-                .unwrap_or(false);
+            let natively_immutable = match session.gpu_paged_kv_resource_observation(
+                binding.resource_id,
+                binding.resource_generation,
+            ) {
+                Ok(observation) => observation.observation.immutable,
+                Err(error) => {
+                    return Err(map_forge_gpu_error(
+                        "observe COW source block",
+                        error,
+                    ));
+                }
+            };
             if block.owners.len() > 1 || natively_immutable {
                 needed.insert(binding.block_id, binding.clone());
             }
@@ -4208,8 +4237,8 @@ impl CudaPagedKvManager {
                 && native_report.sequence.generation == record.generation
                 && native_report.sequence.block_ids == record.block_ids()
                 && native_report.sequence.committed_tokens == record.committed_tokens;
-            let restore_status = if native_table_unchanged {
-                "not-needed (native table unchanged)".to_string()
+            let (restore_status, restore_verified) = if native_table_unchanged {
+                ("not-needed (native table unchanged)".to_string(), true)
             } else {
                 match native_report.sequence.generation.checked_add(1) {
                     Some(restore_generation) => match session.gpu_paged_kv_bind_sequence(
@@ -4223,13 +4252,28 @@ impl CudaPagedKvManager {
                             if let Some(updated) = self.sequences.get_mut(&sequence) {
                                 updated.generation = restore_generation;
                             }
-                            format!("restored_generation={restore_generation}")
+                            (format!("restored_generation={restore_generation}"), true)
                         }
-                        Err(error) => format!("restore_failed={error}"),
+                        Err(error) => (format!("restore_failed={error}"), false),
                     },
-                    None => "restore_failed=sequence generation overflow".to_string(),
+                    None => ("restore_failed=sequence generation overflow".to_string(), false),
                 }
             };
+            if !restore_verified {
+                // Native may still reference the allocated destination blocks
+                // from its partially committed table. Physically releasing
+                // them here would leave dangling native references and budget
+                // ownership divergence; retain them tracked fail-closed.
+                return Err(CudaPagedKvError::Internal(format!(
+                    "forgeCORE COW result did not match manager preconditions (changed={}, expected_blocks={:?}, native_blocks={:?}, host_staging_bytes={}); restore={restore_status}; rollback skipped: retained {} allocated destination block(s) {:?} for unverified native table",
+                    native_report.changed,
+                    expected_block_ids,
+                    native_report.sequence.block_ids,
+                    native_report.host_staging_bytes,
+                    allocated.len(),
+                    allocated
+                )));
+            }
             let rollback = self.rollback_reserved_blocks(session, &allocated);
             return Err(CudaPagedKvError::Internal(format!(
                 "forgeCORE COW result did not match manager preconditions (changed={}, expected_blocks={:?}, native_blocks={:?}, host_staging_bytes={}); restore={restore_status}; rollback errors: {}",

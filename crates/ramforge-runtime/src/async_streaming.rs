@@ -552,6 +552,14 @@ impl AsyncWeightRuntime {
         }
 
         if let Some(existing) = scheduler.in_flight.get(&unit).cloned() {
+            if existing.cancel.load(Ordering::SeqCst) {
+                // Never coalesce fresh demand into a request that is already
+                // being cancelled: the worker will abort it and the new caller
+                // would inherit a cancellation it never requested.
+                return Err(WeightStreamingError::AsyncFailure(format!(
+                    "weight unit {unit} has a cancelled in-flight request; retry after cancellation completes"
+                )));
+            }
             let upgraded = options.priority == LoadPriority::Demand && existing.upgrade_to_demand();
             if upgraded {
                 existing
@@ -824,6 +832,14 @@ fn lock_budget(
         }
         other => WeightStreamingError::Budget(other.to_string()),
     })
+}
+
+fn lock_manager(
+    manager: &Arc<Mutex<WeightStreamingManager>>,
+) -> MutexGuard<'_, WeightStreamingManager> {
+    manager
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 #[derive(Clone)]
@@ -1429,14 +1445,45 @@ fn process_job(
             admission_limit,
         ) {
             Ok(AsyncReservationOutcome::Resident(report)) => {
-                finish_terminal_locked(
-                    &mut scheduler,
-                    entry,
-                    AsyncRequestState::Resident,
-                    Ok(report),
-                    0,
-                    Instant::now(),
-                );
+                // A coalesced request may find the unit already resident when
+                // the worker reserves it; apply pin_on_publish exactly like
+                // the immediate-hit path so expert-window pins stay balanced.
+                let pin_count = entry.pin_on_publish.load(Ordering::SeqCst);
+                let mut pinned = 0u32;
+                let mut pin_error = None;
+                for _ in 0..pin_count {
+                    match manager_guard.pin(&entry.unit) {
+                        Ok(()) => pinned = pinned.saturating_add(1),
+                        Err(error) => {
+                            pin_error = Some(error.to_string());
+                            break;
+                        }
+                    }
+                }
+                if let Some(error) = pin_error {
+                    for _ in 0..pinned {
+                        let _ = manager_guard.unpin(&entry.unit);
+                    }
+                    finish_terminal_locked(
+                        &mut scheduler,
+                        entry,
+                        AsyncRequestState::Failed,
+                        Err(format!(
+                            "pin resident weight unit on coalesced publish: {error}"
+                        )),
+                        0,
+                        Instant::now(),
+                    );
+                } else {
+                    finish_terminal_locked(
+                        &mut scheduler,
+                        entry,
+                        AsyncRequestState::Resident,
+                        Ok(report),
+                        0,
+                        Instant::now(),
+                    );
+                }
                 None
             }
             Err(error) => {
@@ -1505,130 +1552,162 @@ fn process_job(
             }
         }
     };
-    let Some((mut reserved, staging_reused)) = prepared else {
+    let Some((reserved, staging_reused)) = prepared else {
         return;
     };
     #[cfg(test)]
     core.wait_if_test_held(entry);
 
-    if entry.cancel.load(Ordering::SeqCst) {
-        abort_and_finish(
-            core,
-            entry,
-            manager,
-            budget,
-            reserved,
-            total_bytes,
-            AsyncRequestState::Cancelled,
-            Err("cancelled before read".to_string()),
-            Instant::now(),
-        );
-        return;
-    }
-    let buffer = &mut staging
-        .as_mut()
-        .expect("staging buffer exists for reserved async load")
-        .buffer;
-    let read_result = catch_unwind(AssertUnwindSafe(|| {
-        read_plan_into_buffers(
-            &entry.plan,
-            source,
-            buffer,
-            &mut reserved.data,
-            Some(&entry.cancel),
-        )
-    }));
-    match read_result {
-        Ok(Ok(io)) => {
-            let mut scheduler = lock_scheduler(core);
-            let mut budget_guard = match lock_budget(budget) {
-                Ok(guard) => guard,
-                Err(error) => {
-                    finish_terminal_locked(
-                        &mut scheduler,
-                        entry,
-                        AsyncRequestState::Failed,
-                        Err(error.to_string()),
-                        total_bytes,
-                        Instant::now(),
-                    );
-                    return;
-                }
-            };
-            let mut manager_guard = match manager.lock() {
-                Ok(guard) => guard,
-                Err(_) => {
-                    finish_terminal_locked(
-                        &mut scheduler,
-                        entry,
-                        AsyncRequestState::Failed,
-                        Err("weight cache lock poisoned".to_string()),
-                        total_bytes,
-                        Instant::now(),
-                    );
-                    return;
-                }
-            };
-            if entry.cancel.load(Ordering::SeqCst) {
-                let discarded = manager_guard
-                    .abort_async_reserved(reserved, &mut budget_guard)
-                    .unwrap_or(total_bytes);
-                finish_terminal_locked(
-                    &mut scheduler,
-                    entry,
-                    AsyncRequestState::Cancelled,
-                    Err("cancelled during read".to_string()),
-                    discarded,
-                    Instant::now(),
-                );
-            } else {
-                let pin_count = entry.pin_on_publish.load(Ordering::SeqCst);
-                let load_ns = elapsed_ns(job_started);
-                match manager_guard.publish_async_reserved(
-                    reserved,
-                    io,
-                    load_ns,
-                    &mut budget_guard,
-                    pin_count,
-                    staging_reused,
-                ) {
-                    Ok(report) => {
-                        finish_terminal_locked(
-                            &mut scheduler,
-                            entry,
-                            AsyncRequestState::Resident,
-                            Ok(report),
-                            0,
-                            Instant::now(),
-                        );
-                    }
+    let mut reserved = Some(reserved);
+    let processing = catch_unwind(AssertUnwindSafe(|| {
+        if entry.cancel.load(Ordering::SeqCst) {
+            abort_and_finish(
+                core,
+                entry,
+                manager,
+                budget,
+                reserved.take().expect("reserved weight unit available"),
+                total_bytes,
+                AsyncRequestState::Cancelled,
+                Err("cancelled before read".to_string()),
+                Instant::now(),
+            );
+            return;
+        }
+        let buffer = &mut staging
+            .as_mut()
+            .expect("staging buffer exists for reserved async load")
+            .buffer;
+        let read_result = catch_unwind(AssertUnwindSafe(|| {
+            read_plan_into_buffers(
+                &entry.plan,
+                source,
+                buffer,
+                &mut reserved
+                    .as_mut()
+                    .expect("reserved weight unit available during read")
+                    .data,
+                Some(&entry.cancel),
+            )
+        }));
+        match read_result {
+            Ok(Ok(io)) => {
+                let mut scheduler = lock_scheduler(core);
+                let mut budget_guard = match lock_budget(budget) {
+                    Ok(guard) => guard,
                     Err(error) => {
-                        finish_terminal_locked(
-                            &mut scheduler,
+                        drop(scheduler);
+                        let reserved = reserved.take().expect("reserved weight unit available");
+                        abort_and_finish(
+                            core,
                             entry,
+                            manager,
+                            budget,
+                            reserved,
+                            total_bytes,
                             AsyncRequestState::Failed,
                             Err(error.to_string()),
-                            total_bytes,
                             Instant::now(),
                         );
+                        return;
+                    }
+                };
+                let mut manager_guard = lock_manager(manager);
+                if entry.cancel.load(Ordering::SeqCst) {
+                    let reserved = reserved.take().expect("reserved weight unit available");
+                    let discarded = manager_guard
+                        .abort_async_reserved(reserved, &mut budget_guard)
+                        .unwrap_or(total_bytes);
+                    finish_terminal_locked(
+                        &mut scheduler,
+                        entry,
+                        AsyncRequestState::Cancelled,
+                        Err("cancelled during read".to_string()),
+                        discarded,
+                        Instant::now(),
+                    );
+                } else {
+                    let pin_count = entry.pin_on_publish.load(Ordering::SeqCst);
+                    let load_ns = elapsed_ns(job_started);
+                    let reserved = reserved.take().expect("reserved weight unit available");
+                    match manager_guard.publish_async_reserved(
+                        reserved,
+                        io,
+                        load_ns,
+                        &mut budget_guard,
+                        pin_count,
+                        staging_reused,
+                    ) {
+                        Ok(report) => {
+                            finish_terminal_locked(
+                                &mut scheduler,
+                                entry,
+                                AsyncRequestState::Resident,
+                                Ok(report),
+                                0,
+                                Instant::now(),
+                            );
+                        }
+                        Err(error) => {
+                            finish_terminal_locked(
+                                &mut scheduler,
+                                entry,
+                                AsyncRequestState::Failed,
+                                Err(error.to_string()),
+                                total_bytes,
+                                Instant::now(),
+                            );
+                        }
                     }
                 }
             }
+            Ok(Err(WeightStreamingError::Cancelled(message))) => {
+                abort_and_finish(
+                    core,
+                    entry,
+                    manager,
+                    budget,
+                    reserved.take().expect("reserved weight unit available"),
+                    total_bytes,
+                    AsyncRequestState::Cancelled,
+                    Err(message),
+                    Instant::now(),
+                );
+            }
+            Ok(Err(error)) => {
+                abort_and_finish(
+                    core,
+                    entry,
+                    manager,
+                    budget,
+                    reserved.take().expect("reserved weight unit available"),
+                    total_bytes,
+                    AsyncRequestState::Failed,
+                    Err(error.to_string()),
+                    Instant::now(),
+                );
+            }
+            Err(_) => {
+                abort_and_finish(
+                    core,
+                    entry,
+                    manager,
+                    budget,
+                    reserved.take().expect("reserved weight unit available"),
+                    total_bytes,
+                    AsyncRequestState::Failed,
+                    Err("worker panicked while reading weight unit".to_string()),
+                    Instant::now(),
+                );
+                let mut scheduler = lock_scheduler(core);
+                scheduler.stats.worker_panics = scheduler.stats.worker_panics.saturating_add(1);
+            }
         }
-        Ok(Err(WeightStreamingError::Cancelled(message))) => {
-            abort_and_finish(
-                core,
-                entry,
-                manager,
-                budget,
-                reserved,
-                total_bytes,
-                AsyncRequestState::Cancelled,
-                Err(message),
-                Instant::now(),
-            );
-        }
-        Ok(Err(error)) => {
+    }));
+    if processing.is_err() {
+        // A panic after reservation but before publish/abort would otherwise
+        // drop the reservation without releasing charges; abort it fail-closed.
+        if let Some(reserved) = reserved.take() {
             abort_and_finish(
                 core,
                 entry,
@@ -1637,28 +1716,24 @@ fn process_job(
                 reserved,
                 total_bytes,
                 AsyncRequestState::Failed,
-                Err(error.to_string()),
+                Err("worker panicked while finalizing weight unit".to_string()),
                 Instant::now(),
             );
         }
-        Err(_) => {
-            abort_and_finish(
-                core,
+        let mut scheduler = lock_scheduler(core);
+        scheduler.stats.worker_panics = scheduler.stats.worker_panics.saturating_add(1);
+        if !lock_status(entry).state.is_terminal() {
+            finish_terminal_locked(
+                &mut scheduler,
                 entry,
-                manager,
-                budget,
-                reserved,
-                total_bytes,
                 AsyncRequestState::Failed,
-                Err("worker panicked while reading weight unit".to_string()),
+                Err("worker panicked while finalizing weight unit".to_string()),
+                0,
                 Instant::now(),
             );
-            let mut scheduler = lock_scheduler(core);
-            scheduler.stats.worker_panics = scheduler.stats.worker_panics.saturating_add(1);
         }
     }
 }
-
 #[allow(clippy::too_many_arguments)]
 fn abort_and_finish(
     core: &Arc<RuntimeCore>,
@@ -1673,12 +1748,17 @@ fn abort_and_finish(
 ) {
     let mut scheduler = lock_scheduler(core);
     let discarded = {
-        match (lock_budget(budget), manager.lock()) {
-            (Ok(mut budget_guard), Ok(mut manager_guard)) => manager_guard
-                .abort_async_reserved(reserved, &mut budget_guard)
-                .unwrap_or(total_bytes),
-            _ => total_bytes,
-        }
+        let mut budget_guard = match lock_budget(budget) {
+            Ok(guard) => guard,
+            Err(_) => {
+                finish_terminal_locked(&mut scheduler, entry, state, error, total_bytes, now);
+                return;
+            }
+        };
+        let mut manager_guard = lock_manager(manager);
+        manager_guard
+            .abort_async_reserved(reserved, &mut budget_guard)
+            .unwrap_or(total_bytes)
     };
     finish_terminal_locked(&mut scheduler, entry, state, error, discarded, now);
 }

@@ -1217,7 +1217,7 @@ impl WeightStreamingManager {
         for (segment_index, segment) in plan.segments.iter().enumerate() {
             let name = format!("{}:unit:{}:{}", self.charge_prefix, id, segment_index);
             if let Err(error) = budget.allocate(name.clone(), segment.bytes) {
-                release_charge_names_or_panic(budget, &charge_names);
+                release_charge_names_best_effort(budget, &charge_names);
                 self.stats.load_failures = self.stats.load_failures.saturating_add(1);
                 return Err(WeightStreamingError::Budget(error.to_string()));
             }
@@ -1226,7 +1226,7 @@ impl WeightStreamingManager {
         let data = match allocate_unit_buffers(plan) {
             Ok(data) => data,
             Err(error) => {
-                release_charge_names_or_panic(budget, &charge_names);
+                release_charge_names_best_effort(budget, &charge_names);
                 self.stats.load_failures = self.stats.load_failures.saturating_add(1);
                 return Err(error);
             }
@@ -1266,31 +1266,38 @@ impl WeightStreamingManager {
             evicted_bytes,
         } = reserved;
         let bytes = plan.total_bytes;
-        let record = self.reserved_units.get(&id).ok_or_else(|| {
-            WeightStreamingError::Accounting(format!(
+        let Some(record) = self.reserved_units.remove(&id) else {
+            drop(data);
+            return Err(WeightStreamingError::Accounting(format!(
                 "reserved weight unit '{id}' missing before publish"
-            ))
-        })?;
-        let charge_bytes = record
+            )));
+        };
+        let charge_check = record
             .charge_names
             .iter()
             .try_fold(0u64, |total, name| {
                 let charge = budget.get(name).ok_or_else(|| {
-                    WeightStreamingError::Accounting(format!(
+                    format!(
                         "reserved weight unit '{id}' charge '{name}' missing before publish"
-                    ))
+                    )
                 })?;
                 total.checked_add(charge).ok_or_else(|| {
-                    WeightStreamingError::Accounting(format!(
-                        "reserved weight unit '{id}' charge total overflow"
-                    ))
+                    format!("reserved weight unit '{id}' charge total overflow")
                 })
-            })?;
-        if record.bytes != bytes || charge_bytes != bytes {
-            return Err(WeightStreamingError::Accounting(format!(
+            });
+        let accounting_problem = match charge_check {
+            Ok(charge_bytes) if record.bytes == bytes && charge_bytes == bytes => None,
+            Ok(charge_bytes) => Some(format!(
                 "reserved weight unit '{id}' accounting mismatch: reserved {}, charges {charge_bytes}, plan {bytes}",
                 record.bytes
-            )));
+            )),
+            Err(message) => Some(message),
+        };
+        if let Some(message) = accounting_problem {
+            self.stats.reserved_bytes = self.stats.reserved_bytes.saturating_sub(record.bytes);
+            drop(data);
+            release_charge_names_best_effort(budget, &record.charge_names);
+            return Err(WeightStreamingError::Accounting(message));
         }
         if data.len() != plan.segments.len()
             || data
@@ -1298,21 +1305,13 @@ impl WeightStreamingManager {
                 .zip(plan.segments.iter())
                 .any(|(buffer, segment)| buffer.len() as u64 != segment.bytes)
         {
-            let record = self
-                .reserved_units
-                .remove(&id)
-                .expect("reserved record validated above");
             self.stats.reserved_bytes = self.stats.reserved_bytes.saturating_sub(record.bytes);
             drop(data);
-            release_charge_names_or_panic(budget, &record.charge_names);
+            release_charge_names_best_effort(budget, &record.charge_names);
             return Err(WeightStreamingError::Accounting(format!(
                 "reserved weight unit '{id}' buffer sizes do not match plan"
             )));
         }
-        let record = self
-            .reserved_units
-            .remove(&id)
-            .expect("reserved record validated above");
         let mut segments = Vec::with_capacity(plan.segments.len());
         for (segment, buffer) in plan.segments.iter().zip(data) {
             segments.push(ResidentWeightSegment {
@@ -1405,47 +1404,37 @@ impl WeightStreamingManager {
     ) -> Result<u64, WeightStreamingError> {
         let id = reserved.id.clone();
         let bytes = reserved.plan.total_bytes;
-        let record = self.reserved_units.get(&id).ok_or_else(|| {
-            WeightStreamingError::Accounting(format!(
+        let Some(record) = self.reserved_units.remove(&id) else {
+            return Err(WeightStreamingError::Accounting(format!(
                 "reserved weight unit '{id}' missing before abort"
-            ))
-        })?;
-        let charge_bytes = record
+            )));
+        };
+        let charge_check = record
             .charge_names
             .iter()
             .try_fold(0u64, |total, name| {
                 let charge = budget.get(name).ok_or_else(|| {
-                    WeightStreamingError::Accounting(format!(
-                        "reserved weight unit '{id}' charge '{name}' missing before abort"
-                    ))
+                    format!("reserved weight unit '{id}' charge '{name}' missing before abort")
                 })?;
                 total.checked_add(charge).ok_or_else(|| {
-                    WeightStreamingError::Accounting(format!(
-                        "reserved weight unit '{id}' charge total overflow"
-                    ))
+                    format!("reserved weight unit '{id}' charge total overflow")
                 })
-            })?;
-        if record.bytes != bytes || charge_bytes != bytes {
-            return Err(WeightStreamingError::Accounting(format!(
-                "reserved weight unit '{id}' accounting mismatch before abort"
-            )));
-        }
-        let record = self
-            .reserved_units
-            .remove(&id)
-            .expect("reserved record validated above");
+            });
+        let accounting_problem = match charge_check {
+            Ok(charge_bytes) if record.bytes == bytes && charge_bytes == bytes => None,
+            Ok(charge_bytes) => Some(format!(
+                "reserved weight unit '{id}' accounting mismatch before abort: reserved {}, charges {charge_bytes}, plan {bytes}",
+                record.bytes
+            )),
+            Err(message) => Some(message),
+        };
         drop(reserved.data);
         drop(reserved.plan);
-        release_charge_names_or_panic(budget, &record.charge_names);
-        self.stats.reserved_bytes = self
-            .stats
-            .reserved_bytes
-            .checked_sub(bytes)
-            .ok_or_else(|| {
-                WeightStreamingError::Accounting(
-                    "reserved async byte accounting underflow".to_string(),
-                )
-            })?;
+        release_charge_names_best_effort(budget, &record.charge_names);
+        self.stats.reserved_bytes = self.stats.reserved_bytes.saturating_sub(record.bytes);
+        if let Some(message) = accounting_problem {
+            return Err(WeightStreamingError::Accounting(message));
+        }
         Ok(bytes)
     }
 
@@ -1880,7 +1869,7 @@ fn load_plan_into_memory(
     for (segment_index, segment) in plan.segments.iter().enumerate() {
         let name = format!("{charge_prefix}:unit:{id}:{segment_index}");
         if let Err(error) = budget.allocate(name.clone(), segment.bytes) {
-            release_charge_names_or_panic(budget, &charge_names);
+            release_charge_names_best_effort(budget, &charge_names);
             return Err(WeightStreamingError::Budget(error.to_string()));
         }
         charge_names.push(name);
@@ -1889,7 +1878,7 @@ fn load_plan_into_memory(
     let mut loaded_data = match allocate_unit_buffers(plan) {
         Ok(data) => data,
         Err(error) => {
-            release_charge_names_or_panic(budget, &charge_names);
+            release_charge_names_best_effort(budget, &charge_names);
             return Err(error);
         }
     };
@@ -1897,7 +1886,7 @@ fn load_plan_into_memory(
         Ok(io) => io,
         Err(error) => {
             drop(loaded_data);
-            release_charge_names_or_panic(budget, &charge_names);
+            release_charge_names_best_effort(budget, &charge_names);
             return Err(error);
         }
     };
@@ -1931,16 +1920,11 @@ fn release_charge_or_panic(budget: &mut MemoryBudget, name: &str) {
     });
 }
 
-fn release_charge_names_or_panic(budget: &mut MemoryBudget, names: &[String]) {
+fn release_charge_names_best_effort(budget: &mut MemoryBudget, names: &[String]) {
     for name in names {
-        if budget.get(name).is_none() {
-            panic!("weight streaming charge '{name}' disappeared during cleanup");
+        if budget.get(name).is_some() {
+            let _ = budget.release(name);
         }
-    }
-    for name in names {
-        budget.release(name).unwrap_or_else(|error| {
-            panic!("failed to release weight streaming charge '{name}': {error}")
-        });
     }
 }
 

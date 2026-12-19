@@ -1380,39 +1380,55 @@ impl KvCacheManager {
                 };
                 let new_slot_id = state.blocks[&new_block_id].physical_slot;
                 let copy_bytes = {
+                    // Validate the old slot and destination slot geometry before
+                    // taking either slot's buffers; after the take, every path
+                    // below must restore the destination buffers (no early `?`).
+                    let (expected_key_len, expected_value_len) = {
+                        let old_slot = state.slots.get(&old_slot_id).ok_or_else(|| {
+                            KvError::AccountingDrift(format!(
+                                "old slot {old_slot_id} missing during copy-on-write"
+                            ))
+                        })?;
+                        (old_slot.key.len(), old_slot.value.len())
+                    };
                     let (mut new_key, mut new_value) = {
                         let new_slot = state.slots.get_mut(&new_slot_id).ok_or_else(|| {
                             KvError::AccountingDrift(format!(
                                 "new slot {new_slot_id} missing during copy-on-write"
                             ))
                         })?;
-                        (
-                            std::mem::take(&mut new_slot.key),
-                            std::mem::take(&mut new_slot.value),
-                        )
-                    };
-                    let bytes = {
-                        let old_slot = state.slots.get(&old_slot_id).ok_or_else(|| {
-                            KvError::AccountingDrift(format!(
-                                "old slot {old_slot_id} missing during copy-on-write"
-                            ))
-                        })?;
-                        if new_key.len() != old_slot.key.len()
-                            || new_value.len() != old_slot.value.len()
+                        if new_slot.key.len() != expected_key_len
+                            || new_slot.value.len() != expected_value_len
                         {
                             return Err(KvError::AccountingDrift(format!(
                                 "slot size mismatch during copy-on-write from {old_slot_id} to {new_slot_id}"
                             )));
                         }
+                        (
+                            std::mem::take(&mut new_slot.key),
+                            std::mem::take(&mut new_slot.value),
+                        )
+                    };
+                    let bytes = if let Some(old_slot) = state.slots.get(&old_slot_id) {
                         new_key.copy_from_slice(&old_slot.key);
                         new_value.copy_from_slice(&old_slot.value);
                         (old_slot.key.len() + old_slot.value.len()) as u64
+                    } else {
+                        // Old slot was validated immediately before the take;
+                        // restore destination buffers defensively if it vanished.
+                        if let Some(new_slot) = state.slots.get_mut(&new_slot_id) {
+                            new_slot.key = new_key;
+                            new_slot.value = new_value;
+                        }
+                        return Err(KvError::AccountingDrift(format!(
+                            "old slot {old_slot_id} disappeared during copy-on-write"
+                        )));
                     };
-                    let new_slot = state.slots.get_mut(&new_slot_id).ok_or_else(|| {
-                        KvError::AccountingDrift(format!(
+                    let Some(new_slot) = state.slots.get_mut(&new_slot_id) else {
+                        return Err(KvError::AccountingDrift(format!(
                             "new slot {new_slot_id} missing after copy-on-write"
-                        ))
-                    })?;
+                        )));
+                    };
                     new_slot.key = new_key;
                     new_slot.value = new_value;
                     bytes
@@ -3277,7 +3293,11 @@ mod tests {
         file.write_all(&buffer).unwrap();
         file.flush().unwrap();
         let source = Arc::new(GgufDataSource::open(file.path()).unwrap());
-        let budget = Arc::new(SharedMemoryBudget::new(6 * 1024).unwrap());
+        // 5 KiB keeps the KV budget bound below max_blocks (16 * 256 = 4 KiB
+        // plus at least one worker's staging/resident charge) regardless of
+        // whether one or both workers retain staging buffers, so this test
+        // deterministically observes budget exhaustion rather than capacity.
+        let budget = Arc::new(SharedMemoryBudget::new(5 * 1024).unwrap());
         let weights = Arc::new(Mutex::new(
             WeightStreamingManager::new(WeightStreamingConfig {
                 resident_capacity_bytes: 4 * 1024,

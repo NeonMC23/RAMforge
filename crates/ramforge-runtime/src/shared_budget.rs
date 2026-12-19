@@ -87,9 +87,13 @@ impl SharedMemoryBudget {
     }
 
     pub(crate) fn lock_budget(&self) -> Result<MutexGuard<'_, MemoryBudget>, SharedBudgetError> {
-        self.inner
+        // Recover the ledger lock after a panic so cleanup/rollback paths can
+        // still release charges instead of permanently leaking reservations
+        // behind a one-time poison.
+        Ok(self
+            .inner
             .lock()
-            .map_err(|_| SharedBudgetError::LockPoisoned)
+            .unwrap_or_else(|poisoned| poisoned.into_inner()))
     }
 
     pub fn total_bytes(&self) -> Result<u64, SharedBudgetError> {
@@ -236,6 +240,25 @@ mod tests {
         assert_eq!(bytes(BudgetCategory::Other), 100);
         assert_eq!(budget.release("kv:layer:0").unwrap(), 350);
         assert_eq!(budget.available_bytes().unwrap(), 550);
+    }
+
+    #[test]
+    fn shared_budget_recovers_lock_after_closure_panic_for_cleanup() {
+        let budget = SharedMemoryBudget::new(100).unwrap();
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = budget.with_budget(|ledger| {
+                ledger.allocate("cleanup:charge", 40).unwrap();
+                panic!("injected closure panic while holding budget");
+            });
+        }));
+        assert!(panicked.is_err());
+        assert_eq!(
+            budget.get("cleanup:charge").unwrap(),
+            Some(40),
+            "ledger remains inspectable after poison recovery"
+        );
+        assert_eq!(budget.release("cleanup:charge").unwrap(), 40);
+        assert_eq!(budget.used_bytes().unwrap(), 0);
     }
 
     #[test]
