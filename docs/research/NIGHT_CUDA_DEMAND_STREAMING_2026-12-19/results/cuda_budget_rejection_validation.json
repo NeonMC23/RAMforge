@@ -1,0 +1,29 @@
+{
+  "budget_capacity_bytes": 512,
+  "budget_rejections": 1,
+  "cleanup_budget_release_count": 1,
+  "cleanup_budget_used_bytes": 0,
+  "cleanup_complete": true,
+  "final_native_bound_resources": 0,
+  "final_native_live_resources": 0,
+  "first_resource_live": 1,
+  "first_resource_registered_total": 1,
+  "label": "cuda-external-expert-budget-rejection",
+  "layer": 0,
+  "n_expert": 4,
+  "notes": [
+    "real RTX 3050 tiny-qwen2moe F32 quiescent-boundary admission test",
+    "validation rejects occur before budget/device/native mutation",
+    "second valid slice is rejected by DeviceMemoryBudget before allocation/upload/registration while first live slice remains intact",
+    "cleanup releases the only admitted slice and returns native/budget residue to zero",
+    "not callback-scoped CUDA demand-time loading; manual validation NOT TESTED"
+  ],
+  "rejected_budget_commit_count": 1,
+  "rejected_budget_peak_used_bytes": 512,
+  "rejected_budget_rejection_count": 1,
+  "rejected_budget_reservation_count": 1,
+  "rejected_budget_used_bytes": 512,
+  "slice_bytes": 512,
+  "tensor_name": "blk.0.ffn_gate_exps.weight",
+  "validation_requests_rejected": 6
+}

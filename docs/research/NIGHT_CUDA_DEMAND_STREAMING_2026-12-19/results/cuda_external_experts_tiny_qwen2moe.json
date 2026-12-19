@@ -1,0 +1,33 @@
+{
+  "baseline_cpu_token_argmax": 18,
+  "baseline_gpu_token_argmax": 18,
+  "budget_used_bytes_after_cleanup": 0,
+  "budget_used_bytes_after_release": 10240,
+  "budget_used_bytes_registered": 12288,
+  "cleanup_complete": true,
+  "consumed_resources": 15,
+  "consumed_resources_after_corrupt": 15,
+  "corrupt_max_logit_diff": 0.04974506,
+  "elapsed_ms": 208,
+  "model_architecture": "qwen2moe ?B (guessed) all F32",
+  "native_consume_total": 30,
+  "native_copied_bytes": 0,
+  "native_state_after_cleanup": "live=0 bound=0 consumed=30 copied=0 destroyed=24",
+  "notes": [
+    "R12.3 CUDA external device expert buffers with explicit quiescent-boundary group binding; not callback-scoped demand-time CUDA loading",
+    "hardware-validated scope is tiny-qwen2moe F32 routed experts only; quantized/F16/BF16 CUDA external experts are not claimed",
+    "RAMforge owns device-budget admission/accounting, resource mapping, binding replacement policy, unbind/release orchestration and bounded diagnostics; forgeCORE owns native CUDA allocation/views/consumption/release completion",
+    "not a performance claim; manual validation NOT TESTED"
+  ],
+  "parity_cpu_max_logit_diff": 9.607524e-06,
+  "parity_gpu_max_logit_diff": 0.0,
+  "release_finalized": 4,
+  "replaced_bound_experts": [
+    0,
+    1
+  ],
+  "resources_after_release": 20,
+  "resources_registered": 24,
+  "routed_tensors": 6,
+  "streamed_token_argmax": 18
+}
