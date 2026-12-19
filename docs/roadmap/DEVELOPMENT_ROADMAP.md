@@ -10,6 +10,7 @@ Last M3.4 update: 2026-12-18
 Last NIGHT-CUDA-DEMAND-STREAMING update: 2026-12-19
 Last REAL-MOE-CUDA-VALIDATION update: 2026-12-19
 Last ENGINEERING-STABILIZATION-HARMONIZATION update: 2026-12-19
+Last ASYNC-PIPELINE-ARCHITECTURE-DESIGN update: 2026-12-19
 Native pin: `7fe450e19305b828c199d602c23a8337aaa1f03b` (forgeCORE 13-patch / 29-file series; patch 0013 adds fallback/coverage counters)
 forgeCORE: `55166f98327187c45be245c7b734e90555ab2192` (NIGHT-CUDA public callback-scoped CUDA demand + fallback contract; earlier R14 `52dd15a...`, M1/M2 `c7d80731...`)
 Root forge: `1ff9cda`
@@ -31,6 +32,21 @@ without access to historical conversations.
 > verdict and cross-repository contract matrix. Notes below remain dated
 > historical milestones; current dependency pin is forgeCORE
 > `55166f98327187c45be245c7b734e90555ab2192`.
+
+> **Async pipeline architecture design (2026-12-19, Checkpoint 1 — proposed
+> only):** the coordinated `ASYNC-PIPELINE-ARCHITECTURE-DESIGN` campaign
+> publishes RAMforge's proposed 12-stage architecture, lifecycle, boundary
+> questions, provider compatibility decision, future phase plan and evidence at
+> [`docs/research/ASYNC_PIPELINE_ARCHITECTURE_DESIGN_2026-12-19/`](../research/ASYNC_PIPELINE_ARCHITECTURE_DESIGN_2026-12-19/RAMFORGE_ARCHITECTURE.md).
+> This is architecture/documentation only: no async pipeline, scheduler,
+> prefetch engine, transfer job/queue, API/ABI, pin/native code or runtime
+> behavior is implemented or authorized. Shared boundary elements remain
+> proposed/unresolved pending forgeCORE response; bounded design remains GO
+> WITH PREREQUISITES and contract/pipeline/overlap/production implementation
+> remains NO-GO. Current dependency pin remains forgeCORE
+> `55166f98327187c45be245c7b734e90555ab2192`, with provider-main `635cc40`
+> fixes/native patch 0014 not adopted; no milestone below is advanced by this
+> design record.
 
 ---
 
