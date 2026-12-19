@@ -511,6 +511,10 @@ struct CudaDynamicExpertHandler {
     skipped_cpu_windows: HashMap<u64, u32>,
     binding_generation: u64,
     pending_releases: Vec<PendingCudaRelease>,
+    /// Resources whose native unbind/register-release or owner finalization
+    /// failed and could not yet be reconciled; retained for retry (and budget
+    /// charges remain until native release is proven).
+    pending_cleanup: Vec<ActiveCudaResource>,
 }
 
 impl CudaDynamicExpertHandler {
@@ -521,14 +525,19 @@ impl CudaDynamicExpertHandler {
         let pending = std::mem::take(&mut self.pending_releases);
         let mut keep = Vec::new();
         let mut errors = Vec::new();
-        for entry in pending {
+        for mut entry in pending {
             if !entry.completion.is_destroyed() {
                 keep.push(entry);
                 continue;
             }
-            match finalize_pending_release(&self.shared, &self.device_budget, entry) {
+            match finalize_pending_release(&self.shared, &self.device_budget, &mut entry) {
                 Ok(()) => {}
-                Err(error) => errors.push(error),
+                Err(error) => {
+                    errors.push(error);
+                    // Keep failed entries (and their owner buffers) tracked
+                    // for retry rather than silently dropping budget metadata.
+                    keep.push(entry);
+                }
             }
         }
         self.pending_releases = keep;
@@ -541,6 +550,28 @@ impl CudaDynamicExpertHandler {
         }
         if !errors.is_empty() {
             record_release_failure(&self.shared, errors.join("; "));
+        }
+    }
+
+    /// Retry cleanup of resources that previously failed native unbind/release
+    /// or owner finalization. Requires a live execution handle.
+    fn retry_pending_cleanup(&mut self, execution: &mut GpuExpertDemandExecution<'_>) {
+        if self.pending_cleanup.is_empty() {
+            return;
+        }
+        let mut pending = std::mem::take(&mut self.pending_cleanup);
+        let errors = self.cleanup_resources(execution, &mut pending);
+        for resource in pending {
+            if !resource.released {
+                self.pending_cleanup.push(resource);
+            }
+        }
+        if !errors.is_empty() {
+            let combined = errors.join("; ");
+            if let Ok(mut state) = lock_shared(&self.shared) {
+                state.stats.last_error = Some(combined.clone());
+            }
+            record_release_failure(&self.shared, combined);
         }
     }
 
@@ -594,7 +625,7 @@ impl CudaDynamicExpertHandler {
             )?;
             resource.released = true;
         } else {
-            if resource.committed {
+            let mark_result = if resource.committed {
                 self.device_budget
                     .mark_pending_release(resource.reservation_id)
                     .map_err(|error| {
@@ -602,14 +633,20 @@ impl CudaDynamicExpertHandler {
                             "mark pending device release for resource {}: {error}",
                             resource.resource_id
                         )
-                    })?;
-            }
+                    })
+            } else {
+                Ok(())
+            };
             let owner = resource.owner.take().ok_or_else(|| {
                 format!(
                     "deferred release resource {} has no live owner buffer",
                     resource.resource_id
                 )
             })?;
+            // Track the native completion and owner even if the budget
+            // transition failed transiently: finalize_pending_release accepts
+            // either committed or pending-release entries, so retrying can
+            // reconcile without losing the allocation metadata.
             self.pending_releases.push(PendingCudaRelease {
                 resource_id: resource.resource_id,
                 slice_bytes: resource.slice_bytes,
@@ -624,8 +661,22 @@ impl CudaDynamicExpertHandler {
                     state.stats.releases_deferred.saturating_add(1);
                 state.stats.pending_releases = self.pending_releases.len() as u64;
             }
+            if let Err(error) = mark_result {
+                return Err(error);
+            }
         }
         Ok(())
+    }
+
+    fn retain_unreleased_resources(&mut self, resources: &mut Vec<ActiveCudaResource>) {
+        let taken = std::mem::take(resources);
+        for resource in taken {
+            if resource.released {
+                resources.push(resource);
+            } else {
+                self.pending_cleanup.push(resource);
+            }
+        }
     }
 
     fn cleanup_resources(
@@ -655,7 +706,7 @@ impl CudaDynamicExpertHandler {
 fn finalize_pending_release(
     shared: &Arc<Mutex<CudaDynamicExpertShared>>,
     device_budget: &DeviceMemoryBudget,
-    entry: PendingCudaRelease,
+    entry: &mut PendingCudaRelease,
 ) -> Result<(), String> {
     let info = entry
         .owner
@@ -667,18 +718,10 @@ fn finalize_pending_release(
             entry.resource_id, info.view_count
         ));
     }
-    if entry.committed {
-        device_budget
-            .mark_pending_release(entry.reservation_id)
-            .map_err(|error| {
-                format!(
-                    "mark pending device release for deferred resource {}: {error}",
-                    entry.resource_id
-                )
-            })?;
-    }
-    let mut owner = entry.owner;
-    owner.release().map_err(|error| {
+    // The budget transition to pending-release happened exactly once when the
+    // deferred release was registered (or stays committed if that transition
+    // failed and is retried here); finalize_release accepts both states.
+    entry.owner.release().map_err(|error| {
         format!(
             "release deferred owner buffer for resource {}: {error}",
             entry.resource_id
@@ -1301,6 +1344,7 @@ impl GpuExpertDemandHandler for CudaDynamicExpertHandler {
         request: &ExpertDemandRequest,
     ) -> Result<u64, String> {
         self.drain_pending_releases();
+        self.retry_pending_cleanup(execution);
         let (
             injected_failure,
             injected_after_bind,
@@ -1370,7 +1414,7 @@ impl GpuExpertDemandHandler for CudaDynamicExpertHandler {
             injected_after_bind,
             injected_stale_binding,
         );
-        let (token, cache_window, mut resources, summary) = match build {
+        let (token, cache_window, resources, summary) = match build {
             Ok(value) => value,
             Err(error) => {
                 record_demand_failure(&self.shared, error.clone());
@@ -1382,17 +1426,31 @@ impl GpuExpertDemandHandler for CudaDynamicExpertHandler {
             let mut errors = vec![format!(
                 "invalid or duplicate RAMforge CUDA dynamic window id {window_id}"
             )];
+            let mut resources = resources;
             errors.extend(self.cleanup_resources(execution, &mut resources));
-            let _ = self
+            self.retain_unreleased_resources(&mut resources);
+            if let Err(error) = self
                 .manager
-                .cancel_expert_window(&self.host_budget, token);
+                .cancel_expert_window(&self.host_budget, token)
+            {
+                errors.push(format!("rollback CUDA cache window: {error}"));
+            }
             let message = errors.join("; ");
             record_demand_failure(&self.shared, message.clone());
             return Err(message);
         }
         let Ok(mut state) = lock_shared(&self.shared) else {
-            let _ = self.manager.cancel_expert_window(&self.host_budget, token);
-            return Err("RAMforge CUDA dynamic state lock poisoned".to_string());
+            let mut errors = vec!["RAMforge CUDA dynamic state lock poisoned".to_string()];
+            let mut resources = resources;
+            errors.extend(self.cleanup_resources(execution, &mut resources));
+            self.retain_unreleased_resources(&mut resources);
+            if let Err(error) = self
+                .manager
+                .cancel_expert_window(&self.host_budget, token)
+            {
+                errors.push(format!("rollback CUDA cache window: {error}"));
+            }
+            return Err(errors.join("; "));
         };
         let expert_count = cache_window.experts.len() as u64;
         state.stats.demand_requests = state.stats.demand_requests.saturating_add(1);
@@ -1440,6 +1498,7 @@ impl GpuExpertDemandHandler for CudaDynamicExpertHandler {
         request: &ExpertReleaseRequest,
     ) -> Result<(), String> {
         self.drain_pending_releases();
+        self.retry_pending_cleanup(execution);
         if let Some(layer) = self.skipped_cpu_windows.remove(&request.window_id) {
             if layer != request.layer {
                 let message = format!(
@@ -1634,6 +1693,10 @@ impl GpuExpertDemandHandler for CudaDynamicExpertHandler {
             .iter()
             .map(|resource| resource.slice_bytes)
             .sum();
+        let callback_resource_count = active.resources.len();
+        // Preserve any resource that failed native cleanup/budget finalization
+        // so a later callback can retry instead of losing budget tracking.
+        self.retain_unreleased_resources(&mut active.resources);
         let active_windows_after = (self.active.len() + self.skipped_cpu_windows.len()) as u64;
         let error_text = (!errors.is_empty()).then(|| errors.join("; "));
         let report = CudaDynamicExpertWindowReport {
@@ -1649,7 +1712,7 @@ impl GpuExpertDemandHandler for CudaDynamicExpertHandler {
             n_tokens: active.n_tokens,
             cache_window,
             resources: resource_reports,
-            callback_resource_count: active.resources.len(),
+            callback_resource_count,
             upload_count,
             upload_bytes_total,
             host_staging_bytes_total,
@@ -1702,40 +1765,58 @@ impl GpuExpertDemandHandler for CudaDynamicExpertHandler {
 
 impl Drop for CudaDynamicExpertHandler {
     fn drop(&mut self) {
+        // Drain any deferred releases whose native destruction completed.
+        self.drain_pending_releases();
         let active = std::mem::take(&mut self.active);
+        let pending_cleanup = std::mem::take(&mut self.pending_cleanup);
         let skipped_cpu = self.skipped_cpu_windows.len() as u64;
         self.skipped_cpu_windows.clear();
+        let mut unreconciled_resources = pending_cleanup.len() as u64;
         let mut dropped = skipped_cpu;
+        let mut cancel_failures = 0u64;
         if !active.is_empty() {
             let mut cancelled = 0u64;
             for (_, window) in active {
+                unreconciled_resources = unreconciled_resources.saturating_add(
+                    window
+                        .resources
+                        .iter()
+                        .filter(|resource| !resource.released)
+                        .count() as u64,
+                );
                 if self
                     .manager
                     .cancel_expert_window(&self.host_budget, window.token)
                     .is_ok()
                 {
                     cancelled = cancelled.saturating_add(1);
+                } else {
+                    cancel_failures = cancel_failures.saturating_add(1);
                 }
+                // Owner buffers drop here; GpuBuffer::drop requests deferred
+                // native destruction. Budget reservations are intentionally
+                // not finalized because native release is not verified.
             }
             dropped = dropped.saturating_add(cancelled);
-            if cancelled > 0 {
-                if let Ok(mut state) = lock_shared(&self.shared) {
-                    state.stats.last_error = Some(format!(
-                        "CUDA dynamic expert handler dropped with {cancelled} active window(s); native callback cleanup follows forgeCORE contract"
-                    ));
-                }
-            }
         }
-        if dropped > 0 {
-            if let Ok(mut state) = lock_shared(&self.shared) {
-                state.stats.dropped_active_windows =
-                    state.stats.dropped_active_windows.saturating_add(dropped);
-                state.stats.active_windows = 0;
-            }
-        }
-        if !self.pending_releases.is_empty() {
-            if let Ok(mut state) = lock_shared(&self.shared) {
-                state.stats.pending_releases = self.pending_releases.len() as u64;
+        let pending_releases = self.pending_releases.len() as u64;
+        let resource_cleanup_failures = cancel_failures;
+        if let Ok(mut state) = lock_shared(&self.shared) {
+            state.stats.dropped_active_windows = state
+                .stats
+                .dropped_active_windows
+                .saturating_add(dropped);
+            state.stats.active_windows = 0;
+            state.stats.pending_releases = pending_releases;
+            if unreconciled_resources > 0
+                || pending_releases > 0
+                || resource_cleanup_failures > 0
+                || !pending_cleanup.is_empty()
+            {
+                state.stats.last_error = Some(format!(
+                    "CUDA dynamic expert handler dropped with active_windows={dropped}, unreconciled_resources={unreconciled_resources}, pending_cleanup={}, pending_releases={pending_releases}, cancellation_failures={resource_cleanup_failures}; budget charges retained fail-closed until native release/cleanup is verified",
+                    pending_cleanup.len()
+                ));
             }
         }
     }
@@ -1965,6 +2046,7 @@ impl CudaDynamicExpertBridge {
             skipped_cpu_windows: HashMap::new(),
             binding_generation: 0,
             pending_releases: Vec::new(),
+            pending_cleanup: Vec::new(),
         })
     }
 

@@ -783,14 +783,63 @@ impl CudaExternalExpertManager {
                 "resource {resource_id} has no live owner buffer"
             ))
         })?;
-        // In-place external-buffer overwrite is an explicit quiescent-boundary
-        // operation; reject if native still has operations or leases active.
-        if !owner_has_no_active_operations(owner) {
+        if resource.bound
+            || self.tensor_bindings.values().any(|binding| {
+                binding
+                    .refs
+                    .iter()
+                    .any(|reference| reference.resource_id == resource_id)
+            })
+        {
             return Err(CudaExternalExpertError::InvalidState(format!(
-                "resource {resource_id} has active native operations; wait for a quiescent boundary before overwriting external expert bytes"
+                "resource {resource_id} is still bound in a live tensor binding; unbind before overwriting external expert bytes"
             )));
         }
-        let _ = session;
+        // In-place external-buffer overwrite is an explicit quiescent-boundary
+        // operation; reject if the owner buffer, the cached tensor bindings or
+        // native streaming observations still report a live binding/lease/
+        // operation for this resource.
+        if !owner_has_no_active_operations(owner) {
+            return Err(CudaExternalExpertError::InvalidState(format!(
+                "resource {resource_id} has active owner-buffer operations; wait for a quiescent boundary before overwriting external expert bytes"
+            )));
+        }
+        let observations = session.gpu_expert_resources()?;
+        let Some(observation) = observations.into_iter().find(|observation| {
+            observation.resource_id == resource_id
+                && observation.resource_generation == resource.resource_generation
+        }) else {
+            return Err(CudaExternalExpertError::InvalidState(format!(
+                "resource {resource_id} has no live native streaming observation; refusing overwrite"
+            )));
+        };
+        if observation.bound
+            || observation.release_requested
+            || observation.active_readers != 0
+            || observation.active_writers != 0
+            || observation.inflight_operations != 0
+        {
+            return Err(CudaExternalExpertError::InvalidState(format!(
+                "resource {resource_id} has a live native binding/lease/operation (bound={}, release_requested={}, active_readers={}, active_writers={}, inflight_operations={}); wait for a quiescent boundary before overwriting external expert bytes",
+                observation.bound,
+                observation.release_requested,
+                observation.active_readers,
+                observation.active_writers,
+                observation.inflight_operations
+            )));
+        }
+        let native_state = session.gpu_expert_state()?;
+        if native_state.inflight_operations != 0
+            || native_state.active_readers != 0
+            || native_state.active_writers != 0
+        {
+            return Err(CudaExternalExpertError::InvalidState(format!(
+                "native GPU expert streaming session is not quiescent (active_readers={}, active_writers={}, inflight_operations={}); refusing overwrite",
+                native_state.active_readers,
+                native_state.active_writers,
+                native_state.inflight_operations
+            )));
+        }
         upload_owner_bytes(self.runtime.as_ref(), self.device, owner, bytes)?;
         let resource = self
             .resources

@@ -347,6 +347,44 @@ impl ForgeCoreModel {
             )));
         }
         options.validate()?;
+        // The resolved execution device must match the native placement we
+        // will request; never silently load a CPU model for a GPU selection
+        // (or a different GPU than the one that was validated).
+        let selected_index = selected.info().registry_index;
+        if options.gpu_layers == 0 {
+            if !selected.info().is_cpu() {
+                return Err(ForgeCoreAdapterError::Configuration(format!(
+                    "execution selected non-CPU device {} but gpu_layers is 0; set gpu_layers > 0 for GPU execution or select the CPU device",
+                    selected.info().id
+                )));
+            }
+        } else {
+            if selected.info().is_cpu() {
+                return Err(ForgeCoreAdapterError::Configuration(format!(
+                    "execution selected CPU device {} but gpu_layers is {}; select a GPU device or set gpu_layers to 0",
+                    selected.info().id, options.gpu_layers
+                )));
+            }
+            let selected_index = selected_index.ok_or_else(|| {
+                ForgeCoreAdapterError::Configuration(format!(
+                    "selected GPU device {} has no native registry index",
+                    selected.info().id
+                ))
+            })?;
+            let requested_indices = if options.gpu_device_indices.is_empty() {
+                options
+                    .gpu_device_index
+                    .map(|index| vec![index])
+                    .unwrap_or_default()
+            } else {
+                options.gpu_device_indices.clone()
+            };
+            if !requested_indices.contains(&selected_index) {
+                return Err(ForgeCoreAdapterError::Configuration(format!(
+                    "execution selected GPU registry index {selected_index} but model options requested device indices {requested_indices:?}"
+                )));
+            }
+        }
         Self::load_native(path, options, execution, selected.info().clone())
     }
 
@@ -2212,6 +2250,86 @@ mod tests {
         )
         .unwrap_err();
         assert!(matches!(error, ForgeCoreAdapterError::UnsupportedDevice(_)));
+    }
+
+    fn selectable_test_gpu_registry() -> (DeviceRegistry, DeviceId) {
+        let gpu_id = DeviceId::new("test/gpu/0");
+        let cpu = DeviceRegistry::cpu_only()
+            .devices()
+            .first()
+            .cloned()
+            .expect("built-in CPU device");
+        let registry = DeviceRegistry::from_devices(vec![cpu, DeviceInfo {
+            id: gpu_id.clone(),
+            backend_id: BackendId::new("test-gpu"),
+            kind: crate::execution::DeviceKind::Gpu,
+            registry_index: Some(0),
+            name: "test GPU".to_string(),
+            description: "selectable test GPU".to_string(),
+            vendor: None,
+            memory_total: ByteMeasurement::unknown("test"),
+            memory_free: ByteMeasurement::unknown("test"),
+            native_device_id: None,
+            capabilities: crate::execution::DeviceCapabilities {
+                native_async_compute: false,
+                native_events: false,
+                native_host_buffer: false,
+                native_buffer_from_host_ptr: false,
+                native_mmap: false,
+                backend_initialization: crate::execution::CapabilityState::Supported,
+                model_execution: crate::execution::CapabilityState::Supported,
+                static_model_offload: crate::execution::CapabilityState::Supported,
+                memory_reporting: crate::execution::CapabilityState::Unknown,
+                cpu_thread_configuration: crate::execution::CapabilityState::Unsupported,
+            },
+            available: true,
+            selectable: true,
+            selection_unavailable_reason: None,
+        }]);
+        (registry, gpu_id)
+    }
+
+    #[test]
+    fn gpu_selection_cannot_silently_load_cpu_or_mismatched_gpu_placement() {
+        let (registry, gpu_id) = selectable_test_gpu_registry();
+        let execution = ExecutionConfig::new(DeviceSelection::ById(gpu_id.clone()), 1, None, false)
+            .expect("execution configuration");
+        let error = ForgeCoreModel::load_for_execution(
+            "/definitely/not/a/model.gguf",
+            execution.clone(),
+            &registry,
+        )
+        .expect_err("GPU selection with gpu_layers=0 must be rejected");
+        assert!(
+            matches!(error, ForgeCoreAdapterError::Configuration(_)),
+            "expected configuration mismatch, got {error}"
+        );
+
+        let cpu_execution = ExecutionConfig::new(DeviceSelection::Cpu, 1, None, false)
+            .expect("cpu execution");
+        let mut gpu_options = ForgeCoreModelOptions {
+            gpu_layers: 2,
+            gpu_device_index: Some(0),
+            ..ForgeCoreModelOptions::default()
+        };
+        let error = ForgeCoreModel::load_for_execution_with_options(
+            "/definitely/not/a/model.gguf",
+            cpu_execution,
+            &registry,
+            gpu_options.clone(),
+        )
+        .expect_err("CPU selection with GPU layers must be rejected");
+        assert!(matches!(error, ForgeCoreAdapterError::Configuration(_)));
+
+        gpu_options.gpu_device_index = Some(5);
+        let error = ForgeCoreModel::load_for_execution_with_options(
+            "/definitely/not/a/model.gguf",
+            execution,
+            &registry,
+            gpu_options,
+        )
+        .expect_err("mismatched GPU registry index must be rejected");
+        assert!(matches!(error, ForgeCoreAdapterError::Configuration(_)));
     }
 
     #[test]

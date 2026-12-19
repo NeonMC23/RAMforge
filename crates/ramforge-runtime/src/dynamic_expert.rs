@@ -274,6 +274,7 @@ struct PendingDynamicResource {
     byte_size: u64,
     budget_name: String,
     bound: bool,
+    unregistered: bool,
 }
 
 struct ActiveDynamicWindow {
@@ -291,6 +292,8 @@ struct DynamicExpertHandler {
     budget: Arc<SharedMemoryBudget>,
     shared: Arc<Mutex<DynamicExpertShared>>,
     active: HashMap<u64, ActiveDynamicWindow>,
+    binding_generation: Option<u64>,
+    pending_cleanup: Vec<PendingDynamicResource>,
 }
 
 fn lock_shared(
@@ -303,6 +306,7 @@ fn lock_shared(
 
 fn record_failure(shared: &Arc<Mutex<DynamicExpertShared>>, message: String) {
     if let Ok(mut state) = lock_shared(shared) {
+        state.stats.demand_requests = state.stats.demand_requests.saturating_add(1);
         state.stats.demand_failures = state.stats.demand_failures.saturating_add(1);
         state.stats.last_error = Some(message);
     }
@@ -324,17 +328,18 @@ fn reserve_external_bytes(
     budget
         .reserve(name, bytes)
         .map_err(|error| format!("reserve external expert buffer {name}: {error}"))?;
-    let mut state = lock_shared(shared)?;
-    state.stats.external_bytes_reserved_total = state
-        .stats
-        .external_bytes_reserved_total
-        .saturating_add(bytes);
-    state.stats.external_bytes_outstanding =
-        state.stats.external_bytes_outstanding.saturating_add(bytes);
-    state.stats.external_bytes_peak = state
-        .stats
-        .external_bytes_peak
-        .max(state.stats.external_bytes_outstanding);
+    if let Ok(mut state) = lock_shared(shared) {
+        state.stats.external_bytes_reserved_total = state
+            .stats
+            .external_bytes_reserved_total
+            .saturating_add(bytes);
+        state.stats.external_bytes_outstanding =
+            state.stats.external_bytes_outstanding.saturating_add(bytes);
+        state.stats.external_bytes_peak = state
+            .stats
+            .external_bytes_peak
+            .max(state.stats.external_bytes_outstanding);
+    }
     Ok(())
 }
 
@@ -347,58 +352,113 @@ fn release_external_bytes(
     let released = budget
         .release(name)
         .map_err(|error| format!("release external expert buffer {name}: {error}"))?;
-    let mut state = lock_shared(shared)?;
-    state.stats.external_bytes_released_total = state
-        .stats
-        .external_bytes_released_total
-        .saturating_add(released);
-    state.stats.external_bytes_outstanding = state
-        .stats
-        .external_bytes_outstanding
-        .saturating_sub(released);
+    if let Ok(mut state) = lock_shared(shared) {
+        state.stats.external_bytes_released_total = state
+            .stats
+            .external_bytes_released_total
+            .saturating_add(released);
+        state.stats.external_bytes_outstanding = state
+            .stats
+            .external_bytes_outstanding
+            .saturating_sub(released);
+    }
     let _ = bytes;
     Ok(())
 }
 
+fn expected_binding_generation(
+    execution: &StreamingExecution<'_>,
+    binding_generation: &mut Option<u64>,
+) -> Result<u64, String> {
+    if let Some(generation) = *binding_generation {
+        return Ok(generation);
+    }
+    let state = execution
+        .state()
+        .map_err(|error| format!("query streaming state binding generation: {error}"))?;
+    *binding_generation = Some(state.model_binding_generation);
+    Ok(state.model_binding_generation)
+}
+
+/// Unbind/unregister pending resources in reverse order. Resources whose
+/// native cleanup or budget release fails are returned for retry instead of
+/// being dropped with live charges.
 fn cleanup_pending_resources(
     execution: &mut StreamingExecution<'_>,
     budget: &SharedMemoryBudget,
     shared: &Arc<Mutex<DynamicExpertShared>>,
-    resources: &mut [PendingDynamicResource],
-) -> Vec<String> {
+    binding_generation: &mut Option<u64>,
+    resources: &mut Vec<PendingDynamicResource>,
+) -> (Vec<String>, Vec<PendingDynamicResource>) {
     let mut errors = Vec::new();
-    for resource in resources.iter_mut().rev() {
+    let mut retained = Vec::new();
+    while let Some(mut resource) = resources.pop() {
+        if resource.unregistered {
+            if let Err(error) = release_external_bytes(
+                shared,
+                budget,
+                &resource.budget_name,
+                resource.byte_size,
+            ) {
+                errors.push(error);
+                retained.push(resource);
+            }
+            continue;
+        }
         if resource.bound {
+            let expected = match expected_binding_generation(execution, binding_generation) {
+                Ok(expected) => expected,
+                Err(error) => {
+                    errors.push(error);
+                    retained.push(resource);
+                    continue;
+                }
+            };
             match execution.unbind_resource(
                 StreamingResourceKind::Expert,
                 resource.resource_id,
                 resource.resource_generation,
-                0,
+                expected,
             ) {
-                Ok(_) => {
+                Ok(outcome) => {
+                    *binding_generation = Some(outcome.binding_generation);
                     resource.bound = false;
                     if let Ok(mut state) = lock_shared(shared) {
                         state.stats.external_unbind_operations =
                             state.stats.external_unbind_operations.saturating_add(1);
                     }
                 }
-                Err(error) => errors.push(format!(
-                    "unbind external resource {}: {error}",
-                    resource.resource_id
-                )),
+                Err(error) => {
+                    errors.push(format!(
+                        "unbind external resource {}: {error}",
+                        resource.resource_id
+                    ));
+                    retained.push(resource);
+                    continue;
+                }
             }
         }
+        let expected = match expected_binding_generation(execution, binding_generation) {
+            Ok(expected) => expected,
+            Err(error) => {
+                errors.push(error);
+                retained.push(resource);
+                continue;
+            }
+        };
         match execution.unregister_resource(
             StreamingResourceKind::Expert,
             resource.resource_id,
             resource.resource_generation,
-            0,
+            expected,
         ) {
-            Ok(_) => {
+            Ok(outcome) => {
+                *binding_generation = Some(outcome.binding_generation);
                 if let Ok(mut state) = lock_shared(shared) {
                     state.stats.external_unregister_operations =
                         state.stats.external_unregister_operations.saturating_add(1);
                 }
+                resource.unregistered = true;
                 if let Err(error) = release_external_bytes(
                     shared,
                     budget,
@@ -406,15 +466,20 @@ fn cleanup_pending_resources(
                     resource.byte_size,
                 ) {
                     errors.push(error);
+                    retained.push(resource);
                 }
             }
-            Err(error) => errors.push(format!(
-                "unregister external resource {}: {error}",
-                resource.resource_id
-            )),
+            Err(error) => {
+                errors.push(format!(
+                    "unregister external resource {}: {error}",
+                    resource.resource_id
+                ));
+                retained.push(resource);
+            }
         }
     }
-    errors
+    retained.reverse();
+    (errors, retained)
 }
 
 fn record_registered(shared: &Arc<Mutex<DynamicExpertShared>>) {
@@ -432,12 +497,33 @@ fn record_bind(shared: &Arc<Mutex<DynamicExpertShared>>, outcome: &StreamingBind
     }
 }
 
+impl DynamicExpertHandler {
+    fn retry_pending_cleanup(&mut self, execution: &mut StreamingExecution<'_>) {
+        if self.pending_cleanup.is_empty() {
+            return;
+        }
+        let mut pending = std::mem::take(&mut self.pending_cleanup);
+        let (errors, retained) = cleanup_pending_resources(
+            execution,
+            &self.budget,
+            &self.shared,
+            &mut self.binding_generation,
+            &mut pending,
+        );
+        self.pending_cleanup = retained;
+        if !errors.is_empty() {
+            record_release_failure(&self.shared, errors.join("; "));
+        }
+    }
+}
+
 impl StreamingExpertHandler for DynamicExpertHandler {
     fn on_expert_demand(
         &mut self,
         execution: &mut StreamingExecution<'_>,
         request: &ExpertDemandRequest,
     ) -> Result<u64, String> {
+        self.retry_pending_cleanup(execution);
         let (injected, injected_after_bind, corrupt) = {
             let state = lock_shared(&self.shared)?;
             (
@@ -573,6 +659,7 @@ impl StreamingExpertHandler for DynamicExpertHandler {
                         byte_size,
                         budget_name,
                         bound: false,
+                        unregistered: false,
                     });
                     record_registered(&self.shared);
                     if observation.kind != StreamingResourceKind::Expert
@@ -590,14 +677,21 @@ impl StreamingExpertHandler for DynamicExpertHandler {
                             observation.immutable
                         ));
                     }
+                    let expected_generation =
+                        expected_binding_generation(execution, &mut self.binding_generation)?;
                     let outcome = execution
-                        .bind_expert_resource(resource_id, resource_generation, 0)
+                        .bind_expert_resource(
+                            resource_id,
+                            resource_generation,
+                            expected_generation,
+                        )
                         .map_err(|error| {
                             format!(
                                 "bind external expert {} expert {}: {error}",
                                 segment.tensor_name, expert_id.expert
                             )
                         })?;
+                    self.binding_generation = Some(outcome.binding_generation);
                     if let Some(resource) = pending.last_mut() {
                         resource.bound = true;
                     }
@@ -614,12 +708,15 @@ impl StreamingExpertHandler for DynamicExpertHandler {
         })();
         if let Err(error) = build_result {
             let mut errors = vec![error];
-            errors.extend(cleanup_pending_resources(
+            let (cleanup_errors, retained) = cleanup_pending_resources(
                 execution,
                 &self.budget,
                 &self.shared,
+                &mut self.binding_generation,
                 &mut pending,
-            ));
+            );
+            errors.extend(cleanup_errors);
+            self.pending_cleanup.extend(retained);
             if let Err(cancel_error) = self.manager.cancel_expert_window(&self.budget, token) {
                 errors.push(format!("rollback cache window {window_id}: {cancel_error}"));
             }
@@ -629,13 +726,18 @@ impl StreamingExpertHandler for DynamicExpertHandler {
         }
         if self.active.contains_key(&window_id) {
             let mut errors = vec![format!("duplicate dynamic expert window id {window_id}")];
-            errors.extend(cleanup_pending_resources(
+            let (cleanup_errors, retained) = cleanup_pending_resources(
                 execution,
                 &self.budget,
                 &self.shared,
+                &mut self.binding_generation,
                 &mut pending,
-            ));
-            let _ = self.manager.cancel_expert_window(&self.budget, token);
+            );
+            errors.extend(cleanup_errors);
+            self.pending_cleanup.extend(retained);
+            if let Err(cancel_error) = self.manager.cancel_expert_window(&self.budget, token) {
+                errors.push(format!("rollback cache window {window_id}: {cancel_error}"));
+            }
             let combined = errors.join("; ");
             record_failure(&self.shared, combined.clone());
             return Err(combined);
@@ -688,6 +790,7 @@ impl StreamingExpertHandler for DynamicExpertHandler {
         execution: &mut StreamingExecution<'_>,
         request: &ExpertReleaseRequest,
     ) -> Result<(), String> {
+        self.retry_pending_cleanup(execution);
         let Some(mut active) = self.active.remove(&request.window_id) else {
             let message = format!(
                 "RAMforge dynamic expert window {} is not active for layer {}",
@@ -711,11 +814,15 @@ impl StreamingExpertHandler for DynamicExpertHandler {
         let mut resource_reports = Vec::with_capacity(active.resources.len());
         let mut total_consume = 0u64;
         let mut copied_bytes = 0u64;
-        let mut external_bytes = 0u64;
+        // Report registered bytes even when native observation query fails.
+        let external_bytes: u64 = active
+            .resources
+            .iter()
+            .map(|resource| resource.byte_size)
+            .fold(0u64, u64::saturating_add);
         match observations {
             Ok(observations) => {
                 for resource in &mut active.resources {
-                    external_bytes = external_bytes.saturating_add(resource.byte_size);
                     let found = observations.iter().find(|observation| {
                         observation.resource_id == resource.resource_id
                             && observation.resource_generation == resource.resource_generation
@@ -774,12 +881,15 @@ impl StreamingExpertHandler for DynamicExpertHandler {
             }
             Err(error) => errors.push(error),
         }
-        errors.extend(cleanup_pending_resources(
+        let (cleanup_errors, retained) = cleanup_pending_resources(
             execution,
             &self.budget,
             &self.shared,
+            &mut self.binding_generation,
             &mut active.resources,
-        ));
+        );
+        errors.extend(cleanup_errors);
+        self.pending_cleanup.extend(retained);
         let outcome_label = match request.outcome {
             ExpertWindowOutcome::Completed => "completed",
             ExpertWindowOutcome::Cancelled => "cancelled",
@@ -856,27 +966,35 @@ impl StreamingExpertHandler for DynamicExpertHandler {
 
 impl Drop for DynamicExpertHandler {
     fn drop(&mut self) {
+        // Native unregister/unbind requires a streaming execution handle; in
+        // Drop keep budget charges fail-closed and report every unreconciled
+        // resource/window instead of discarding metadata.
         let active = std::mem::take(&mut self.active);
-        if active.is_empty() {
-            return;
-        }
+        let pending_cleanup = std::mem::take(&mut self.pending_cleanup);
+        let mut unreconciled_resources = pending_cleanup.len() as u64;
         let mut cancelled = 0u64;
+        let mut cancel_failures = 0u64;
         for (_, window) in active {
+            unreconciled_resources = unreconciled_resources
+                .saturating_add(window.resources.len() as u64);
             if self
                 .manager
                 .cancel_expert_window(&self.budget, window.token)
                 .is_ok()
             {
                 cancelled = cancelled.saturating_add(1);
+            } else {
+                cancel_failures = cancel_failures.saturating_add(1);
             }
         }
-        if cancelled > 0 {
+        if cancelled > 0 || unreconciled_resources > 0 || cancel_failures > 0 {
             if let Ok(mut state) = lock_shared(&self.shared) {
                 state.stats.dropped_active_windows =
                     state.stats.dropped_active_windows.saturating_add(cancelled);
                 state.stats.active_windows = 0;
                 state.stats.last_error = Some(format!(
-                    "dynamic expert handler dropped with {cancelled} active cache window(s); external native cleanup follows forgeCORE callback rollback contract"
+                    "dynamic expert handler dropped with active_windows={cancelled}, unreconciled_resources={unreconciled_resources}, pending_cleanup={}, cancellation_failures={cancel_failures}; external host budget charges retained fail-closed until native cleanup is verified",
+                    pending_cleanup.len()
                 ));
             }
         }
@@ -1038,6 +1156,8 @@ impl DynamicExpertBridge {
             budget: Arc::clone(&self.budget),
             shared: Arc::clone(&self.shared),
             active: HashMap::new(),
+            binding_generation: None,
+            pending_cleanup: Vec::new(),
         })
     }
 

@@ -508,16 +508,46 @@ impl ExpertBoundaryBridge {
             .manager
             .begin_expert_window(&self.source, &self.budget, demand)?;
         let window_report = token.report.clone();
-        let expected_generation = session.model().expert_info()?.binding_generation;
+        let expected_generation = match session.model().expert_info() {
+            Ok(info) => info.binding_generation,
+            Err(error) => {
+                if let Err(cancel_error) = self.manager.cancel_expert_window(&self.budget, token) {
+                    return Err(ExpertBoundaryError::Invalid(format!(
+                        "query native expert binding generation failed: {error}; rollback cache window failed: {cancel_error}"
+                    )));
+                }
+                return Err(error.into());
+            }
+        };
 
+        let window_experts = token.report.experts.clone();
         let mut owned: Vec<(String, Vec<u8>, u32)> = Vec::new();
-        for expert_id in &token.report.experts {
-            let segments = self
-                .manager
-                .resident_segments(&expert_id.weight_unit())?
-                .ok_or_else(|| {
-                    ExpertBoundaryError::MissingResidentSegment(expert_id.to_string())
-                })?;
+        for expert_id in &window_experts {
+            let segments = match self.manager.resident_segments(&expert_id.weight_unit()) {
+                Ok(Some(segments)) => segments,
+                Ok(None) => {
+                    if let Err(cancel_error) =
+                        self.manager.cancel_expert_window(&self.budget, token)
+                    {
+                        return Err(ExpertBoundaryError::Invalid(format!(
+                            "resident segment missing for {expert_id}; rollback cache window failed: {cancel_error}"
+                        )));
+                    }
+                    return Err(ExpertBoundaryError::MissingResidentSegment(
+                        expert_id.to_string(),
+                    ));
+                }
+                Err(error) => {
+                    if let Err(cancel_error) =
+                        self.manager.cancel_expert_window(&self.budget, token)
+                    {
+                        return Err(ExpertBoundaryError::Invalid(format!(
+                            "read resident segments for expert {expert_id} failed: {error}; rollback cache window failed: {cancel_error}"
+                        )));
+                    }
+                    return Err(error.into());
+                }
+            };
             for segment in segments {
                 owned.push((segment.tensor_name, segment.data, expert_id.expert));
             }
@@ -534,11 +564,25 @@ impl ExpertBoundaryBridge {
             Ok(outcome) => outcome,
             Err(error) => {
                 // Release pins and roll back newly loaded experts on failure.
-                let _ = self.manager.cancel_expert_window(&self.budget, token);
+                if let Err(cancel_error) =
+                    self.manager.cancel_expert_window(&self.budget, token)
+                {
+                    return Err(ExpertBoundaryError::Invalid(format!(
+                        "native bind failed: {error}; rollback cache window failed: {cancel_error}"
+                    )));
+                }
                 return Err(error.into());
             }
         };
-        let completion = self.manager.complete_expert_window(token)?;
+        let completion = match self.manager.complete_expert_window(token) {
+            Ok(completion) => completion,
+            Err(error) => {
+                return Err(ExpertBoundaryError::Invalid(format!(
+                    "complete static expert cache window failed: {error}"
+                )));
+            }
+        };
+        let _ = completion;
         let all_bindings = session.expert_bindings()?;
         let bindings: Vec<StaticExpertBinding> = all_bindings
             .into_iter()
