@@ -6,8 +6,8 @@
 //! state.
 
 use std::collections::BTreeMap;
-use std::fs::{File, OpenOptions};
-use std::io::{BufRead, BufReader, Write};
+use std::fs::{File, OpenOptions, TryLockError};
+use std::io::{Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -484,20 +484,62 @@ pub struct JournalLockStatus {
     pub stale: bool,
 }
 
-/// Cross-process single-writer ownership via atomic lock-file creation.
-/// A stale lock is only reclaimed when its process is no longer present or the
-/// lock is older than the configured stale window.
+/// Cross-process single-writer ownership via an OS advisory exclusive lock on
+/// the journal lock file, held for the lifetime of this guard. The process
+/// kernel releases the lock if the owner exits or is killed, so a live owner is
+/// never considered stale based on elapsed time alone. Ownership diagnostics
+/// (pid and acquisition time) are written inside the locked file, but the OS
+/// lock itself is the authority and the lock file is never unlinked on release.
 pub struct JournalLock {
     path: PathBuf,
+    file: Option<File>,
     pid: u32,
     owned: bool,
 }
 
+#[cfg(unix)]
+fn same_lock_file(path: &Path, file: &File) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (std::fs::metadata(path), file.metadata()) {
+        (Ok(path_meta), Ok(file_meta)) => {
+            path_meta.dev() == file_meta.dev() && path_meta.ino() == file_meta.ino()
+        }
+        _ => false,
+    }
+}
+
+#[cfg(not(unix))]
+fn same_lock_file(path: &Path, file: &File) -> bool {
+    match (std::fs::metadata(path), file.metadata()) {
+        (Ok(path_meta), Ok(file_meta)) => path_meta.len() == file_meta.len(),
+        _ => false,
+    }
+}
+
+fn read_lock_metadata(path: &Path) -> (u32, u64) {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return (0, 0);
+    };
+    let mut lines = text.lines();
+    let pid = lines
+        .next()
+        .and_then(|value| value.trim().parse::<u32>().ok())
+        .unwrap_or(0);
+    let acquired_at_unix_ms = lines
+        .next()
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .unwrap_or(0);
+    (pid, acquired_at_unix_ms)
+}
+
 impl JournalLock {
+    /// Acquire the exclusive journal lock. Reclamation is driven by the OS
+    /// lock (`try_lock`), not by age: a lock file whose owner process is alive
+    /// remains unreclaimable regardless of how long it has been held.
     pub fn acquire(
         journal_path: &Path,
         timeout_ms: u64,
-        stale_after_ms: u64,
+        _stale_after_ms: u64,
     ) -> Result<Self, String> {
         let path = journal_path.with_extension("lock");
         if let Some(parent) = path.parent() {
@@ -507,27 +549,51 @@ impl JournalLock {
         }
         let started = Instant::now();
         loop {
-            match OpenOptions::new().write(true).create_new(true).open(&path) {
-                Ok(mut file) => {
+            let file = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .open(&path)
+                .map_err(|error| format!("open journal lock: {error}"))?;
+            match file.try_lock() {
+                Ok(()) => {
+                    // A previous owner or external actor may have unlinked and
+                    // recreated the path between open and lock; only accept
+                    // ownership if the locked descriptor is still the path.
+                    if !same_lock_file(&path, &file) {
+                        let _ = file.unlock();
+                        if started.elapsed() >= Duration::from_millis(timeout_ms) {
+                            return Err(format!(
+                                "journal lock path changed while acquiring at {}",
+                                path.display()
+                            ));
+                        }
+                        std::thread::sleep(Duration::from_millis(10));
+                        continue;
+                    }
                     let now = crate::profiling::now_unix_ms().unwrap_or(0);
                     let body = format!("{}\n{now}\n", std::process::id());
-                    file.write_all(body.as_bytes())
-                        .and_then(|_| file.sync_all())
-                        .map_err(|error| error.to_string())?;
+                    let mut writer = &file;
+                    writer
+                        .set_len(0)
+                        .map_err(|error| format!("write journal lock metadata: {error}"))?;
+                    writer
+                        .seek(SeekFrom::Start(0))
+                        .map_err(|error| format!("write journal lock metadata: {error}"))?;
+                    writer
+                        .write_all(body.as_bytes())
+                        .map_err(|error| format!("write journal lock metadata: {error}"))?;
+                    writer
+                        .sync_data()
+                        .map_err(|error| format!("write journal lock metadata: {error}"))?;
                     return Ok(Self {
                         path,
+                        file: Some(file),
                         pid: std::process::id(),
                         owned: true,
                     });
                 }
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                    let stale = Self::status_with_stale(&path, stale_after_ms)?
-                        .map(|status| status.stale)
-                        .unwrap_or(true);
-                    if stale {
-                        let _ = std::fs::remove_file(&path);
-                        continue;
-                    }
+                Err(TryLockError::WouldBlock) => {
                     if started.elapsed() >= Duration::from_millis(timeout_ms) {
                         return Err(format!(
                             "journal is locked by another process at {}",
@@ -536,7 +602,9 @@ impl JournalLock {
                     }
                     std::thread::sleep(Duration::from_millis(10));
                 }
-                Err(error) => return Err(format!("acquire journal lock: {error}")),
+                Err(TryLockError::Error(error)) => {
+                    return Err(format!("acquire journal lock: {error}"));
+                }
             }
         }
     }
@@ -547,29 +615,32 @@ impl JournalLock {
 
     fn status_with_stale(
         path: &Path,
-        stale_after_ms: u64,
+        _stale_after_ms: u64,
     ) -> Result<Option<JournalLockStatus>, String> {
         let lock_path = path.with_extension("lock");
         if !lock_path.exists() {
             return Ok(None);
         }
-        let text = std::fs::read_to_string(&lock_path).map_err(|error| error.to_string())?;
-        let mut lines = text.lines();
-        let pid = lines
-            .next()
-            .and_then(|value| value.trim().parse::<u32>().ok())
-            .ok_or_else(|| "journal lock has no pid".to_string())?;
-        let acquired_at_unix_ms = lines
-            .next()
-            .and_then(|value| value.trim().parse::<u64>().ok())
-            .unwrap_or(0);
-        let now = crate::profiling::now_unix_ms().unwrap_or(0);
-        let process_missing = pid != std::process::id()
-            && !Path::new(&format!("/proc/{pid}")).exists()
-            && cfg!(target_os = "linux");
-        let stale = process_missing
-            || acquired_at_unix_ms == 0
-            || now.saturating_sub(acquired_at_unix_ms) > stale_after_ms;
+        let file = match OpenOptions::new().read(true).write(true).open(&lock_path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(_) => {
+                // Read-only fallback for diagnostics on unwritable lock files.
+                OpenOptions::new()
+                    .read(true)
+                    .open(&lock_path)
+                    .map_err(|error| error.to_string())?
+            }
+        };
+        let stale = match file.try_lock() {
+            Ok(()) => {
+                let _ = file.unlock();
+                true
+            }
+            Err(TryLockError::WouldBlock) => false,
+            Err(TryLockError::Error(error)) => return Err(error.to_string()),
+        };
+        let (pid, acquired_at_unix_ms) = read_lock_metadata(&lock_path);
         Ok(Some(JournalLockStatus {
             path: lock_path.to_string_lossy().to_string(),
             pid,
@@ -588,10 +659,16 @@ impl JournalLock {
 }
 
 impl JournalLock {
+    /// Release ownership. Hook names are retained for fault-injection
+    /// compatibility; the lock file itself is intentionally kept so another
+    /// process can never race an unlink against a new owner.
     pub fn release_with_hook(&mut self, hook: &mut dyn FnMut(&str)) {
         if self.owned {
             hook("lock-release-before-unlink");
-            let _ = std::fs::remove_file(&self.path);
+            if let Some(file) = self.file.take() {
+                let _ = file.unlock();
+                drop(file);
+            }
             hook("lock-release-after-unlink");
             self.owned = false;
         }
@@ -609,6 +686,17 @@ pub struct DurableJournal {
     records: Vec<JournalRecord>,
     health: JournalHealth,
     max_records: usize,
+    trailing_repair: Option<TrailingRepair>,
+}
+
+/// Bookkeeping for an unterminated trailing journal fragment observed at
+/// open time. Read-only opens never mutate; the first mutation (append or an
+/// explicit repair under the journal lock) truncates to `valid_len`.
+#[derive(Debug, Clone, Copy)]
+struct TrailingRepair {
+    valid_len: u64,
+    corrupt_counted: bool,
+    trailing_counted: bool,
 }
 
 fn fnv1a(bytes: &[u8]) -> u64 {
@@ -642,6 +730,7 @@ impl DurableJournal {
                 ..JournalHealth::default()
             },
             max_records: max_records.max(1),
+            trailing_repair: None,
         };
         if !path.exists() {
             if let Some(parent) = path.parent() {
@@ -651,46 +740,112 @@ impl DurableJournal {
             }
             return Ok(journal);
         }
-        let file = File::open(path).map_err(|error| error.to_string())?;
-        let reader = BufReader::new(file);
+        let bytes = std::fs::read(path).map_err(|error| error.to_string())?;
         let mut expected_sequence = 1u64;
-        for line in reader.lines() {
-            let line = line.map_err(|error| error.to_string())?;
-            if line.trim().is_empty() {
+        let mut last_accepted = 0u64;
+        let mut offset = 0usize;
+        while offset < bytes.len() {
+            let newline = bytes[offset..].iter().position(|&byte| byte == b'\n');
+            let (line_end, terminated) = match newline {
+                Some(position) => (offset + position, true),
+                None => (bytes.len(), false),
+            };
+            let raw = &bytes[offset..line_end];
+            let line = raw.strip_suffix(b"\r").unwrap_or(raw);
+            let next_offset = if terminated {
+                line_end.saturating_add(1)
+            } else {
+                bytes.len()
+            };
+            if line.iter().all(|byte| byte.is_ascii_whitespace()) {
+                if !terminated && !raw.is_empty() {
+                    journal.health.trailing_incomplete += 1;
+                    journal.trailing_repair = Some(TrailingRepair {
+                        valid_len: offset as u64,
+                        corrupt_counted: false,
+                        trailing_counted: true,
+                    });
+                }
+                offset = next_offset;
                 continue;
             }
-            let parsed: JournalLine = match serde_json::from_str(&line) {
-                Ok(parsed) => parsed,
-                Err(_) => {
-                    // A malformed line is either a partial trailing append or
-                    // corruption. Both are unsafe to replay.
-                    journal.health.corrupt_records += 1;
+            let parsed = std::str::from_utf8(line)
+                .ok()
+                .and_then(|text| serde_json::from_str::<JournalLine>(text).ok());
+            let Some(parsed) = parsed else {
+                journal.health.corrupt_records += 1;
+                if !terminated {
                     journal.health.trailing_incomplete += 1;
-                    continue;
+                    journal.trailing_repair = Some(TrailingRepair {
+                        valid_len: offset as u64,
+                        corrupt_counted: true,
+                        trailing_counted: true,
+                    });
                 }
+                offset = next_offset;
+                continue;
             };
+            if !terminated {
+                // A record without its terminating newline is a torn tail;
+                // never trust/replay it and repair the boundary before append.
+                journal.health.trailing_incomplete += 1;
+                journal.trailing_repair = Some(TrailingRepair {
+                    valid_len: offset as u64,
+                    corrupt_counted: false,
+                    trailing_counted: true,
+                });
+                offset = next_offset;
+                continue;
+            }
             let expected = record_checksum(&parsed.payload)?;
             if expected != parsed.checksum {
                 journal.health.corrupt_records += 1;
+                offset = next_offset;
                 continue;
             }
-            if parsed.payload.sequence < expected_sequence {
-                journal.health.out_of_order_records += 1;
-                continue;
-            }
-            if parsed.payload.sequence == journal.health.last_sequence
-                && journal.health.last_sequence != 0
-            {
+            let sequence = parsed.payload.sequence;
+            if last_accepted != 0 && sequence == last_accepted {
                 journal.health.duplicate_records += 1;
-                continue;
+            } else if sequence < expected_sequence {
+                journal.health.out_of_order_records += 1;
+            } else {
+                if sequence > expected_sequence {
+                    journal.health.out_of_order_records += 1;
+                }
+                expected_sequence = sequence.saturating_add(1);
+                last_accepted = sequence;
+                journal.records.push(parsed.payload);
             }
-            expected_sequence = parsed.payload.sequence.saturating_add(1);
-            journal.health.last_sequence = parsed.payload.sequence;
-            journal.records.push(parsed.payload);
+            offset = next_offset;
         }
+        journal.health.last_sequence = last_accepted;
         journal.health.records = journal.records.len() as u64;
         journal.health.retained = journal.records.len() as u64;
         Ok(journal)
+    }
+
+    /// Repair an unterminated trailing fragment by truncating to the last
+    /// complete newline boundary. Must only be called while holding the
+    /// single-writer journal lock (or from mutation paths already serialized
+    /// by the caller). Read-only diagnostics leave the file untouched.
+    pub fn repair_trailing_incomplete(&mut self) -> Result<bool, String> {
+        let Some(repair) = self.trailing_repair.take() else {
+            return Ok(false);
+        };
+        let file = OpenOptions::new()
+            .write(true)
+            .open(&self.path)
+            .map_err(|error| error.to_string())?;
+        file.set_len(repair.valid_len)
+            .and_then(|_| file.sync_data())
+            .map_err(|error| error.to_string())?;
+        if repair.trailing_counted {
+            self.health.trailing_incomplete = self.health.trailing_incomplete.saturating_sub(1);
+        }
+        if repair.corrupt_counted {
+            self.health.corrupt_records = self.health.corrupt_records.saturating_sub(1);
+        }
+        Ok(true)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -729,6 +884,9 @@ impl DurableJournal {
         hook: &mut dyn FnMut(&str),
     ) -> Result<JournalRecord, String> {
         hook("journal-before-append");
+        // A torn trailing fragment must never be concatenated with a new
+        // record; repair the boundary before computing/writing the record.
+        self.repair_trailing_incomplete()?;
         let sequence = self
             .health
             .last_sequence
@@ -751,14 +909,14 @@ impl DurableJournal {
             payload: record.clone(),
             checksum,
         };
-        let bytes = serde_json::to_vec(&line).map_err(|error| error.to_string())?;
+        let mut bytes = serde_json::to_vec(&line).map_err(|error| error.to_string())?;
+        bytes.push(b'\n');
         let mut file = OpenOptions::new()
             .create(true)
             .append(true)
             .open(&self.path)
             .map_err(|error| error.to_string())?;
         file.write_all(&bytes)
-            .and_then(|_| file.write_all(b"\n"))
             .map_err(|error| error.to_string())?;
         hook("journal-after-append");
         file.sync_data()
@@ -1511,6 +1669,7 @@ impl RuntimeSupervisor {
         policy.validate()?;
         let lock = JournalLock::acquire(journal_path, 2_000, 600_000)?;
         let mut journal = DurableJournal::open(journal_path, journal_capacity)?;
+        journal.repair_trailing_incomplete()?;
         let existing = load_snapshot(snapshot_path)?;
         let interrupted = existing
             .as_ref()
@@ -1644,9 +1803,12 @@ impl RuntimeSupervisor {
         journal_path: &Path,
         journal_capacity: usize,
     ) -> Result<Self, String> {
+        // Lock first: reading the snapshot before establishing single-writer
+        // ownership could observe a stale sequence and later persist over a
+        // newer journal/snapshot published by the previous owner.
+        let lock = JournalLock::acquire(journal_path, 2_000, 600_000)?;
         let snapshot = load_snapshot(snapshot_path)?
             .ok_or_else(|| "supervisor snapshot does not exist".to_string())?;
-        let lock = JournalLock::acquire(journal_path, 2_000, 600_000)?;
         let journal = DurableJournal::open(journal_path, journal_capacity)?;
         Ok(Self {
             snapshot_path: snapshot_path.to_path_buf(),
@@ -3648,9 +3810,10 @@ impl RuntimeSupervisor {
         hook: &mut dyn FnMut(&str),
     ) -> Result<SupervisorRecoveryReport, String> {
         let _lock = JournalLock::acquire(journal_path, 2_000, 600_000)?;
+        let mut journal = DurableJournal::open(journal_path, journal_capacity)?;
+        journal.repair_trailing_incomplete()?;
         let mut snapshot = load_snapshot(snapshot_path)?
             .ok_or_else(|| "supervisor snapshot does not exist".to_string())?;
-        let mut journal = DurableJournal::open(journal_path, journal_capacity)?;
         let interrupted = !snapshot.clean_shutdown;
         snapshot.state = if interrupted {
             SupervisorState::Recovering
@@ -4009,6 +4172,177 @@ mod tests {
         assert!(!report.interrupted);
         let _ = std::fs::remove_file(state);
         let _ = std::fs::remove_file(journal);
+    }
+
+    #[test]
+    fn live_owner_lock_is_never_stale_by_age_and_release_keeps_ownership_safe() {
+        let (state, journal) = temp_paths("live-lock-age");
+        let lock_path = journal.with_extension("lock");
+        let mut first = JournalLock::acquire(&journal, 200, 1_000_000).unwrap();
+        // Simulate an ancient acquisition timestamp in metadata; a live OS
+        // lock must still prevent reclamation.
+        std::fs::write(&lock_path, format!("{}\n1\n", std::process::id())).unwrap();
+        let status = JournalLock::status(&journal).unwrap().unwrap();
+        assert!(!status.stale, "live owner must not be reported stale by age");
+        assert_eq!(status.pid, std::process::id());
+        let second = JournalLock::acquire(&journal, 120, 1_000_000);
+        assert!(second.is_err(), "second writer must not steal a live lock");
+        // Lock-first ordering: load must report the lock conflict even when
+        // the snapshot path is missing, rather than reading snapshot state.
+        let missing_state = state.with_extension("missing-state.json");
+        let load_error = match RuntimeSupervisor::load(&missing_state, &journal, 32) {
+            Ok(_) => panic!("load must not succeed while another supervisor holds the lock"),
+            Err(error) => error,
+        };
+        assert!(load_error.contains("locked by another process"), "{load_error}");
+        first.release_with_hook(&mut |_| {});
+        let after_release = JournalLock::status(&journal).unwrap().unwrap();
+        assert!(after_release.stale, "released lock file has no live owner");
+        let third = JournalLock::acquire(&journal, 120, 1_000_000);
+        assert!(third.is_ok(), "unlocked orphan lock file is reclaimable");
+        drop(third);
+        let _ = std::fs::remove_file(&lock_path);
+        let _ = std::fs::remove_file(&state);
+        let _ = std::fs::remove_file(&journal);
+    }
+
+    #[test]
+    fn journal_reports_and_repairs_torn_trailing_fragments() {
+        let (_, journal_path) = temp_paths("torn-tail");
+        let mut journal = DurableJournal::open(&journal_path, 32).unwrap();
+        journal
+            .append(
+                "sup",
+                JournalKind::SupervisorStarted,
+                None,
+                None,
+                None,
+                Some("active".to_string()),
+                None,
+            )
+            .unwrap();
+        let mut bytes = std::fs::read(&journal_path).unwrap();
+        bytes.extend_from_slice(br#"{"payload":{"schema_version":1},"checksum":0"#);
+        std::fs::write(&journal_path, &bytes).unwrap();
+        // Read-only open diagnoses the malformed torn tail without mutating.
+        let read_only = DurableJournal::open(&journal_path, 32).unwrap();
+        assert_eq!(read_only.health().trailing_incomplete, 1);
+        assert!(read_only.health().degraded());
+        assert_eq!(std::fs::read(&journal_path).unwrap(), bytes);
+        // Valid JSON without its terminating newline is also a torn tail.
+        let valid_record = JournalRecord {
+            schema_version: JOURNAL_SCHEMA_VERSION,
+            record_id: "sup-2".to_string(),
+            sequence: 2,
+            kind: JournalKind::SupervisorHeartbeat,
+            at_unix_ms: Some(1),
+            supervisor_id: "sup".to_string(),
+            workload_id: None,
+            session_id: None,
+            plan_id: None,
+            outcome: None,
+            detail: None,
+        };
+        let valid_checksum = record_checksum(&valid_record).unwrap();
+        let valid_line = serde_json::to_vec(&JournalLine {
+            payload: valid_record,
+            checksum: valid_checksum,
+        })
+        .unwrap();
+        // Replace the malformed fragment with valid JSON missing its newline.
+        let mut unterminated = std::fs::read(&journal_path).unwrap();
+        let first_line_end = unterminated
+            .iter()
+            .position(|&byte| byte == b'\n')
+            .unwrap()
+            + 1;
+        unterminated.truncate(first_line_end);
+        unterminated.extend_from_slice(&valid_line);
+        std::fs::write(&journal_path, &unterminated).unwrap();
+        let mut reopened = DurableJournal::open(&journal_path, 32).unwrap();
+        assert_eq!(reopened.health().trailing_incomplete, 1);
+        assert_eq!(reopened.health().corrupt_records, 0);
+        assert_eq!(reopened.records().len(), 1);
+        reopened.repair_trailing_incomplete().unwrap();
+        assert!(!reopened.health().degraded());
+        let next = reopened
+            .append(
+                "sup",
+                JournalKind::SupervisorHeartbeat,
+                None,
+                None,
+                None,
+                Some("next".to_string()),
+                None,
+            )
+            .unwrap();
+        assert_eq!(next.sequence, 2);
+        let final_journal = DurableJournal::open(&journal_path, 32).unwrap();
+        assert_eq!(final_journal.records().len(), 2);
+        assert_eq!(final_journal.health().last_sequence, 2);
+        assert_eq!(final_journal.health().corrupt_records, 0);
+        assert_eq!(final_journal.health().trailing_incomplete, 0);
+        let _ = std::fs::remove_file(&journal_path);
+    }
+
+    #[test]
+    fn journal_diagnostics_distinguish_duplicates_gaps_and_out_of_order() {
+        let (_, journal_path) = temp_paths("sequence-diagnostics");
+        let mut journal = DurableJournal::open(&journal_path, 32).unwrap();
+        for index in 0..2u64 {
+            journal
+                .append(
+                    "sup",
+                    JournalKind::SupervisorHeartbeat,
+                    None,
+                    None,
+                    None,
+                    Some(index.to_string()),
+                    None,
+                )
+                .unwrap();
+        }
+        let lines: Vec<Vec<u8>> = std::fs::read(&journal_path)
+            .unwrap()
+            .split(|&byte| byte == b'\n')
+            .filter(|line| !line.is_empty())
+            .map(|line| line.to_vec())
+            .collect();
+        assert_eq!(lines.len(), 2);
+        let write_lines = |lines: &[&Vec<u8>]| {
+            let mut bytes = Vec::new();
+            for line in lines {
+                bytes.extend_from_slice(line);
+                bytes.push(b'\n');
+            }
+            std::fs::write(&journal_path, bytes).unwrap();
+        };
+        write_lines(&[&lines[0], &lines[0]]);
+        let duplicate = DurableJournal::open(&journal_path, 32).unwrap();
+        assert_eq!(duplicate.health().duplicate_records, 1);
+        assert_eq!(duplicate.health().out_of_order_records, 0);
+        assert_eq!(duplicate.records().len(), 1);
+        write_lines(&[&lines[0], &lines[1], &lines[0]]);
+        let out_of_order = DurableJournal::open(&journal_path, 32).unwrap();
+        assert_eq!(out_of_order.health().out_of_order_records, 1);
+        assert_eq!(out_of_order.records().len(), 2);
+        // A sequence gap (1 then 3) is accepted but diagnosed as degraded.
+        let gap_first = lines[0].clone();
+        let mut gap_line: serde_json::Value = serde_json::from_slice(&lines[1]).unwrap();
+        let mut payload = gap_line["payload"].clone();
+        payload["sequence"] = serde_json::json!(3);
+        payload["record_id"] = serde_json::json!("sup-3");
+        let payload_record: JournalRecord = serde_json::from_value(payload.clone()).unwrap();
+        let checksum = record_checksum(&payload_record).unwrap();
+        gap_line["payload"] = payload;
+        gap_line["checksum"] = serde_json::json!(checksum);
+        let gap_bytes = serde_json::to_vec(&gap_line).unwrap();
+        write_lines(&[&gap_first, &gap_bytes]);
+        let gap = DurableJournal::open(&journal_path, 32).unwrap();
+        assert_eq!(gap.health().out_of_order_records, 1);
+        assert_eq!(gap.records().len(), 2);
+        assert_eq!(gap.health().last_sequence, 3);
+        let _ = std::fs::remove_file(&journal_path);
     }
 
     #[test]
