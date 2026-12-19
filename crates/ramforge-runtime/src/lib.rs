@@ -24,6 +24,7 @@ pub mod budget_coordination;
 pub mod capacity;
 pub mod context_config;
 pub mod cooperative;
+pub mod cuda_dynamic_expert;
 pub mod cuda_external_experts;
 pub mod cuda_paged_kv;
 pub mod cuda_paged_kv_bench;
@@ -157,6 +158,13 @@ pub use crate::dynamic_expert::{
     DynamicExpertEvidenceSnapshot, DynamicExpertResourceObservationSnapshot,
     DynamicExpertResourceReport, DynamicExpertStats, DynamicExpertWindowReport,
     DYNAMIC_EXPERT_SCHEMA_VERSION,
+};
+pub use crate::cuda_dynamic_expert::{
+    verify_cuda_dynamic_bridge_model, CudaDynamicNativeStateSnapshot,
+    CudaDynamicExpertBridge, CudaDynamicExpertBridgeSnapshot, CudaDynamicExpertError,
+    CudaDynamicExpertEvidenceSnapshot, CudaDynamicExpertResourceReport, CudaDynamicExpertStats,
+    CudaDynamicExpertWindowReport, CudaExpertFallbackObservationSnapshot,
+    CudaExpertFallbackTensorSnapshot, CUDA_DYNAMIC_EXPERT_SCHEMA_VERSION,
 };
 pub use crate::cuda_external_experts::{
     CudaExternalExpertBindReport, CudaExternalExpertCleanupReport, CudaExternalExpertDrainReport,

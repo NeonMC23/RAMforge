@@ -42,6 +42,10 @@ use crate::gpu_operational::{
 use crate::gpu_runtime::{
     R12CapabilityState, R12GpuRuntime, R12GpuRuntimeReport, R12PagedKvProbeResult,
 };
+use crate::cuda_dynamic_expert::{
+    verify_cuda_dynamic_bridge_model, CudaDynamicExpertBridge, CudaDynamicExpertEvidenceSnapshot,
+    CudaDynamicExpertStats, CUDA_DYNAMIC_EXPERT_SCHEMA_VERSION,
+};
 use crate::dynamic_expert::{
     verify_dynamic_bridge_model, DynamicExpertBridge, DynamicExpertEvidenceSnapshot,
     DynamicExpertStats, DYNAMIC_EXPERT_SCHEMA_VERSION,
@@ -1096,6 +1100,7 @@ pub struct InferenceService {
     last_cuda_paged_kv_cleanup: Option<CudaPagedKvCleanupReport>,
     expert_boundary: Option<Arc<ExpertBoundaryBridge>>,
     dynamic_expert_boundary: Option<Arc<DynamicExpertBridge>>,
+    cuda_dynamic_expert_boundary: Option<Arc<CudaDynamicExpertBridge>>,
     /// Target weights exceed the resident window; used to seed adaptive K.
     storage_bound: bool,
     /// Explicit multi-device offload, in native device-ID order.
@@ -1229,6 +1234,7 @@ impl InferenceService {
             last_cuda_paged_kv_cleanup: None,
             expert_boundary: None,
             dynamic_expert_boundary: None,
+            cuda_dynamic_expert_boundary: None,
             storage_bound: false,
             multi_device_ids: Vec::new(),
             multi_tensor_split: None,
@@ -2898,6 +2904,55 @@ impl InferenceService {
         }))
     }
 
+    /// Attach the forgeCORE callback-scoped CUDA dynamic-expert bridge. On
+    /// session creation the service opens model-level CUDA expert streaming
+    /// and installs the bridge's real post-top-k demand handler. Mutually
+    /// exclusive with classic/R11.8 CPU expert observation paths.
+    pub fn with_cuda_dynamic_expert_boundary(
+        mut self,
+        bridge: Arc<CudaDynamicExpertBridge>,
+    ) -> Self {
+        self.cuda_dynamic_expert_boundary = Some(bridge);
+        self
+    }
+
+    pub fn cuda_dynamic_expert_boundary(&self) -> Option<&Arc<CudaDynamicExpertBridge>> {
+        self.cuda_dynamic_expert_boundary.as_ref()
+    }
+
+    pub fn cuda_dynamic_expert_stats(&self) -> Option<CudaDynamicExpertStats> {
+        self.cuda_dynamic_expert_boundary
+            .as_ref()
+            .map(|bridge| bridge.stats())
+    }
+
+    pub fn cuda_dynamic_expert_evidence(
+        &self,
+    ) -> Result<Option<CudaDynamicExpertEvidenceSnapshot>, ServiceError> {
+        let Some(bridge) = self.cuda_dynamic_expert_boundary.as_ref() else {
+            return Ok(None);
+        };
+        match self.session.as_ref() {
+            Some(session) => bridge
+                .evidence(session)
+                .map(Some)
+                .map_err(|error| ServiceError::Execution(error.to_string())),
+            None => {
+                let bridge_snapshot = bridge
+                    .snapshot()
+                    .map_err(|error| ServiceError::Execution(error.to_string()))?;
+                Ok(Some(CudaDynamicExpertEvidenceSnapshot {
+                    schema_version: CUDA_DYNAMIC_EXPERT_SCHEMA_VERSION,
+                    bridge: bridge_snapshot,
+                    native_streaming_state: None,
+                    native_live_resources: None,
+                    native_bound_resources: None,
+                    context_fallback: None,
+                }))
+            }
+        }
+    }
+
     /// Statically bind selected routed experts for the live native model
     /// instance. The caller supplies explicit `(layer, experts)` selection;
     /// no routing prediction is invented. Native consumption is observable via
@@ -3991,6 +4046,20 @@ impl InferenceService {
                     .to_string(),
             ));
         }
+        if self.cuda_dynamic_expert_boundary.is_some()
+            && (self.expert_boundary.is_some() || self.dynamic_expert_boundary.is_some())
+        {
+            return Err(ServiceError::Configuration(
+                "cannot combine callback-scoped CUDA dynamic experts with classic or CPU dynamic expert boundaries on one service"
+                    .to_string(),
+            ));
+        }
+        if self.cuda_dynamic_expert_boundary.is_some() && self.routing_options.is_some() {
+            return Err(ServiceError::Configuration(
+                "cannot combine callback-scoped CUDA dynamic experts with CPU-only routing observation on one service"
+                    .to_string(),
+            ));
+        }
         let model_set =
             discover_model_set(&path).map_err(|error| ServiceError::Model(error.to_string()))?;
         let gguf = model_set.merged_model();
@@ -4025,10 +4094,11 @@ impl InferenceService {
             }
             if self.expert_boundary.is_some()
                 || self.dynamic_expert_boundary.is_some()
+                || self.cuda_dynamic_expert_boundary.is_some()
                 || self.routing_options.is_some()
             {
                 return Err(ServiceError::UnsupportedExecution(
-                    "CUDA paged KV cannot be combined with CPU-only expert-boundary/streaming/routing observation paths"
+                    "CUDA paged KV cannot be combined with expert-boundary/streaming/routing observation paths"
                         .to_string(),
                 ));
             }
@@ -4282,6 +4352,13 @@ impl InferenceService {
                 ))
             })?;
         }
+        if let Some(bridge) = self.cuda_dynamic_expert_boundary.as_ref() {
+            verify_cuda_dynamic_bridge_model(bridge, &model).map_err(|error| {
+                ServiceError::Configuration(format!(
+                    "CUDA dynamic expert bridge model does not match loaded model: {error}"
+                ))
+            })?;
+        }
         self.tokenizer = Some(tokenizer);
         self.model = Some(model);
         let model_bytes = self
@@ -4399,6 +4476,13 @@ impl InferenceService {
                         "install native streaming expert demand handler: {error}"
                     ))
                 })?;
+        }
+        if let Some(bridge) = self.cuda_dynamic_expert_boundary.as_ref() {
+            bridge.install_on_session(&mut session).map_err(|error| {
+                ServiceError::Context(format!(
+                    "install callback-scoped CUDA dynamic expert demand handler: {error}"
+                ))
+            })?;
         }
         let effective_context = session.context_length();
         if effective_context == 0 {

@@ -14,9 +14,10 @@ use std::path::{Path, PathBuf};
 use forge_core::{
     BatchBuilder, Context, ContextLifetimeState, ContextTraceOptions, DType, ExpertBindOutcome,
     ExpertBindingInfo, ExpertBoundaryEvent, ExpertBoundarySummary, ExpertDemandHandler,
-    ExpertLifecycleState, ExpertRoutingObservation, ExpertRoutingOptions, ExpertRoutingSummary,
-    ExpertSlice, ExpertSliceId, ExpertTensorInfo, FlashAttnType, GpuBuffer, GpuDeviceId, GpuError,
-    GpuExpertBufferDescriptor, GpuLayers, GpuPagedKvBlockDescriptor, GpuPagedKvBlockObservation,
+    ExpertFallbackObservation, ExpertLifecycleState, ExpertRoutingObservation,
+    ExpertRoutingOptions, ExpertRoutingSummary, ExpertSlice, ExpertSliceId, ExpertTensorInfo,
+    FlashAttnType, GpuBuffer, GpuDeviceId, GpuError, GpuExpertBufferDescriptor,
+    GpuExpertDemandHandler, GpuLayers, GpuPagedKvBlockDescriptor, GpuPagedKvBlockObservation,
     GpuPagedKvCopyOperation, GpuPagedKvCowDestination, GpuPagedKvCowReport, GpuPagedKvLayout,
     GpuPagedKvSequenceObservation, GpuPagedKvState, GpuRuntime, GpuStream, Model,
     ModelExpertInfo, ModelLifetimeState, ModelLoadMode, ModelOptions, NativeStreamingLease,
@@ -1369,6 +1370,16 @@ impl ForgeCoreSession {
             .map_err(|error| ForgeCoreAdapterError::Residency(error.to_string()))
     }
 
+    /// Query native model-storage fallback and external binding coverage
+    /// observations for routed experts.
+    pub fn expert_fallback_observation(
+        &self,
+    ) -> Result<ExpertFallbackObservation, ForgeCoreAdapterError> {
+        self.context
+            .expert_fallback_observation()
+            .map_err(|error| ForgeCoreAdapterError::Residency(error.to_string()))
+    }
+
     /// Retained Rust-side expert-boundary events.
     pub fn expert_boundary_events(&self) -> Vec<ExpertBoundaryEvent> {
         self.context.expert_boundary_events()
@@ -1446,6 +1457,24 @@ impl ForgeCoreSession {
     ) -> Result<(), ForgeCoreAdapterError> {
         self.context
             .gpu_expert_streaming_open(runtime, device)
+            .map_err(map_gpu_error)
+    }
+
+    /// Install the forgeCORE callback-scoped CUDA demand handler on a
+    /// GPU-offloaded context. Requires `gpu_expert_streaming_open` first;
+    /// mutually exclusive with classic and CPU streaming expert observers.
+    pub fn set_gpu_expert_demand_handler(
+        &mut self,
+        handler: Box<dyn GpuExpertDemandHandler>,
+    ) -> Result<(), ForgeCoreAdapterError> {
+        self.context
+            .set_gpu_expert_demand_handler(handler)
+            .map_err(map_gpu_error)
+    }
+
+    pub fn clear_gpu_expert_demand_handler(&mut self) -> Result<(), ForgeCoreAdapterError> {
+        self.context
+            .clear_gpu_expert_demand_handler()
             .map_err(map_gpu_error)
     }
 
