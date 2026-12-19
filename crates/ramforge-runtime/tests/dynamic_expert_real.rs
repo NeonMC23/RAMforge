@@ -7,13 +7,16 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::time::Instant;
 
 use ramforge_runtime::{
-    AsyncStreamingConfig, DynamicExpertBridge, ExpertCacheConfig, ExpertRoutingOptions,
-    ExpertTensorKind, ForgeCoreContextOptions, ForgeCoreModel, ForgeCoreModelOptions,
-    PrefetchConfig, SharedMemoryBudget, WeightStreamingConfig,
+    collect_machine_profile, model_requirements, AsyncStreamingConfig, CustomRuntimeRequest,
+    DynamicExpertBridge, ExpertCacheConfig, ExpertRoutingOptions, ExpertTensorKind,
+    ForgeCoreContextOptions, ForgeCoreModel, ForgeCoreModelOptions, GenerationOptions,
+    InferenceService, MachineProfileConfig, ModelRequirementConfig, PrefetchConfig,
+    RuntimePlan, RuntimeProfileKind, SharedMemoryBudget, WeightStreamingConfig,
 };
 use serde::Serialize;
 
@@ -530,5 +533,155 @@ fn dynamic_expert_deepseek_cpu_callback_scoped_consumption() {
     eprintln!(
         "{}",
         serde_json::to_string(&evidence).expect("serialize evidence")
+    );
+}
+
+#[test]
+#[ignore = "requires FORGE_TINY_QWEN2MOE=<tiny-qwen2moe GGUF> and native CPU build"]
+fn dynamic_expert_service_integration_tiny_qwen2moe() {
+    let Some(path) = std::env::var_os("FORGE_TINY_QWEN2MOE").map(PathBuf::from) else {
+        eprintln!("SKIP: FORGE_TINY_QWEN2MOE not set");
+        return;
+    };
+    if !path.is_file() {
+        eprintln!("SKIP: FORGE_TINY_QWEN2MOE fixture missing");
+        return;
+    }
+    forge_core::model::set_log_quiet(true);
+    let model_set = ramforge_core::discover_model_set(&path).expect("model set");
+    let gguf = model_set.merged_model();
+    let requirements = model_requirements(
+        &gguf,
+        ModelRequirementConfig {
+            context_tokens: 64,
+            batch_tokens: 1,
+            kv_bytes_per_element: 2,
+        },
+    );
+    let machine = collect_machine_profile(&MachineProfileConfig {
+        model_path: Some(path.clone()),
+        ram_budget_bytes: Some(1024 * 1024 * 1024),
+        ..MachineProfileConfig::default()
+    });
+    let plan = RuntimePlan::resolve(
+        &machine,
+        &requirements,
+        path.to_string_lossy().as_ref(),
+        RuntimeProfileKind::Custom,
+        &CustomRuntimeRequest {
+            context_tokens: Some(64),
+            batch_tokens: Some(1),
+            threads: Some(2),
+            load_mode: Some("mmap".to_string()),
+            no_repack: Some(true),
+            device: Some("cpu".to_string()),
+            gpu_layers: Some(0),
+        },
+    )
+    .expect("runtime plan");
+
+    let budget = Arc::new(
+        SharedMemoryBudget::new(1024 * 1024 * 1024).expect("shared budget"),
+    );
+    let bridge = Arc::new(
+        DynamicExpertBridge::new_async_with_budget(
+            &path,
+            ExpertCacheConfig {
+                weight: WeightStreamingConfig {
+                    resident_capacity_bytes: 64 * 1024 * 1024,
+                    staging_bytes: 4 * 1024 * 1024,
+                },
+                prefetch: PrefetchConfig::demand_only(),
+            },
+            AsyncStreamingConfig {
+                worker_count: 2,
+                queue_capacity: 32,
+            },
+            Arc::clone(&budget),
+        )
+        .expect("dynamic bridge"),
+    );
+    let mut service = InferenceService::new(plan)
+        .expect("service")
+        .with_dynamic_expert_boundary(Arc::clone(&bridge));
+    service.load().expect("service load");
+    service.create_session().expect("service session");
+    let cancel = AtomicBool::new(false);
+    let report = service
+        .generate(
+            &GenerationOptions {
+                prompt: "hello".to_string(),
+                max_tokens: 1,
+                temperature: 0.0,
+                top_k: None,
+                top_p: None,
+            },
+            &cancel,
+            |_| Ok(()),
+        )
+        .expect("service generation through callback-scoped dynamic experts");
+    assert!(!report.token_ids.is_empty());
+    assert_eq!(report.token_ids.len(), 1);
+    let evidence = service
+        .dynamic_expert_evidence()
+        .expect("service evidence")
+        .expect("dynamic bridge attached");
+    let context_state = evidence
+        .context_state
+        .as_ref()
+        .expect("live context streaming state");
+    assert_eq!(context_state.active_windows, 0);
+    assert_eq!(context_state.registered_expert_resources, 0);
+    assert_eq!(context_state.bound_expert_resources, 0);
+    assert!(context_state.total_expert_consumptions > 0);
+    assert_eq!(context_state.total_copy_bytes, 0);
+    assert!(!context_state.inflight);
+    assert!(evidence.active_resources.is_empty());
+    let stats = &evidence.bridge.stats;
+    assert!(
+        stats.demand_requests >= 2,
+        "expected routed-expert demand windows during prefill/decode, got {}",
+        stats.demand_requests
+    );
+    assert_eq!(stats.demand_successes, stats.demand_requests);
+    assert_eq!(stats.demand_failures, 0);
+    assert_eq!(stats.release_completed, stats.demand_requests);
+    assert_eq!(stats.release_failures, 0);
+    assert_eq!(stats.active_windows, 0);
+    assert!(stats.native_consume_total > 0);
+    assert_eq!(stats.native_copied_bytes_total, 0);
+    assert_eq!(stats.external_bytes_outstanding, 0);
+    assert!(stats.external_bytes_reserved_total > 0);
+    assert_eq!(
+        stats.external_bytes_reserved_total,
+        stats.external_bytes_released_total
+    );
+    assert_eq!(
+        stats.external_resources_registered,
+        stats.external_unbind_operations
+    );
+    assert_eq!(
+        stats.external_resources_registered,
+        stats.external_unregister_operations
+    );
+    service.unload();
+    drop(service);
+    let close = bridge.close().expect("bridge close");
+    assert_eq!(close.active_windows_cancelled, 0);
+    let final_snapshot = bridge.snapshot().expect("final bridge snapshot");
+    assert_eq!(final_snapshot.stats.external_bytes_outstanding, 0);
+    assert_eq!(final_snapshot.budget.used_bytes, 0);
+    eprintln!(
+        "{}",
+        serde_json::to_string(&serde_json::json!({
+            "label": "service-tiny-qwen2moe",
+            "token_ids": report.token_ids,
+            "demand_requests": stats.demand_requests,
+            "native_consume_total": stats.native_consume_total,
+            "native_copied_bytes_total": stats.native_copied_bytes_total,
+            "external_bytes_reserved_total": stats.external_bytes_reserved_total,
+            "budget_used_after_close": final_snapshot.budget.used_bytes,
+        }))
+        .expect("serialize evidence")
     );
 }
