@@ -769,6 +769,31 @@ struct ActiveRequest {
     cancel_iteration: Option<u64>,
 }
 
+fn release_sequence_tracked(
+    engine: &mut dyn ContinuousEngine,
+    sequence: u32,
+    unreleased_sequences: &mut Vec<u32>,
+) -> Result<(), String> {
+    match engine.release_sequence(sequence) {
+        Ok(()) => Ok(()),
+        Err(error) => {
+            if !unreleased_sequences.contains(&sequence) {
+                unreleased_sequences.push(sequence);
+            }
+            Err(error)
+        }
+    }
+}
+
+fn release_failure_message(release: &Result<(), String>, ledger_ok: bool) -> Option<String> {
+    match (release, ledger_ok) {
+        (Ok(()), true) => None,
+        (Err(error), false) => Some(format!("{error}; reservation release failed")),
+        (Err(error), true) => Some(error.clone()),
+        (Ok(()), false) => Some("reservation release failed".to_string()),
+    }
+}
+
 pub fn run_continuous_session<E: ContinuousEngine>(
     engine: &mut E,
     input: ContinuousRunInput,
@@ -864,6 +889,7 @@ pub fn run_continuous_session<E: ContinuousEngine>(
     let mut active: BTreeMap<u64, ActiveRequest> = BTreeMap::new();
     let mut outcomes: BTreeMap<u64, ContinuousRequestOutcome> = BTreeMap::new();
     let mut free_sequences: VecDeque<u32> = (0..input.config.max_active as u32).collect();
+    let mut unreleased_sequences: Vec<u32> = Vec::new();
     let mut iterations = Vec::new();
     let mut adaptations = Vec::new();
     let mut events = RuntimeEventQueue::new(128, 50);
@@ -1140,8 +1166,15 @@ pub fn run_continuous_session<E: ContinuousEngine>(
         let mut cancelled_now = Vec::new();
         for id in cancel_ids {
             if let Some(mut active_request) = active.remove(&id) {
-                let released = engine.release_sequence(active_request.sequence);
+                let released =
+                    release_sequence_tracked(engine, active_request.sequence, &mut unreleased_sequences);
                 let ledger_ok = release_request_reservations(&mut ledger, &mut active_request);
+                let failure = release_failure_message(&released, ledger_ok);
+                let state = if failure.is_none() {
+                    ContinuousRequestState::Cancelled
+                } else {
+                    ContinuousRequestState::RecoveryRequired
+                };
                 record_runtime_event(
                     &mut events,
                     &mut replans,
@@ -1157,11 +1190,6 @@ pub fn run_continuous_session<E: ContinuousEngine>(
                     true,
                 );
                 scheduler.cancel_active(id, now_ms, "cancelled at iteration boundary", &mut admission);
-                let state = if released.is_ok() && ledger_ok {
-                    ContinuousRequestState::Cancelled
-                } else {
-                    ContinuousRequestState::RecoveryRequired
-                };
                 if let Some(outcome) = outcomes.get_mut(&id) {
                     outcome.state = state;
                     outcome.completed_iteration = Some(iteration);
@@ -1169,11 +1197,7 @@ pub fn run_continuous_session<E: ContinuousEngine>(
                     outcome.completed_at_ns = Some(duration_ns(started.elapsed()));
                     outcome.stop_reason = Some("cancelled".to_string());
                     outcome.generated_tokens = active_request.generated.clone();
-                    outcome.error = match (released, ledger_ok) {
-                        (Ok(()), true) => None,
-                        (Err(error), _) => Some(error),
-                        (_, false) => Some("reservation release failed".to_string()),
-                    };
+                    outcome.error = failure;
                 }
                 totals.generated_tokens += active_request.generated.len() as u64;
                 if state == ContinuousRequestState::Cancelled {
@@ -1594,24 +1618,38 @@ pub fn run_continuous_session<E: ContinuousEngine>(
                 let ids = active.keys().copied().collect::<Vec<_>>();
                 for id in ids {
                     if let Some(mut active_request) = active.remove(&id) {
-                        let released = engine.release_sequence(active_request.sequence).is_ok();
-                        let _ = release_request_reservations(&mut ledger, &mut active_request);
-                        if released {
+                        let released = release_sequence_tracked(
+                            engine,
+                            active_request.sequence,
+                            &mut unreleased_sequences,
+                        );
+                        let ledger_ok =
+                            release_request_reservations(&mut ledger, &mut active_request);
+                        if released.is_ok() {
                             free_sequences.push_back(active_request.sequence);
                         }
+                        let failure = release_failure_message(&released, ledger_ok);
+                        let scheduler_error = format!("native continuous step failed: {error}");
                         scheduler.fail_active(
                             id,
                             now_ms,
-                            &format!("native continuous step failed: {error}"),
+                            &scheduler_error,
                             &mut admission,
                         );
                         if let Some(outcome) = outcomes.get_mut(&id) {
-                            outcome.state = ContinuousRequestState::Failed;
+                            outcome.state = if failure.is_some() {
+                                ContinuousRequestState::RecoveryRequired
+                            } else {
+                                ContinuousRequestState::Failed
+                            };
                             outcome.generated_tokens = active_request.generated.clone();
-                            outcome.error = Some(format!("native continuous step failed: {error}"));
+                            outcome.error = Some(match failure {
+                                Some(failure) => format!("{scheduler_error}; {failure}"),
+                                None => scheduler_error,
+                            });
                             outcome.completed_iteration = Some(iteration);
                             outcome.completed_at_ms = Some(now_ms);
-                    outcome.completed_at_ns = Some(duration_ns(started.elapsed()));
+                            outcome.completed_at_ns = Some(duration_ns(started.elapsed()));
                         }
                         totals.generated_tokens += active_request.generated.len() as u64;
                         totals.failed += 1;
@@ -1629,24 +1667,35 @@ pub fn run_continuous_session<E: ContinuousEngine>(
             ));
             for id in active.keys().copied().collect::<Vec<_>>() {
                 if let Some(mut active_request) = active.remove(&id) {
-                    let released = engine.release_sequence(active_request.sequence).is_ok();
-                    let _ = release_request_reservations(&mut ledger, &mut active_request);
-                    if released {
+                    let released = release_sequence_tracked(
+                        engine,
+                        active_request.sequence,
+                        &mut unreleased_sequences,
+                    );
+                    let ledger_ok =
+                        release_request_reservations(&mut ledger, &mut active_request);
+                    if released.is_ok() {
                         free_sequences.push_back(active_request.sequence);
                     }
-                    scheduler.fail_active(
-                        id,
-                        now_ms,
-                        engine_error.as_deref().unwrap_or("engine output mismatch"),
-                        &mut admission,
-                    );
+                    let failure = release_failure_message(&released, ledger_ok);
+                    let scheduler_error = engine_error
+                        .clone()
+                        .unwrap_or_else(|| "engine output mismatch".to_string());
+                    scheduler.fail_active(id, now_ms, &scheduler_error, &mut admission);
                     if let Some(outcome) = outcomes.get_mut(&id) {
-                        outcome.state = ContinuousRequestState::Failed;
-                        outcome.error = engine_error.clone();
+                        outcome.state = if failure.is_some() {
+                            ContinuousRequestState::RecoveryRequired
+                        } else {
+                            ContinuousRequestState::Failed
+                        };
+                        outcome.error = Some(match failure {
+                            Some(failure) => format!("{scheduler_error}; {failure}"),
+                            None => scheduler_error,
+                        });
                         outcome.completed_iteration = Some(iteration);
                         outcome.completed_at_ms = Some(now_ms);
                         outcome.generated_tokens = active_request.generated.clone();
-                    outcome.completed_at_ns = Some(duration_ns(started.elapsed()));
+                        outcome.completed_at_ns = Some(duration_ns(started.elapsed()));
                     }
                     totals.generated_tokens += active_request.generated.len() as u64;
                     totals.failed += 1;
@@ -1684,25 +1733,38 @@ pub fn run_continuous_session<E: ContinuousEngine>(
                 Ok(token) => token,
                 Err(error) => {
                     let mut generated = Vec::new();
+                    let mut release_failure = None;
+                    let mut state = ContinuousRequestState::Failed;
                     if let Some(mut removed) = active.remove(&id) {
                         generated = removed.generated.clone();
-                        let _ = engine.release_sequence(sequence);
-                        let _ = release_request_reservations(&mut ledger, &mut removed);
+                        let released = release_sequence_tracked(
+                            engine,
+                            removed.sequence,
+                            &mut unreleased_sequences,
+                        );
+                        if released.is_ok() {
+                            free_sequences.push_back(removed.sequence);
+                        }
+                        let ledger_ok =
+                            release_request_reservations(&mut ledger, &mut removed);
+                        release_failure = release_failure_message(&released, ledger_ok);
+                        if release_failure.is_some() {
+                            state = ContinuousRequestState::RecoveryRequired;
+                        }
                     }
-                    scheduler.fail_active(
-                        id,
-                        now_ms,
-                        &format!("sampling failed: {error}"),
-                        &mut admission,
-                    );
+                    let scheduler_error = format!("sampling failed: {error}");
+                    scheduler.fail_active(id, now_ms, &scheduler_error, &mut admission);
                     totals.generated_tokens += generated.len() as u64;
                     if let Some(outcome) = outcomes.get_mut(&id) {
-                        outcome.state = ContinuousRequestState::Failed;
+                        outcome.state = state;
                         outcome.generated_tokens = generated;
-                        outcome.error = Some(format!("sampling failed: {error}"));
+                        outcome.error = Some(match release_failure {
+                            Some(failure) => format!("{scheduler_error}; {failure}"),
+                            None => scheduler_error,
+                        });
                         outcome.completed_iteration = Some(iteration);
                         outcome.completed_at_ms = Some(now_ms);
-                    outcome.completed_at_ns = Some(duration_ns(started.elapsed()));
+                        outcome.completed_at_ns = Some(duration_ns(started.elapsed()));
                     }
                     totals.failed += 1;
                     failed_now.push(id);
@@ -1750,17 +1812,15 @@ pub fn run_continuous_session<E: ContinuousEngine>(
             let Some(mut active_request) = active.remove(&id) else {
                 continue;
             };
-            let release = engine.release_sequence(active_request.sequence);
+            let release =
+                release_sequence_tracked(engine, active_request.sequence, &mut unreleased_sequences);
             let ledger_ok = release_request_reservations(&mut ledger, &mut active_request);
-            let mut state = ContinuousRequestState::Completed;
-            let mut error = None;
-            if let Err(release_error) = release {
-                state = ContinuousRequestState::RecoveryRequired;
-                error = Some(release_error);
-            } else if !ledger_ok {
-                state = ContinuousRequestState::RecoveryRequired;
-                error = Some("reservation release failed".to_string());
-            }
+            let error = release_failure_message(&release, ledger_ok);
+            let state = if error.is_none() {
+                ContinuousRequestState::Completed
+            } else {
+                ContinuousRequestState::RecoveryRequired
+            };
             let text = None;
             let outcome = BatchOutcome {
                 request_id: id,
@@ -1940,25 +2000,31 @@ pub fn run_continuous_session<E: ContinuousEngine>(
     remaining_ids.sort();
     for id in remaining_ids {
         if let Some(mut active_request) = active.remove(&id) {
-            let released = engine.release_sequence(active_request.sequence).is_ok();
+            let release =
+                release_sequence_tracked(engine, active_request.sequence, &mut unreleased_sequences);
             let ledger_ok = release_request_reservations(&mut ledger, &mut active_request);
-            if released {
+            if release.is_ok() {
                 free_sequences.push_back(active_request.sequence);
             }
+            let failure = release_failure_message(&release, ledger_ok);
+            let scheduler_error = "continuous iteration budget exhausted".to_string();
             scheduler.fail_active(
                 id,
                 crate::profiling::now_unix_ms().unwrap_or(started_ms),
-                "continuous iteration budget exhausted",
+                &scheduler_error,
                 &mut admission,
             );
             if let Some(outcome) = outcomes.get_mut(&id) {
-                outcome.state = if ledger_ok {
-                    ContinuousRequestState::Failed
-                } else {
+                outcome.state = if failure.is_some() {
                     ContinuousRequestState::RecoveryRequired
+                } else {
+                    ContinuousRequestState::Failed
                 };
                 outcome.generated_tokens = active_request.generated.clone();
-                outcome.error = Some("continuous iteration budget exhausted".to_string());
+                outcome.error = Some(match failure {
+                    Some(failure) => format!("{scheduler_error}; {failure}"),
+                    None => scheduler_error,
+                });
                 outcome.completed_iteration = Some(totals.iterations);
                 outcome.completed_at_ms = crate::profiling::now_unix_ms();
             }
@@ -2059,7 +2125,7 @@ pub fn run_continuous_session<E: ContinuousEngine>(
     outcomes_vec.sort_by_key(|outcome| outcome.request_id);
     let ledger_active_bytes = ledger.active_bytes(&MemoryDomain::Host)
         + ledger.active_bytes(&input.vram_domain);
-    let sequences_remaining = active.len();
+    let sequences_remaining = active.len().saturating_add(unreleased_sequences.len());
     let completed = outcomes_vec
         .iter()
         .filter(|outcome| outcome.state == ContinuousRequestState::Completed)
@@ -2080,7 +2146,7 @@ pub fn run_continuous_session<E: ContinuousEngine>(
         .iter()
         .filter(|outcome| outcome.state == ContinuousRequestState::RecoveryRequired)
         .count();
-    let reconciliation_status = if recovery > 0 {
+    let reconciliation_status = if recovery > 0 || !unreleased_sequences.is_empty() {
         "recovery-required"
     } else if ledger_active_bytes > 0 || sequences_remaining > 0 {
         "mismatch"
@@ -2106,6 +2172,7 @@ pub fn run_continuous_session<E: ContinuousEngine>(
             format!("rejected={rejected}"),
             format!("ledger_active_bytes={ledger_active_bytes}"),
             format!("sequences_remaining={sequences_remaining}"),
+            format!("unreleased_sequences={unreleased_sequences:?}"),
         ],
     };
     for outcome in outcomes_vec.iter_mut() {
@@ -2642,6 +2709,55 @@ mod tests {
             drain_at_iteration: None,
             target_duration_ms: None,
         }
+    }
+
+    struct FailingReleaseEngine {
+        inner: FakeEngine,
+    }
+
+    impl ContinuousEngine for FailingReleaseEngine {
+        fn step(
+            &mut self,
+            steps: &[ContinuousStep],
+        ) -> Result<Vec<ContinuousStepOutput>, String> {
+            self.inner.step(steps)
+        }
+
+        fn release_sequence(&mut self, sequence: u32) -> Result<(), String> {
+            Err(format!("injected release failure for sequence {sequence}"))
+        }
+
+        fn eos_token(&self) -> Option<u32> {
+            self.inner.eos_token()
+        }
+
+        fn context_length_per_sequence(&self) -> u32 {
+            self.inner.context_length_per_sequence()
+        }
+    }
+
+    #[test]
+    fn release_sequence_failure_is_tracked_and_not_reported_reconciled() {
+        let mut engine = FailingReleaseEngine {
+            inner: FakeEngine::new(),
+        };
+        let report = run_continuous_session(&mut engine, input(vec![request(1, 1, None)], 1_000_000))
+            .expect("session report");
+        let outcome = &report.outcomes[0];
+        assert_eq!(outcome.state, ContinuousRequestState::RecoveryRequired);
+        assert!(outcome
+            .error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("injected release failure"));
+        assert_eq!(report.reconciliation.status, "recovery-required");
+        assert_eq!(report.reconciliation.sequences_remaining, 1);
+        assert!(report
+            .reconciliation
+            .checks
+            .iter()
+            .any(|check| check == "unreleased_sequences=[0]"));
+        assert_eq!(report.reconciliation.completed, 0);
     }
 
     #[test]

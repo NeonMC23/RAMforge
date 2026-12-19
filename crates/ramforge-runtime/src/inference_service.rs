@@ -3123,6 +3123,7 @@ impl InferenceService {
                 session.effective_batch_tokens()
             )));
         }
+        self.prefix_cache = None;
         session.clear_kv();
         let mut outputs = Vec::with_capacity(tokenized.len());
         if batched {
@@ -3226,6 +3227,7 @@ impl InferenceService {
                 session.effective_sequence_max()
             )));
         }
+        self.prefix_cache = None;
         session.clear_kv();
         let mut generated = vec![Vec::<u32>::new(); tokenized.len()];
         let mut prefill_ns = 0u64;
@@ -3415,6 +3417,9 @@ impl InferenceService {
                 "batched generation requires a created session".to_string(),
             )
         })?;
+        // Batched generation clears the KV cache; invalidate any prompt-prefix
+        // cache from an earlier epoch before writing new sequences.
+        self.prefix_cache = None;
         let context_per_sequence = session.context_length_per_sequence();
         let requested = u32::try_from(requests.len()).unwrap_or(u32::MAX);
         if requested > session.effective_sequence_max() {
@@ -3652,6 +3657,9 @@ impl InferenceService {
                 "continuous generation requires a created session".to_string(),
             )
         })?;
+        // Continuous execution owns per-sequence KV state; any cached prefix
+        // belongs to a previous single-sequence epoch.
+        self.prefix_cache = None;
         if input.config.max_active as u32 > session.effective_sequence_max() {
             return Err(ServiceError::Configuration(format!(
                 "continuous max_active {} exceeds native n_seq_max {}",
@@ -4039,6 +4047,7 @@ impl InferenceService {
                 })
             }
         }
+        self.prefix_cache = None;
         let path = PathBuf::from(&self.plan.model_path);
         if self.expert_boundary.is_some() && self.dynamic_expert_boundary.is_some() {
             return Err(ServiceError::Configuration(
@@ -4414,6 +4423,8 @@ impl InferenceService {
                 actual: self.state,
             });
         }
+        // New session/context means a new KV epoch.
+        self.prefix_cache = None;
         // A pending double buffer owns device allocations and an in-flight
         // transfer; complete and discard it before dropping the context.
         let _ = self.abort_staged_pipeline();
@@ -5991,9 +6002,8 @@ impl InferenceService {
         }
         // Decide prefix reuse before borrowing the session mutably.
         let mut reused = self.reusable_prefix(&prompt_tokens);
-        if reused == 0 {
-            self.prefix_cache = None;
-        }
+        // No cached prefix can remain valid once this generation mutates KV.
+        self.prefix_cache = None;
         let native_cache = self.native_kv_cache.clone();
         let session = self
             .session
@@ -6340,6 +6350,7 @@ impl InferenceService {
                 session.context_length()
             )));
         }
+        self.prefix_cache = None;
         session.clear_kv();
         let mut steps = Vec::with_capacity(continuation_tokens.len() + 1);
         let logits = session
@@ -6668,6 +6679,7 @@ impl InferenceService {
             });
         }
         self.require_cuda_paged_kv_ready("generate")?;
+        self.prefix_cache = None;
         if options.prompt.is_empty() {
             return Err(ServiceError::Configuration("prompt is empty".to_string()));
         }
@@ -7202,9 +7214,9 @@ impl InferenceService {
             )));
         }
         let reused = self.reusable_prefix(&prompt_tokens);
-        if reused == 0 {
-            self.prefix_cache = None;
-        }
+        // Any cached prefix is invalidated by speculative execution until a
+        // successful generation publishes a fresh one below.
+        self.prefix_cache = None;
         let draft_tokens = self.draft_tokens.max(1);
         let effective = self.session.as_ref().map(|session| {
             (
@@ -7426,6 +7438,7 @@ impl InferenceService {
 
     /// Drop the context and model; the service can be loaded again.
     pub fn unload(&mut self) {
+        self.prefix_cache = None;
         let _ = self.abort_staged_pipeline();
         if let Err(error) = self.cleanup_cuda_paged_kv_attachment() {
             self.errors.push(error.to_string());
@@ -7792,6 +7805,33 @@ mod tests {
         assert!(capabilities.streaming);
         assert!(!capabilities.concurrent_generation);
         assert_eq!(service.status().state, ServiceState::Empty);
+    }
+
+    #[test]
+    fn prefix_cache_is_invalidated_at_session_and_model_epoch_boundaries() {
+        let mut service = InferenceService::new(plan()).expect("service");
+        let seed_cache = |service: &mut InferenceService| {
+            service.prefix_cache = Some(PrefixCache {
+                key: service.prefix_key(),
+                tokens: vec![1, 2, 3],
+            });
+        };
+        seed_cache(&mut service);
+        service.unload();
+        assert!(service.prefix_cache.is_none(), "unload clears cached prefix");
+
+        seed_cache(&mut service);
+        service.state = ServiceState::Empty;
+        let _ = service.load();
+        assert!(service.prefix_cache.is_none(), "load clears cached prefix");
+
+        seed_cache(&mut service);
+        service.state = ServiceState::ModelLoaded;
+        let _ = service.create_session();
+        assert!(
+            service.prefix_cache.is_none(),
+            "create_session clears cached prefix before context replacement"
+        );
     }
 
     #[test]
