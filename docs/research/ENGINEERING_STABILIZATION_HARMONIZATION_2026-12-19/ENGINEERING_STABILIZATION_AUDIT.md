@@ -220,3 +220,7 @@ The earlier concern about unconditional `record_operation_error` in paged-KV ser
 - No new tests were executed in this phase; `NOT TESTED` for manual validation and for all new regression tests until run.
 - Historical hardware evidence (F32/DeepSeek CPU/CUDA partial-offload tests at `1bb3cfe`) remains historical; it does not validate asynchronous SSD→RAM→VRAM scheduling, overlapped transfer, cancellation, device-loss, or the fixes listed here.
 - forgeCORE, RAMforge-Studio and root Forge were not modified; forgeCORE pin is unchanged at `55166f98327187c45be245c7b734e90555ab2192`.
+
+## 5. Post-baseline status
+
+This document is the Phase 1 read-only baseline. Remediation status, commits, validation results and deferred P2 rationale are recorded in [`ENGINEERING_STABILIZATION_REMEDIATION.md`](ENGINEERING_STABILIZATION_REMEDIATION.md); the async pipeline verdict is in [`ASYNC_PIPELINE_READINESS.md`](ASYNC_PIPELINE_READINESS.md). Finding identifiers are preserved across both documents.

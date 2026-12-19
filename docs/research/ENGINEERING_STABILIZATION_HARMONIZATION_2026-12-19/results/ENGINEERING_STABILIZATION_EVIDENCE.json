@@ -1,0 +1,164 @@
+{
+  "schema_version": 1,
+  "campaign": "ENGINEERING-STABILIZATION-HARMONIZATION",
+  "date_utc": "2026-12-19",
+  "repository": "NeonMC23/RAMforge",
+  "baseline_revision": "1bb3cfe94ad9a4e6fdbdf60f5485ae6823b38d3e",
+  "remediation_commits": [
+    "15764784ea4f748debf25fb64e2e024632ddabec",
+    "952d0c090420bd2cf9cb00a8ae5a4e4d9e81c013",
+    "e13b096470355ef6e65fde3fc84af5d027c93010",
+    "60c0ee331bbe455b6c7abdf24c5c23db3689aa0a",
+    "d0cd20d95b3229f79107fb69f1f257051145e0ae",
+    "bf7a4b7f05c77fe653d4cc7c20bee1b5886161e8",
+    "ada97e48a92b687b67420f11fccc734baacbb253",
+    "6a0e9078305928700bb449352bf7b0de0d6c9c8a"
+  ],
+  "forgecore_pin_unchanged": "55166f98327187c45be245c7b734e90555ab2192",
+  "forgecore_public_main_observed": "6bf5e93b27394ea4f60f768d0d7c76c2fbef04fa",
+  "native": {
+    "upstream_tag": "v0.5.0",
+    "upstream_commit": "7fe450e19305b828c199d602c23a8337aaa1f03b",
+    "forgecore_patches": 13,
+    "changed_files": 29,
+    "reference_cuda_artifact_sha256": "3e7319f0c166835d5d303b1d031ef199c14d1f58ced470caf27b7f1517c74071"
+  },
+  "checks": {
+    "cargo_check_workspace_all_targets": {
+      "exit_code": 0
+    },
+    "cargo_clippy_workspace_all_targets_locked": {
+      "exit_code": 0,
+      "pre_existing_warnings": true
+    },
+    "cargo_test_workspace_locked": {
+      "exit_code": 0,
+      "passed": 1273,
+      "failed": 0,
+      "ignored": 138,
+      "summaries": 45
+    },
+    "verify_native_r124_full": {
+      "exit_code": 0
+    },
+    "verify_native_r124_skip_cuda": {
+      "exit_code": 0
+    },
+    "focused_unit": {
+      "supervisor_journal_tests": {
+        "passed": 34,
+        "failed": 0
+      },
+      "host_staging_tests": {
+        "passed": 5,
+        "failed": 0
+      },
+      "shared_budget_tests": {
+        "passed": 5,
+        "failed": 0
+      },
+      "inference_service_tests": {
+        "passed": 10,
+        "failed": 0
+      },
+      "continuous_tests": {
+        "passed": 21,
+        "failed": 0
+      },
+      "paged_kv_and_cuda_paged_kv_lib_tests": {
+        "passed": 24,
+        "failed": 0
+      },
+      "forgecore_tests": {
+        "passed": 7,
+        "failed": 0
+      },
+      "async_streaming_filtered_tests": {
+        "passed": 9,
+        "failed": 0
+      }
+    },
+    "focused_fixture_hardware": {
+      "cuda_dynamic_expert_real_tiny_fixture": {
+        "passed": 2,
+        "failed": 0
+      },
+      "cuda_external_experts_real_tiny_fixture": {
+        "passed": 2,
+        "failed": 0
+      },
+      "dynamic_expert_real_tiny_fixture_cpu": {
+        "passed": 2,
+        "failed": 0
+      },
+      "dynamic_expert_real_deepseek": {
+        "status": "skipped_no_model_env_not_claimed"
+      },
+      "staging_lifecycle_post_stage_failure": {
+        "status": "not_validated_fixture_lacks_required_layers"
+      }
+    },
+    "manual_validation": "NOT TESTED"
+  },
+  "remediation": {
+    "p0_fixed": [
+      "F-001",
+      "F-002"
+    ],
+    "p1_fixed_source": [
+      "F-003",
+      "F-004",
+      "F-005",
+      "F-006",
+      "F-007",
+      "F-008",
+      "F-009",
+      "F-010",
+      "F-011",
+      "F-012",
+      "F-013",
+      "F-014",
+      "F-015",
+      "F-016",
+      "F-017",
+      "F-018",
+      "F-019",
+      "F-020",
+      "F-021"
+    ],
+    "p2_partial": [
+      "F-022"
+    ],
+    "p2_deferred": [
+      "expert_cache token validation and prefetch capacity",
+      "host_staging checked arithmetic and single-group outstanding-limit semantics",
+      "datasource uninitialized spare-capacity references and overlap validation",
+      "async shutdown timestamp ordering",
+      "streaming chunk_bytes explicit bounds",
+      "paged_kv/native_kv_state/gpu_operational/gpu_admission/cuda_paged_kv residual P2 correctness and diagnostics",
+      "device_budget reservation ID saturation"
+    ],
+    "p3_harmonized": [
+      "scripts/verify-native-r124.sh aligned to pinned 13-patch manifest",
+      "gpu_runtime reference artifact hash and forgeCORE pin updated",
+      "README current pin/native series/status updated",
+      "docs index and roadmap stabilization note added"
+    ]
+  },
+  "async_pipeline_readiness_verdict": "Go with prerequisites (design/validation phase only; not production overlap-ready)",
+  "no_async_pipeline_implemented": true,
+  "non_claims": [
+    "no forgeCORE/RAMforge-Studio/root Forge/llama.cpp source edits",
+    "no forgeCORE pin change",
+    "no model downloads/copies/conversions/deletions/relocations",
+    "no OS/driver/package changes",
+    "no async SSD-RAM-VRAM overlap or performance claim",
+    "manual validation NOT TESTED"
+  ],
+  "public_coordination": {
+    "shared_parent_project_item": "PVTI_lAHOBCifs84BwXpczhTBTvA",
+    "ramforge_tracking_issue": "https://github.com/NeonMC23/RAMforge/issues/13",
+    "ramforge_project_item": "PVTI_lAHOBCifs84BwXpczhTBUQI",
+    "forgecore_coordination_issue": "https://github.com/NeonMC23/forgeCORE/issues/5"
+  }
+}

@@ -1,0 +1,26 @@
+# RAMforge documentation index
+
+This index separates current reference documents from dated research and handoff history. Where older documents disagree with the current integration pin/state, the current pin/status below and the stabilization campaign documents take precedence for the current tree.
+
+## Current references
+
+- [Root README](../README.md) — project overview, build/test requirements, current forgeCORE/native pins and stabilization summary.
+- [ForgeCore integration contract](FORGECORE_INTEGRATION.md) — pinned dependency, ownership boundary, consumed safe API surface, native prerequisite and upgrade procedure.
+- [Development roadmap](roadmap/DEVELOPMENT_ROADMAP.md) — canonical long-lived roadmap with dated campaign milestones; current dependency pin is forgeCORE `55166f98327187c45be245c7b734e90555ab2192`.
+- [Engineering stabilization & harmonization 2026-12-19](research/ENGINEERING_STABILIZATION_HARMONIZATION_2026-12-19/README.md) — current audit baseline, remediation report, async SSD→RAM→VRAM pipeline readiness verdict, cross-repository contract matrix and sanitized evidence.
+- [Handoff index](handoff/README.md) — dated engineering handoff and campaign history (R3–R15, M1, R10.x, etc.).
+- [Research directory](research/) — per-campaign evidence and design records. Recent campaigns:
+  - [REAL-MOE-CUDA-VALIDATION 2026-12-19](research/REAL_MOE_CUDA_VALIDATION_2026-12-19/README.md) — real DeepSeek partial-offload callback evidence.
+  - [R12.4 CUDA paged-KV](research/R12_4_CUDA_PAGED_KV/) — M1–M3.4 paged-KV vertical-slice evidence and contract notes.
+  - [Stabilization & harmonization 2026-12-19](research/ENGINEERING_STABILIZATION_HARMONIZATION_2026-12-19/README.md).
+
+## Current status snapshot
+
+- **forgeCORE pin:** `55166f98327187c45be245c7b734e90555ab2192` (unchanged; guarded by `crates/ramforge-runtime/tests/forgecore_dependency_contract.rs`).
+- **Native substrate:** llama.cpp/ggml `v0.5.0` `7fe450e19305b828c199d602c23a8337aaa1f03b` + 13 forgeCORE patches / 29 changed files; verify with `scripts/verify-native-r124.sh --root "$FORGE_LLAMA_DIR"`.
+- **Current verification entry point:** `scripts/test.sh` resolves `FORGE_LLAMA_DIR` (or pass it explicitly) and `LD_LIBRARY_PATH`; see the stabilization results for the latest executed counts and explicit non-evidence.
+- **Manual validation:** NOT TESTED unless a campaign report explicitly records an executed manual procedure.
+
+## History note
+
+Dated documents under `handoff/` and older `research/` directories are historical snapshots. Many record earlier dependency pins (`c7d80731...`, `52dd15a...`, etc.) and earlier native patch series; they are retained for traceability rather than rewritten. Newer campaign documents classify what was implemented, tested, hardware-validated, historical or deferred at their recorded revisions.
