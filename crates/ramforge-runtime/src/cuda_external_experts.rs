@@ -783,22 +783,11 @@ impl CudaExternalExpertManager {
                 "resource {resource_id} has no live owner buffer"
             ))
         })?;
-        if resource.bound
-            || self.tensor_bindings.values().any(|binding| {
-                binding
-                    .refs
-                    .iter()
-                    .any(|reference| reference.resource_id == resource_id)
-            })
-        {
-            return Err(CudaExternalExpertError::InvalidState(format!(
-                "resource {resource_id} is still bound in a live tensor binding; unbind before overwriting external expert bytes"
-            )));
-        }
         // In-place external-buffer overwrite is an explicit quiescent-boundary
-        // operation; reject if the owner buffer, the cached tensor bindings or
-        // native streaming observations still report a live binding/lease/
-        // operation for this resource.
+        // operation. Persistent tensor bindings may remain installed between
+        // decodes, but reject if the owner buffer or live native streaming
+        // observations/session state report active readers, writers, leases or
+        // in-flight operations (for example an unsynchronized decode).
         if !owner_has_no_active_operations(owner) {
             return Err(CudaExternalExpertError::InvalidState(format!(
                 "resource {resource_id} has active owner-buffer operations; wait for a quiescent boundary before overwriting external expert bytes"
@@ -813,15 +802,13 @@ impl CudaExternalExpertManager {
                 "resource {resource_id} has no live native streaming observation; refusing overwrite"
             )));
         };
-        if observation.bound
-            || observation.release_requested
+        if observation.release_requested
             || observation.active_readers != 0
             || observation.active_writers != 0
             || observation.inflight_operations != 0
         {
             return Err(CudaExternalExpertError::InvalidState(format!(
-                "resource {resource_id} has a live native binding/lease/operation (bound={}, release_requested={}, active_readers={}, active_writers={}, inflight_operations={}); wait for a quiescent boundary before overwriting external expert bytes",
-                observation.bound,
+                "resource {resource_id} has a live native lease/operation (release_requested={}, active_readers={}, active_writers={}, inflight_operations={}); wait for a quiescent boundary before overwriting external expert bytes",
                 observation.release_requested,
                 observation.active_readers,
                 observation.active_writers,
