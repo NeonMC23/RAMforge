@@ -16,14 +16,14 @@ use forge_core::{
     ExpertBindingInfo, ExpertBoundaryEvent, ExpertBoundarySummary, ExpertDemandHandler,
     ExpertLifecycleState, ExpertRoutingObservation, ExpertRoutingOptions, ExpertRoutingSummary,
     ExpertSlice, ExpertSliceId, ExpertTensorInfo, FlashAttnType, GpuBuffer, GpuDeviceId, GpuError,
-    GpuLayers, GpuPagedKvBlockDescriptor, GpuPagedKvBlockObservation,
+    GpuExpertBufferDescriptor, GpuLayers, GpuPagedKvBlockDescriptor, GpuPagedKvBlockObservation,
     GpuPagedKvCopyOperation, GpuPagedKvCowDestination, GpuPagedKvCowReport, GpuPagedKvLayout,
     GpuPagedKvSequenceObservation, GpuPagedKvState, GpuRuntime, GpuStream, Model,
     ModelExpertInfo, ModelLifetimeState, ModelLoadMode, ModelOptions, NativeStreamingLease,
-    NativeStreamingOperationLease, NativeStreamingReleaseCompletion,
-    NativeStreamingReleaseOutcome, NativeStreamingResourceRef,
+    NativeStreamingObservation, NativeStreamingOperationLease, NativeStreamingReleaseCompletion,
+    NativeStreamingReleaseOutcome, NativeStreamingResourceRef, NativeStreamingState,
     NodeDispatchEvent, NodeDispatchOptions, NodeDispatchSummary, PageReleaseResult, ResidencyError,
-    SplitMode, StreamingExecutionState, StreamingExpertHandler,
+    SplitMode, StreamingBindOutcome, StreamingExecutionState, StreamingExpertHandler,
     StreamingResourceKind, StreamingResourceObservation, TensorMappingInfo, TraceEvent,
     TraceSummary,
 };
@@ -1435,6 +1435,95 @@ impl ForgeCoreSession {
 
     pub fn vocab_size(&self) -> u32 {
         self.context.n_vocab()
+    }
+
+    /// Open the forgeCORE R12.3 model-level CUDA external-expert streaming
+    /// session on this GPU-offloaded context.
+    pub fn gpu_expert_streaming_open(
+        &mut self,
+        runtime: &GpuRuntime,
+        device: GpuDeviceId,
+    ) -> Result<(), ForgeCoreAdapterError> {
+        self.context
+            .gpu_expert_streaming_open(runtime, device)
+            .map_err(map_gpu_error)
+    }
+
+    pub fn gpu_expert_register_buffer(
+        &mut self,
+        buffer: GpuBuffer,
+        descriptor: GpuExpertBufferDescriptor,
+    ) -> Result<NativeStreamingObservation, ForgeCoreAdapterError> {
+        self.context
+            .gpu_expert_register_buffer(buffer, descriptor)
+            .map_err(map_gpu_error)
+    }
+
+    pub fn gpu_expert_bind_group(
+        &mut self,
+        tensor_name: &str,
+        resources: &[NativeStreamingResourceRef],
+        expected_binding_generation: u64,
+    ) -> Result<StreamingBindOutcome, ForgeCoreAdapterError> {
+        self.context
+            .gpu_expert_bind_group(tensor_name, resources, expected_binding_generation)
+            .map_err(map_gpu_error)
+    }
+
+    pub fn gpu_expert_unbind_group(
+        &mut self,
+        tensor_name: &str,
+        resources: &[NativeStreamingResourceRef],
+        expected_binding_generation: u64,
+    ) -> Result<StreamingBindOutcome, ForgeCoreAdapterError> {
+        self.context
+            .gpu_expert_unbind_group(tensor_name, resources, expected_binding_generation)
+            .map_err(map_gpu_error)
+    }
+
+    pub fn gpu_expert_release_buffer_with_completion(
+        &mut self,
+        resource_id: u64,
+        resource_generation: u64,
+    ) -> Result<
+        (
+            NativeStreamingReleaseOutcome,
+            NativeStreamingReleaseCompletion,
+        ),
+        ForgeCoreAdapterError,
+    > {
+        self.context
+            .gpu_expert_release_buffer_with_completion(resource_id, resource_generation)
+            .map_err(map_gpu_error)
+    }
+
+    pub fn gpu_expert_release_completion(
+        &self,
+        resource_id: u64,
+        resource_generation: u64,
+    ) -> Result<NativeStreamingReleaseCompletion, ForgeCoreAdapterError> {
+        self.context
+            .gpu_expert_release_completion(resource_id, resource_generation)
+            .map_err(map_gpu_error)
+    }
+
+    pub fn gpu_expert_resources(
+        &self,
+    ) -> Result<Vec<NativeStreamingObservation>, ForgeCoreAdapterError> {
+        self.context.gpu_expert_resources().map_err(map_gpu_error)
+    }
+
+    pub fn gpu_expert_state(&self) -> Result<NativeStreamingState, ForgeCoreAdapterError> {
+        self.context.gpu_expert_state().map_err(map_gpu_error)
+    }
+
+    pub fn gpu_expert_bound_ids(
+        &self,
+        tensor_name: &str,
+    ) -> Result<Vec<u32>, ForgeCoreAdapterError> {
+        self.context
+            .gpu_expert_bound_ids(tensor_name)
+            .map_err(map_gpu_error)
     }
 
     /// Open the forgeCORE R12.4 model-level CUDA paged-KV session on this
