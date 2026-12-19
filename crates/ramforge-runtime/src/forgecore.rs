@@ -21,9 +21,11 @@ use forge_core::{
     GpuPagedKvSequenceObservation, GpuPagedKvState, GpuRuntime, GpuStream, Model,
     ModelExpertInfo, ModelLifetimeState, ModelLoadMode, ModelOptions, NativeStreamingLease,
     NativeStreamingOperationLease, NativeStreamingReleaseCompletion,
-    NativeStreamingReleaseOutcome, NativeStreamingResourceRef, NodeDispatchEvent,
-    NodeDispatchOptions, NodeDispatchSummary, PageReleaseResult, ResidencyError, SplitMode,
-    TensorMappingInfo, TraceEvent, TraceSummary,
+    NativeStreamingReleaseOutcome, NativeStreamingResourceRef,
+    NodeDispatchEvent, NodeDispatchOptions, NodeDispatchSummary, PageReleaseResult, ResidencyError,
+    SplitMode, StreamingExecutionState, StreamingExpertHandler,
+    StreamingResourceKind, StreamingResourceObservation, TensorMappingInfo, TraceEvent,
+    TraceSummary,
 };
 
 use crate::context_config::{ContextConfig, FlashAttentionMode, KvCacheType};
@@ -1333,6 +1335,38 @@ impl ForgeCoreSession {
         self.context
             .clear_expert_demand_handler()
             .map_err(map_expert_error)
+    }
+
+    /// Install the forgeCORE R11.8 callback-scoped streaming expert handler.
+    /// This is mutually exclusive with the classic R11.4 expert demand handler.
+    pub fn set_streaming_expert_demand_handler(
+        &mut self,
+        handler: Box<dyn StreamingExpertHandler>,
+    ) -> Result<(), ForgeCoreAdapterError> {
+        self.context
+            .set_streaming_expert_demand_handler(handler)
+            .map_err(|error| ForgeCoreAdapterError::Residency(error.to_string()))
+    }
+
+    pub fn clear_streaming_expert_demand_handler(&mut self) -> Result<(), ForgeCoreAdapterError> {
+        self.context
+            .clear_streaming_expert_demand_handler()
+            .map_err(|error| ForgeCoreAdapterError::Residency(error.to_string()))
+    }
+
+    pub fn streaming_state(&self) -> Result<StreamingExecutionState, ForgeCoreAdapterError> {
+        self.context
+            .streaming_state()
+            .map_err(|error| ForgeCoreAdapterError::Residency(error.to_string()))
+    }
+
+    pub fn streaming_resources(
+        &self,
+        kind: Option<StreamingResourceKind>,
+    ) -> Result<Vec<StreamingResourceObservation>, ForgeCoreAdapterError> {
+        self.context
+            .streaming_resources(kind)
+            .map_err(|error| ForgeCoreAdapterError::Residency(error.to_string()))
     }
 
     /// Retained Rust-side expert-boundary events.

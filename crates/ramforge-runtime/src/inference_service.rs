@@ -42,6 +42,10 @@ use crate::gpu_operational::{
 use crate::gpu_runtime::{
     R12CapabilityState, R12GpuRuntime, R12GpuRuntimeReport, R12PagedKvProbeResult,
 };
+use crate::dynamic_expert::{
+    verify_dynamic_bridge_model, DynamicExpertBridge, DynamicExpertEvidenceSnapshot,
+    DynamicExpertStats, DYNAMIC_EXPERT_SCHEMA_VERSION,
+};
 use crate::expert_boundary::{
     verify_bridge_model, ExpertBoundaryBridge, ExpertBoundaryStats, StaticExpertPlacementReport,
 };
@@ -1091,6 +1095,7 @@ pub struct InferenceService {
     cuda_paged_kv_admission: GpuAdmissionState,
     last_cuda_paged_kv_cleanup: Option<CudaPagedKvCleanupReport>,
     expert_boundary: Option<Arc<ExpertBoundaryBridge>>,
+    dynamic_expert_boundary: Option<Arc<DynamicExpertBridge>>,
     /// Target weights exceed the resident window; used to seed adaptive K.
     storage_bound: bool,
     /// Explicit multi-device offload, in native device-ID order.
@@ -1223,6 +1228,7 @@ impl InferenceService {
             cuda_paged_kv_admission: GpuAdmissionState::new(),
             last_cuda_paged_kv_cleanup: None,
             expert_boundary: None,
+            dynamic_expert_boundary: None,
             storage_bound: false,
             multi_device_ids: Vec::new(),
             multi_tensor_split: None,
@@ -2839,6 +2845,59 @@ impl InferenceService {
         self.expert_boundary.as_ref().map(|bridge| bridge.stats())
     }
 
+    /// Attach the forgeCORE R11.8 callback-scoped CPU external-expert
+    /// streaming bridge. On session creation the bridge installs a streaming
+    /// expert demand handler; it is mutually exclusive with the classic R11.4
+    /// static host-slab expert boundary on the same service.
+    pub fn with_dynamic_expert_boundary(mut self, bridge: Arc<DynamicExpertBridge>) -> Self {
+        self.dynamic_expert_boundary = Some(bridge);
+        self
+    }
+
+    pub fn dynamic_expert_boundary(&self) -> Option<&Arc<DynamicExpertBridge>> {
+        self.dynamic_expert_boundary.as_ref()
+    }
+
+    pub fn dynamic_expert_stats(&self) -> Option<DynamicExpertStats> {
+        self.dynamic_expert_boundary
+            .as_ref()
+            .map(|bridge| bridge.stats())
+    }
+
+    /// Bounded dynamic-expert diagnostics combining RAMforge bridge counters/
+    /// recent windows with live forgeCORE context streaming state/resources.
+    pub fn dynamic_expert_evidence(
+        &self,
+    ) -> Result<Option<DynamicExpertEvidenceSnapshot>, ServiceError> {
+        let Some(bridge) = self.dynamic_expert_boundary.as_ref() else {
+            return Ok(None);
+        };
+        let bridge_snapshot = bridge
+            .snapshot()
+            .map_err(|error| ServiceError::Execution(error.to_string()))?;
+        let (context_state, active_resources) = match self.session.as_ref() {
+            Some(session) => {
+                let state = session
+                    .streaming_state()
+                    .map_err(|error| ServiceError::Execution(error.to_string()))?;
+                let resources = session
+                    .streaming_resources(Some(forge_core::StreamingResourceKind::Expert))
+                    .map_err(|error| ServiceError::Execution(error.to_string()))?
+                    .into_iter()
+                    .map(Into::into)
+                    .collect();
+                (Some(state.into()), resources)
+            }
+            None => (None, Vec::new()),
+        };
+        Ok(Some(DynamicExpertEvidenceSnapshot {
+            schema_version: DYNAMIC_EXPERT_SCHEMA_VERSION,
+            bridge: bridge_snapshot,
+            context_state,
+            active_resources,
+        }))
+    }
+
     /// Statically bind selected routed experts for the live native model
     /// instance. The caller supplies explicit `(layer, experts)` selection;
     /// no routing prediction is invented. Native consumption is observable via
@@ -3926,6 +3985,12 @@ impl InferenceService {
             }
         }
         let path = PathBuf::from(&self.plan.model_path);
+        if self.expert_boundary.is_some() && self.dynamic_expert_boundary.is_some() {
+            return Err(ServiceError::Configuration(
+                "cannot combine classic R11.4 static expert boundary with R11.8 callback-scoped dynamic expert streaming on one service"
+                    .to_string(),
+            ));
+        }
         let model_set =
             discover_model_set(&path).map_err(|error| ServiceError::Model(error.to_string()))?;
         let gguf = model_set.merged_model();
@@ -3958,9 +4023,12 @@ impl InferenceService {
                         .to_string(),
                 ));
             }
-            if self.expert_boundary.is_some() || self.routing_options.is_some() {
+            if self.expert_boundary.is_some()
+                || self.dynamic_expert_boundary.is_some()
+                || self.routing_options.is_some()
+            {
                 return Err(ServiceError::UnsupportedExecution(
-                    "CUDA paged KV cannot be combined with CPU-only expert-boundary/routing observation paths"
+                    "CUDA paged KV cannot be combined with CPU-only expert-boundary/streaming/routing observation paths"
                         .to_string(),
                 ));
             }
@@ -4207,6 +4275,13 @@ impl InferenceService {
                 ))
             })?;
         }
+        if let Some(bridge) = self.dynamic_expert_boundary.as_ref() {
+            verify_dynamic_bridge_model(bridge, &model).map_err(|error| {
+                ServiceError::Configuration(format!(
+                    "dynamic expert bridge model does not match loaded model: {error}"
+                ))
+            })?;
+        }
         self.tokenizer = Some(tokenizer);
         self.model = Some(model);
         let model_bytes = self
@@ -4313,6 +4388,15 @@ impl InferenceService {
                 .map_err(|error| {
                     ServiceError::Context(format!(
                         "install native expert demand handler: {error}"
+                    ))
+                })?;
+        }
+        if let Some(bridge) = self.dynamic_expert_boundary.as_ref() {
+            session
+                .set_streaming_expert_demand_handler(bridge.handler())
+                .map_err(|error| {
+                    ServiceError::Context(format!(
+                        "install native streaming expert demand handler: {error}"
                     ))
                 })?;
         }

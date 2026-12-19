@@ -35,6 +35,7 @@ pub mod calibration;
 pub mod calibration_compatibility;
 pub(crate) mod compute_dispatch;
 pub mod discovery;
+pub mod dynamic_expert;
 pub mod expert_boundary;
 pub mod expert_cache;
 pub mod execution;
@@ -148,6 +149,13 @@ pub use crate::execution::{
 };
 pub use crate::streaming_overlap::{
     run_forward_overlap, OverlapForwardReport, OVERLAP_MODEL_SCHEMA_VERSION,
+};
+pub use crate::dynamic_expert::{
+    open_dynamic_expert_bridge, verify_dynamic_bridge_model, DynamicExpertBridge,
+    DynamicExpertBridgeSnapshot, DynamicExpertContextStateSnapshot, DynamicExpertError,
+    DynamicExpertEvidenceSnapshot, DynamicExpertResourceObservationSnapshot,
+    DynamicExpertResourceReport, DynamicExpertStats, DynamicExpertWindowReport,
+    DYNAMIC_EXPERT_SCHEMA_VERSION,
 };
 pub use crate::expert_boundary::{
     open_expert_boundary, verify_bridge_model, ExpertBoundaryBridge, ExpertBoundaryError,
