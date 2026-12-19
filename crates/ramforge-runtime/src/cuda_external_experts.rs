@@ -74,7 +74,7 @@ impl CudaExternalExpertResourceState {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CudaExternalExpertStats {
     pub resources_registered_total: u64,
     pub resources_live: u32,
@@ -93,30 +93,6 @@ pub struct CudaExternalExpertStats {
     pub overwrite_bytes_total: u64,
     pub budget_rejections: u64,
     pub last_error: Option<String>,
-}
-
-impl Default for CudaExternalExpertStats {
-    fn default() -> Self {
-        Self {
-            resources_registered_total: 0,
-            resources_live: 0,
-            resources_bound: 0,
-            bound_tensors: 0,
-            pending_releases: 0,
-            bind_operations: 0,
-            replace_operations: 0,
-            unbind_operations: 0,
-            release_requests: 0,
-            releases_deferred: 0,
-            releases_finalized: 0,
-            bytes_reserved_total: 0,
-            bytes_released_total: 0,
-            overwrite_operations: 0,
-            overwrite_bytes_total: 0,
-            budget_rejections: 0,
-            last_error: None,
-        }
-    }
 }
 
 /// Request to register one external CUDA routed-expert slice.

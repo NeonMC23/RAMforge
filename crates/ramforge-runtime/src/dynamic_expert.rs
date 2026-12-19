@@ -255,25 +255,13 @@ pub struct DynamicExpertEvidenceSnapshot {
     pub active_resources: Vec<DynamicExpertResourceObservationSnapshot>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 struct DynamicExpertShared {
     stats: DynamicExpertStats,
     windows: VecDeque<DynamicExpertWindowReport>,
     injected_failure_layer: Option<u32>,
     injected_failure_after_bind_layer: Option<u32>,
     corrupt_layer: Option<u32>,
-}
-
-impl Default for DynamicExpertShared {
-    fn default() -> Self {
-        Self {
-            stats: DynamicExpertStats::default(),
-            windows: VecDeque::new(),
-            injected_failure_layer: None,
-            injected_failure_after_bind_layer: None,
-            corrupt_layer: None,
-        }
-    }
 }
 
 #[derive(Debug)]
