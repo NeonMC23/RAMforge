@@ -8,6 +8,7 @@ This index separates current reference documents from dated research and handoff
 - [ForgeCore integration contract](FORGECORE_INTEGRATION.md) — pinned dependency, ownership boundary, consumed safe API surface, native prerequisite and upgrade procedure.
 - [Development roadmap](roadmap/DEVELOPMENT_ROADMAP.md) — canonical long-lived roadmap with dated campaign milestones; current dependency pin is forgeCORE `55166f98327187c45be245c7b734e90555ab2192`.
 - [Engineering stabilization & harmonization 2026-12-19](research/ENGINEERING_STABILIZATION_HARMONIZATION_2026-12-19/README.md) — current audit baseline, remediation report, async SSD→RAM→VRAM pipeline readiness verdict, cross-repository contract matrix and sanitized evidence.
+- [Cross-repository async readiness reconciliation 2026-12-19](research/CROSS_REPOSITORY_ASYNC_READINESS_RECONCILIATION_2026-12-19/RECONCILIATION_REPORT.md) — current cross-repository reconciliation of RAMforge `061bdf6` (pin `55166f9`, 13-patch native) with forgeCORE public `635cc40` (14-patch native): contract comparison, unresolved issue register, minimum async transfer contract proposal, readiness gates and evidence index.
 - [Handoff index](handoff/README.md) — dated engineering handoff and campaign history (R3–R15, M1, R10.x, etc.).
 - [Research directory](research/) — per-campaign evidence and design records. Recent campaigns:
   - [REAL-MOE-CUDA-VALIDATION 2026-12-19](research/REAL_MOE_CUDA_VALIDATION_2026-12-19/README.md) — real DeepSeek partial-offload callback evidence.

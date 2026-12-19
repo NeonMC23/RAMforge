@@ -1,5 +1,7 @@
 # Async SSD → RAM → VRAM Pipeline Readiness
 
+> **Current cross-repository reconciliation update (2026-12-19):** this document is the RAMforge stabilization-campaign readiness report at RAMforge `061bdf6` / forgeCORE pin `55166f9` and provider snapshot `6bf5e93`. The subsequent [cross-repository async readiness reconciliation](../CROSS_REPOSITORY_ASYNC_READINESS_RECONCILIATION_2026-12-19/RECONCILIATION_REPORT.md) reconciles it with forgeCORE public `635cc40` (14-patch native series), records that the provider stabilization fixes/patch 0014 are not in RAMforge's pinned tree, resolves the populated paged-KV fork / `Memory::copy_seq` discrepancy, and publishes the current readiness gates and unresolved-issue register. Where they differ in current-state scope, the reconciliation report takes precedence; historical evidence remains dated to its recorded revisions.
+
 **Campaign:** ENGINEERING-STABILIZATION-HARMONIZATION (2026-12-19)  
 **Baseline:** `1bb3cfe94ad9a4e6fdbdf60f5485ae6823b38d3e`; remediation through `ada97e4`  
 **Scope:** readiness assessment only. **No async pipeline, transfer scheduler, prefetch/overlap logic or speculative future-pipeline API was implemented or modified.**  

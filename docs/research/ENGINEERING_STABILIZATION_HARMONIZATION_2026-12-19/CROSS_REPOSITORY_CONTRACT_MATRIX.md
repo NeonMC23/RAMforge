@@ -1,5 +1,7 @@
 # Cross-Repository Contract Matrix
 
+> **Current cross-repository reconciliation update (2026-12-19):** this matrix recorded the provider snapshot observed during the RAMforge stabilization campaign (RAMforge `061bdf6`, provider public `6bf5e93` docs-only above pin `55166f9`; native 13-patch/29-file pinned tree). The later forgeCORE public `main` `635cc40` includes stabilization implementation fixes and native patch `0014` (14-patch/29-file series) that are not in RAMforge's pin; the separate [cross-repository async readiness reconciliation](../CROSS_REPOSITORY_ASYNC_READINESS_RECONCILIATION_2026-12-19/CONTRACT_RECONCILIATION.md) provides the current reconciled contract matrix, snapshot analysis, and unresolved-issue register. Historical contract conclusions remain dated to this campaign; current cross-repo status uses the reconciliation report.
+
 **Campaign:** ENGINEERING-STABILIZATION-HARMONIZATION (2026-12-19)  
 **Repository owning edits:** `NeonMC23/RAMforge` only  
 **Manual validation:** **NOT TESTED**
