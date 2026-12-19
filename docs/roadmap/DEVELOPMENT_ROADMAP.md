@@ -40,16 +40,18 @@ without access to historical conversations.
 > [`docs/research/ASYNC_PIPELINE_ARCHITECTURE_DESIGN_2026-12-19/`](../research/ASYNC_PIPELINE_ARCHITECTURE_DESIGN_2026-12-19/RAMFORGE_ARCHITECTURE.md).
 > This is architecture/documentation only: no async pipeline, scheduler,
 > prefetch engine, transfer job/queue, API/ABI, pin/native code or runtime
-> behavior is implemented or authorized. forgeCORE's independent proposal at
-> `fe7bb2ef...` has been compared preliminarily; most semantics align with
-> conditions, while host-staging ownership, shutdown/drain handshake and
-> explicit D2D scope remain unresolved and exclusions remain provisional
-> pending complete provider response and mutual acknowledgment. Bounded design
-> remains GO WITH PREREQUISITES and contract/pipeline/overlap/production
-> implementation remains NO-GO. Current dependency pin remains forgeCORE
-> `55166f98327187c45be245c7b734e90555ab2192`, with provider-main `635cc40`
-> fixes/native patch 0014 not adopted; no milestone below is advanced by this
-> design record.
+> behavior is implemented or authorized. forgeCORE's independent proposal,
+> contract response and resolutions (`fe7bb2e`/`d5528eb`/`73d2610`) have been
+> compared and the shared architecture/boundary convergence record is mutually
+> acknowledged with Stage 0 conditions: RAMforge accepts provider directions
+> with conditions, initial-pipeline exclusions (D2D job use and paged-KV/memory
+> exclusions) are OUT OF SCOPE, and underlying populated-fork/generic-Memory
+> conflicts remain open. Exact contract API/ABI/version/native implementation,
+> tests and separate provider-adoption authorization remain prerequisites;
+> implementation/pipeline/overlap/production remain NO-GO. Current dependency
+> pin remains forgeCORE `55166f98327187c45be245c7b734e90555ab2192`, with
+> provider-main `635cc40` fixes/native patch 0014 not adopted; no milestone
+> below is advanced by this design record.
 
 ---
 
