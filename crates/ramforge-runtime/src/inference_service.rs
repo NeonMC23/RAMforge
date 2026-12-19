@@ -4796,8 +4796,19 @@ impl InferenceService {
             }
         }
         if let Some(message) = stage_error {
-            let _ = session.discard_pending_cuda();
-            return Err(ServiceError::Execution(message));
+            return Err(discard_pending_after_failure(
+                session,
+                ServiceError::Execution(message),
+            ));
+        }
+        #[cfg(debug_assertions)]
+        if std::env::var("RAMFORGE_TEST_FAIL_PREPARE_AFTER_STAGING").as_deref() == Ok("1") {
+            return Err(discard_pending_after_failure(
+                session,
+                ServiceError::Execution(
+                    "injected pipeline prepare failure after pending staging".to_string(),
+                ),
+            ));
         }
 
         let mut tensors = Vec::new();
@@ -4805,15 +4816,25 @@ impl InferenceService {
             if promoted_layers.contains(layer) {
                 continue;
             }
-            let count = session
-                .pending_tensor_count(*layer)
-                .map_err(|error| ServiceError::Execution(error.to_string()))?;
+            let count = match session.pending_tensor_count(*layer) {
+                Ok(count) => count,
+                Err(error) => {
+                    return Err(discard_pending_after_failure(
+                        session,
+                        ServiceError::Execution(error.to_string()),
+                    ));
+                }
+            };
             for index in 0..count {
-                tensors.push(
-                    session
-                        .pending_tensor_info(*layer, index)
-                        .map_err(|error| ServiceError::Execution(error.to_string()))?,
-                );
+                match session.pending_tensor_info(*layer, index) {
+                    Ok(info) => tensors.push(info),
+                    Err(error) => {
+                        return Err(discard_pending_after_failure(
+                            session,
+                            ServiceError::Execution(error.to_string()),
+                        ));
+                    }
+                }
             }
         }
         if tensors.is_empty() {
@@ -4867,11 +4888,22 @@ impl InferenceService {
         let sizes: Vec<u64> = tensors.iter().map(|tensor| tensor.bytes).collect();
         if self.host_read_async {
             let prepare_started = Instant::now();
-            let (host, pinned_reused) = self.pinned_pool.acquire(engine, total)?;
-            let capacity = host
-                .info()
-                .map_err(|error| ServiceError::Execution(error.to_string()))?
-                .capacity;
+            let (host, pinned_reused) = match self.pinned_pool.acquire(engine, total) {
+                Ok(acquired) => acquired,
+                Err(error) => {
+                    return Err(discard_pending_after_failure(session, error));
+                }
+            };
+            let capacity = match host.info() {
+                Ok(info) => info.capacity,
+                Err(error) => {
+                    self.pinned_pool.release(host);
+                    return Err(discard_pending_after_failure(
+                        session,
+                        ServiceError::Execution(error.to_string()),
+                    ));
+                }
+            };
             let job = match crate::host_staging::HostReadJob::prepare(
                 model,
                 &tensors,
@@ -4881,9 +4913,9 @@ impl InferenceService {
                 self.storage_max_outstanding_bytes,
             ) {
                 Ok(job) => job,
-                Err(error) => {
-                    let _ = session.discard_pending_cuda();
-                    return Err(error);
+                Err((error, host)) => {
+                    self.pinned_pool.release(host);
+                    return Err(discard_pending_after_failure(session, error));
                 }
             };
             let report = HostStagingReport {
@@ -4929,7 +4961,12 @@ impl InferenceService {
             return Ok(plan);
         }
         let prepare_started = Instant::now();
-        let (host, pinned_reused) = self.pinned_pool.acquire(engine, total)?;
+        let (host, pinned_reused) = match self.pinned_pool.acquire(engine, total) {
+            Ok(acquired) => acquired,
+            Err(error) => {
+                return Err(discard_pending_after_failure(session, error));
+            }
+        };
         let (offsets, mut host_report) = match crate::host_staging::read_tensors_into_host(
             model,
             &tensors,
@@ -4943,7 +4980,7 @@ impl InferenceService {
             Ok(result) => result,
             Err(error) => {
                 self.pinned_pool.release(host);
-                return Err(error);
+                return Err(discard_pending_after_failure(session, error));
             }
         };
         host_report.prepare_ns = duration_ns(prepare_started.elapsed());
@@ -4954,16 +4991,20 @@ impl InferenceService {
         let submit_ns = duration_ns(submit_started.elapsed());
         if let Err(error) = submit_result {
             self.pinned_pool.release(host);
-            let _ = session.discard_pending_cuda();
-            return Err(ServiceError::Execution(format!(
+            let primary = ServiceError::Execution(format!(
                 "pipeline transfer submission failed: {error}"
-            )));
+            ));
+            return Err(discard_pending_after_failure(session, primary));
         }
         // Ensure the DMA has started before the caller begins compute. This is
         // the anchor for overlap accounting; it does not wait for completion.
-        engine.wait_started().map_err(|error| {
-            ServiceError::Execution(format!("pipeline transfer start failed: {error}"))
-        })?;
+        if let Err(error) = engine.wait_started() {
+            self.pinned_pool.release(host);
+            let primary = ServiceError::Execution(format!(
+                "pipeline transfer start failed: {error}"
+            ));
+            return Err(discard_pending_after_failure(session, primary));
+        }
 
         let host_staging = host_report;
         plan.host_staging = Some(host_staging.clone());
@@ -4999,111 +5040,170 @@ impl InferenceService {
     /// activate the pending selection. The old active buffers are recycled into
     /// the bounded pool. On failure before commit the active selection is kept.
     pub fn commit_staged_pipeline(&mut self) -> Result<PipelineCommitReport, ServiceError> {
-        let mut pending =
-            self.pending_pipeline
-                .take()
-                .ok_or_else(|| ServiceError::InvalidState {
-                    expected: "pending pipeline".to_string(),
-                    actual: self.state,
-                })?;
-        let session = self
-            .session
-            .as_ref()
-            .ok_or_else(|| ServiceError::InvalidState {
+        if self.pending_pipeline.is_none() {
+            return Err(ServiceError::InvalidState {
+                expected: "pending pipeline".to_string(),
+                actual: self.state,
+            });
+        }
+        if self.session.is_none() {
+            return Err(ServiceError::InvalidState {
                 expected: "context ready".to_string(),
                 actual: self.state,
-            })?;
-        let engine = self.staging_engine.as_ref().ok_or_else(|| {
-            ServiceError::Execution("staging engine is not initialized".to_string())
-        })?;
-        let mut async_host = None;
+            });
+        }
+        if self.staging_engine.is_none() {
+            return Err(ServiceError::Execution(
+                "staging engine is not initialized".to_string(),
+            ));
+        }
+        let mut pending = self
+            .pending_pipeline
+            .take()
+            .expect("pending pipeline checked above");
+        let session = self.session.as_ref().expect("session checked above");
+        let engine = self.staging_engine.as_ref().expect("engine checked above");
+        let mut async_host: Option<crate::staging::StagingBuffer> = None;
         let mut host_staging = pending.host_staging.clone();
         let mut host_read_wait_ns = None;
         let has_pending_transfer = pending.host.is_some() || pending.read_job.is_some();
-        let (transfer, transfer_in_flight_at_commit, transfer_wait_ns) = if !has_pending_transfer {
-            (crate::staging::TransferReport::default(), false, 0)
+        let transfer_result: Result<
+            (crate::staging::TransferReport, bool, u64),
+            (ServiceError, bool),
+        > = if !has_pending_transfer {
+            Ok((crate::staging::TransferReport::default(), false, 0))
         } else if let Some(job) = pending.read_job.take() {
             let read_started = Instant::now();
-            let (host, offsets, report, _) = match job.finish() {
-                Ok(result) => result,
-                Err((error, host)) => {
-                    if let Some(host) = host {
+            match job.finish() {
+                Ok((host, offsets, report, _)) => {
+                    host_read_wait_ns = Some(duration_ns(read_started.elapsed()));
+                    host_staging = report;
+                    if let Err(error) = engine.submit_batch_to_device_ptrs(
+                        &host,
+                        &offsets,
+                        &pending.device_ptrs,
+                        &pending.sizes,
+                    ) {
                         self.pinned_pool.release(host);
+                        Err((
+                            ServiceError::Execution(format!(
+                                "pipeline transfer submission failed: {error}"
+                            )),
+                            false,
+                        ))
                     } else {
-                        self.state = ServiceState::Failed;
-                    }
-                    let _ = session.discard_pending_cuda();
-                    return Err(ServiceError::Execution(format!(
-                        "pipeline host read failed: {error}"
-                    )));
-                }
-            };
-            host_read_wait_ns = Some(duration_ns(read_started.elapsed()));
-            host_staging = report;
-            if let Err(error) = engine.submit_batch_to_device_ptrs(
-                &host,
-                &offsets,
-                &pending.device_ptrs,
-                &pending.sizes,
-            ) {
-                self.pinned_pool.release(host);
-                let _ = session.discard_pending_cuda();
-                return Err(ServiceError::Execution(format!(
-                    "pipeline transfer submission failed: {error}"
-                )));
-            }
-            let wait_started = Instant::now();
-            let transfer = match engine.wait() {
-                Ok(report) => report,
-                Err(error) => {
-                    self.pinned_pool.release(host);
-                    let _ = session.discard_pending_cuda();
-                    return Err(ServiceError::Execution(format!(
-                        "pipeline transfer wait failed: {error}"
-                    )));
-                }
-            };
-            async_host = Some(host);
-            (transfer, false, duration_ns(wait_started.elapsed()))
-        } else {
-            match engine.query() {
-                Ok(Some(report)) => (report, false, 0),
-                Ok(None) => {
-                    let wait_started = Instant::now();
-                    match engine.wait() {
-                        Ok(report) => (report, true, duration_ns(wait_started.elapsed())),
-                        Err(error) => {
-                            let _ = session.discard_pending_cuda();
-                            return Err(ServiceError::Execution(format!(
-                                "pipeline transfer wait failed: {error}"
-                            )));
+                        let wait_started = Instant::now();
+                        match engine.wait() {
+                            Ok(transfer) => {
+                                async_host = Some(host);
+                                Ok((transfer, false, duration_ns(wait_started.elapsed())))
+                            }
+                            Err(error) => {
+                                self.pinned_pool.release(host);
+                                Err((
+                                    ServiceError::Execution(format!(
+                                        "pipeline transfer wait failed: {error}"
+                                    )),
+                                    false,
+                                ))
+                            }
                         }
                     }
                 }
-                Err(error) => {
-                    let _ = session.discard_pending_cuda();
-                    return Err(ServiceError::Execution(format!(
-                        "pipeline transfer query failed: {error}"
-                    )));
+                Err((error, host)) => {
+                    let mark_failed = host.is_none();
+                    if let Some(host) = host {
+                        self.pinned_pool.release(host);
+                    }
+                    Err((
+                        ServiceError::Execution(format!("pipeline host read failed: {error}")),
+                        mark_failed,
+                    ))
                 }
+            }
+        } else {
+            match engine.query() {
+                Ok(Some(report)) => Ok((report, false, 0)),
+                Ok(None) => {
+                    let wait_started = Instant::now();
+                    match engine.wait() {
+                        Ok(report) => Ok((report, true, duration_ns(wait_started.elapsed()))),
+                        Err(error) => Err((
+                            ServiceError::Execution(format!(
+                                "pipeline transfer wait failed: {error}"
+                            )),
+                            false,
+                        )),
+                    }
+                }
+                Err(error) => Err((
+                    ServiceError::Execution(format!("pipeline transfer query failed: {error}")),
+                    false,
+                )),
+            }
+        };
+        let (transfer, transfer_in_flight_at_commit, transfer_wait_ns) = match transfer_result {
+            Ok(value) => value,
+            Err((error, mark_failed)) => {
+                let (error, failed) = fail_pipeline_commit(
+                    &mut self.pinned_pool,
+                    session,
+                    &mut pending,
+                    &mut async_host,
+                    error,
+                    mark_failed,
+                );
+                if failed {
+                    self.state = ServiceState::Failed;
+                }
+                return Err(error);
             }
         };
         let invalidation_started = Instant::now();
-        session.invalidate_graph().map_err(|error| {
-            ServiceError::Execution(format!("pipeline invalidation failed: {error}"))
-        })?;
+        if let Err(error) = session.invalidate_graph() {
+            let primary =
+                ServiceError::Execution(format!("pipeline invalidation failed: {error}"));
+            let (error, failed) = fail_pipeline_commit(
+                &mut self.pinned_pool,
+                session,
+                &mut pending,
+                &mut async_host,
+                primary,
+                false,
+            );
+            if failed {
+                self.state = ServiceState::Failed;
+            }
+            return Err(error);
+        }
         let invalidation_ns = duration_ns(invalidation_started.elapsed());
         let commit_started = Instant::now();
-        if pending.partial {
+        let commit_result = if pending.partial {
             session
                 .commit_pending_delta_cuda(&pending.remove_layers)
                 .map_err(|error| {
                     ServiceError::Execution(format!("pipeline delta commit failed: {error}"))
-                })?;
+                })
         } else {
             session.commit_pending_cuda().map_err(|error| {
                 ServiceError::Execution(format!("pipeline commit failed: {error}"))
-            })?;
+            })
+        };
+        if let Err(primary) = commit_result {
+            // A failed commit leaves the staged/active selection uncertain;
+            // release pooled hosts, attempt pending discard, and fail closed.
+            let (error, failed) = fail_pipeline_commit(
+                &mut self.pinned_pool,
+                session,
+                &mut pending,
+                &mut async_host,
+                primary,
+                true,
+            );
+            if failed {
+                self.state = ServiceState::Failed;
+            }
+            return Err(error);
         }
         let commit_ns = duration_ns(commit_started.elapsed());
         let layers = pending.layers.clone();
@@ -5153,18 +5253,25 @@ impl InferenceService {
     /// Wait for and discard a prepared pipeline selection without changing the
     /// active selection. Safe to call when no pipeline is pending.
     pub fn abort_staged_pipeline(&mut self) -> Result<(), ServiceError> {
-        let Some(mut pending) = self.pending_pipeline.take() else {
+        if self.pending_pipeline.is_none() {
             return Ok(());
-        };
-        let session = self
-            .session
-            .as_ref()
-            .ok_or_else(|| ServiceError::InvalidState {
+        }
+        if self.session.is_none() {
+            return Err(ServiceError::InvalidState {
                 expected: "context ready".to_string(),
                 actual: self.state,
-            })?;
+            });
+        }
+        let mut pending = self
+            .pending_pipeline
+            .take()
+            .expect("pending pipeline checked above");
+        let session = self.session.as_ref().expect("session checked above");
+        let mut errors = Vec::new();
         if let Some(engine) = self.staging_engine.as_ref() {
-            let _ = engine.wait();
+            if let Err(error) = engine.wait() {
+                errors.push(format!("wait pending transfer: {error}"));
+            }
         }
         self.prefetch_aborted += 1;
         self.prefetch_wasted_bytes = self
@@ -5173,16 +5280,28 @@ impl InferenceService {
         if let Some(job) = pending.read_job.take() {
             match job.finish() {
                 Ok((host, _, _, _)) => self.pinned_pool.release(host),
-                Err((_, Some(host))) => self.pinned_pool.release(host),
-                Err((_, None)) => self.state = ServiceState::Failed,
+                Err((error, Some(host))) => {
+                    self.pinned_pool.release(host);
+                    errors.push(format!("finish pending host read: {error}"));
+                }
+                Err((error, None)) => {
+                    self.state = ServiceState::Failed;
+                    errors.push(format!("finish pending host read without buffer: {error}"));
+                }
             }
         }
         if let Some(host) = pending.host.take() {
             self.pinned_pool.release(host);
         }
-        session
-            .discard_pending_cuda()
-            .map_err(|error| ServiceError::Execution(error.to_string()))
+        if let Err(error) = session.discard_pending_cuda() {
+            errors.push(format!("discard pending staged layers: {error}"));
+            self.state = ServiceState::Failed;
+        }
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(ServiceError::Execution(errors.join("; ")))
+        }
     }
 
     pub fn has_pending_pipeline(&self) -> bool {
@@ -5331,16 +5450,30 @@ impl InferenceService {
                 )),
                 Some(message) => {
                     // Roll back to the previous selection: release partial new
-                    // layers first, then re-stage every missing old layer.
-                    for layer in &staged_now {
-                        let _ = session.evict_layer_cuda(*layer);
-                    }
+                    // layers first, then re-stage every missing old layer and
+                    // verify the native staged set matches the old selection
+                    // exactly before claiming rolled_back.
                     let mut rollback_errors = Vec::new();
+                    for layer in &staged_now {
+                        if let Err(error) = session.evict_layer_cuda(*layer) {
+                            rollback_errors.push(format!(
+                                "rollback evict staged layer {layer}: {error}"
+                            ));
+                        }
+                    }
+                    let mut staged_after_evict = match current_staged_layers(session) {
+                        Ok(layers) => layers,
+                        Err(error) => {
+                            rollback_errors
+                                .push(format!("read staged layers during rollback: {error}"));
+                            Vec::new()
+                        }
+                    };
                     for layer in &old_layers {
-                        if session.staged_layer_info(*layer).is_ok() {
+                        if staged_after_evict.contains(layer) {
                             continue;
                         }
-                        if let Err(error) = stage_layer_data(
+                        match stage_layer_data(
                             model,
                             session,
                             engine,
@@ -5352,7 +5485,24 @@ impl InferenceService {
                             self.storage_max_outstanding_bytes,
                             *layer,
                         ) {
-                            rollback_errors.push(format!("restage layer {layer}: {error}"));
+                            Ok(_) => staged_after_evict.push(*layer),
+                            Err(error) => {
+                                rollback_errors.push(format!("restage layer {layer}: {error}"));
+                            }
+                        }
+                    }
+                    let mut expected_old = old_layers.clone();
+                    expected_old.sort_unstable();
+                    expected_old.dedup();
+                    if rollback_errors.is_empty() {
+                        match current_staged_layers(session) {
+                            Ok(actual) if actual == expected_old => {}
+                            Ok(actual) => rollback_errors.push(format!(
+                                "rollback selection mismatch: expected {expected_old:?}, actual {actual:?}"
+                            )),
+                            Err(error) => rollback_errors.push(format!(
+                                "verify rollback staged selection: {error}"
+                            )),
                         }
                     }
                     let restored = statuses_for_layers(session, &old_layers);
@@ -7306,6 +7456,104 @@ impl Drop for InferenceService {
     }
 }
 
+fn append_error_context(primary: ServiceError, context: String) -> ServiceError {
+    match primary {
+        ServiceError::Configuration(message) => {
+            ServiceError::Configuration(format!("{message}; {context}"))
+        }
+        ServiceError::Execution(message) => {
+            ServiceError::Execution(format!("{message}; {context}"))
+        }
+        other => ServiceError::Execution(format!("{other}; {context}")),
+    }
+}
+
+fn discard_pending_after_failure(
+    session: &crate::ForgeCoreSession,
+    primary: ServiceError,
+) -> ServiceError {
+    match session.discard_pending_cuda() {
+        Ok(()) => primary,
+        Err(error) => append_error_context(
+            primary,
+            format!("failed to discard pending staged layers: {error}"),
+        ),
+    }
+}
+
+fn fail_pipeline_commit(
+    pool: &mut PinnedPool,
+    session: &crate::ForgeCoreSession,
+    pending: &mut PendingPipeline,
+    async_host: &mut Option<crate::staging::StagingBuffer>,
+    primary: ServiceError,
+    mark_failed: bool,
+) -> (ServiceError, bool) {
+    if let Some(host) = async_host.take() {
+        pool.release(host);
+    }
+    if let Some(host) = pending.host.take() {
+        pool.release(host);
+    }
+    if let Some(job) = pending.read_job.take() {
+        // A still-owned read job can only be reached if an error occurred
+        // before it was joined; finish it so the buffer returns to the pool.
+        match job.finish() {
+            Ok((host, _, _, _)) => pool.release(host),
+            Err((error, Some(host))) => {
+                pool.release(host);
+                let primary = append_error_context(
+                    primary,
+                    format!("pending host read job failed during cleanup: {error}"),
+                );
+                return finish_pipeline_discard(session, primary, mark_failed);
+            }
+            Err((error, None)) => {
+                let primary = append_error_context(
+                    primary,
+                    format!("pending host read job failed without a buffer: {error}"),
+                );
+                return finish_pipeline_discard(session, primary, true);
+            }
+        }
+    }
+    finish_pipeline_discard(session, primary, mark_failed)
+}
+
+fn finish_pipeline_discard(
+    session: &crate::ForgeCoreSession,
+    primary: ServiceError,
+    mark_failed: bool,
+) -> (ServiceError, bool) {
+    match session.discard_pending_cuda() {
+        Ok(()) => (primary, mark_failed),
+        Err(error) => (
+            append_error_context(
+                primary,
+                format!("failed to discard pending staged layers: {error}"),
+            ),
+            true,
+        ),
+    }
+}
+
+fn current_staged_layers(session: &crate::ForgeCoreSession) -> Result<Vec<u32>, ServiceError> {
+    let count = session
+        .staged_layer_count()
+        .map_err(|error| ServiceError::Execution(error.to_string()))?;
+    let mut layers = Vec::with_capacity(count as usize);
+    for index in 0..count {
+        layers.push(
+            session
+                .staged_layer_at(index)
+                .map_err(|error| ServiceError::Execution(error.to_string()))?
+                .layer,
+        );
+    }
+    layers.sort_unstable();
+    Ok(layers)
+}
+
 fn statuses_for_layers(
     session: &crate::ForgeCoreSession,
     layers: &[u32],
@@ -7364,66 +7612,93 @@ fn stage_layer_data(
     session
         .stage_layer_cuda(layer)
         .map_err(|error| ServiceError::Execution(error.to_string()))?;
-    let count = session
-        .staged_tensor_count(layer)
-        .map_err(|error| ServiceError::Execution(error.to_string()))?;
-    let mut tensors = Vec::with_capacity(count as usize);
-    for index in 0..count {
-        tensors.push(
-            session
-                .staged_tensor_info(layer, index)
-                .map_err(|error| ServiceError::Execution(error.to_string()))?,
-        );
-    }
-    let total: u64 = tensors.iter().map(|tensor| tensor.bytes).sum();
-    let prepare_started = Instant::now();
-    let (host, pinned_reused) = pool.acquire(engine, total)?;
-    let (offsets, mut report) = match crate::host_staging::read_tensors_into_host(
-        model,
-        &tensors,
-        &host,
-        mode,
-        batching,
-        mappings,
-        concurrency,
-        max_outstanding_bytes,
-    ) {
-        Ok(result) => result,
-        Err(error) => {
-            pool.release(host);
-            return Err(error);
+    // Any failure after the native stage call must evict the layer before
+    // returning: callers treat a failed layer as unstaged and rollback must
+    // never inherit a half-staged selection.
+    let staged = (|| -> Result<(StagedLayerStatus, HostStagingReport), ServiceError> {
+        #[cfg(debug_assertions)]
+        if std::env::var("RAMFORGE_TEST_FAIL_STAGE_AFTER_NATIVE_LAYER")
+            .ok()
+            .and_then(|value| value.parse::<u32>().ok())
+            == Some(layer)
+        {
+            return Err(ServiceError::Execution(format!(
+                "injected post-stage failure (layer {layer})"
+            )));
         }
-    };
-    report.prepare_ns = duration_ns(prepare_started.elapsed());
-    report.pinned_reused = pinned_reused;
-    let device_ptrs: Vec<u64> = tensors.iter().map(|tensor| tensor.device_ptr).collect();
-    let sizes: Vec<u64> = tensors.iter().map(|tensor| tensor.bytes).collect();
-    if let Err(error) = engine.submit_batch_to_device_ptrs(&host, &offsets, &device_ptrs, &sizes) {
+        let count = session
+            .staged_tensor_count(layer)
+            .map_err(|error| ServiceError::Execution(error.to_string()))?;
+        let mut tensors = Vec::with_capacity(count as usize);
+        for index in 0..count {
+            tensors.push(
+                session
+                    .staged_tensor_info(layer, index)
+                    .map_err(|error| ServiceError::Execution(error.to_string()))?,
+            );
+        }
+        let total: u64 = tensors.iter().map(|tensor| tensor.bytes).sum();
+        let prepare_started = Instant::now();
+        let (host, pinned_reused) = pool.acquire(engine, total)?;
+        let (offsets, mut report) = match crate::host_staging::read_tensors_into_host(
+            model,
+            &tensors,
+            &host,
+            mode,
+            batching,
+            mappings,
+            concurrency,
+            max_outstanding_bytes,
+        ) {
+            Ok(result) => result,
+            Err(error) => {
+                pool.release(host);
+                return Err(error);
+            }
+        };
+        report.prepare_ns = duration_ns(prepare_started.elapsed());
+        report.pinned_reused = pinned_reused;
+        let device_ptrs: Vec<u64> = tensors.iter().map(|tensor| tensor.device_ptr).collect();
+        let sizes: Vec<u64> = tensors.iter().map(|tensor| tensor.bytes).collect();
+        if let Err(error) =
+            engine.submit_batch_to_device_ptrs(&host, &offsets, &device_ptrs, &sizes)
+        {
+            pool.release(host);
+            return Err(ServiceError::Execution(format!(
+                "layer {layer} H2D submission failed: {error}"
+            )));
+        }
+        if let Err(error) = engine.wait() {
+            pool.release(host);
+            return Err(ServiceError::Execution(format!(
+                "layer {layer} H2D wait failed: {error}"
+            )));
+        }
         pool.release(host);
-        return Err(ServiceError::Execution(format!(
-            "layer {layer} H2D submission failed: {error}"
-        )));
-    }
-    if let Err(error) = engine.wait() {
-        pool.release(host);
-        return Err(ServiceError::Execution(format!(
-            "layer {layer} H2D wait failed: {error}"
-        )));
-    }
-    pool.release(host);
-    let info = session
-        .staged_layer_info(layer)
-        .map_err(|error| ServiceError::Execution(error.to_string()))?;
-    Ok((
-        StagedLayerStatus {
-            layer,
-            tensor_count: info.tensor_count,
-            device_bytes: info.device_bytes,
-            graph_substitutions: info.graph_substitutions,
-            promoted_from_standby: info.promoted_from_standby,
+        let info = session
+            .staged_layer_info(layer)
+            .map_err(|error| ServiceError::Execution(error.to_string()))?;
+        Ok((
+            StagedLayerStatus {
+                layer,
+                tensor_count: info.tensor_count,
+                device_bytes: info.device_bytes,
+                graph_substitutions: info.graph_substitutions,
+                promoted_from_standby: info.promoted_from_standby,
+            },
+            report,
+        ))
+    })();
+    match staged {
+        Ok(value) => Ok(value),
+        Err(error) => match session.evict_layer_cuda(layer) {
+            Ok(()) => Err(error),
+            Err(evict_error) => Err(append_error_context(
+                error,
+                format!("failed to evict partially staged layer {layer}: {evict_error}"),
+            )),
         },
-        report,
-    ))
+    }
 }
 
 pub(crate) fn duration_ns(duration: Duration) -> u64 {

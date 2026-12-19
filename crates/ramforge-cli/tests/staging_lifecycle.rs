@@ -241,6 +241,77 @@ fn staged_failure_rolls_back_to_previous_selection() {
 
 #[test]
 #[ignore = "requires FORGE_TEST_MODEL, a CUDA build, and a physical GPU"]
+fn post_stage_failure_evicts_partial_layer_and_rolls_back() {
+    let _guard = env_lock();
+    let Some(path) = fixture() else {
+        eprintln!("SKIP: FORGE_TEST_MODEL not set");
+        return;
+    };
+    let plan = plan_for(&path);
+    let initial = StagingRequest {
+        layers: vec![0, 1],
+        budget_bytes: Some(20 * 1024 * 1024),
+        auto: false,
+        safety_margin_bytes: DEFAULT_STAGING_SAFETY_MARGIN_BYTES,
+    };
+    let mut service = InferenceService::new(plan)
+        .expect("service")
+        .with_staging_request(initial);
+    service.load().expect("load");
+    service.create_session().expect("session");
+    assert!(!generate(&mut service).is_empty());
+
+    std::env::set_var("RAMFORGE_TEST_FAIL_STAGE_AFTER_NATIVE_LAYER", "2");
+    let replacement = StagingRequest {
+        layers: vec![1, 2],
+        budget_bytes: Some(20 * 1024 * 1024),
+        auto: false,
+        safety_margin_bytes: DEFAULT_STAGING_SAFETY_MARGIN_BYTES,
+    };
+    let error = service
+        .replace_staged_layers(replacement.clone())
+        .expect_err("injected post-stage failure must be reported");
+    std::env::remove_var("RAMFORGE_TEST_FAIL_STAGE_AFTER_NATIVE_LAYER");
+    assert!(
+        matches!(
+            error,
+            ServiceError::Replacement {
+                rolled_back: true,
+                ..
+            }
+        ),
+        "expected verified rollback, got {error}"
+    );
+    let resident: Vec<u32> = service
+        .status()
+        .staged_layers
+        .iter()
+        .map(|layer| layer.layer)
+        .collect();
+    assert_eq!(resident, vec![0, 1]);
+    assert!(!generate(&mut service).is_empty());
+
+    // A prepare failure after native pending staging must discard pending
+    // layers and preserve the active selection.
+    std::env::set_var("RAMFORGE_TEST_FAIL_PREPARE_AFTER_STAGING", "1");
+    let error = service
+        .prepare_staged_pipeline(replacement)
+        .expect_err("injected prepare failure must be reported");
+    std::env::remove_var("RAMFORGE_TEST_FAIL_PREPARE_AFTER_STAGING");
+    assert!(error.to_string().contains("injected pipeline prepare failure"));
+    assert!(!service.has_pending_pipeline());
+    let resident: Vec<u32> = service
+        .status()
+        .staged_layers
+        .iter()
+        .map(|layer| layer.layer)
+        .collect();
+    assert_eq!(resident, vec![0, 1]);
+    assert!(!generate(&mut service).is_empty());
+}
+
+#[test]
+#[ignore = "requires FORGE_TEST_MODEL, a CUDA build, and a physical GPU"]
 fn failed_rollback_fails_closed_and_rejects_generation() {
     let _guard = env_lock();
     let Some(path) = fixture() else {

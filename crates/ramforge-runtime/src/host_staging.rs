@@ -166,7 +166,17 @@ impl PinnedPool {
     }
 
     pub fn release(&mut self, mut buffer: StagingBuffer) {
-        let capacity = buffer.info().map(|info| info.capacity).unwrap_or(0);
+        let capacity = match buffer.info() {
+            Ok(info) => info.capacity,
+            Err(_) => {
+                // Fail closed: without authoritative capacity the pool cannot
+                // recycle the buffer or adjust its ledger safely. Release the
+                // native buffer and leave the charge accounted rather than
+                // pushing a zero-capacity entry or silently undercounting.
+                let _ = buffer.release();
+                return;
+            }
+        };
         self.in_use_bytes = self.in_use_bytes.saturating_sub(capacity);
         if self.limit_bytes > 0 && capacity <= self.limit_bytes.saturating_sub(self.idle_bytes) {
             self.idle_bytes = self.idle_bytes.saturating_add(capacity);
@@ -458,8 +468,13 @@ fn read_file_groups(
         Ok(())
     })?;
 
-    let peak = state.lock().expect("read queue lock").peak;
-    Ok((groups.len() as u64, peak))
+    let queue = state
+        .lock()
+        .map_err(|_| "read queue lock poisoned after workers joined".to_string())?;
+    if let Some(error) = queue.error.clone() {
+        return Err(error);
+    }
+    Ok((groups.len() as u64, queue.peak))
 }
 
 /// A host read running on a worker thread. The pinned buffer is owned by the
@@ -476,6 +491,9 @@ pub struct HostReadJob {
 }
 
 impl HostReadJob {
+    /// Start a background read that owns `host`. On validation/start failure
+    /// the caller receives the buffer back and must recycle it through the
+    /// pool; otherwise its in-use accounting would leak.
     pub fn prepare(
         model: &ForgeCoreModel,
         tensors: &[forge_core::StagedTensorInfo],
@@ -483,22 +501,30 @@ impl HostReadJob {
         host: StagingBuffer,
         concurrency: usize,
         max_outstanding_bytes: u64,
-    ) -> Result<Self, ServiceError> {
+    ) -> Result<Self, (ServiceError, StagingBuffer)> {
         let specs = build_specs(model, tensors, HostStagingMode::Direct, mappings);
         if specs.iter().any(|spec| spec.file_path.is_none()) {
-            return Err(ServiceError::Execution(
-                "asynchronous host read requires file-backed staged tensors".to_string(),
+            return Err((
+                ServiceError::Execution(
+                    "asynchronous host read requires file-backed staged tensors".to_string(),
+                ),
+                host,
             ));
         }
         let total: u64 = specs.iter().map(|spec| spec.bytes).sum();
-        let capacity = host
-            .info()
-            .map_err(|error| ServiceError::Execution(error.to_string()))?
-            .capacity;
+        let capacity = match host.info() {
+            Ok(info) => info.capacity,
+            Err(error) => {
+                return Err((ServiceError::Execution(error.to_string()), host));
+            }
+        };
         if total > capacity {
-            return Err(ServiceError::Execution(format!(
-                "pinned staging buffer capacity {capacity} is smaller than {total} bytes"
-            )));
+            return Err((
+                ServiceError::Execution(format!(
+                    "pinned staging buffer capacity {capacity} is smaller than {total} bytes"
+                )),
+                host,
+            ));
         }
         let (groups, offsets) = build_groups(&specs, ReadBatching::Coalesced);
         let tensors_count = tensors.len() as u64;
@@ -736,6 +762,50 @@ mod parallel_read_tests {
         let mut output = vec![0u8; 4096];
         host.read_host(0, &mut output).unwrap();
         assert_eq!(output, payload);
+        let mut host = host;
+        host.release().unwrap();
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn parallel_read_group_short_read_is_reported_as_error() {
+        let engine = match Engine::new(0) {
+            Ok(engine) => engine,
+            Err(crate::staging::StagingError::Unsupported(_)) => {
+                println!("SKIP: CUDA driver unavailable");
+                return;
+            }
+            Err(error) => panic!("unexpected engine error: {error}"),
+        };
+        let path = std::env::temp_dir().join(format!(
+            "ramforge-parallel-read-error-{}.bin",
+            std::process::id()
+        ));
+        // File is shorter than the requested groups, so at least one worker
+        // observes a short read while another succeeds.
+        std::fs::write(&path, vec![7u8; 1024]).unwrap();
+        let host = engine.allocate(MemoryType::PinnedHost, 4096).unwrap();
+        let groups = vec![
+            ReadGroup {
+                file_path: Some(path.to_string_lossy().into_owned()),
+                file_offset: 0,
+                bytes: 2048,
+                members: vec![0],
+                host_offset: 0,
+            },
+            ReadGroup {
+                file_path: Some(path.to_string_lossy().into_owned()),
+                file_offset: 2048,
+                bytes: 2048,
+                members: vec![1],
+                host_offset: 2048,
+            },
+        ];
+        let result = read_file_groups(&host, &groups, 2, 2048);
+        assert!(
+            result.is_err(),
+            "multi-worker short reads must not be converted into success: {result:?}"
+        );
         let mut host = host;
         host.release().unwrap();
         let _ = std::fs::remove_file(path);
