@@ -651,7 +651,7 @@ fn cuda_dynamic_expert_tiny_qwen2moe_callback_demand_streaming() {
         notes: vec![
             "callback-scoped CUDA demand upload/bind during active decode over public forgeCORE GpuExpertDemandHandler".to_string(),
             "native fallback counters validated: zero on full binding, positive on intentional partial binding, unchanged on subsequent full binding".to_string(),
-            "F32 tiny-qwen2moe RTX 3050 hardware evidence only; F16/BF16/quantized and non-fixture real models are not claimed".to_string(),
+            "F32 tiny-qwen2moe RTX 3050 fixture evidence only; F16/BF16 and other non-validated dtypes are not claimed by this fixture test (real quantized partial-offload evidence is in real_moe_cuda_execution)".to_string(),
             "no async SSD->RAM->VRAM overlap or performance claim; manual validation NOT TESTED".to_string(),
         ],
     };

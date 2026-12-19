@@ -9,9 +9,12 @@
 //! callback dispatch, device allocation/upload, resource identity/generations,
 //! native binding, consumption/fallback counters and release completion.
 //!
-//! The validated hardware scope for this first integration is F32 routed
-//! experts on the tiny-qwen2moe fixture; non-F32 CUDA expert demand is rejected
-//! before any budget/device work rather than implying untested dtype support.
+//! The validated hardware scope is the F32 `tiny-qwen2moe` fixture plus the
+//! exact FFI-safe routed dtype mapping exercised by the real local
+//! DeepSeek-Coder-V2-Lite Q4_K_M artifact (`F32`, `Q4_K`, `Q5_0`, `Q8_0`).
+//! Quantized expert slices use exact ggml row-size arithmetic from the public
+//! `DType` metadata; unknown or unvalidated dtypes are rejected before any
+//! budget/device work and are never reinterpreted as F32.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::Path;
@@ -42,6 +45,7 @@ use crate::shared_budget::{SharedBudgetError, SharedBudgetSnapshot, SharedMemory
 pub const CUDA_DYNAMIC_EXPERT_SCHEMA_VERSION: u32 = 1;
 const MAX_CUDA_DYNAMIC_WINDOW_REPORTS: usize = 128;
 static NEXT_CUDA_DEMAND_RESOURCE_ID: AtomicU64 = AtomicU64::new(3_000_000);
+static NEXT_CPU_FALLBACK_WINDOW_ID: AtomicU64 = AtomicU64::new(1 << 62);
 
 #[derive(Debug, Error)]
 pub enum CudaDynamicExpertError {
@@ -171,6 +175,7 @@ pub struct CudaDynamicExpertStats {
     pub host_staging_budget_rejections: u64,
     pub native_consume_total: u64,
     pub native_copied_bytes_total: u64,
+    pub cpu_fallback_windows: u64,
     pub fallback_observation_count: u64,
     pub last_fallback_consumptions: u64,
     pub last_fallback_bytes: u64,
@@ -498,7 +503,12 @@ struct CudaDynamicExpertHandler {
     device_budget: Arc<DeviceMemoryBudget>,
     shared: Arc<Mutex<CudaDynamicExpertShared>>,
     tensors_by_layer: Arc<BTreeMap<u32, Vec<RoutedTensorMeta>>>,
+    /// Transformer layers whose native tensors are on the GPU device. `None`
+    /// means no placement filter (legacy/test handler used directly). CPU
+    /// layers stay on native model storage and are reported as fallback.
+    gpu_layers: Option<Arc<BTreeSet<u32>>>,
     active: HashMap<u64, ActiveCudaWindow>,
+    skipped_cpu_windows: HashMap<u64, u32>,
     binding_generation: u64,
     pending_releases: Vec<PendingCudaRelease>,
 }
@@ -868,19 +878,31 @@ impl CudaDynamicExpertHandler {
         let mut upload_reports = Vec::new();
 
         let device_index = execution.device().index();
-        let corrupt_pattern: Option<Vec<u8>> = if corrupt {
+        let corrupt_patterns: Option<BTreeMap<String, Vec<u8>>> = if corrupt {
             let unit = 0.5f32.to_ne_bytes();
-            let max_bytes = tensors
-                .iter()
-                .map(|tensor| tensor.slice_bytes as usize)
-                .max()
-                .unwrap_or(0);
-            let mut bytes = Vec::with_capacity(max_bytes);
-            while bytes.len() < max_bytes {
-                bytes.extend_from_slice(&unit);
+            let mut patterns = BTreeMap::new();
+            for tensor in &tensors {
+                let len = usize::try_from(tensor.slice_bytes).map_err(|_| {
+                    format!(
+                        "corrupt pattern length {} exceeds usize for {}",
+                        tensor.slice_bytes, tensor.name
+                    )
+                })?;
+                let bytes = if tensor.dtype == DType::F32 {
+                    let mut bytes = Vec::with_capacity(len);
+                    while bytes.len() < len {
+                        bytes.extend_from_slice(&unit);
+                    }
+                    bytes.truncate(len);
+                    bytes
+                } else {
+                    // Zeroed quantized blocks keep scales/quants finite while
+                    // changing the externally uploaded expert data.
+                    vec![0u8; len]
+                };
+                patterns.insert(tensor.name.clone(), bytes);
             }
-            bytes.truncate(max_bytes);
-            Some(bytes)
+            Some(patterns)
         } else {
             None
         };
@@ -988,8 +1010,16 @@ impl CudaDynamicExpertHandler {
                             ));
                         }
                     };
-                    let upload_bytes: &[u8] = if let Some(pattern) = corrupt_pattern.as_ref() {
-                        &pattern[..slice_bytes as usize]
+                    let upload_bytes: &[u8] = if let Some(patterns) = corrupt_patterns.as_ref() {
+                        patterns
+                            .get(&segment.tensor_name)
+                            .map(Vec::as_slice)
+                            .ok_or_else(|| {
+                                format!(
+                                    "missing corrupt pattern for resident segment {}",
+                                    segment.tensor_name
+                                )
+                            })?
                     } else {
                         &segment.data
                     };
@@ -1303,6 +1333,35 @@ impl GpuExpertDemandHandler for CudaDynamicExpertHandler {
             record_demand_failure(&self.shared, message.clone());
             return Err(message);
         }
+        if let Some(gpu_layers) = &self.gpu_layers {
+            if !gpu_layers.contains(&request.layer) {
+                let window_id = NEXT_CPU_FALLBACK_WINDOW_ID.fetch_add(1, Ordering::Relaxed);
+                if window_id == 0
+                    || self.active.contains_key(&window_id)
+                    || self.skipped_cpu_windows.contains_key(&window_id)
+                {
+                    let message = format!(
+                        "invalid or duplicate CPU fallback window id {window_id} at layer {}",
+                        request.layer
+                    );
+                    record_demand_failure(&self.shared, message.clone());
+                    return Err(message);
+                }
+                self.skipped_cpu_windows.insert(window_id, request.layer);
+                if let Ok(mut state) = lock_shared(&self.shared) {
+                    let stats = &mut state.stats;
+                    stats.demand_requests = stats.demand_requests.saturating_add(1);
+                    stats.demand_successes = stats.demand_successes.saturating_add(1);
+                    stats.cpu_fallback_windows = stats.cpu_fallback_windows.saturating_add(1);
+                    stats.active_windows =
+                        (self.active.len() + self.skipped_cpu_windows.len()) as u64;
+                    stats.last_layer = Some(request.layer);
+                    stats.last_window_id = Some(window_id);
+                    stats.last_error = None;
+                }
+                return Ok(window_id);
+            }
+        }
         let build = self.build_window_resources(
             execution,
             request,
@@ -1381,6 +1440,32 @@ impl GpuExpertDemandHandler for CudaDynamicExpertHandler {
         request: &ExpertReleaseRequest,
     ) -> Result<(), String> {
         self.drain_pending_releases();
+        if let Some(layer) = self.skipped_cpu_windows.remove(&request.window_id) {
+            if layer != request.layer {
+                let message = format!(
+                    "RAMforge CPU fallback window {} layer mismatch: {} vs request {}",
+                    request.window_id, layer, request.layer
+                );
+                record_release_failure(&self.shared, message.clone());
+                return Err(message);
+            }
+            if let Ok(mut state) = lock_shared(&self.shared) {
+                let stats = &mut state.stats;
+                match request.outcome {
+                    ExpertWindowOutcome::Completed => {
+                        stats.release_completed = stats.release_completed.saturating_add(1);
+                    }
+                    ExpertWindowOutcome::Cancelled => {
+                        stats.release_cancelled = stats.release_cancelled.saturating_add(1);
+                    }
+                }
+                stats.active_windows =
+                    (self.active.len() + self.skipped_cpu_windows.len()) as u64;
+                stats.last_layer = Some(request.layer);
+                stats.last_window_id = Some(request.window_id);
+            }
+            return Ok(());
+        }
         let pending_before = self.pending_releases.len();
         let Some(mut active) = self.active.remove(&request.window_id) else {
             let message = format!(
@@ -1549,7 +1634,7 @@ impl GpuExpertDemandHandler for CudaDynamicExpertHandler {
             .iter()
             .map(|resource| resource.slice_bytes)
             .sum();
-        let active_windows_after = self.active.len() as u64;
+        let active_windows_after = (self.active.len() + self.skipped_cpu_windows.len()) as u64;
         let error_text = (!errors.is_empty()).then(|| errors.join("; "));
         let report = CudaDynamicExpertWindowReport {
             schema_version: CUDA_DYNAMIC_EXPERT_SCHEMA_VERSION,
@@ -1618,6 +1703,9 @@ impl GpuExpertDemandHandler for CudaDynamicExpertHandler {
 impl Drop for CudaDynamicExpertHandler {
     fn drop(&mut self) {
         let active = std::mem::take(&mut self.active);
+        let skipped_cpu = self.skipped_cpu_windows.len() as u64;
+        self.skipped_cpu_windows.clear();
+        let mut dropped = skipped_cpu;
         if !active.is_empty() {
             let mut cancelled = 0u64;
             for (_, window) in active {
@@ -1629,15 +1717,20 @@ impl Drop for CudaDynamicExpertHandler {
                     cancelled = cancelled.saturating_add(1);
                 }
             }
+            dropped = dropped.saturating_add(cancelled);
             if cancelled > 0 {
                 if let Ok(mut state) = lock_shared(&self.shared) {
-                    state.stats.dropped_active_windows =
-                        state.stats.dropped_active_windows.saturating_add(cancelled);
-                    state.stats.active_windows = 0;
                     state.stats.last_error = Some(format!(
                         "CUDA dynamic expert handler dropped with {cancelled} active window(s); native callback cleanup follows forgeCORE contract"
                     ));
                 }
+            }
+        }
+        if dropped > 0 {
+            if let Ok(mut state) = lock_shared(&self.shared) {
+                state.stats.dropped_active_windows =
+                    state.stats.dropped_active_windows.saturating_add(dropped);
+                state.stats.active_windows = 0;
             }
         }
         if !self.pending_releases.is_empty() {
@@ -1853,6 +1946,13 @@ impl CudaDynamicExpertBridge {
     }
 
     pub fn handler(&self) -> Box<dyn GpuExpertDemandHandler> {
+        self.handler_with_gpu_layers(None)
+    }
+
+    fn handler_with_gpu_layers(
+        &self,
+        gpu_layers: Option<BTreeSet<u32>>,
+    ) -> Box<dyn GpuExpertDemandHandler> {
         Box::new(CudaDynamicExpertHandler {
             manager: Arc::clone(&self.manager),
             source: Arc::clone(&self.source),
@@ -1860,20 +1960,39 @@ impl CudaDynamicExpertBridge {
             device_budget: Arc::clone(&self.device_budget),
             shared: Arc::clone(&self.shared),
             tensors_by_layer: Arc::clone(&self.tensors_by_layer),
+            gpu_layers: gpu_layers.map(Arc::new),
             active: HashMap::new(),
+            skipped_cpu_windows: HashMap::new(),
             binding_generation: 0,
             pending_releases: Vec::new(),
         })
     }
 
-    /// Open the model-level CUDA expert streaming session and install this
-    /// bridge's callback-scoped demand handler on a fresh GPU context session.
+    /// Open the model-level CUDA expert streaming session and install a
+    /// callback-scoped demand handler on a fresh GPU context session. The
+    /// handler binds only layers whose loaded native model tensors are on the
+    /// GPU; CPU-resident layers remain on native model storage and are tracked
+    /// through the native fallback counters.
     pub fn install_on_session(
         &self,
         session: &mut ForgeCoreSession,
     ) -> Result<(), CudaDynamicExpertError> {
+        let model = session.model();
+        let layer_count = model.metadata().layer_count;
+        let mut gpu_layers = BTreeSet::new();
+        for layer in 0..layer_count {
+            if !model.layer_is_cpu(layer)? {
+                gpu_layers.insert(layer);
+            }
+        }
+        if gpu_layers.is_empty() {
+            return Err(CudaDynamicExpertError::Unsupported(
+                "callback-scoped CUDA dynamic experts require at least one GPU-offloaded transformer layer"
+                    .to_string(),
+            ));
+        }
         session.gpu_expert_streaming_open(self.runtime.as_ref(), self.device)?;
-        session.set_gpu_expert_demand_handler(self.handler())?;
+        session.set_gpu_expert_demand_handler(self.handler_with_gpu_layers(Some(gpu_layers)))?;
         Ok(())
     }
 
@@ -2026,26 +2145,20 @@ fn build_tensor_metadata(
             }
             let dtype = DType::from_ggml(descriptor.ggml_type.as_u32() as i32).map_err(|_| {
                 CudaDynamicExpertError::Unsupported(format!(
-                    "routed tensor '{}' has unsupported GGML dtype {:?}",
-                    tensor_name, descriptor.ggml_type
+                    "routed tensor '{}' has unsupported GGML dtype {}",
+                    tensor_name,
+                    descriptor.ggml_type.name()
                 ))
             })?;
-            if dtype != DType::F32 {
+            if !validated_cuda_routed_dtype(dtype) {
                 return Err(CudaDynamicExpertError::Unsupported(format!(
-                    "callback-scoped CUDA dynamic experts currently support only the hardware-validated F32 scope; routed tensor '{}' has dtype {}",
+                    "callback-scoped CUDA dynamic experts support validated routed dtypes F32, Q4_K, Q5_0, Q8_0; routed tensor '{}' has dtype {}",
                     tensor_name,
                     dtype.name()
                 )));
             }
-            let slice_bytes = (ne0 as u64)
-                .checked_mul(ne1 as u64)
-                .and_then(|elements| elements.checked_mul(4))
-                .ok_or_else(|| {
-                    CudaDynamicExpertError::Unsupported(format!(
-                        "routed tensor '{}' slice byte arithmetic overflow",
-                        tensor_name
-                    ))
-                })?;
+            let shape = [ne0, ne1];
+            let slice_bytes = routed_slice_bytes(dtype, shape, tensor_name)?;
             if let Some(total) = descriptor.byte_length {
                 let expected_total = slice_bytes
                     .checked_mul(u64::from(n_expert))
@@ -2057,7 +2170,7 @@ fn build_tensor_metadata(
                     })?;
                 if total != expected_total {
                     return Err(CudaDynamicExpertError::Unsupported(format!(
-                        "routed tensor '{}' byte length {} differs from F32 slice {} * experts {}",
+                        "routed tensor '{}' byte length {} differs from routed slice {} * experts {}",
                         tensor_name, total, slice_bytes, n_expert
                     )));
                 }
@@ -2067,7 +2180,7 @@ fn build_tensor_metadata(
                 layer: layer.layer,
                 n_expert,
                 dtype,
-                shape: [ne0, ne1],
+                shape,
                 slice_bytes,
             });
         }
@@ -2085,6 +2198,44 @@ fn build_tensor_metadata(
     Ok(by_layer)
 }
 
+fn validated_cuda_routed_dtype(dtype: DType) -> bool {
+    matches!(dtype, DType::F32 | DType::Q4_K | DType::Q5_0 | DType::Q8_0)
+}
+
+fn routed_slice_bytes(
+    dtype: DType,
+    shape: [usize; 2],
+    tensor_name: &str,
+) -> Result<u64, CudaDynamicExpertError> {
+    let block_len = dtype.block_len();
+    if block_len == 0 || !shape[0].is_multiple_of(block_len) {
+        return Err(CudaDynamicExpertError::Unsupported(format!(
+            "routed tensor '{}' dim0 {} is not a multiple of {} block length {}",
+            tensor_name,
+            shape[0],
+            dtype.name(),
+            block_len
+        )));
+    }
+    let blocks_per_row = (shape[0] / block_len) as u64;
+    let row_bytes = blocks_per_row
+        .checked_mul(dtype.type_size() as u64)
+        .ok_or_else(|| {
+            CudaDynamicExpertError::Unsupported(format!(
+                "routed tensor '{}' row byte arithmetic overflow",
+                tensor_name
+            ))
+        })?;
+    row_bytes
+        .checked_mul(shape[1] as u64)
+        .ok_or_else(|| {
+            CudaDynamicExpertError::Unsupported(format!(
+                "routed tensor '{}' slice byte arithmetic overflow",
+                tensor_name
+            ))
+        })
+}
+
 /// Verify that a bridge's model identity matches the loaded native model.
 pub fn verify_cuda_dynamic_bridge_model(
     bridge: &CudaDynamicExpertBridge,
@@ -2099,4 +2250,48 @@ pub fn verify_cuda_dynamic_bridge_model(
         )));
     }
     Ok(())
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validated_cuda_routed_dtype_policy_is_strict() {
+        for dtype in [DType::F32, DType::Q4_K, DType::Q5_0, DType::Q8_0] {
+            assert!(validated_cuda_routed_dtype(dtype), "{}", dtype.name());
+        }
+        for dtype in [
+            DType::F16,
+            DType::BF16,
+            DType::Q4_0,
+            DType::Q5_K,
+            DType::Q6_K,
+        ] {
+            assert!(!validated_cuda_routed_dtype(dtype), "{}", dtype.name());
+        }
+    }
+
+    #[test]
+    fn routed_slice_bytes_use_exact_ggml_block_geometry() {
+        assert_eq!(
+            routed_slice_bytes(DType::F32, [2048, 1408], "f32").expect("F32 slice"),
+            2048 * 1408 * 4
+        );
+        assert_eq!(
+            routed_slice_bytes(DType::Q4_K, [2048, 1408], "q4k").expect("Q4_K slice"),
+            1_622_016
+        );
+        assert_eq!(
+            routed_slice_bytes(DType::Q8_0, [1408, 2048], "q8").expect("Q8_0 slice"),
+            3_063_808
+        );
+        assert_eq!(
+            routed_slice_bytes(DType::Q5_0, [1408, 2048], "q5").expect("Q5_0 slice"),
+            1_982_464
+        );
+        assert!(matches!(
+            routed_slice_bytes(DType::Q4_K, [2047, 1408], "unaligned"),
+            Err(CudaDynamicExpertError::Unsupported(_))
+        ));
+    }
 }
