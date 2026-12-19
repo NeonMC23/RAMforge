@@ -540,6 +540,30 @@ fn cuda_external_experts_tiny_qwen2moe_quiescent_boundary_consumption() {
         .expect("drain external expert releases");
     assert_eq!(drained.pending, 0);
     assert!(!drained.timed_out);
+    let used_before_double_release = budget
+        .snapshot()
+        .expect("budget before double release")
+        .used_bytes;
+    let duplicate_release = manager.release_expert_resource(
+        &mut session,
+        released_tensor.resources[0].1,
+    );
+    assert!(matches!(
+        duplicate_release,
+        Err(CudaExternalExpertError::NotFound(_))
+    ));
+    assert_eq!(
+        budget
+            .snapshot()
+            .expect("budget after double release")
+            .used_bytes,
+        used_before_double_release
+    );
+    let duplicate_unbind = manager.unbind_expert_group(&mut session, &released_tensor.name, None);
+    assert!(matches!(
+        duplicate_unbind,
+        Err(CudaExternalExpertError::InvalidState(_))
+    ));
     let budget_after_release = budget.snapshot().expect("budget after release");
     assert_eq!(
         budget_after_release.used_bytes,
@@ -573,6 +597,10 @@ fn cuda_external_experts_tiny_qwen2moe_quiescent_boundary_consumption() {
     assert_eq!(cleanup.budget_after.used_bytes, 0);
     assert_eq!(cleanup.budget_after.reservation_count, 0);
     assert!(cleanup.errors.is_empty());
+    let second_cleanup = manager.cleanup(&mut session).expect("idempotent cleanup");
+    assert!(second_cleanup.complete);
+    assert_eq!(second_cleanup.resources_remaining, 0);
+    assert_eq!(second_cleanup.budget_after.used_bytes, 0);
     let final_snapshot = manager.snapshot(Some(&session)).expect("final snapshot");
     assert!(final_snapshot.resources.is_empty());
     assert!(final_snapshot.tensor_bindings.is_empty());
@@ -641,5 +669,299 @@ fn cuda_external_experts_tiny_qwen2moe_quiescent_boundary_consumption() {
     eprintln!(
         "{}",
         serde_json::to_string(&evidence).expect("serialize evidence")
+    );
+}
+
+#[test]
+#[ignore = "requires FORGE_TINY_QWEN2MOE=<tiny-qwen2moe GGUF>, CUDA R12.3 native build and RTX 3050"]
+fn cuda_external_experts_budget_rejection_and_validation_rollback() {
+    let Some(path) = std::env::var_os("FORGE_TINY_QWEN2MOE").map(PathBuf::from) else {
+        eprintln!("SKIP: FORGE_TINY_QWEN2MOE not set");
+        return;
+    };
+    if !path.is_file() {
+        eprintln!("SKIP: FORGE_TINY_QWEN2MOE fixture missing");
+        return;
+    }
+    forge_core::model::set_log_quiet(true);
+    let runtime = R12GpuRuntime::open(Some("cuda:0")).expect("R12 GPU runtime");
+    let (gpu_model, _selection) = load_gpu_model(&path, &runtime);
+    let mut session = gpu_model
+        .open_context(context_options())
+        .expect("streaming GPU context");
+    let tensor = gpu_model
+        .expert_tensors()
+        .expect("expert tensors")
+        .into_iter()
+        .find(|tensor| {
+            tensor.kind == forge_core::ExpertTensorKind::Routed
+                && tensor.layer.is_some()
+                && tensor.n_expert > 1
+        })
+        .expect("routed expert tensor");
+    let layer = tensor.layer.expect("routed tensor layer");
+    let dtype = forge_core::DType::from_ggml(tensor.tensor_type).expect("dtype");
+    assert_eq!(dtype, forge_core::DType::F32);
+    let shape = [tensor.ne[0] as usize, tensor.ne[1] as usize];
+    let slice_bytes_usize = tensor.slice_bytes as usize;
+    assert!(slice_bytes_usize > 0);
+    let mut slice = vec![0u8; slice_bytes_usize];
+    gpu_model
+        .read_tensor_bytes(&tensor.name, 0, &mut slice)
+        .expect("read routed expert slice");
+
+    // Capacity is exactly one slice: the first valid admission must survive
+    // a subsequent admission rejection, and cleanup must release only it.
+    let budget = Arc::new(
+        DeviceMemoryBudget::new(
+            format!(
+                "cuda:{} {}",
+                runtime.device().ordinal,
+                runtime.device().name
+            ),
+            slice_bytes_usize as u64,
+            0,
+        )
+        .expect("device budget"),
+    );
+    let mut manager = CudaExternalExpertManager::from_r12_runtime(&runtime, Arc::clone(&budget));
+    manager
+        .open_on_session(&mut session)
+        .expect("open R12.3 model GPU expert streaming");
+
+    // Admission validation must reject before any budget reservation,
+    // allocation, upload or native registration occurs.
+    let wrong_layer = manager.register_expert_slice(
+        &mut session,
+        CudaExternalExpertSlice {
+            tensor_name: &tensor.name,
+            layer: layer + 1,
+            expert: 0,
+            n_expert: tensor.n_expert,
+            dtype,
+            shape,
+            bytes: &slice,
+        },
+    );
+    assert!(matches!(
+        wrong_layer,
+        Err(CudaExternalExpertError::InvalidConfiguration(_))
+    ));
+    let wrong_dtype = manager.register_expert_slice(
+        &mut session,
+        CudaExternalExpertSlice {
+            tensor_name: &tensor.name,
+            layer,
+            expert: 0,
+            n_expert: tensor.n_expert,
+            dtype: forge_core::DType::F16,
+            shape,
+            bytes: &slice,
+        },
+    );
+    assert!(matches!(
+        wrong_dtype,
+        Err(CudaExternalExpertError::Unsupported(_))
+    ));
+    let wrong_tensor_suffix = format!("blk.{layer}.ffn_gate.weight");
+    let bad_suffix = manager.register_expert_slice(
+        &mut session,
+        CudaExternalExpertSlice {
+            tensor_name: &wrong_tensor_suffix,
+            layer,
+            expert: 0,
+            n_expert: tensor.n_expert,
+            dtype,
+            shape,
+            bytes: &slice,
+        },
+    );
+    assert!(matches!(
+        bad_suffix,
+        Err(CudaExternalExpertError::InvalidConfiguration(_))
+    ));
+    let zero_shape = manager.register_expert_slice(
+        &mut session,
+        CudaExternalExpertSlice {
+            tensor_name: &tensor.name,
+            layer,
+            expert: 0,
+            n_expert: tensor.n_expert,
+            dtype,
+            shape: [0, shape[1]],
+            bytes: &[],
+        },
+    );
+    assert!(matches!(
+        zero_shape,
+        Err(CudaExternalExpertError::InvalidConfiguration(_))
+    ));
+    let bad_expert = manager.register_expert_slice(
+        &mut session,
+        CudaExternalExpertSlice {
+            tensor_name: &tensor.name,
+            layer,
+            expert: tensor.n_expert,
+            n_expert: tensor.n_expert,
+            dtype,
+            shape,
+            bytes: &slice,
+        },
+    );
+    assert!(matches!(
+        bad_expert,
+        Err(CudaExternalExpertError::InvalidConfiguration(_))
+    ));
+    let short_bytes = manager.register_expert_slice(
+        &mut session,
+        CudaExternalExpertSlice {
+            tensor_name: &tensor.name,
+            layer,
+            expert: 0,
+            n_expert: tensor.n_expert,
+            dtype,
+            shape,
+            bytes: &slice[..slice.len() - 1],
+        },
+    );
+    assert!(matches!(
+        short_bytes,
+        Err(CudaExternalExpertError::InvalidConfiguration(_))
+    ));
+
+    let untouched = budget.snapshot().expect("budget after validation rejects");
+    assert_eq!(untouched.allocation_count, 0);
+    assert_eq!(untouched.reservation_count, 0);
+    assert_eq!(untouched.rejection_count, 0);
+    assert_eq!(untouched.used_bytes, 0);
+    let validation_stats = manager.stats();
+    assert_eq!(validation_stats.resources_registered_total, 0);
+    assert_eq!(validation_stats.budget_rejections, 0);
+
+    let first = manager
+        .register_expert_slice(
+            &mut session,
+            CudaExternalExpertSlice {
+                tensor_name: &tensor.name,
+                layer,
+                expert: 0,
+                n_expert: tensor.n_expert,
+                dtype,
+                shape,
+                bytes: &slice,
+            },
+        )
+        .expect("first valid expert admission");
+    assert_eq!(first.placement, "external_device");
+    assert_eq!(first.byte_size, slice_bytes_usize as u64);
+    let committed = budget.snapshot().expect("budget after first admission");
+    assert_eq!(committed.used_bytes, slice_bytes_usize as u64);
+    assert_eq!(committed.reservation_count, 1);
+    assert_eq!(committed.committed_count, 1);
+    assert_eq!(committed.allocation_count, 1);
+    assert_eq!(committed.rejection_count, 0);
+    assert_eq!(
+        session
+            .gpu_expert_state()
+            .expect("native state after first admission")
+            .live_resources,
+        1
+    );
+
+    // Second slice needs another full slice; reservation rejects before any
+    // device allocation/upload/native registration and leaves first intact.
+    let second = manager.register_expert_slice(
+        &mut session,
+        CudaExternalExpertSlice {
+            tensor_name: &tensor.name,
+            layer,
+            expert: 1,
+            n_expert: tensor.n_expert,
+            dtype,
+            shape,
+            bytes: &slice,
+        },
+    );
+    assert!(matches!(
+        second,
+        Err(CudaExternalExpertError::Budget(
+            ramforge_runtime::DeviceBudgetError::InsufficientCapacity { .. }
+        ))
+    ));
+    let rejected = budget.snapshot().expect("budget after rejected admission");
+    assert_eq!(rejected.used_bytes, slice_bytes_usize as u64);
+    assert_eq!(rejected.reservation_count, 1);
+    assert_eq!(rejected.committed_count, 1);
+    assert_eq!(rejected.allocation_count, 1);
+    assert_eq!(rejected.rejection_count, 1);
+    let rejection_stats = manager.stats();
+    assert_eq!(rejection_stats.resources_registered_total, 1);
+    assert_eq!(rejection_stats.resources_live, 1);
+    assert_eq!(rejection_stats.budget_rejections, 1);
+    assert!(rejection_stats.last_error.is_some());
+    assert_eq!(
+        session
+            .gpu_expert_state()
+            .expect("native state after rejected admission")
+            .live_resources,
+        1
+    );
+    assert_eq!(
+        session
+            .gpu_expert_resources()
+            .expect("native resources after rejected admission")
+            .len(),
+        1
+    );
+
+    let cleanup = manager.cleanup(&mut session).expect("manager cleanup");
+    assert!(cleanup.complete);
+    assert_eq!(cleanup.resources_remaining, 0);
+    assert_eq!(cleanup.budget_after.used_bytes, 0);
+    assert_eq!(cleanup.budget_after.reservation_count, 0);
+    assert_eq!(cleanup.budget_after.release_count, 1);
+    let final_native = session.gpu_expert_state().expect("final native state");
+    assert_eq!(final_native.live_resources, 0);
+    assert_eq!(final_native.bound_resources, 0);
+    assert!(session
+        .gpu_expert_resources()
+        .expect("final native resources")
+        .is_empty());
+    assert!(budget
+        .verify_accounting()
+        .expect("final budget accounting")
+        .ok);
+    eprintln!(
+        "{}",
+        serde_json::to_string(&serde_json::json!({
+            "label": "cuda-external-expert-budget-rejection",
+            "tensor_name": tensor.name,
+            "layer": layer,
+            "n_expert": tensor.n_expert,
+            "slice_bytes": slice_bytes_usize,
+            "budget_capacity_bytes": slice_bytes_usize,
+            "validation_requests_rejected": 6,
+            "budget_rejections": rejection_stats.budget_rejections,
+            "first_resource_registered_total": rejection_stats.resources_registered_total,
+            "first_resource_live": rejection_stats.resources_live,
+            "rejected_budget_used_bytes": rejected.used_bytes,
+            "rejected_budget_peak_used_bytes": rejected.peak_used_bytes,
+            "rejected_budget_reservation_count": rejected.reservation_count,
+            "rejected_budget_commit_count": rejected.commit_count,
+            "rejected_budget_rejection_count": rejected.rejection_count,
+            "cleanup_complete": cleanup.complete,
+            "cleanup_budget_used_bytes": cleanup.budget_after.used_bytes,
+            "cleanup_budget_release_count": cleanup.budget_after.release_count,
+            "final_native_live_resources": final_native.live_resources,
+            "final_native_bound_resources": final_native.bound_resources,
+            "notes": [
+                "real RTX 3050 tiny-qwen2moe F32 quiescent-boundary admission test",
+                "validation rejects occur before budget/device/native mutation",
+                "second valid slice is rejected by DeviceMemoryBudget before allocation/upload/registration while first live slice remains intact",
+                "cleanup releases the only admitted slice and returns native/budget residue to zero",
+                "not callback-scoped CUDA demand-time loading; manual validation NOT TESTED"
+            ]
+        }))
+        .expect("serialize budget evidence")
     );
 }

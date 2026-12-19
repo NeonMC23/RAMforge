@@ -438,10 +438,17 @@ impl CudaExternalExpertManager {
                 request.expert, request.n_expert, request.tensor_name
             )));
         }
-        if request.layer == 0 && !request.tensor_name.starts_with("blk.0.") {
+        let expected_prefix = format!("blk.{}.", request.layer);
+        if !request.tensor_name.starts_with(&expected_prefix) {
             return Err(CudaExternalExpertError::InvalidConfiguration(format!(
-                "tensor '{}' layer {} does not match tensor name",
-                request.tensor_name, request.layer
+                "tensor '{}' does not match routed layer {} prefix '{}'",
+                request.tensor_name, request.layer, expected_prefix
+            )));
+        }
+        if request.shape[0] == 0 || request.shape[1] == 0 {
+            return Err(CudaExternalExpertError::InvalidConfiguration(format!(
+                "external expert shape must have non-zero F32 dimensions, got {:?}",
+                request.shape
             )));
         }
         let Some(expected_bytes) = expected_f32_slice_bytes(request.shape) else {

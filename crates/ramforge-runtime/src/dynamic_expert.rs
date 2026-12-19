@@ -521,10 +521,10 @@ impl StreamingExpertHandler for DynamicExpertHandler {
                         "streaming_expert:unit:expert:{}:{}:resource:{resource_id}",
                         request.layer, expert_id.expert
                     );
-                    reserve_external_bytes(&self.shared, &self.budget, &budget_name, byte_size)?;
                     let len = usize::try_from(byte_size).map_err(|_| {
                         format!("external expert buffer size {byte_size} exceeds usize")
                     })?;
+                    reserve_external_bytes(&self.shared, &self.budget, &budget_name, byte_size)?;
                     let mut buffer = match StreamingHostBuffer::zeroed(len) {
                         Ok(buffer) => buffer,
                         Err(error) => {
