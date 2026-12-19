@@ -1,6 +1,6 @@
 # forgeCORE → RAMforge integration contract
 
-**Status:** current reference (2026-12-19; forgeCORE `55166f98...` dependency pin with callback-scoped CUDA expert demand and native fallback observations, preserving prior R14/R15/R12.4 CUDA paged-KV integration and M3 R14 ownership/copy/fork/COW behavior).
+**Status:** current reference (2026-12-19; forgeCORE `55166f98...` dependency pin with callback-scoped CUDA expert demand and native fallback observations, preserving prior R14/R15/R12.4 CUDA paged-KV integration and M3 R14 ownership/copy/fork/COW behavior; REAL-MOE-CUDA-VALIDATION added validated quantized routed dtypes `Q4_K`/`Q5_0`/`Q8_0` and partial-GPU placement handling in RAMforge and validated real DeepSeek-Coder-V2-Lite Q4_K_M partial-offload callback execution on RTX 3050; Qwen3.8-177B remains metadata-only rejected).
 
 RAMforge consumes the safe Rust facade of the independent
 [forgeCORE](https://github.com/NeonMC23/forgeCORE) repository. This document
@@ -71,6 +71,7 @@ generated ABI constants, or raw `forge_sys` symbols.
 | Residency interfaces | `Model::{instance_id, lifetime_state, residency_contract_version, release_mapping_pages, tensor_mappings, release_tensor_pages, prefetch_tensor_pages, sample_tensor_pages}`, `Context::lifetime_state`, `TensorMappingInfo`, `PageReleaseResult`, `ResidencyError`; contract version 1 is the between-operation quiescence boundary and does not authorize intra-decode eviction |
 | Observation and diagnostics | `ContextOptions::{trace, routing}`, `ContextTraceOptions`, `TraceEvent`/`TraceSummary`, `NodeDispatchOptions`/events/summary and `set_dispatch_observer`, `ExpertRoutingOptions`/observations/summary; bounded CPU/pin-specific diagnostics, not proof of reads, faults, or release safety |
 | Expert boundary (contract version 1) | `Model::{expert_info, expert_tensors}`, `ExpertTensorInfo`/`ExpertPlacement`, `Context::{bind_expert_slices, unbind_expert_slices, unbind_all_experts, expert_bindings, set_expert_demand_handler, clear_expert_demand_handler, expert_boundary_events, take_expert_boundary_events, clear_expert_boundary_events, expert_boundary_summary, expert_lifecycle_state}`, `ExpertDemandHandler`, demand/release request/outcome and lifecycle types; CPU host-slab static placement only, callbacks synchronous on the decode thread, shared tensors classified but not bindable, no GPU/VRAM/async-overlap/prefetch claim |
+| Callback-scoped CUDA external-expert demand (public `55166f9`, contract version 1) | `GpuExpertDemandHandler`, `GpuExpertDemandExecution<'_>`, `GpuExpertUploadReport`, `GpuExpertBufferDescriptor`, `Context::{set,clear}_gpu_expert_demand_handler`, native `EXPERT_FALLBACK_CONTRACT_VERSION = 1` observations via `Context::expert_fallback_observation` / `ExpertFallbackObservation`. RAMforge `CudaDynamicExpertBridge` owns demand/cache/admission policy, validated dtype/layout checks (`F32`, `Q4_K`, `Q5_0`, `Q8_0` with exact ggml row-size validation), host staging and separate per-device budgets, GPU/CPU placement-aware callback orchestration, diagnostics and fallback presentation; forgeCORE owns native callback dispatch/handle lifetime, device allocation/views, targeted H2D upload, resource identity/generations/leases, atomic bind/unbind/release-with-completion, native `MUL_MAT_ID` consumption and fallback counters. Validated on F32 `tiny-qwen2moe` and real local DeepSeek-Coder-V2-Lite Q4_K_M partial offload (3 GPU MoE layers, CPU fallback layers, 141 external consumptions, copied bytes 0, parity/fallback/corruption/cleanup evidence); Qwen3.8-177B `IQ2_S`/`IQ4_NL` rejected metadata-only before budget/device work — see `docs/research/REAL_MOE_CUDA_VALIDATION_2026-12-19/`. |
 | CUDA staging (advanced/backend-specific) | `Context` staged-layer/pending/standby/pool/invalidation methods and `forge_core::staging`; requires a matching CUDA native build and returns explicit errors when unsupported |
 | R12.0 GPU runtime adapter | `forge_core::{GpuRuntime, GpuDeviceInfo, GpuBuffer, GpuStreamKind, GpuMemoryAccess, GpuError}` via `ramforge-runtime::gpu_runtime::R12GpuRuntime`; safe owner-thread runtime/device selection, reports, loaded-library inspection and explicit paged-KV procedure probing |
 | R12.4 CUDA paged-KV (model-level, M1/M2/R15/M3) | `forge_core::{GpuPagedKvLayout, GpuPagedKvBlockDescriptor, GpuPagedKvCowDestination, GpuPagedKvCopyOperation, NativeStreamingReleaseCompletion}` and `Context::gpu_paged_kv_*` via `ForgeCoreContextOptions::paged_kv` and `ForgeCoreSession` forwarding methods; RAMforge `CudaPagedKvManager` owns block-pool policy, reuse/eviction, shared-owner tracking, assignment generations, VRAM reservations and cleanup while forgeCORE owns native resources/generations/leases/observations. M3 consumes R14 `gpu_paged_kv_release_block_with_completion`, `gpu_paged_kv_release_completion`, `gpu_paged_kv_copy_block`, `gpu_paged_kv_fork_sequence`, `gpu_paged_kv_cow_prepare_write` and `gpu_paged_kv_shared_blocks`; release finalization requires exact completion `Destroyed` plus owner-buffer quiescence. Model-level fork/COW synchronize the unchanged sequence table via public `gpu_paged_kv_bind_sequence` and clone native cell metadata for fork via public `Context::memory()`/`Memory::copy_seq` (no K/V payload copy) to satisfy R14 native committed-token invariants. M3.1 admission planning separately estimates logical page growth and deduplicated COW spare-block demand from live shared/immutable ownership, reports both in admission decisions/rejections and adds `cow_spare_capacity_insufficient`; manager/budget allocation remains authoritative. No direct `forge-sys`/ggml access or host-staged copy fallback. |
@@ -90,12 +91,14 @@ prebuilt native tree selected by `FORGE_LLAMA_DIR` (default in
 `scripts/test.sh`: sibling `../native`, then `/var/tmp/forge-native`):
 
 - native upstream pin: `v0.5.0` / `7fe450e19305b828c199d602c23a8337aaa1f03b`;
-- with forgeCORE's unchanged 12-patch / 29-changed-file native series applied
-  (`patches/0001`–`0012`, R14 added no native patch; R12.4 patch 0011 SHA-256
+- with forgeCORE's unchanged 13-patch / 29-changed-file native series applied
+  (`patches/0001`–`0013`; patch 0013 adds native expert fallback/coverage
+  counters; R12.4 patch 0011 SHA-256
   `3775f9d4aaca848b1db51afdba6d2721a821d1c2b61d4c9e2eee3248ad1ca8d3`) and
   `build/bin/libllama.so`/`libggml*.so` plus
   `build-cuda/bin/libggml-cuda.so` present. R14's copy/fork/COW uses the
-  existing R12.0 D2D transfer and R13 CUDA-event paths.
+  existing R12.0 D2D transfer and R13 CUDA-event paths; the callback-scoped
+  CUDA dynamic-expert contract uses this CUDA-enabled native build.
 
 The native tree is produced by forgeCORE's `scripts/setup-native.sh` and
 `scripts/setup-native-cuda.sh` (see forgeCORE `docs/NATIVE.md`) or reused from
@@ -168,9 +171,22 @@ GGUF path (`FORGE_TEST_MODEL`, `FORGE_GPTNEOX_MODEL`,
 
 ## 7. Current limits
 
-- Static expert placement remains CPU host-slab only; there is no real
-  quantized CUDA expert execution, CUDA expert demand callback, async overlap,
-  or within-layer prefetch benefit claim.
+- Expert streaming has four distinct validated scopes: R11.8 CPU
+  callback-scoped dynamic expert execution (including real
+  DeepSeek-Coder-V2-Lite Q4_K_M CPU evidence); R12.3 quiescent-boundary CUDA
+  external-expert binding on the F32 `tiny-qwen2moe` fixture; the public
+  `55166f9` callback-scoped CUDA dynamic-expert demand contract on the same
+  F32 `tiny-qwen2moe` fixture; and REAL-MOE-CUDA-VALIDATION real local
+  DeepSeek-Coder-V2-Lite Q4_K_M partial-offload CUDA callback execution on
+  RTX 3050 (`gpu_layers=4`: layers 24–26 GPU, CPU layers 0–23 native
+  fallback; dtypes `Q4_K`/`Q5_0`/`Q8_0`; 141 external consumptions, copied
+  bytes 0, exact partial-GPU baseline parity, corruption sensitivity,
+  per-tensor fallback arithmetic, failure/stale/budget cleanup). Qwen3.8-177B
+  `qwen4exp`/`IQ2_S`/`IQ4_NL` remains metadata-only rejected and was not
+  executed. F16/BF16/other quantized routed dtypes, full-model GPU offload,
+  async SSD→RAM→VRAM overlap, in-flight cancellation and performance
+  improvement remain unclaimed; see
+  `docs/research/REAL_MOE_CUDA_VALIDATION_2026-12-19/`.
 - CUDA staging requires the matching native CUDA build and hardware; local CPU
   runs do not claim GPU placement.
 - forgeCORE native model/context/GPU/backend allocations remain outside

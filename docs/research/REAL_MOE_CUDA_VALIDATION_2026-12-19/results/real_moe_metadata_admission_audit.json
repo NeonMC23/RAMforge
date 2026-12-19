@@ -1,0 +1,112 @@
+{
+  "classification": "metadata_only_admission_audit__deepseek_quantized_accepted__qwen177_rejected",
+  "manual_validation": "NOT TESTED",
+  "models": [
+    {
+      "admission_elapsed_ms": 48,
+      "admitted_for_validated_dtype_policy": true,
+      "architecture": "deepseek2",
+      "block_count": 27,
+      "catalog_payload_bytes_read": 0,
+      "catalog_total_experts": 1664,
+      "classification": "metadata_only_bridge_admission_audit",
+      "context_length": 163840,
+      "device_budget_used_bytes_after": 0,
+      "embedding_length": 2048,
+      "expert_count": 64,
+      "expert_used_count": 6,
+      "host_budget_used_bytes_after": 0,
+      "merged_file_size_bytes": 10364416768,
+      "metadata": {
+        "deepseek2.attention.key_length": "192",
+        "deepseek2.attention.kv_lora_rank": "512",
+        "deepseek2.attention.value_length": "128",
+        "deepseek2.expert_feed_forward_length": "1408",
+        "deepseek2.expert_shared_count": "2",
+        "deepseek2.expert_weights_scale": "1",
+        "deepseek2.leading_dense_block_count": "1",
+        "deepseek2.rope.scaling.factor": "40",
+        "deepseek2.rope.scaling.original_context_length": "4096",
+        "deepseek2.rope.scaling.type": "yarn"
+      },
+      "model": "DeepSeek-Coder-V2-Lite-Instruct-Q4_K_M",
+      "real_model_cuda_executed": false,
+      "rejection": null,
+      "rejection_kind": null,
+      "routed_dtype_counts": {
+        "Q4_K": 52,
+        "Q5_0": 14,
+        "Q8_0": 12
+      },
+      "routed_dtype_shape_counts": {
+        "Q4_K:[2048x1408x64]": 52,
+        "Q5_0:[1408x2048x64]": 14,
+        "Q8_0:[1408x2048x64]": 12
+      },
+      "routed_layer_count": 26,
+      "routed_tensor_count": 78,
+      "routed_tensor_suffix_counts": {
+        "ffn_down_exps": 26,
+        "ffn_gate_exps": 26,
+        "ffn_up_exps": 26
+      },
+      "routed_total_bytes": 9527361536,
+      "runtime_inflight_operations_after": 0,
+      "runtime_owned_bytes_after": 0,
+      "runtime_registered_bytes_after": 0,
+      "tensor_count": 377,
+      "total_elapsed_ms": 117
+    },
+    {
+      "admission_elapsed_ms": 231,
+      "admitted_for_validated_dtype_policy": false,
+      "architecture": "qwen4exp",
+      "block_count": 48,
+      "catalog_payload_bytes_read": 0,
+      "catalog_total_experts": 24576,
+      "classification": "metadata_only_bridge_admission_audit",
+      "context_length": 262144,
+      "device_budget_used_bytes_after": 0,
+      "embedding_length": 2560,
+      "expert_count": 512,
+      "expert_used_count": 10,
+      "host_budget_used_bytes_after": 0,
+      "merged_file_size_bytes": 80086292992,
+      "metadata": {
+        "qwen4exp.attention.indexer.head_count": "4",
+        "qwen4exp.attention.indexer.key_length": "128",
+        "qwen4exp.attention.key_length": "256",
+        "qwen4exp.attention.value_length": "256",
+        "qwen4exp.embedding_length_per_layer_input": "160",
+        "qwen4exp.expert_feed_forward_length": "640",
+        "qwen4exp.expert_shared_feed_forward_length": "640"
+      },
+      "model": "Qwen3.8-177B-Flash-Next-Uncensored-IQ2_M",
+      "real_model_cuda_executed": false,
+      "rejection": "routed tensor 'blk.0.ffn_down_exps.weight' has unsupported GGML dtype IQ4_NL",
+      "rejection_kind": "Unsupported",
+      "routed_dtype_counts": {
+        "IQ2_S": 96,
+        "IQ4_NL": 48
+      },
+      "routed_dtype_shape_counts": {
+        "IQ2_S:[2560x640x512]": 96,
+        "IQ4_NL:[640x2560x512]": 48
+      },
+      "routed_layer_count": 48,
+      "routed_tensor_count": 144,
+      "routed_tensor_suffix_counts": {
+        "ffn_down_exps": 48,
+        "ffn_gate_exps": 48,
+        "ffn_up_exps": 48
+      },
+      "routed_total_bytes": 48444211200,
+      "runtime_inflight_operations_after": 0,
+      "runtime_owned_bytes_after": 0,
+      "runtime_registered_bytes_after": 0,
+      "tensor_count": 1224,
+      "total_elapsed_ms": 442
+    }
+  ],
+  "schema_version": 1
+}
