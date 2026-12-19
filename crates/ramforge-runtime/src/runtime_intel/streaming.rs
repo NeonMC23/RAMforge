@@ -1188,7 +1188,19 @@ pub fn run_overlap_pipeline_with_control(
                 }
                 let item = match receiver.recv() {
                     Ok(item) => item,
-                    Err(_) => break,
+                    Err(_) => {
+                        // The reader may observe cancellation and exit before
+                        // sending its first item after our pre-recv check. Treat
+                        // that as the requested cancellation, not a short read.
+                        if cancel
+                            .as_ref()
+                            .map(|token| token.load(Ordering::Relaxed))
+                            .unwrap_or(false)
+                        {
+                            cancelled = true;
+                        }
+                        break;
+                    }
                 };
                 let (_, buffer, read, read_ns) = match item {
                     Ok(item) => item,
