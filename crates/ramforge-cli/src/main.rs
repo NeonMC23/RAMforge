@@ -9160,6 +9160,9 @@ fn run_plan(
                     .unwrap_or_else(|| "unknown".to_string())
             );
         }
+        for note in &requirements.unknown_requirements {
+            println!("  limitation: {note}");
+        }
     }
 
     Ok(())
@@ -12160,6 +12163,7 @@ fn output_support() {
     }
     println!();
     println!("Inspection/planning are generic GGUF operations and do not imply execution support.");
+    println!("Capability stages are distinct: recognized GGUF metadata and generic metadata planning do not imply execution; implemented vs validated execution are separate assessment fields; model execution preflight is a per-model metadata check (see inspect/plan capability_assessment) and is not a native load claim.");
     println!("Legacy run=yes is architecture-level; tensor-format support is model-specific. Use `inspect` or `plan` for the final legacy-execution verdict.");
     println!("ForgeCore/libllama run=yes means real-model execution has been validated for at least one fixture of that architecture. The backend delegates tensor-type support to the pinned native runtime; it does not use RAMforge's legacy quantization list.");
     println!();
@@ -13605,6 +13609,27 @@ fn output_human(model: &GgufModel, max_tensors: usize, model_set: Option<&GgufMo
         "  ForgeCore/libllama execution support: {}",
         yes_no(model_support.is_forgecore_supported())
     );
+    let capability = ramforge_runtime::support::capability_assessment(model);
+    println!(
+        "  Capability stages: metadata_recognized={} architecture_registered={} generic_planning={} legacy(implemented={}, validated={}, preflight={}) forgecore(implemented={}, validated={}, preflight={})",
+        yes_no(capability.metadata_recognized),
+        yes_no(capability.architecture_registered),
+        yes_no(capability.generic_planning_supported),
+        yes_no(capability.legacy.implemented),
+        yes_no(capability.legacy.validated),
+        yes_no(capability.legacy.model_preflight_available),
+        yes_no(capability.forgecore.implemented),
+        yes_no(capability.forgecore.validated),
+        yes_no(capability.forgecore.model_preflight_available),
+    );
+    for reason in capability
+        .legacy
+        .model_preflight_reasons
+        .iter()
+        .chain(capability.forgecore.model_preflight_reasons.iter())
+    {
+        println!("    preflight reason: {reason}");
+    }
     if !model_support.unsupported_tensor_formats.is_empty() {
         println!(
             "  Unsupported tensor formats for legacy execution: {}",
@@ -13674,6 +13699,25 @@ fn output_human(model: &GgufModel, max_tensors: usize, model_set: Option<&GgufMo
     } else {
         println!("  File type: unknown");
     }
+    let architecture_metadata = ramforge_runtime::model_architecture::inspect_architecture(model);
+    if let Some(values) = &architecture_metadata.head_count_kv_per_layer {
+        println!("  Per-layer attention.head_count_kv: {values:?}");
+    }
+    if architecture_metadata.key_length.is_some() || architecture_metadata.value_length.is_some() {
+        println!(
+            "  Explicit attention key/value length: K={:?} V={:?}",
+            architecture_metadata.key_length, architecture_metadata.value_length
+        );
+    }
+    for state in &architecture_metadata.non_kv_state {
+        println!(
+            "  Non-KV state metadata: {} {:?}",
+            state.kind, state.parameters
+        );
+    }
+    for limitation in &architecture_metadata.limitations {
+        println!("  Metadata limitation: {limitation}");
+    }
     println!();
 
     println!("Tokenizer:");
@@ -13708,6 +13752,19 @@ fn output_human(model: &GgufModel, max_tensors: usize, model_set: Option<&GgufMo
         );
     } else {
         println!("Total tensor data: unknown (contains types with undetermined size)");
+    }
+    let storage = model.tensor_storage_summary();
+    println!(
+        "Tensor storage validation: known={}/{} unknown={} exceeds_file_size={} overlapping_range_pairs={} consistent={}",
+        storage.tensors_with_known_byte_length,
+        storage.tensor_count,
+        storage.tensors_with_unknown_byte_length,
+        storage.exceeds_file_size,
+        storage.overlapping_range_pairs,
+        storage.consistent,
+    );
+    for note in storage.limitations() {
+        println!("  storage limitation: {note}");
     }
     println!();
 
@@ -13779,6 +13836,19 @@ fn output_plan_human(plan: &ramforge_runtime::plan::PlanResult, model: &GgufMode
     println!(
         "  ForgeCore/libllama execution support: {} (RAM budget is diagnostics-only on this backend)",
         yes_no(model_support.is_forgecore_supported())
+    );
+    let capability = ramforge_runtime::support::capability_assessment(model);
+    println!(
+        "  Capability stages: metadata_recognized={} architecture_registered={} generic_planning={} legacy(implemented={}, validated={}, preflight={}) forgecore(implemented={}, validated={}, preflight={})",
+        yes_no(capability.metadata_recognized),
+        yes_no(capability.architecture_registered),
+        yes_no(capability.generic_planning_supported),
+        yes_no(capability.legacy.implemented),
+        yes_no(capability.legacy.validated),
+        yes_no(capability.legacy.model_preflight_available),
+        yes_no(capability.forgecore.implemented),
+        yes_no(capability.forgecore.validated),
+        yes_no(capability.forgecore.model_preflight_available),
     );
     if !model_support.unsupported_tensor_formats.is_empty() {
         println!(
@@ -13949,6 +14019,9 @@ fn output_json(
     let summary = model.type_summary();
     let model_support = ramforge_runtime::support::model_execution_support(model);
     let execution_supported = model_support.is_legacy_supported();
+    let capability_assessment = ramforge_runtime::support::capability_assessment(model);
+    let tensor_storage = model.tensor_storage_summary();
+    let architecture_metadata = ramforge_runtime::model_architecture::inspect_architecture(model);
 
     let shards_json: Option<Vec<_>> = model_set.map(|set| {
         set.shards
@@ -14000,6 +14073,20 @@ fn output_json(
         "execution_supported_scope": "legacy-ramforge-executor",
         "forgecore_execution_supported": model_support.is_forgecore_supported(),
         "unsupported_tensor_formats": model_support.unsupported_tensor_formats,
+        "capability_assessment": capability_assessment,
+        "tensor_storage": {
+            "tensor_count": tensor_storage.tensor_count,
+            "tensors_with_known_byte_length": tensor_storage.tensors_with_known_byte_length,
+            "tensors_with_unknown_byte_length": tensor_storage.tensors_with_unknown_byte_length,
+            "total_known_tensor_bytes": tensor_storage.total_known_tensor_bytes,
+            "file_size": tensor_storage.file_size,
+            "max_tensor_end_offset": tensor_storage.max_tensor_end_offset,
+            "exceeds_file_size": tensor_storage.exceeds_file_size,
+            "overlapping_range_pairs": tensor_storage.overlapping_range_pairs,
+            "consistent": tensor_storage.consistent,
+            "limitations": tensor_storage.limitations(),
+        },
+        "architecture_metadata": architecture_metadata,
         "total_tensor_bytes": model.total_tensor_bytes(),
         "profile": ramforge_runtime::model_profile(model),
         "tensors": tensors_json,
@@ -14058,6 +14145,7 @@ fn output_plan_json(
 
     let model_support = ramforge_runtime::support::model_execution_support(model);
     let execution_supported = model_support.is_legacy_supported();
+    let capability_assessment = ramforge_runtime::support::capability_assessment(model);
     let output = json!({
         "model": {
             "path": model.path,
@@ -14069,6 +14157,7 @@ fn output_plan_json(
             "execution_supported_scope": "legacy-ramforge-executor",
             "forgecore_execution_supported": model_support.is_forgecore_supported(),
             "unsupported_tensor_formats": model_support.unsupported_tensor_formats,
+            "capability_assessment": capability_assessment,
         },
         "ram_budget": {
             "requested_str": format!("{} bytes", plan.ram_requested),
@@ -14088,6 +14177,7 @@ fn output_plan_json(
             "estimated_bytes": requirements.kv_cache_bytes.bytes,
             "certainty": requirements.kv_cache_bytes.certainty,
             "assumptions": requirements.assumptions,
+            "unknown_requirements": requirements.unknown_requirements,
             "scope": "metadata-derived estimate; not a native allocation or a reduction in weight bytes",
         })),
         "expert_capacity": expert,
@@ -16163,30 +16253,12 @@ fn kv_parse_sequences(value: &str) -> anyhow::Result<Vec<u64>> {
     Ok(options)
 }
 
-fn kv_metadata_u64(gguf: &GgufModel, suffix: &str) -> Option<u64> {
-    let architecture = gguf.info().architecture?;
-    [format!("{architecture}.{suffix}"), format!("llama.{suffix}")]
-        .into_iter()
-        .find_map(|key| {
-            gguf.get_metadata(&key)
-                .and_then(|value| value.as_u64())
-        })
-}
-
 fn kv_architecture_for(
     gguf: &GgufModel,
     model: &ramforge_runtime::ModelProfile,
 ) -> anyhow::Result<ramforge_runtime::kv_intel::KvArchitecture> {
-    let key_length = kv_metadata_u64(gguf, "attention.key_length");
-    let value_length = kv_metadata_u64(gguf, "attention.value_length");
-    let sliding_window = kv_metadata_u64(gguf, "attention.sliding_window");
-    ramforge_runtime::kv_intel::KvArchitecture::from_model(
-        model,
-        key_length,
-        value_length,
-        sliding_window,
-    )
-    .map_err(|error| anyhow::anyhow!(error))
+    ramforge_runtime::kv_intel::KvArchitecture::from_gguf(gguf, model)
+        .map_err(|error| anyhow::anyhow!(error))
 }
 
 fn kv_native_placements(
@@ -16515,6 +16587,8 @@ fn run_kv(command: KvCommands) -> anyhow::Result<()> {
             let model_set = discover_model_set(&model).map_err(|error| anyhow::anyhow!(error))?;
             let gguf = model_set.merged_model();
             let profile = ramforge_runtime::model_profile(&gguf);
+            let architecture_metadata =
+                ramforge_runtime::model_architecture::inspect_architecture(&gguf);
             let architecture = match kv_architecture_for(&gguf, &profile) {
                 Ok(architecture) => architecture,
                 Err(error) => {
@@ -16526,6 +16600,7 @@ fn run_kv(command: KvCommands) -> anyhow::Result<()> {
                                 "reason": error.to_string(),
                                 "model_fingerprint": profile.fingerprint,
                                 "architecture": profile.architecture,
+                                "architecture_metadata": architecture_metadata,
                                 "requires_native_load_probe": true,
                             }))?
                         );
@@ -16534,7 +16609,19 @@ fn run_kv(command: KvCommands) -> anyhow::Result<()> {
                             "KV architecture unavailable for {}: {error}",
                             profile.architecture.as_deref().unwrap_or("unknown")
                         );
-                        println!("  The model metadata is insufficient for a derived KV model.");
+                        if let Some(values) = &architecture_metadata.head_count_kv_per_layer {
+                            println!("  per-layer attention.head_count_kv: {values:?}");
+                        }
+                        for state in &architecture_metadata.non_kv_state {
+                            println!(
+                                "  non-KV state metadata: {} {:?}",
+                                state.kind, state.parameters
+                            );
+                        }
+                        for limitation in &architecture_metadata.limitations {
+                            println!("  limitation: {limitation}");
+                        }
+                        println!("  The model metadata is insufficient for a derived homogeneous KV model.");
                         println!("  This is not evidence that the model cannot execute natively.");
                     }
                     return Ok(());
@@ -16575,6 +16662,7 @@ fn run_kv(command: KvCommands) -> anyhow::Result<()> {
                     serde_json::to_string_pretty(&serde_json::json!({
                         "supported": true,
                         "architecture": architecture,
+                        "architecture_metadata": architecture_metadata,
                         "sequence_mode": mode,
                         "estimates": estimates,
                         "format_matrix": ramforge_runtime::kv_intel::format_matrix(),
@@ -16606,6 +16694,15 @@ fn run_kv(command: KvCommands) -> anyhow::Result<()> {
                         format_bytes(estimate.total_bytes),
                         estimate.bytes_per_token,
                         estimate.confidence_bps
+                    );
+                }
+                if let Some(values) = &architecture.kv_heads_per_layer {
+                    println!("  per-layer KV heads: {values:?}");
+                }
+                for state in &architecture.non_kv_state {
+                    println!(
+                        "  non-KV state metadata: {} {:?}",
+                        state.kind, state.parameters
                     );
                 }
                 for note in &architecture.assumptions {

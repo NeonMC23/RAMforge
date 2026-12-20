@@ -2193,27 +2193,27 @@ fn build_tensor_metadata(
                         tensor_name
                     ))
                 })?;
-            if descriptor.dimensions.len() < 2 {
+            let geometry =
+                crate::moe_routing::expert_tensor_geometry(descriptor, u64::from(n_expert))
+                    .map_err(|message| {
+                        CudaDynamicExpertError::Unsupported(format!(
+                            "routed tensor '{}' failed expert-layout validation: {}",
+                            tensor_name, message
+                        ))
+                    })?;
+            if geometry.non_expert_dimensions.len() < 2 {
                 return Err(CudaDynamicExpertError::Unsupported(format!(
-                    "routed tensor '{}' has fewer than two dimensions",
+                    "routed tensor '{}' has fewer than two non-expert dimensions for callback slicing",
                     tensor_name
                 )));
             }
-            if let Some(dim2) = descriptor.dimensions.get(2) {
-                if *dim2 != u64::from(n_expert) {
-                    return Err(CudaDynamicExpertError::Unsupported(format!(
-                        "routed tensor '{}' expert dimension {} differs from metadata {}",
-                        tensor_name, dim2, n_expert
-                    )));
-                }
-            }
-            let ne0 = usize::try_from(descriptor.dimensions[0]).map_err(|_| {
+            let ne0 = usize::try_from(geometry.non_expert_dimensions[0]).map_err(|_| {
                 CudaDynamicExpertError::Unsupported(format!(
                     "routed tensor '{}' dimension 0 exceeds usize",
                     tensor_name
                 ))
             })?;
-            let ne1 = usize::try_from(descriptor.dimensions[1]).map_err(|_| {
+            let ne1 = usize::try_from(geometry.non_expert_dimensions[1]).map_err(|_| {
                 CudaDynamicExpertError::Unsupported(format!(
                     "routed tensor '{}' dimension 1 exceeds usize",
                     tensor_name

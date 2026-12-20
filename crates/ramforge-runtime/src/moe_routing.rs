@@ -11,11 +11,94 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 
 use serde::{Deserialize, Serialize};
 
-use ramforge_core::GgufModel;
+use ramforge_core::{GgufModel, TensorDescriptor};
 
 use crate::ExpertRoutingObservation;
 
 pub const MOE_ROUTING_SCHEMA_VERSION: u32 = 1;
+
+/// Validated expert-axis and byte-slice geometry for one routed tensor.
+///
+/// GGUF tensors whose expert axis is not the contiguous outermost non-singleton
+/// dimension are rejected rather than sliced as if contiguous. Trailing
+/// singleton dimensions are ignored when locating that axis.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExpertTensorGeometry {
+    pub expert_axis: usize,
+    pub expert_count: u64,
+    pub trailing_singleton_dimensions: usize,
+    pub non_expert_dimensions: Vec<u64>,
+    pub per_expert_bytes: u64,
+}
+
+/// Resolve and validate a routed expert tensor's layout from GGUF dimensions
+/// and byte length. This is metadata-only and does not claim native allocation.
+pub fn expert_tensor_geometry(
+    tensor: &TensorDescriptor,
+    expert_count: u64,
+) -> Result<ExpertTensorGeometry, String> {
+    if expert_count == 0 {
+        return Err(format!(
+            "tensor '{}' cannot be sliced with expert_count 0",
+            tensor.name
+        ));
+    }
+    if tensor.dimensions.is_empty() {
+        return Err(format!(
+            "tensor '{}' has no dimensions; expert layout is unsupported",
+            tensor.name
+        ));
+    }
+    let mut significant = tensor.dimensions.len();
+    while significant > 0 && tensor.dimensions[significant - 1] == 1 {
+        significant -= 1;
+    }
+    let trailing_singleton_dimensions = tensor.dimensions.len() - significant;
+    if significant == 0 {
+        return Err(format!(
+            "tensor '{}' dimensions {:?} contain no non-singleton expert axis for expert_count {}",
+            tensor.name, tensor.dimensions, expert_count
+        ));
+    }
+    let axis = significant - 1;
+    if tensor.dimensions[axis] != expert_count {
+        if let Some(other_axis) = tensor.dimensions[..axis]
+            .iter()
+            .position(|dimension| *dimension == expert_count)
+        {
+            return Err(format!(
+                "tensor '{}' has expert count {} at dimension {} but not at the contiguous outermost non-singleton dimension {} (dimensions {:?}); per-expert slicing is unsupported for this layout",
+                tensor.name, expert_count, other_axis, axis, tensor.dimensions
+            ));
+        }
+        return Err(format!(
+            "tensor '{}' dimensions {:?} contain no axis equal to expert_count {}; expert layout is unsupported",
+            tensor.name, tensor.dimensions, expert_count
+        ));
+    }
+    let bytes = tensor.byte_length.ok_or_else(|| {
+        format!(
+            "tensor '{}' byte length is unknown; expert slice size cannot be determined",
+            tensor.name
+        )
+    })?;
+    if bytes == 0 {
+        return Err(format!("tensor '{}' has zero byte length", tensor.name));
+    }
+    if bytes % expert_count != 0 {
+        return Err(format!(
+            "tensor '{}' byte length {} is not divisible by {} experts",
+            tensor.name, bytes, expert_count
+        ));
+    }
+    Ok(ExpertTensorGeometry {
+        expert_axis: axis,
+        expert_count,
+        trailing_singleton_dimensions,
+        non_expert_dimensions: tensor.dimensions[..axis].to_vec(),
+        per_expert_bytes: bytes / expert_count,
+    })
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExpertLayerLayout {
@@ -24,12 +107,15 @@ pub struct ExpertLayerLayout {
     pub expert_used_count: Option<u64>,
     /// Sum of `*_exps` tensors in this layer.
     pub routed_tensor_bytes: u64,
-    /// `routed_tensor_bytes / expert_count`, rounded up. Metadata arithmetic,
-    /// not a native allocation.
+    /// Sum of validated per-expert slice sizes across routed tensors in this
+    /// layer. Metadata arithmetic, not a native allocation. `None` when routed
+    /// layout/byte-length validation did not succeed.
     pub per_expert_bytes: Option<u64>,
     pub shared_expert_bytes: u64,
     pub other_tensor_bytes: u64,
     pub tensor_names: Vec<String>,
+    #[serde(default)]
+    pub limitations: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -42,6 +128,8 @@ pub struct ExpertLayout {
     pub total_shared_expert_bytes: u64,
     pub total_other_bytes: u64,
     pub note: String,
+    #[serde(default)]
+    pub limitations: Vec<String>,
 }
 
 /// Build per-layer expert layout from GGUF tensor names and byte lengths.
@@ -49,11 +137,12 @@ pub fn expert_layout(model: &GgufModel) -> ExpertLayout {
     let info = model.info();
     let expert_count = info.expert_count;
     let mut layers: BTreeMap<u32, ExpertLayerLayout> = BTreeMap::new();
+    let mut per_expert_accumulators: BTreeMap<u32, Option<u64>> = BTreeMap::new();
     for tensor in &model.tensors {
         let Some(layer) = layer_from_tensor_name(&tensor.name) else {
             continue;
         };
-        let bytes = tensor.byte_length.unwrap_or(0);
+        let bytes = tensor.byte_length;
         let entry = layers.entry(layer).or_insert_with(|| ExpertLayerLayout {
             layer,
             expert_count: expert_count.unwrap_or(0),
@@ -63,25 +152,101 @@ pub fn expert_layout(model: &GgufModel) -> ExpertLayout {
             shared_expert_bytes: 0,
             other_tensor_bytes: 0,
             tensor_names: Vec::new(),
+            limitations: Vec::new(),
         });
         entry.tensor_names.push(tensor.name.clone());
         if tensor.name.contains("_shexp") || tensor.name.contains("shared_expert") {
-            entry.shared_expert_bytes = entry.shared_expert_bytes.saturating_add(bytes);
+            match bytes {
+                Some(bytes) => {
+                    entry.shared_expert_bytes = entry.shared_expert_bytes.saturating_add(bytes);
+                }
+                None => entry.limitations.push(format!(
+                    "shared/other tensor '{}' has unknown byte length",
+                    tensor.name
+                )),
+            }
         } else if tensor.name.contains("_exps") || tensor.name.contains(".expert") {
-            entry.routed_tensor_bytes = entry.routed_tensor_bytes.saturating_add(bytes);
+            let accumulator = per_expert_accumulators.entry(layer).or_insert(Some(0));
+            match (bytes, expert_count) {
+                (Some(bytes), Some(expert_count)) if expert_count > 0 => {
+                    entry.routed_tensor_bytes = entry.routed_tensor_bytes.saturating_add(bytes);
+                    match expert_tensor_geometry(tensor, expert_count) {
+                        Ok(geometry) => {
+                            let mut overflow = false;
+                            if let Some(total) = accumulator.as_mut() {
+                                match total.checked_add(geometry.per_expert_bytes) {
+                                    Some(sum) => *total = sum,
+                                    None => {
+                                        entry.limitations.push(format!(
+                                            "per-expert byte sum overflow in layer {}",
+                                            layer
+                                        ));
+                                        overflow = true;
+                                    }
+                                }
+                            }
+                            if overflow {
+                                *accumulator = None;
+                            }
+                        }
+                        Err(message) => {
+                            entry.limitations.push(message);
+                            *accumulator = None;
+                        }
+                    }
+                }
+                (Some(bytes), _) => {
+                    entry.routed_tensor_bytes = entry.routed_tensor_bytes.saturating_add(bytes);
+                    let message = if expert_count.is_none() {
+                        format!(
+                            "tensor '{}' is a routed expert tensor but expert_count metadata is unavailable",
+                            tensor.name
+                        )
+                    } else {
+                        format!(
+                            "tensor '{}' is a routed expert tensor but expert_count is zero",
+                            tensor.name
+                        )
+                    };
+                    entry.limitations.push(message);
+                    *accumulator = None;
+                }
+                (None, _) => {
+                    entry.limitations.push(format!(
+                        "routed tensor '{}' has unknown byte length",
+                        tensor.name
+                    ));
+                    *accumulator = None;
+                }
+            }
         } else {
-            entry.other_tensor_bytes = entry.other_tensor_bytes.saturating_add(bytes);
+            match bytes {
+                Some(bytes) => {
+                    entry.other_tensor_bytes = entry.other_tensor_bytes.saturating_add(bytes);
+                }
+                None => entry.limitations.push(format!(
+                    "layer tensor '{}' has unknown byte length",
+                    tensor.name
+                )),
+            }
         }
     }
     let mut layers: Vec<_> = layers.into_values().collect();
     for layer in &mut layers {
-        if layer.expert_count > 0 {
-            layer.per_expert_bytes = layer
-                .routed_tensor_bytes
-                .checked_add(layer.expert_count - 1)
-                .and_then(|bytes| bytes.checked_div(layer.expert_count));
-        }
+        layer.per_expert_bytes = per_expert_accumulators
+            .remove(&layer.layer)
+            .flatten()
+            .filter(|_| layer.routed_tensor_bytes > 0);
     }
+    let limitations: Vec<String> = layers
+        .iter()
+        .flat_map(|layer| {
+            layer
+                .limitations
+                .iter()
+                .map(move |note| format!("layer {}: {}", layer.layer, note))
+        })
+        .collect();
     let total_routed_expert_bytes = layers.iter().map(|layer| layer.routed_tensor_bytes).sum();
     let total_shared_expert_bytes = layers.iter().map(|layer| layer.shared_expert_bytes).sum();
     let total_other_bytes = layers.iter().map(|layer| layer.other_tensor_bytes).sum();
@@ -93,8 +258,9 @@ pub fn expert_layout(model: &GgufModel) -> ExpertLayout {
         total_routed_expert_bytes,
         total_shared_expert_bytes,
         total_other_bytes,
-        note: "GGUF tensor-name/byte arithmetic; expert row sizes assume uniform experts per layer and are not native allocations"
+        note: "GGUF tensor-name/byte arithmetic; per-expert sizes require validated outermost non-singleton expert-axis geometry and are not native allocations"
             .to_string(),
+        limitations,
     }
 }
 
@@ -126,10 +292,12 @@ pub struct ExpertByteRange {
 
 /// Compute per-expert byte ranges for the selected experts in one layer.
 ///
-/// The GGUF expert dimension is the outermost tensor dimension, so each expert
-/// occupies a contiguous `bytes / expert_count` block after the tensor's file
-/// offset. The calculation is rejected for non-file-backed tensors, unknown
-/// dimensions, or an inconsistent byte length.
+/// The expert axis must be the contiguous outermost non-singleton GGUF tensor
+/// dimension (trailing singleton dimensions are ignored) and the tensor byte
+/// length must divide evenly by `expert_count`. Non-contiguous or ambiguous
+/// layouts are rejected instead of being sliced as if contiguous. The result
+/// is file-backed metadata only; the pinned native API still operates on whole
+/// tensor indices.
 pub fn expert_byte_ranges(
     model: &GgufModel,
     mappings: &[crate::TensorMappingInfo],
@@ -151,22 +319,14 @@ pub fn expert_byte_ranges(
         if !(tensor.name.contains("_exps") || tensor.name.contains(".expert")) {
             continue;
         }
+        let geometry = expert_tensor_geometry(tensor, expert_count)?;
         let Some(mapping) = mappings.iter().find(|mapping| mapping.name == tensor.name) else {
             return Err(format!("mapping metadata missing for {}", tensor.name));
         };
         if !mapping.file_backed || mapping.page_size == 0 {
             return Err(format!("{} is not file-backed", tensor.name));
         }
-        let Some(bytes) = tensor.byte_length else {
-            return Err(format!("{} byte length is unknown", tensor.name));
-        };
-        if bytes % expert_count != 0 {
-            return Err(format!(
-                "{} byte length {} is not divisible by {} experts",
-                tensor.name, bytes, expert_count
-            ));
-        }
-        let per_expert = bytes / expert_count;
+        let per_expert = geometry.per_expert_bytes;
         for expert in experts {
             if u64::from(*expert) >= expert_count {
                 return Err(format!(
@@ -759,12 +919,12 @@ mod tests {
                 .iter()
                 .map(|(name, bytes)| TensorDescriptor {
                     name: (*name).to_string(),
-                    dimensions: vec![1],
+                    dimensions: vec![16, 16, 4],
                     ggml_type: GgmlType::Q4_K,
                     offset: 0,
                     file_offset: 0,
                     byte_length: Some(*bytes),
-                    num_elements: 1,
+                    num_elements: 16 * 16 * 4,
                 })
                 .collect(),
             alignment: 32,
@@ -943,6 +1103,83 @@ mod tests {
         assert!(policy.blocker.contains("whole tensor"));
         assert_eq!(policy.predicted_lru_hit_rate_bps, Some(5_000));
         assert_eq!(policy.predicted_frequency_hit_rate_bps, Some(8_000));
+    }
+
+    #[test]
+    fn expert_geometry_accepts_trailing_singleton_and_rejects_noncontiguous_axis() {
+        use ramforge_core::{GgmlType, TensorDescriptor};
+        let trailing = TensorDescriptor {
+            name: "blk.0.ffn_down_exps.weight".to_string(),
+            dimensions: vec![32, 4, 4, 1],
+            ggml_type: GgmlType::MXFP4,
+            offset: 0,
+            file_offset: 0,
+            byte_length: Some(272),
+            num_elements: 512,
+        };
+        let geometry = expert_tensor_geometry(&trailing, 4).unwrap();
+        assert_eq!(geometry.expert_axis, 2);
+        assert_eq!(geometry.trailing_singleton_dimensions, 1);
+        assert_eq!(geometry.non_expert_dimensions, vec![32, 4]);
+        assert_eq!(geometry.per_expert_bytes, 68);
+
+        let noncontiguous = TensorDescriptor {
+            dimensions: vec![4, 32, 8, 1],
+            ..trailing.clone()
+        };
+        let error = expert_tensor_geometry(&noncontiguous, 4).unwrap_err();
+        assert!(error.contains("not at the contiguous outermost non-singleton dimension"));
+        assert!(error.contains("unsupported"));
+
+        let missing_axis = TensorDescriptor {
+            dimensions: vec![32, 8, 2, 1],
+            ..trailing.clone()
+        };
+        let error = expert_tensor_geometry(&missing_axis, 4).unwrap_err();
+        assert!(error.contains("contain no axis equal to expert_count 4"));
+
+        let unknown_length = TensorDescriptor {
+            byte_length: None,
+            ..trailing
+        };
+        let error = expert_tensor_geometry(&unknown_length, 4).unwrap_err();
+        assert!(error.contains("byte length is unknown"));
+    }
+
+    #[test]
+    fn expert_layout_reports_unsupported_layout_without_fabricating_sizes() {
+        let mut model = model(&[("blk.0.ffn_gate_exps.weight", 400)]);
+        model.tensors[0].dimensions = vec![4, 32, 8, 1];
+        let layout = expert_layout(&model);
+        assert_eq!(layout.layers.len(), 1);
+        assert_eq!(layout.layers[0].per_expert_bytes, None);
+        assert!(layout
+            .limitations
+            .iter()
+            .any(|note| note.contains("unsupported")));
+    }
+
+    #[test]
+    fn expert_byte_ranges_reject_noncontiguous_layout() {
+        let mut model = model(&[("blk.3.ffn_gate_exps.weight", 4 * 100)]);
+        model.tensors[0].dimensions = vec![4, 32, 8, 1];
+        let mappings = vec![crate::TensorMappingInfo {
+            name: "blk.3.ffn_gate_exps.weight".to_string(),
+            file_backed: true,
+            mapping_index: Some(0),
+            mapping_size: 1000,
+            offset: 200,
+            size: 400,
+            page_size: 64,
+            page_start: 192,
+            page_end: 640,
+            mapping_id: Some(7),
+            mapping_generation: Some(3),
+            file_path: Some("/tmp/model.gguf".to_string()),
+            file_size: Some(1000),
+        }];
+        let error = expert_byte_ranges(&model, &mappings, 3, &[0]).unwrap_err();
+        assert!(error.contains("contiguous"));
     }
 
     #[test]

@@ -166,66 +166,75 @@ impl ModelRequirements {
     ) -> Result<(), String> {
         let architecture = self
             .architecture_info
-            .as_ref()
+            .clone()
             .ok_or_else(|| "architecture metadata is unavailable; cannot size KV".to_string())?;
-        let layers = architecture
-            .layer_count
-            .ok_or_else(|| "layer count is unavailable; cannot size KV".to_string())?;
-        let heads = architecture
-            .head_count
-            .ok_or_else(|| "head count is unavailable; cannot derive head dimension".to_string())?;
-        // Missing head_count_kv means multi-head attention, where every query
-        // head owns a KV head. This is also the native interpretation for
-        // models such as LFM3 that omit the KV-head metadata field.
-        let kv_heads = architecture.head_count_kv.unwrap_or(heads);
-        let embedding = architecture
-            .embedding_length
-            .ok_or_else(|| "embedding length is unavailable; cannot derive head dimension".to_string())?;
-        if heads == 0 || embedding % heads != 0 {
-            return Err("embedding length is not divisible by head count".to_string());
-        }
-        let head_dim = embedding / heads;
-        let context = u64::from(self.context_tokens);
-        let k_bytes = kv_type_k
-            .cache_side_bytes(layers, kv_heads, head_dim, context)
-            .ok_or_else(|| "K cache byte accounting overflowed".to_string())?;
-        let v_bytes = kv_type_v
-            .cache_side_bytes(layers, kv_heads, head_dim, context)
-            .ok_or_else(|| "V cache byte accounting overflowed".to_string())?;
-        let bytes = k_bytes
-            .checked_add(v_bytes)
-            .ok_or_else(|| "KV byte accounting overflowed".to_string())?;
+        clear_kv_notes(&mut self.assumptions, &mut self.unknown_requirements);
+        let layout = match crate::kv_intel::KvArchitecture::from_architecture(
+            &architecture,
+            self.model_fingerprint.clone(),
+        ) {
+            Ok(layout) => layout,
+            Err(reason) => {
+                let detail = format!("KV accounting unavailable: {reason}");
+                self.unknown_requirements.push(detail.clone());
+                for state in &architecture.non_kv_state {
+                    self.unknown_requirements.push(format!(
+                        "non-KV state ({}) is present but not included in KV byte estimate",
+                        state.kind
+                    ));
+                }
+                self.kv_cache_bytes = RequirementBytes::unknown(detail.clone());
+                self.resident_weights_plus_kv_bytes = self
+                    .fully_resident_weight_bytes
+                    .checked_add(&self.kv_cache_bytes);
+                self.mapped_weights_plus_kv_bytes =
+                    RequirementBytes::unknown(format!("KV estimate unavailable: {detail}"));
+                return Ok(());
+            }
+        };
+        let estimate = layout.estimate_with_mode(
+            kv_type_k,
+            kv_type_v,
+            u64::from(self.context_tokens),
+            1,
+            crate::kv_intel::KvSequenceMode::PerSequence,
+        )?;
+        let kv_heads_description = if layout.kv_heads_per_layer.is_some() {
+            "per-layer".to_string()
+        } else {
+            layout.kv_heads.to_string()
+        };
+        let head_dim_description = if layout.head_dim_k == layout.head_dim_v {
+            layout.head_dim_k.to_string()
+        } else {
+            format!("K={} / V={}", layout.head_dim_k, layout.head_dim_v)
+        };
         let assumption = format!(
             "KV estimate uses {} K / {} V block accounting: {} layers, {} KV heads, head dimension {}, {} context tokens; batch traffic is not included",
             kv_type_k.label(),
             kv_type_v.label(),
-            layers,
-            kv_heads,
-            head_dim,
+            layout.layers,
+            kv_heads_description,
+            head_dim_description,
             self.context_tokens
         );
-        self.assumptions
-            .retain(|value| {
-                !value.starts_with("KV estimate ") && !value.starts_with("MLA architectures")
-            });
         self.assumptions.push(assumption);
-        if self
-            .architecture
-            .as_deref()
-            .is_some_and(|architecture| architecture.contains("deepseek"))
-        {
+        if layout.mla_like {
             self.assumptions.push(
                 "MLA architectures may allocate additional compressed/rope KV state beyond the head-count formula; treat this estimate as a lower bound and prefer native context readback"
                     .to_string(),
             );
         }
-        self.kv_cache_bytes =
-            RequirementBytes::estimated(bytes, "architecture-derived KV cache estimate");
+        push_kv_layout_unknowns(&layout, &mut self.unknown_requirements);
+        self.kv_cache_bytes = RequirementBytes::estimated(
+            estimate.total_bytes,
+            "architecture-derived KV cache estimate",
+        );
         self.resident_weights_plus_kv_bytes = self
             .fully_resident_weight_bytes
             .checked_add(&self.kv_cache_bytes);
         self.mapped_weights_plus_kv_bytes = RequirementBytes::estimated(
-            bytes,
+            estimate.total_bytes,
             "mapped weights are not assumed resident; only the KV estimate is included",
         );
         Ok(())
@@ -296,8 +305,15 @@ pub fn model_requirements(model: &GgufModel, config: ModelRequirementConfig) -> 
     } else {
         RequirementBytes::unknown("tensor payload size is incomplete")
     };
-
-    let kv = kv_cache_requirement(&info, config, &mut unknown_requirements, &mut assumptions);
+    let fingerprint = model_file_fingerprint(model);
+    let architecture_info = crate::model_architecture::inspect_architecture(model);
+    let kv = kv_cache_requirement(
+        &architecture_info,
+        fingerprint.as_deref(),
+        config,
+        &mut unknown_requirements,
+        &mut assumptions,
+    );
     let resident_sum = fully_resident.checked_add(&kv);
     // A file-backed mapping does not imply that all weights are resident. The
     // mapped-plus-KV figure is intentionally only a lower-bound-shaped estimate
@@ -313,10 +329,10 @@ pub fn model_requirements(model: &GgufModel, config: ModelRequirementConfig) -> 
 
     ModelRequirements {
         schema_version: MODEL_REQUIREMENTS_SCHEMA_VERSION,
-        model_fingerprint: model_file_fingerprint(model),
+        model_fingerprint: fingerprint,
         model_name: info.name.clone(),
         architecture: info.architecture.clone(),
-        architecture_info: Some(crate::model_architecture::inspect_architecture(model)),
+        architecture_info: Some(architecture_info),
         quantization: info.file_type.map(quantization_label),
         tensor_count: model.tensors.len(),
         file_bytes: file,
@@ -342,8 +358,36 @@ fn sum_tensor_bytes(model: &GgufModel) -> Option<u64> {
     Some(total)
 }
 
+fn clear_kv_notes(assumptions: &mut Vec<String>, unknown: &mut Vec<String>) {
+    assumptions.retain(|value| {
+        !value.starts_with("KV estimate ")
+            && !value.starts_with("MLA architectures")
+            && !value.starts_with("KV accounting")
+            && !value.starts_with("non-KV state")
+    });
+    unknown.retain(|value| {
+        !value.starts_with("KV accounting")
+            && !value.starts_with("non-KV state")
+            && !value.starts_with("attention.head_count_kv metadata is absent")
+    });
+}
+
+fn push_kv_layout_unknowns(layout: &crate::kv_intel::KvArchitecture, unknown: &mut Vec<String>) {
+    for note in &layout.unknowns {
+        let entry = if note.starts_with("non-KV state") {
+            note.clone()
+        } else {
+            format!("KV accounting: {note}")
+        };
+        if !unknown.contains(&entry) {
+            unknown.push(entry);
+        }
+    }
+}
+
 fn kv_cache_requirement(
-    info: &ramforge_core::model::ModelInfo,
+    architecture: &crate::model_architecture::ModelArchitecture,
+    model_fingerprint: Option<&str>,
     config: ModelRequirementConfig,
     unknown: &mut Vec<String>,
     assumptions: &mut Vec<String>,
@@ -352,51 +396,82 @@ fn kv_cache_requirement(
         unknown.push("KV element size is zero".to_string());
         return RequirementBytes::unknown("KV element size is zero");
     }
-    let Some(layers) = info.block_count else {
-        unknown.push("block_count unavailable; KV cache cannot be estimated".to_string());
-        return RequirementBytes::unknown("block_count unavailable");
+    let layout = match crate::kv_intel::KvArchitecture::from_architecture(
+        architecture,
+        model_fingerprint.map(str::to_string),
+    ) {
+        Ok(layout) => layout,
+        Err(reason) => {
+            let detail = format!("KV accounting unavailable: {reason}");
+            if !unknown.contains(&detail) {
+                unknown.push(detail.clone());
+            }
+            for state in &architecture.non_kv_state {
+                let note = format!(
+                    "non-KV state ({}) is present but not included in KV byte estimate",
+                    state.kind
+                );
+                if !unknown.contains(&note) {
+                    unknown.push(note);
+                }
+            }
+            return RequirementBytes::unknown(detail);
+        }
     };
-    let Some(kv_heads) = info.head_count_kv else {
-        unknown
-            .push("attention.head_count_kv unavailable; KV cache cannot be estimated".to_string());
-        return RequirementBytes::unknown("attention.head_count_kv unavailable");
+    let context_tokens = u64::from(config.context_tokens);
+    let bytes = if config.kv_bytes_per_element == 2 {
+        match layout.estimate(KvCacheType::F16, KvCacheType::F16, context_tokens, 1) {
+            Ok(estimate) => estimate.total_bytes,
+            Err(reason) => {
+                let detail = format!("KV accounting unavailable: {reason}");
+                if !unknown.contains(&detail) {
+                    unknown.push(detail.clone());
+                }
+                return RequirementBytes::unknown(detail);
+            }
+        }
+    } else {
+        let Some(elements) = layout.element_count(
+            context_tokens,
+            1,
+            crate::kv_intel::KvSequenceMode::PerSequence,
+        ) else {
+            let detail =
+                "KV accounting unavailable: K/V element count could not be computed".to_string();
+            if !unknown.contains(&detail) {
+                unknown.push(detail.clone());
+            }
+            return RequirementBytes::unknown(detail);
+        };
+        let Some(bytes) = elements.checked_mul(u64::from(config.kv_bytes_per_element)) else {
+            let detail = "KV accounting unavailable: KV byte count overflowed".to_string();
+            if !unknown.contains(&detail) {
+                unknown.push(detail.clone());
+            }
+            return RequirementBytes::unknown(detail);
+        };
+        bytes
     };
-    let Some(embedding) = info.embedding_length else {
-        unknown.push("embedding_length unavailable; KV cache cannot be estimated".to_string());
-        return RequirementBytes::unknown("embedding_length unavailable");
+    let kv_heads_description = if layout.kv_heads_per_layer.is_some() {
+        "per-layer".to_string()
+    } else {
+        layout.kv_heads.to_string()
     };
-    let Some(head_count) = info.head_count else {
-        unknown
-            .push("attention.head_count unavailable; head dimension cannot be derived".to_string());
-        return RequirementBytes::unknown("attention.head_count unavailable");
-    };
-    if head_count == 0 || embedding % head_count != 0 {
-        unknown.push("embedding_length is not divisible by attention.head_count".to_string());
-        return RequirementBytes::unknown("head dimension cannot be derived");
-    }
-    let head_dim = embedding / head_count;
-    let Some(elements) = layers
-        .checked_mul(2)
-        .and_then(|value| value.checked_mul(kv_heads))
-        .and_then(|value| value.checked_mul(head_dim))
-        .and_then(|value| value.checked_mul(u64::from(config.context_tokens)))
-    else {
-        unknown.push("KV cache element count overflowed".to_string());
-        return RequirementBytes::unknown("KV cache element count overflow");
-    };
-    let Some(bytes) = elements.checked_mul(u64::from(config.kv_bytes_per_element)) else {
-        unknown.push("KV cache byte count overflowed".to_string());
-        return RequirementBytes::unknown("KV cache byte count overflow");
+    let head_dim_description = if layout.head_dim_k == layout.head_dim_v {
+        layout.head_dim_k.to_string()
+    } else {
+        format!("K={} / V={}", layout.head_dim_k, layout.head_dim_v)
     };
     assumptions.push(format!(
-        "KV estimate assumes {} bytes per element, K and V, {} layers, {} KV heads, head dimension {}, and {} context tokens; batch {} is not included in the KV total",
+        "KV estimate uses {} bytes per element K and V with 256-token-native padding: {} layers, {} KV heads, head dimension {}, {} context tokens; batch {} is not included in the KV total",
         config.kv_bytes_per_element,
-        layers,
-        kv_heads,
-        head_dim,
+        layout.layers,
+        kv_heads_description,
+        head_dim_description,
         config.context_tokens,
         config.batch_tokens,
     ));
+    push_kv_layout_unknowns(&layout, unknown);
     RequirementBytes::estimated(bytes, "architecture-derived KV cache estimate")
 }
 
@@ -605,5 +680,163 @@ mod tests {
         assert_eq!(first, second);
         let decoded: ModelRequirements = serde_json::from_str(&first).unwrap();
         assert_eq!(decoded, requirements);
+    }
+
+    fn u64_array(values: &[u64]) -> MetadataValue {
+        MetadataValue::Array(ramforge_core::types::ArrayValue {
+            element_type: ramforge_core::types::GgufValueType::UInt64,
+            values: values
+                .iter()
+                .map(|value| MetadataValue::UInt64(*value))
+                .collect(),
+        })
+    }
+
+    #[test]
+    fn explicit_kv_dimensions_and_native_padding_match_kv_inspect() {
+        let mut metadata = metadata();
+        metadata.insert(
+            "llama.attention.key_length".to_string(),
+            MetadataValue::UInt64(64),
+        );
+        metadata.insert(
+            "llama.attention.value_length".to_string(),
+            MetadataValue::UInt64(32),
+        );
+        let model = model(vec![tensor("a", Some(100))], metadata);
+        let mut requirements = model_requirements(
+            &model,
+            ModelRequirementConfig {
+                context_tokens: 300,
+                batch_tokens: 1,
+                kv_bytes_per_element: 2,
+            },
+        );
+        let kv = crate::kv_intel::KvArchitecture::from_gguf(&model, &crate::model_profile(&model))
+            .expect("KV architecture");
+        assert_eq!(kv.head_dim_k, 64);
+        assert_eq!(kv.head_dim_v, 32);
+        let expected = kv
+            .estimate(KvCacheType::F16, KvCacheType::F16, 300, 1)
+            .unwrap()
+            .total_bytes;
+        // 300 tokens pad to 512 native cells; 2 layers * 2 heads * (64 + 32)
+        // head dimensions * 512 cells * 2 bytes = 393216.
+        assert_eq!(expected, 393_216);
+        assert_eq!(requirements.kv_cache_bytes.bytes, Some(expected));
+
+        requirements
+            .apply_kv_cache_types(KvCacheType::Q8_0, KvCacheType::Q8_0)
+            .unwrap();
+        let q8 = kv
+            .estimate(KvCacheType::Q8_0, KvCacheType::Q8_0, 300, 1)
+            .unwrap()
+            .total_bytes;
+        assert_eq!(requirements.kv_cache_bytes.bytes, Some(q8));
+    }
+
+    #[test]
+    fn per_layer_positive_kv_array_sums_by_layer_and_matches_kv_inspect() {
+        let mut metadata = metadata();
+        metadata.remove("llama.attention.head_count_kv");
+        metadata.insert(
+            "llama.attention.head_count_kv".to_string(),
+            u64_array(&[1, 2]),
+        );
+        metadata.insert(
+            "llama.attention.key_length".to_string(),
+            MetadataValue::UInt64(64),
+        );
+        metadata.insert(
+            "llama.attention.value_length".to_string(),
+            MetadataValue::UInt64(32),
+        );
+        let model = model(vec![tensor("a", Some(100))], metadata);
+        let mut requirements = model_requirements(
+            &model,
+            ModelRequirementConfig {
+                context_tokens: 300,
+                batch_tokens: 1,
+                kv_bytes_per_element: 2,
+            },
+        );
+        let kv = crate::kv_intel::KvArchitecture::from_gguf(&model, &crate::model_profile(&model))
+            .expect("KV architecture");
+        assert_eq!(
+            kv.attention_kind,
+            crate::kv_intel::AttentionKind::Heterogeneous
+        );
+        assert_eq!(kv.kv_heads, 0);
+        assert_eq!(kv.kv_heads_per_layer, Some(vec![1, 2]));
+        let expected = kv
+            .estimate(KvCacheType::F16, KvCacheType::F16, 300, 1)
+            .unwrap()
+            .total_bytes;
+        // 3 summed layer KV heads * (64 + 32) * 512 cells * 2 bytes = 294912.
+        assert_eq!(expected, 294_912);
+        assert_eq!(requirements.kv_cache_bytes.bytes, Some(expected));
+        requirements
+            .apply_kv_cache_types(KvCacheType::Q4_0, KvCacheType::Q4_0)
+            .unwrap();
+        let q4 = kv
+            .estimate(KvCacheType::Q4_0, KvCacheType::Q4_0, 300, 1)
+            .unwrap()
+            .total_bytes;
+        assert_eq!(requirements.kv_cache_bytes.bytes, Some(q4));
+    }
+
+    #[test]
+    fn zero_per_layer_kv_and_non_kv_state_remain_explicitly_unknown() {
+        let mut metadata = metadata();
+        metadata.remove("llama.attention.head_count_kv");
+        metadata.insert(
+            "llama.attention.head_count_kv".to_string(),
+            u64_array(&[1, 0]),
+        );
+        metadata.insert(
+            "llama.attention.key_length".to_string(),
+            MetadataValue::UInt64(16),
+        );
+        metadata.insert(
+            "llama.attention.value_length".to_string(),
+            MetadataValue::UInt64(16),
+        );
+        metadata.insert("llama.ssm.state_size".to_string(), MetadataValue::UInt64(8));
+        metadata.insert(
+            "llama.attention.indexer.top_k".to_string(),
+            MetadataValue::UInt64(4),
+        );
+        let model = model(vec![tensor("a", Some(100))], metadata);
+        let mut requirements = model_requirements(
+            &model,
+            ModelRequirementConfig {
+                context_tokens: 256,
+                batch_tokens: 1,
+                kv_bytes_per_element: 2,
+            },
+        );
+        assert_eq!(requirements.kv_cache_bytes.bytes, None);
+        assert_eq!(
+            requirements.kv_cache_bytes.certainty,
+            RequirementCertainty::Unknown
+        );
+        assert!(requirements
+            .unknown_requirements
+            .iter()
+            .any(|note| note.contains("zero entries")));
+        assert!(requirements
+            .unknown_requirements
+            .iter()
+            .any(|note| note.contains("non-KV state")));
+        requirements.validate().unwrap();
+
+        requirements
+            .apply_kv_cache_types(KvCacheType::Q8_0, KvCacheType::Q8_0)
+            .unwrap();
+        assert_eq!(requirements.kv_cache_bytes.bytes, None);
+        assert!(requirements
+            .unknown_requirements
+            .iter()
+            .any(|note| note.contains("non-KV state")));
     }
 }

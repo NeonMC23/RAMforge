@@ -301,27 +301,14 @@ pub fn resolve_weight_unit(
                         descriptor.name
                     )));
                 }
-                if let Some(last_dimension) = descriptor.dimensions.last() {
-                    if *last_dimension != expert_count {
-                        return Err(WeightStreamingError::ExpertMetadataUnavailable(format!(
-                            "{id}: tensor '{}' outermost dimension {} disagrees with expert_count {}",
-                            descriptor.name, last_dimension, expert_count
-                        )));
-                    }
-                }
-                if byte_length % expert_count != 0 {
-                    return Err(WeightStreamingError::ExpertMetadataUnavailable(format!(
-                        "{id}: tensor '{}' byte length {} is not divisible by {} experts",
-                        descriptor.name, byte_length, expert_count
-                    )));
-                }
-                let per_expert = byte_length / expert_count;
-                if per_expert == 0 {
-                    return Err(WeightStreamingError::InvalidDescriptor(format!(
-                        "tensor '{}' has zero bytes per expert",
-                        descriptor.name
-                    )));
-                }
+                let geometry = crate::moe_routing::expert_tensor_geometry(descriptor, expert_count)
+                    .map_err(|message| {
+                        WeightStreamingError::ExpertMetadataUnavailable(format!(
+                            "{id}: {}",
+                            message
+                        ))
+                    })?;
+                let per_expert = geometry.per_expert_bytes;
                 let tensor_offset = u64::from(*expert).saturating_mul(per_expert);
                 let file_offset = descriptor
                     .file_offset
@@ -1977,7 +1964,7 @@ mod tests {
             ("blk.1.attn_q.weight", vec![4], 96),
         ];
         if with_experts {
-            tensors.push(("blk.0.ffn_gate_exps.weight", vec![2, 2, 2], 32));
+            tensors.push(("blk.0.ffn_gate_exps.weight", vec![2, 2, 2, 1], 32));
             tensors.push(("blk.0.ffn_down_exps.weight", vec![2, 2, 2], 64));
         }
         tensors.sort_by_key(|(_, _, offset)| *offset);

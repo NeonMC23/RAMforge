@@ -26,7 +26,7 @@ use thiserror::Error;
 use crate::datasource::GgufDataSource;
 use crate::memory::MemoryBudget;
 use crate::model::{GgufModel, TensorDescriptor};
-use crate::types::GgmlType;
+use crate::types::{GgmlType, TensorGeometryCertainty};
 
 macro_rules! define_string_id {
     ($name:ident) => {
@@ -1012,28 +1012,27 @@ pub fn measure_logical_tensor_bytes(ggml_type: GgmlType, element_count: u64) -> 
         return ByteMeasurement::exact(0, MeasurementProvenance::DerivedFromGgufType);
     }
 
-    let Some((block_size, type_size)) = ggml_type.type_info() else {
+    let Some(geometry) = ggml_type.storage_geometry() else {
         return ByteMeasurement::unknown(format!(
             "logical size unavailable for GGML type {}",
             ggml_type.name()
         ));
     };
-    if block_size == 0 {
+    if geometry.block_size == 0 {
         return ByteMeasurement::unknown(format!(
             "invalid zero block size for GGML type {}",
             ggml_type.name()
         ));
     }
-    if block_size > 1 && !element_count.is_multiple_of(block_size) {
+    if geometry.block_size > 1 && !element_count.is_multiple_of(geometry.block_size) {
         return ByteMeasurement::unknown(format!(
             "{} elements is not a complete {}-element block for {}",
             element_count,
-            block_size,
+            geometry.block_size,
             ggml_type.name()
         ));
     }
-    let blocks = element_count / block_size;
-    let Some(bytes) = blocks.checked_mul(type_size) else {
+    let Some(bytes) = geometry.byte_length_for_elements(element_count) else {
         return ByteMeasurement::unknown(format!(
             "logical size overflow for {} elements of {}",
             element_count,
@@ -1041,26 +1040,13 @@ pub fn measure_logical_tensor_bytes(ggml_type: GgmlType, element_count: u64) -> 
         ));
     };
 
-    let estimated = matches!(
-        ggml_type,
-        GgmlType::Q8_1
-            | GgmlType::IQ2_XXS
-            | GgmlType::IQ2_XS
-            | GgmlType::IQ3_XXS
-            | GgmlType::IQ1_S
-            | GgmlType::IQ4_NL
-            | GgmlType::IQ3_S
-            | GgmlType::IQ2_S
-            | GgmlType::IQ4_XS
-            | GgmlType::IQ1_M
-            | GgmlType::TQ1_0
-            | GgmlType::TQ2_0
-            | GgmlType::MXFP4
-    );
-    if estimated {
-        ByteMeasurement::estimated(bytes, MeasurementProvenance::DerivedFromGgufType)
-    } else {
-        ByteMeasurement::exact(bytes, MeasurementProvenance::DerivedFromGgufType)
+    match geometry.certainty {
+        TensorGeometryCertainty::Approximate => {
+            ByteMeasurement::estimated(bytes, MeasurementProvenance::DerivedFromGgufType)
+        }
+        TensorGeometryCertainty::Exact => {
+            ByteMeasurement::exact(bytes, MeasurementProvenance::DerivedFromGgufType)
+        }
     }
 }
 
@@ -1140,6 +1126,22 @@ mod tests {
             measure_logical_tensor_bytes(GgmlType::Q8_1, 32).certainty(),
             MeasurementCertainty::Estimated
         );
+        assert_eq!(
+            measure_logical_tensor_bytes(GgmlType::MXFP4, 32).bytes(),
+            Some(17)
+        );
+        assert_eq!(
+            measure_logical_tensor_bytes(GgmlType::MXFP4, 32).certainty(),
+            MeasurementCertainty::Exact
+        );
+        assert_eq!(
+            measure_logical_tensor_bytes(GgmlType::MXFP4, 31).bytes(),
+            None
+        );
+        let geometry = GgmlType::MXFP4.storage_geometry().unwrap();
+        assert_eq!(geometry.block_size, 32);
+        assert_eq!(geometry.block_bytes, 17);
+        assert_eq!(geometry.certainty, TensorGeometryCertainty::Exact);
     }
 
     #[test]

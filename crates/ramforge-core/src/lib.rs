@@ -46,7 +46,7 @@ pub use datasource::GgufDataSource;
 pub use error::{CacheError, DataSourceError, GgufError, MemoryError, ParseSizeError, Result};
 pub use gguf::parse_gguf_file;
 pub use memory::{parse_memory_size, MemoryBudget};
-pub use model::{GgufModel, ModelInfo, TensorDescriptor};
+pub use model::{GgufModel, ModelInfo, TensorDescriptor, TensorStorageSummary};
 pub use model_set::{discover_model_set, GgufModelSet, GgufShardLayout};
 pub use quant::{
     BlockQ2K, BlockQ3K, BlockQ4K, BlockQ4_0, BlockQ5K, BlockQ6K, BlockQ8K, BlockQ8_0,
@@ -63,7 +63,7 @@ pub use resource::{
 };
 pub use tensor::{decode_tensor_to_f32, QuantizedTensor, TensorData};
 pub use tokenizer::Tokenizer;
-pub use types::{GgmlType, MetadataValue};
+pub use types::{GgmlType, MetadataValue, TensorFormatGeometry, TensorGeometryCertainty};
 
 /// Convenience function to inspect a GGUF file from a path
 pub fn inspect<P: AsRef<std::path::Path>>(path: P) -> Result<GgufModel> {

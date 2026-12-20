@@ -2,7 +2,10 @@
 
 use serde::{Deserialize, Serialize};
 
+use ramforge_core::GgufModel;
+
 use crate::context_config::KvCacheType;
+use crate::model_architecture::{inspect_architecture, ModelArchitecture, NonKvStateMetadata};
 use crate::profiling::ModelProfile;
 
 pub const KV_ARCH_SCHEMA_VERSION: u32 = 1;
@@ -33,6 +36,7 @@ pub enum AttentionKind {
     Gqa,
     Mqa,
     MlaLike,
+    Heterogeneous,
     Unknown,
 }
 
@@ -44,7 +48,16 @@ pub struct KvArchitecture {
     pub attention_kind: AttentionKind,
     pub layers: u64,
     pub query_heads: Option<u64>,
+    /// Homogeneous KV head count. `0` when per-layer geometry is used
+    /// (`kv_heads_per_layer` is authoritative then).
     pub kv_heads: u64,
+    /// Per-layer `attention.head_count_kv` values when metadata is array-valued.
+    #[serde(default)]
+    pub kv_heads_per_layer: Option<Vec<u64>>,
+    /// Non-KV state metadata present on the model (SSM/indexer). These bytes
+    /// are not included in KV estimates; their presence is surfaced in unknowns.
+    #[serde(default)]
+    pub non_kv_state: Vec<NonKvStateMetadata>,
     pub head_dim_k: u64,
     pub head_dim_v: u64,
     pub context_max: Option<u64>,
@@ -55,6 +68,247 @@ pub struct KvArchitecture {
 }
 
 impl KvArchitecture {
+    fn attention_kind_for(
+        query_heads: Option<u64>,
+        kv_heads: u64,
+        mla_like: bool,
+    ) -> AttentionKind {
+        if mla_like {
+            AttentionKind::MlaLike
+        } else if let Some(heads) = query_heads {
+            if kv_heads == heads {
+                AttentionKind::Mha
+            } else if kv_heads == 1 {
+                AttentionKind::Mqa
+            } else {
+                AttentionKind::Gqa
+            }
+        } else {
+            AttentionKind::Unknown
+        }
+    }
+
+    /// Build KV architecture metadata from the shared GGUF architecture view.
+    ///
+    /// Scalar and validated all-positive per-layer `head_count_kv` encodings
+    /// are supported. Arrays with zero entries, wrong lengths or ambiguous
+    /// non-KV state return a precise limitation rather than a scalar guess.
+    pub fn from_architecture(
+        metadata: &ModelArchitecture,
+        model_fingerprint: Option<String>,
+    ) -> Result<Self, String> {
+        let layers = metadata
+            .layer_count
+            .filter(|layers| *layers > 0)
+            .ok_or_else(|| "layer count is unavailable or zero".to_string())?;
+        let architecture = metadata.architecture.clone();
+        let mla_like = architecture.as_deref().is_some_and(|arch| {
+            arch.contains("deepseek2") || arch.contains("deepseek_v4") || arch.contains("deepseek4")
+        });
+        let mut assumptions = vec!["KV dimensions are derived from GGUF metadata".to_string()];
+        let mut unknowns = Vec::new();
+        let query_heads = metadata.head_count;
+        if query_heads.is_none() && metadata.head_count_per_layer.is_some() {
+            unknowns.push(
+                "per-layer attention.head_count metadata is present; query head count is not represented as a scalar"
+                    .to_string(),
+            );
+        }
+
+        let mut kv_heads_per_layer = None;
+        let attention_kind;
+        let kv_heads: u64;
+        if let Some(values) = &metadata.head_count_kv_per_layer {
+            if values.len() as u64 != layers {
+                return Err(format!(
+                    "per-layer attention.head_count_kv array has {} entries but layer count is {}; KV geometry is unsupported",
+                    values.len(),
+                    layers
+                ));
+            }
+            if values.contains(&0) {
+                let zero_layers: Vec<usize> = values
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(layer, value)| (*value == 0).then_some(layer))
+                    .collect();
+                let positive_layers: Vec<usize> = values
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(layer, value)| (*value > 0).then_some(layer))
+                    .collect();
+                return Err(format!(
+                    "per-layer attention.head_count_kv array contains {} zero entries (positive layers {:?}, zero layers {:?}); zero-entry semantics and non-KV state are not established, so scalar/homogeneous KV accounting is refused",
+                    zero_layers.len(),
+                    positive_layers,
+                    zero_layers
+                ));
+            }
+            let uniform = values.iter().all(|value| *value == values[0]);
+            if uniform {
+                kv_heads = values[0];
+                assumptions.push(format!(
+                    "per-layer attention.head_count_kv array is uniform ({} KV heads across {} layers)",
+                    kv_heads, layers
+                ));
+                attention_kind = Self::attention_kind_for(query_heads, kv_heads, mla_like);
+            } else {
+                kv_heads = 0;
+                assumptions.push(
+                    "per-layer attention.head_count_kv array used; KV estimate sums each layer's KV heads"
+                        .to_string(),
+                );
+                attention_kind = if mla_like {
+                    AttentionKind::MlaLike
+                } else {
+                    AttentionKind::Heterogeneous
+                };
+            }
+            kv_heads_per_layer = Some(values.clone());
+        } else if let Some(value) = metadata.head_count_kv {
+            if value == 0 {
+                return Err("KV head count must be greater than zero".to_string());
+            }
+            kv_heads = value;
+            attention_kind = Self::attention_kind_for(query_heads, value, mla_like);
+        } else {
+            let Some(heads) = query_heads.filter(|heads| *heads > 0) else {
+                return Err(
+                    "KV head count is unavailable and query head count cannot provide an MHA fallback"
+                        .to_string(),
+                );
+            };
+            kv_heads = heads;
+            attention_kind = if mla_like {
+                AttentionKind::MlaLike
+            } else {
+                AttentionKind::Mha
+            };
+            assumptions.push(
+                "attention.head_count_kv metadata is absent; assuming MHA where every query head owns a KV head"
+                    .to_string(),
+            );
+            unknowns.push(
+                "attention.head_count_kv metadata is absent; MHA fallback is an assumption"
+                    .to_string(),
+            );
+        }
+
+        let derived_head_dim = match (metadata.embedding_length, metadata.head_count) {
+            (Some(embedding), Some(heads)) if heads > 0 && embedding % heads == 0 => {
+                Some(embedding / heads)
+            }
+            _ => None,
+        };
+        let (head_dim_k, head_dim_v) = match (metadata.key_length, metadata.value_length) {
+            (Some(key), Some(value)) => {
+                assumptions.push(
+                    "explicit key_length and value_length metadata were used for K and V"
+                        .to_string(),
+                );
+                (key, value)
+            }
+            (None, None) => {
+                let derived = derived_head_dim.ok_or_else(|| {
+                    "K/V head dimension cannot be derived and explicit key_length/value_length metadata is absent"
+                        .to_string()
+                })?;
+                assumptions.push(
+                    "K and V head dimensions derived from embedding_length / attention.head_count; explicit key_length/value_length metadata is absent"
+                        .to_string(),
+                );
+                unknowns.push(
+                    "explicit key_length/value_length metadata is absent; derived head dimension used"
+                        .to_string(),
+                );
+                (derived, derived)
+            }
+            (Some(key), None) => {
+                let derived = derived_head_dim.ok_or_else(|| {
+                    "value_length is absent and V head dimension cannot be derived from embedding_length / attention.head_count"
+                        .to_string()
+                })?;
+                unknowns.push(
+                    "attention.value_length metadata is absent; derived V head dimension used"
+                        .to_string(),
+                );
+                (key, derived)
+            }
+            (None, Some(value)) => {
+                let derived = derived_head_dim.ok_or_else(|| {
+                    "key_length is absent and K head dimension cannot be derived from embedding_length / attention.head_count"
+                        .to_string()
+                })?;
+                unknowns.push(
+                    "attention.key_length metadata is absent; derived K head dimension used"
+                        .to_string(),
+                );
+                (derived, value)
+            }
+        };
+        if head_dim_k == 0 || head_dim_v == 0 {
+            return Err("K/V head dimensions must be greater than zero".to_string());
+        }
+        if kv_heads == 0 && kv_heads_per_layer.is_none() {
+            return Err("KV head count must be greater than zero".to_string());
+        }
+        if metadata.head_count.is_none() && query_heads.is_none() {
+            unknowns.push("query head count is unavailable".to_string());
+        }
+        if mla_like {
+            assumptions.push("MLA-like architecture: K/V cache types must match".to_string());
+        }
+        let non_kv_state = metadata.non_kv_state.clone();
+        if !non_kv_state.is_empty() {
+            assumptions.push(
+                "non-KV state is represented separately and excluded from the KV byte estimate"
+                    .to_string(),
+            );
+            unknowns.push(format!(
+                "non-KV state metadata present ({}) and not included in KV byte estimate",
+                non_kv_state
+                    .iter()
+                    .map(|state| state.kind.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+        }
+        for limitation in &metadata.limitations {
+            if (limitation.contains("attention.")
+                || limitation.contains("head_count")
+                || limitation.contains("key_length")
+                || limitation.contains("value_length"))
+                && !unknowns.contains(limitation)
+            {
+                unknowns.push(limitation.clone());
+            }
+        }
+        Ok(Self {
+            schema_version: KV_ARCH_SCHEMA_VERSION,
+            model_fingerprint,
+            architecture,
+            attention_kind,
+            layers,
+            query_heads,
+            kv_heads,
+            kv_heads_per_layer,
+            non_kv_state,
+            head_dim_k,
+            head_dim_v,
+            context_max: metadata.context_max,
+            sliding_window: metadata.sliding_window,
+            mla_like,
+            assumptions,
+            unknowns,
+        })
+    }
+
+    /// Build KV architecture metadata directly from GGUF plus the model profile.
+    pub fn from_gguf(gguf: &GgufModel, model: &ModelProfile) -> Result<Self, String> {
+        let architecture = inspect_architecture(gguf);
+        Self::from_architecture(&architecture, model.fingerprint.clone())
+    }
+
     pub fn from_model(
         model: &ModelProfile,
         key_length: Option<u64>,
@@ -141,6 +395,8 @@ impl KvArchitecture {
             layers,
             query_heads: heads,
             kv_heads,
+            kv_heads_per_layer: None,
+            non_kv_state: Vec::new(),
             head_dim_k,
             head_dim_v,
             context_max: model.context_max,
@@ -149,6 +405,68 @@ impl KvArchitecture {
             assumptions,
             unknowns,
         })
+    }
+
+    fn side_bytes_for_context(
+        &self,
+        format: KvCacheType,
+        head_dim: u64,
+        allocated_context_tokens: u64,
+    ) -> Option<u64> {
+        if let Some(layers) = &self.kv_heads_per_layer {
+            if layers.len() as u64 != self.layers {
+                return None;
+            }
+            let mut total = 0u64;
+            for heads in layers {
+                if *heads == 0 {
+                    return None;
+                }
+                let layer_bytes =
+                    format.cache_side_bytes(1, *heads, head_dim, allocated_context_tokens)?;
+                total = total.checked_add(layer_bytes)?;
+            }
+            Some(total)
+        } else {
+            if self.kv_heads == 0 {
+                return None;
+            }
+            format.cache_side_bytes(
+                self.layers,
+                self.kv_heads,
+                head_dim,
+                allocated_context_tokens,
+            )
+        }
+    }
+
+    /// Total K+V element count for a padded context, without choosing a KV
+    /// dtype. Used by callers that model a legacy bytes-per-element setting.
+    pub fn element_count(
+        &self,
+        context_tokens: u64,
+        sequences: u64,
+        sequence_mode: KvSequenceMode,
+    ) -> Option<u64> {
+        let (allocated_total, _) =
+            allocated_context_tokens_checked(context_tokens, sequences, sequence_mode).ok()?;
+        let heads_total = if let Some(layers) = &self.kv_heads_per_layer {
+            if layers.len() as u64 != self.layers || layers.contains(&0) {
+                return None;
+            }
+            layers
+                .iter()
+                .try_fold(0u64, |total, heads| total.checked_add(*heads))?
+        } else {
+            if self.kv_heads == 0 {
+                return None;
+            }
+            self.layers.checked_mul(self.kv_heads)?
+        };
+        let dim_sum = self.head_dim_k.checked_add(self.head_dim_v)?;
+        allocated_total
+            .checked_mul(heads_total)?
+            .checked_mul(dim_sum)
     }
 
     pub fn estimate(
@@ -178,13 +496,28 @@ impl KvArchitecture {
         if context_tokens == 0 || sequences == 0 {
             return Err("context and sequences must be greater than zero".to_string());
         }
+        if let Some(layers) = &self.kv_heads_per_layer {
+            if layers.len() as u64 != self.layers {
+                return Err(
+                    "per-layer KV head metadata length does not match layer count".to_string(),
+                );
+            }
+            if layers.contains(&0) {
+                return Err(
+                    "per-layer KV head metadata contains zero entries and cannot be estimated"
+                        .to_string(),
+                );
+            }
+        } else if self.kv_heads == 0 {
+            return Err("KV head count must be greater than zero".to_string());
+        }
         let (allocated_total, allocated_per_sequence) =
             allocated_context_tokens_checked(context_tokens, sequences, sequence_mode)?;
-        let k_bytes = format_k
-            .cache_side_bytes(self.layers, self.kv_heads, self.head_dim_k, allocated_total)
+        let k_bytes = self
+            .side_bytes_for_context(format_k, self.head_dim_k, allocated_total)
             .ok_or_else(|| "K cache byte arithmetic overflowed".to_string())?;
-        let v_bytes = format_v
-            .cache_side_bytes(self.layers, self.kv_heads, self.head_dim_v, allocated_total)
+        let v_bytes = self
+            .side_bytes_for_context(format_v, self.head_dim_v, allocated_total)
             .ok_or_else(|| "V cache byte arithmetic overflowed".to_string())?;
         let total = k_bytes
             .checked_add(v_bytes)
@@ -371,6 +704,12 @@ mod tests {
             embedding_length: Some(hidden),
             head_count: Some(heads),
             head_count_kv: Some(kv_heads),
+            head_count_kv_per_layer: None,
+            head_count_per_layer: None,
+            key_length: None,
+            value_length: None,
+            sliding_window: None,
+            non_kv_state: Vec::new(),
             context_max: Some(32768),
             vocab_size: Some(100),
             tokenizer_model: Some("gpt2".to_string()),
@@ -532,6 +871,102 @@ mod tests {
         assert!(arch
             .estimate(KvCacheType::F16, KvCacheType::F16, 256, 0)
             .is_err());
+    }
+
+    fn architecture(
+        layers: u64,
+        kv_heads: Option<u64>,
+        kv_heads_per_layer: Option<Vec<u64>>,
+        key_length: Option<u64>,
+        value_length: Option<u64>,
+    ) -> ModelArchitecture {
+        ModelArchitecture {
+            kind: ArchitectureKind::Dense,
+            architecture: Some("llama".to_string()),
+            layer_count: Some(layers),
+            head_count: Some(16),
+            head_count_kv: kv_heads,
+            head_count_kv_per_layer: kv_heads_per_layer,
+            head_count_per_layer: None,
+            key_length,
+            value_length,
+            sliding_window: None,
+            non_kv_state: Vec::new(),
+            embedding_length: Some(1024),
+            context_max: Some(4096),
+            expert_count: None,
+            expert_used_count: None,
+            routed_expert_fraction_bps: None,
+            provenance: "test".to_string(),
+            notes: Vec::new(),
+            limitations: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn per_layer_positive_kv_heads_are_summed_by_layer() {
+        let arch = KvArchitecture::from_architecture(
+            &architecture(4, None, Some(vec![1, 2, 1, 2]), Some(64), Some(32)),
+            Some("m".to_string()),
+        )
+        .unwrap();
+        assert_eq!(arch.attention_kind, AttentionKind::Heterogeneous);
+        assert_eq!(arch.kv_heads, 0);
+        assert_eq!(arch.kv_heads_per_layer, Some(vec![1, 2, 1, 2]));
+        let estimate = arch
+            .estimate(KvCacheType::F16, KvCacheType::F16, 256, 1)
+            .unwrap();
+        // 6 summed layer KV heads * (64 + 32) * 256 tokens * 2 bytes.
+        assert_eq!(estimate.total_bytes, 294_912);
+    }
+
+    #[test]
+    fn zero_per_layer_kv_heads_are_rejected_without_scalar_fallback() {
+        let error = KvArchitecture::from_architecture(
+            &architecture(2, None, Some(vec![1, 0]), Some(16), Some(16)),
+            None,
+        )
+        .unwrap_err();
+        assert!(error.contains("zero entries"));
+        assert!(error.contains("positive layers"));
+        assert!(error.contains("zero layers"));
+        assert!(error.contains("refused"));
+    }
+
+    #[test]
+    fn explicit_kv_dimensions_and_non_kv_state_are_explicit() {
+        let mut meta = architecture(2, Some(2), None, Some(64), Some(32));
+        meta.non_kv_state.push(NonKvStateMetadata {
+            kind: "ssm".to_string(),
+            parameters: [("state_size".to_string(), 128)].into_iter().collect(),
+        });
+        let arch = KvArchitecture::from_architecture(&meta, None).unwrap();
+        assert_eq!(arch.head_dim_k, 64);
+        assert_eq!(arch.head_dim_v, 32);
+        assert_eq!(arch.non_kv_state.len(), 1);
+        assert!(arch
+            .unknowns
+            .iter()
+            .any(|note| note.contains("non-KV state")));
+        let estimate = arch
+            .estimate(KvCacheType::F16, KvCacheType::F16, 256, 1)
+            .unwrap();
+        assert_eq!(estimate.confidence_bps, 6_000);
+        assert!(estimate
+            .unknowns
+            .iter()
+            .any(|note| note.contains("non-KV state")));
+    }
+
+    #[test]
+    fn per_layer_kv_array_length_mismatch_is_rejected() {
+        let error = KvArchitecture::from_architecture(
+            &architecture(4, None, Some(vec![1, 2]), Some(16), Some(16)),
+            None,
+        )
+        .unwrap_err();
+        assert!(error.contains("2 entries"));
+        assert!(error.contains("layer count is 4"));
     }
 
     #[test]

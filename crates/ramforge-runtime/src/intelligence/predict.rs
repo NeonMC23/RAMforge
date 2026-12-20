@@ -781,22 +781,20 @@ impl<'a> Predictor<'a> {
             .unwrap_or(model.file_bytes)
             .max(1);
         let context = u64::from(target.workload.context_tokens.max(1));
-        let layers = model.layer_count.unwrap_or(0).max(1);
-        let kv_heads = model.head_count_kv.or(model.head_count).unwrap_or(0).max(1);
-        let head_dim = match (model.embedding_length, model.head_count) {
-            (Some(embedding), Some(heads)) if heads > 0 => embedding / heads,
-            _ => 128,
-        };
-        // K and V, two bytes per element (f16) at the resolved context. This
-        // ignores attention-window/sliding-window savings and is an upper
-        // bound for models that use them.
-        let kv_per_layer_token = kv_heads
-            .saturating_mul(head_dim)
-            .saturating_mul(2)
-            .saturating_mul(2);
-        let kv_bytes = layers
-            .saturating_mul(kv_per_layer_token)
-            .saturating_mul(context);
+        // Use the shared KV architecture formula (explicit K/V lengths,
+        // per-layer head counts, native 256-token padding). Abstain rather
+        // than invent a scalar estimate when KV metadata is unsupported or
+        // ambiguous.
+        let kv_architecture = model.kv_architecture().ok()?;
+        let kv_bytes = kv_architecture
+            .estimate(
+                crate::context_config::KvCacheType::F16,
+                crate::context_config::KvCacheType::F16,
+                context,
+                1,
+            )
+            .ok()?
+            .total_bytes;
         let overhead = 512 * 1024 * 1024u64;
         let gpu_layers = u64::from(target.workload.gpu_layers);
         let gpu_fraction = if model.layer_count.unwrap_or(0) == 0 {
@@ -816,11 +814,17 @@ impl<'a> Predictor<'a> {
         } else {
             0
         };
+        let kv_is_estimate = model.head_count_kv.is_none()
+            || model.head_count.is_none()
+            || model.head_count_kv_per_layer.is_some()
+            || model.key_length.is_none()
+            || model.value_length.is_none()
+            || !kv_architecture.unknowns.is_empty();
         Some(ResourceAccounting {
             ram_bytes,
             vram_bytes,
             kv_bytes,
-            kv_is_estimate: model.head_count_kv.is_none() || model.head_count.is_none(),
+            kv_is_estimate,
         })
     }
 

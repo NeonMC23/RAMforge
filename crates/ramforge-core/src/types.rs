@@ -170,6 +170,42 @@ impl fmt::Display for MetadataValue {
     }
 }
 
+/// Certainty of a GGML tensor format's block geometry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TensorGeometryCertainty {
+    /// Block size and block bytes match the pinned GGML format definition.
+    Exact,
+    /// Geometry is a best-effort approximation and must stay labelled as such.
+    Approximate,
+}
+
+/// Physical storage geometry for one GGML tensor format.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TensorFormatGeometry {
+    pub block_size: u64,
+    pub block_bytes: u64,
+    pub certainty: TensorGeometryCertainty,
+}
+
+impl TensorFormatGeometry {
+    /// Byte length for a complete-block tensor shape.
+    ///
+    /// Returns `None` for zero block geometry, incomplete quantized blocks, or
+    /// arithmetic overflow. Unknown/incomplete geometry must not be guessed.
+    pub fn byte_length_for_elements(&self, element_count: u64) -> Option<u64> {
+        if element_count == 0 {
+            return Some(0);
+        }
+        if self.block_size == 0 || self.block_bytes == 0 {
+            return None;
+        }
+        if self.block_size > 1 && !element_count.is_multiple_of(self.block_size) {
+            return None;
+        }
+        (element_count / self.block_size).checked_mul(self.block_bytes)
+    }
+}
+
 /// GGML / GGUF tensor element type
 ///
 /// This covers the known types from both the legacy ggml enum and the newer
@@ -348,47 +384,76 @@ impl GgmlType {
         }
     }
 
-    /// Return (block_size, type_size_in_bytes) if known
+    /// Return exact/approximate physical storage geometry if known.
     ///
-    /// This is used to compute tensor byte length without loading data.
-    pub fn type_info(&self) -> Option<(u64, u64)> {
-        // (block_size, type_size)
+    /// This is the single source of truth for tensor block geometry used by
+    /// GGUF descriptor sizing and logical resource accounting. Formats whose
+    /// exact block geometry is not represented here must return `None` rather
+    /// than an invented value.
+    pub fn storage_geometry(&self) -> Option<TensorFormatGeometry> {
+        use TensorGeometryCertainty::{Approximate, Exact};
+        let exact = |block_size, block_bytes| {
+            Some(TensorFormatGeometry {
+                block_size,
+                block_bytes,
+                certainty: Exact,
+            })
+        };
+        let approximate = |block_size, block_bytes| {
+            Some(TensorFormatGeometry {
+                block_size,
+                block_bytes,
+                certainty: Approximate,
+            })
+        };
         match self {
-            Self::F32 => Some((1, 4)),
-            Self::F16 => Some((1, 2)),
-            Self::BF16 => Some((1, 2)),
-            Self::F64 => Some((1, 8)),
-            Self::I8 => Some((1, 1)),
-            Self::I16 => Some((1, 2)),
-            Self::I32 => Some((1, 4)),
-            Self::I64 => Some((1, 8)),
-            Self::Q4_0 => Some((32, 18)),
-            Self::Q4_1 => Some((32, 20)),
-            Self::Q5_0 => Some((32, 22)),
-            Self::Q5_1 => Some((32, 24)),
-            Self::Q8_0 => Some((32, 34)),
-            Self::Q8_1 => Some((32, 40)), // best effort: 2*2 + 32 = 36, but some impls use 40; use 40
-            Self::Q2_K => Some((256, 84)),
-            Self::Q3_K => Some((256, 110)),
-            Self::Q4_K => Some((256, 144)),
-            Self::Q5_K => Some((256, 176)),
-            Self::Q6_K => Some((256, 210)),
-            Self::Q8_K => Some((256, 292)),
-            // IQ types – approximate sizes based on public docs; many are 256 block size
-            Self::IQ2_XXS => Some((256, 66)),
-            Self::IQ2_XS => Some((256, 74)),
-            Self::IQ3_XXS => Some((256, 98)),
-            Self::IQ1_S => Some((256, 50)),
-            Self::IQ4_NL => Some((32, 18)),
-            Self::IQ3_S => Some((256, 110)),
-            Self::IQ2_S => Some((256, 82)),
-            Self::IQ4_XS => Some((256, 136)),
-            Self::IQ1_M => Some((256, 56)),
-            Self::TQ1_0 => Some((256, 54)),
-            Self::TQ2_0 => Some((256, 70)),
-            Self::MXFP4 => Some((32, 18)), // approx
+            Self::F32 => exact(1, 4),
+            Self::F16 => exact(1, 2),
+            Self::BF16 => exact(1, 2),
+            Self::F64 => exact(1, 8),
+            Self::I8 => exact(1, 1),
+            Self::I16 => exact(1, 2),
+            Self::I32 => exact(1, 4),
+            Self::I64 => exact(1, 8),
+            Self::Q4_0 => exact(32, 18),
+            Self::Q4_1 => exact(32, 20),
+            Self::Q5_0 => exact(32, 22),
+            Self::Q5_1 => exact(32, 24),
+            Self::Q8_0 => exact(32, 34),
+            // No exact pinned geometry for Q8_1 in the current table.
+            Self::Q8_1 => approximate(32, 40),
+            Self::Q2_K => exact(256, 84),
+            Self::Q3_K => exact(256, 110),
+            Self::Q4_K => exact(256, 144),
+            Self::Q5_K => exact(256, 176),
+            Self::Q6_K => exact(256, 210),
+            Self::Q8_K => exact(256, 292),
+            // IQ/TQ families are approximate in the current table.
+            Self::IQ2_XXS => approximate(256, 66),
+            Self::IQ2_XS => approximate(256, 74),
+            Self::IQ3_XXS => approximate(256, 98),
+            Self::IQ1_S => approximate(256, 50),
+            Self::IQ4_NL => approximate(32, 18),
+            Self::IQ3_S => approximate(256, 110),
+            Self::IQ2_S => approximate(256, 82),
+            Self::IQ4_XS => approximate(256, 136),
+            Self::IQ1_M => approximate(256, 56),
+            Self::TQ1_0 => approximate(256, 54),
+            Self::TQ2_0 => approximate(256, 70),
+            // Pinned native ggml block_mxfp4: e8m0 scale (1 byte) + 16 bytes
+            // for 32 four-bit elements = 17 bytes per 32-element block.
+            Self::MXFP4 => exact(32, 17),
             _ => None,
         }
+    }
+
+    /// Return `(block_size, type_size_in_bytes)` if known.
+    ///
+    /// Retained for compatibility; callers that need geometry certainty should
+    /// use [`GgmlType::storage_geometry`].
+    pub fn type_info(&self) -> Option<(u64, u64)> {
+        self.storage_geometry()
+            .map(|geometry| (geometry.block_size, geometry.block_bytes))
     }
 
     pub fn as_u32(&self) -> u32 {

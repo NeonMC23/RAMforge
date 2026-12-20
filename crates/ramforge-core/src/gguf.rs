@@ -286,18 +286,12 @@ pub fn parse_gguf_file<P: AsRef<Path>>(path: P) -> Result<GgufModel> {
                 .unwrap_or(u64::MAX)
         };
 
-        let byte_length = if let Some((block_size, type_size)) = ggml_type.type_info() {
-            if num_elements == u64::MAX {
-                None
-            } else {
-                // ceil division for block quantized types
-                let n_blocks = num_elements.div_ceil(block_size);
-                n_blocks.checked_mul(type_size)
-            }
-        } else {
-            // For unquantized but unknown, try to estimate if block size 1?
-            // We already handled common unquantized types via type_info
+        let byte_length = if num_elements == u64::MAX {
             None
+        } else {
+            ggml_type
+                .storage_geometry()
+                .and_then(|geometry| geometry.byte_length_for_elements(num_elements))
         };
 
         let file_offset = data_start + offset;
@@ -514,6 +508,54 @@ mod tests {
         tmp.write_all(&buf).unwrap();
         let model = parse_gguf_file(tmp.path()).unwrap();
         assert_eq!(model.tensors[0].byte_length, Some(18));
+    }
+
+    #[test]
+    fn test_mxfp4_uses_native_17_byte_block_geometry() {
+        let mut buf = Vec::new();
+        buf.extend_from_slice(&GGUF_MAGIC);
+        write_u32(&mut buf, 3);
+        write_u64(&mut buf, 1);
+        write_u64(&mut buf, 0);
+        write_string(&mut buf, "weight.mxfp4");
+        write_u32(&mut buf, 4);
+        write_u64(&mut buf, 32);
+        write_u64(&mut buf, 2);
+        write_u64(&mut buf, 2);
+        write_u64(&mut buf, 1);
+        write_u32(&mut buf, 39); // MXFP4
+        write_u64(&mut buf, 0);
+        let pos = buf.len() as u64;
+        let aligned = align_offset(pos, 32);
+        let pad = (aligned - pos) as usize;
+        buf.extend(vec![0u8; pad]);
+        buf.extend(vec![0u8; 128 / 32 * 17]);
+        let mut tmp = NamedTempFile::new().unwrap();
+        tmp.write_all(&buf).unwrap();
+        let model = parse_gguf_file(tmp.path()).unwrap();
+        assert_eq!(model.tensors[0].ggml_type, GgmlType::MXFP4);
+        assert_eq!(model.tensors[0].num_elements, 128);
+        assert_eq!(model.tensors[0].byte_length, Some(68));
+    }
+
+    #[test]
+    fn test_quantized_incomplete_block_byte_length_is_unknown() {
+        let mut buf = Vec::new();
+        buf.extend_from_slice(&GGUF_MAGIC);
+        write_u32(&mut buf, 3);
+        write_u64(&mut buf, 1);
+        write_u64(&mut buf, 0);
+        write_string(&mut buf, "weight.q4_0");
+        write_u32(&mut buf, 1);
+        write_u64(&mut buf, 31);
+        write_u32(&mut buf, 2); // Q4_0
+        write_u64(&mut buf, 0);
+        let mut tmp = NamedTempFile::new().unwrap();
+        tmp.write_all(&buf).unwrap();
+        let model = parse_gguf_file(tmp.path()).unwrap();
+        assert_eq!(model.tensors[0].num_elements, 31);
+        assert_eq!(model.tensors[0].byte_length, None);
+        assert_eq!(model.total_tensor_bytes(), None);
     }
 
     #[test]

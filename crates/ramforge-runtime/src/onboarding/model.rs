@@ -401,7 +401,7 @@ pub fn inspect_model(model: &GgufModel) -> ModelIntelligence {
     if info.head_count.is_none() {
         unknown_fields.push("head_count".to_string());
     }
-    if info.head_count_kv.is_none() {
+    if info.head_count_kv.is_none() && architecture.head_count_kv_per_layer.is_none() {
         unknown_fields.push("head_count_kv".to_string());
     }
     if info.expert_count.is_none() {
@@ -454,7 +454,10 @@ pub fn inspect_model(model: &GgufModel) -> ModelIntelligence {
 /// This does not claim cryptographic identity. A multi-shard model gets
 /// `shard_count > 1` and a fingerprint that changes if any shard header/size
 /// changes. Missing or unreadable shards keep verification incomplete.
-pub fn inspect_model_set(model: &GgufModel, shard_paths: &[std::path::PathBuf]) -> ModelIntelligence {
+pub fn inspect_model_set(
+    model: &GgufModel,
+    shard_paths: &[std::path::PathBuf],
+) -> ModelIntelligence {
     let mut intelligence = inspect_model(model);
     if shard_paths.len() > 1 {
         let mut hash = 0xcbf2_9ce4_8422_2325u64;
@@ -495,8 +498,10 @@ pub fn inspect_model_set(model: &GgufModel, shard_paths: &[std::path::PathBuf]) 
             }
         }
         if readable {
-            intelligence.artifact.fingerprint =
-                Some(format!("fnv1a64:{hash:016x}:shards={}:size={total}", shard_paths.len()));
+            intelligence.artifact.fingerprint = Some(format!(
+                "fnv1a64:{hash:016x}:shards={}:size={total}",
+                shard_paths.len()
+            ));
             intelligence.artifact.method = format!(
                 "multi-shard GGUF headers + exact shard sizes (FNV-1a, non-cryptographic), {} shards",
                 shard_paths.len()
@@ -506,7 +511,9 @@ pub fn inspect_model_set(model: &GgufModel, shard_paths: &[std::path::PathBuf]) 
             intelligence.artifact.verification = ArtifactVerification::FastUnverified;
         } else {
             intelligence.artifact.verification = ArtifactVerification::Incomplete;
-            intelligence.unknown_fields.push("complete shard set".to_string());
+            intelligence
+                .unknown_fields
+                .push("complete shard set".to_string());
         }
     }
     intelligence
@@ -627,7 +634,10 @@ mod tests {
         assert_eq!(one.artifact.shard_count, 1);
         assert_eq!(two.artifact.shard_count, 2);
         assert_ne!(one.artifact.fingerprint, two.artifact.fingerprint);
-        assert_eq!(two.artifact.verification, ArtifactVerification::FastUnverified);
+        assert_eq!(
+            two.artifact.verification,
+            ArtifactVerification::FastUnverified
+        );
         std::fs::write(&second, vec![3u8; 2048]).unwrap();
         let changed = inspect_model_set(&model, &[first, second]);
         assert_ne!(two.artifact.fingerprint, changed.artifact.fingerprint);
@@ -642,7 +652,10 @@ mod tests {
         let mut model = model("qwen2", &[]);
         model.path = first.clone();
         let result = inspect_model_set(&model, &[first, missing]);
-        assert_eq!(result.artifact.verification, ArtifactVerification::Incomplete);
+        assert_eq!(
+            result.artifact.verification,
+            ArtifactVerification::Incomplete
+        );
     }
 
     #[test]

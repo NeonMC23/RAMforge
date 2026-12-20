@@ -84,7 +84,9 @@ pub fn estimate_memory_with_repack(
     // fraction of KV on the device; measured R6.1 CUDA/CPU hybrid runs show
     // this split directly in the native context breakdown.
     let kv_on_device_bytes = if kv_on_device {
-        kv.saturating_mul(gpu_share_bps).checked_div(10_000).unwrap_or(0)
+        kv.saturating_mul(gpu_share_bps)
+            .checked_div(10_000)
+            .unwrap_or(0)
     } else {
         0
     };
@@ -120,6 +122,11 @@ pub fn estimate_memory_with_repack(
     }
     if model.layer_count.is_none() {
         unknowns.push("layer count is unavailable".to_string());
+    }
+    for note in &requirements.unknown_requirements {
+        if !unknowns.contains(note) {
+            unknowns.push(note.clone());
+        }
     }
     if gpu_layers > 0 {
         assumptions.push("KV is placed on the device when kv_on_device is true".to_string());
@@ -201,6 +208,12 @@ mod tests {
             embedding_length: Some(64),
             head_count: Some(4),
             head_count_kv: Some(2),
+            head_count_kv_per_layer: None,
+            head_count_per_layer: None,
+            key_length: None,
+            value_length: None,
+            sliding_window: None,
+            non_kv_state: Vec::new(),
             context_max: Some(4096),
             vocab_size: Some(100),
             tokenizer_model: Some("gpt2".to_string()),
@@ -261,8 +274,7 @@ mod tests {
         assert!(estimate.vram_required_bytes >= 500);
         assert!(estimate.host_required_bytes >= 500);
         assert!(
-            estimate.vram_required_bytes + estimate.host_required_bytes
-                >= estimate.kv_cache_bytes
+            estimate.vram_required_bytes + estimate.host_required_bytes >= estimate.kv_cache_bytes
         );
     }
 

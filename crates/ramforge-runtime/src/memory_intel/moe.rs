@@ -123,6 +123,11 @@ pub fn analyze_moe(
     if aggregate.is_none() {
         notes.push("no routing aggregate supplied; hot/cold policy is unavailable".to_string());
     }
+    let mut limitations = vec![
+        "no expert data is moved, pinned or evicted".to_string(),
+        "expert popularity is workload-dependent".to_string(),
+    ];
+    limitations.extend(layout.limitations.iter().cloned());
     MoeWorkingSet {
         schema_version: MOE_MEMORY_SCHEMA_VERSION,
         architecture: layout.architecture,
@@ -149,10 +154,7 @@ pub fn analyze_moe(
             notes.push(layout.note);
             notes
         },
-        limitations: vec![
-            "no expert data is moved, pinned or evicted".to_string(),
-            "expert popularity is workload-dependent".to_string(),
-        ],
+        limitations,
     }
 }
 

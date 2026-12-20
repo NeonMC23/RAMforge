@@ -390,6 +390,140 @@ pub fn ensure_model_execution_supported(model: &GgufModel) -> Result<(), String>
     Ok(())
 }
 
+pub const CAPABILITY_ASSESSMENT_SCHEMA_VERSION: u32 = 1;
+
+/// Capability stages for one execution backend.
+///
+/// `implemented` and `validated` are deliberately separate fields: registry
+/// entries currently only claim implementations that also have validation
+/// evidence, but future entries can preserve the distinction. Model preflight
+/// is a per-model metadata check and is not a native load or execution claim.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackendCapabilityAssessment {
+    pub implemented: bool,
+    pub validated: bool,
+    pub model_preflight_available: bool,
+    pub model_preflight_reasons: Vec<String>,
+}
+
+/// Explicit distinction between metadata recognition, generic planning,
+/// architecture registration, backend implementation/validation claims and
+/// model-level execution preflight.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelCapabilityAssessment {
+    pub schema_version: u32,
+    pub architecture: Option<String>,
+    pub metadata_recognized: bool,
+    pub architecture_registered: bool,
+    pub generic_planning_supported: bool,
+    pub planning_scope: String,
+    pub legacy: BackendCapabilityAssessment,
+    pub forgecore: BackendCapabilityAssessment,
+    pub limitations: Vec<String>,
+}
+
+/// Assess a parsed model without loading payloads or touching the native
+/// backend. This is metadata-only and never upgrades an architecture into an
+/// execution or validation claim.
+pub fn capability_assessment(model: &GgufModel) -> ModelCapabilityAssessment {
+    let architecture = model.info().architecture;
+    let metadata_recognized = architecture
+        .as_deref()
+        .is_some_and(|name| !name.trim().is_empty());
+    let capability = architecture.as_deref().and_then(architecture_capability);
+    let architecture_registered = capability.is_some();
+    let unsupported_formats = unsupported_inference_tensor_formats(model);
+    let mut limitations = Vec::new();
+    if !metadata_recognized {
+        limitations.push(
+            "general.architecture metadata is absent or empty; only generic GGUF metadata handling is available"
+                .to_string(),
+        );
+    }
+    if !architecture_registered {
+        if let Some(name) = architecture.as_deref() {
+            limitations.push(format!(
+                "architecture '{name}' is not registered in RAMforge's capability registry; generic metadata inspection/planning remain available, but execution implementation and validation are not claimed"
+            ));
+        }
+    }
+    let legacy_implemented = capability.is_some_and(|entry| entry.legacy_run.is_supported());
+    let legacy_validated = legacy_implemented;
+    let forgecore_implemented = capability.is_some_and(|entry| entry.forgecore_run.is_supported());
+    let forgecore_validated = forgecore_implemented;
+
+    let mut legacy_reasons = Vec::new();
+    match architecture.as_deref() {
+        Some(name) => {
+            if let Err(reason) = ensure_execution_supported(name) {
+                legacy_reasons.push(reason);
+            }
+        }
+        None => legacy_reasons.push(
+            "general.architecture metadata is absent; legacy execution preflight cannot select an executor architecture"
+                .to_string(),
+        ),
+    }
+    if !unsupported_formats.is_empty() {
+        legacy_reasons.push(format!(
+            "legacy executor does not support tensor format(s): {}; supported formats: {}",
+            unsupported_formats.join(", "),
+            supported_inference_format_names().join(", ")
+        ));
+    }
+    let legacy_preflight_available = legacy_reasons.is_empty();
+
+    let mut forgecore_reasons = Vec::new();
+    match capability {
+        Some(entry) if entry.forgecore_run.is_supported() => {}
+        Some(entry) => forgecore_reasons.push(format!(
+            "forgeCORE/libllama execution is not validated for architecture '{}': {}",
+            entry.name, entry.notes
+        )),
+        None => forgecore_reasons.push(
+            "architecture is not in RAMforge's validated forgeCORE/libllama capability registry; native implementation/validation are not claimed"
+                .to_string(),
+        ),
+    }
+    let forgecore_preflight_available = forgecore_reasons.is_empty();
+    if forgecore_preflight_available {
+        limitations.push(
+            "forgeCORE/libllama preflight is architecture-level metadata admission only; tensor-type support is delegated to the pinned native backend and no native model load was performed"
+                .to_string(),
+        );
+    }
+    if !unsupported_formats.is_empty() {
+        limitations.push(format!(
+            "legacy-incompatible tensor format(s) reported: {}; forgeCORE/libllama tensor-type support is not inferred from RAMforge's legacy format list",
+            unsupported_formats.join(", ")
+        ));
+    }
+
+    ModelCapabilityAssessment {
+        schema_version: CAPABILITY_ASSESSMENT_SCHEMA_VERSION,
+        architecture,
+        metadata_recognized,
+        architecture_registered,
+        generic_planning_supported: true,
+        planning_scope:
+            "generic GGUF metadata planning only; execution preflight, implementation and validation are separate stages and estimates are not native allocations"
+                .to_string(),
+        legacy: BackendCapabilityAssessment {
+            implemented: legacy_implemented,
+            validated: legacy_validated,
+            model_preflight_available: legacy_preflight_available,
+            model_preflight_reasons: legacy_reasons,
+        },
+        forgecore: BackendCapabilityAssessment {
+            implemented: forgecore_implemented,
+            validated: forgecore_validated,
+            model_preflight_available: forgecore_preflight_available,
+            model_preflight_reasons: forgecore_reasons,
+        },
+        limitations,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
@@ -547,5 +681,64 @@ mod tests {
         assert!(support.is_forgecore_supported());
         assert_eq!(support.label(), "yes");
         assert!(ensure_model_execution_supported(&model).is_ok());
+    }
+
+    #[test]
+    fn test_capability_assessment_separates_recognition_planning_preflight_and_validation() {
+        let executable = model_with_tensor_type("qwen2", GgmlType::Q5_0);
+        let assessment = capability_assessment(&executable);
+        assert!(assessment.metadata_recognized);
+        assert!(assessment.architecture_registered);
+        assert!(assessment.generic_planning_supported);
+        assert!(assessment.legacy.implemented);
+        assert!(assessment.legacy.validated);
+        assert!(assessment.legacy.model_preflight_available);
+        assert!(assessment.forgecore.implemented);
+        assert!(assessment.forgecore.validated);
+        assert!(assessment.forgecore.model_preflight_available);
+
+        // Architecture-level validation is distinct from per-model preflight.
+        let unsupported_format = model_with_tensor_type("llama", GgmlType::Q4_1);
+        let assessment = capability_assessment(&unsupported_format);
+        assert!(assessment.architecture_registered);
+        assert!(assessment.legacy.implemented);
+        assert!(assessment.legacy.validated);
+        assert!(!assessment.legacy.model_preflight_available);
+        assert!(assessment
+            .legacy
+            .model_preflight_reasons
+            .iter()
+            .any(|reason| reason.contains("Q4_1")));
+        assert!(assessment.forgecore.model_preflight_available);
+
+        // Validated only through forgeCORE/libllama.
+        let gptneox = model_with_tensor_type("gptneox", GgmlType::Q8_0);
+        let assessment = capability_assessment(&gptneox);
+        assert!(!assessment.legacy.implemented);
+        assert!(!assessment.legacy.validated);
+        assert!(!assessment.legacy.model_preflight_available);
+        assert!(assessment.forgecore.implemented);
+        assert!(assessment.forgecore.validated);
+        assert!(assessment.forgecore.model_preflight_available);
+
+        // Unknown architecture: metadata recognized/generically plannable, but
+        // no implementation, validation, or execution preflight is claimed.
+        let unknown = model_with_tensor_type("nemochonk", GgmlType::MXFP4);
+        let assessment = capability_assessment(&unknown);
+        assert!(assessment.metadata_recognized);
+        assert!(!assessment.architecture_registered);
+        assert!(assessment.generic_planning_supported);
+        assert!(!assessment.legacy.implemented);
+        assert!(!assessment.legacy.validated);
+        assert!(!assessment.legacy.model_preflight_available);
+        assert!(!assessment.forgecore.implemented);
+        assert!(!assessment.forgecore.validated);
+        assert!(!assessment.forgecore.model_preflight_available);
+        assert!(assessment
+            .limitations
+            .iter()
+            .any(|note| note.contains("not registered")));
+        assert!(!model_execution_support(&unknown).is_legacy_supported());
+        assert!(!model_execution_support(&unknown).is_forgecore_supported());
     }
 }

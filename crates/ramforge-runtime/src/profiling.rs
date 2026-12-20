@@ -92,6 +92,18 @@ pub struct ModelProfile {
     pub embedding_length: Option<u64>,
     pub head_count: Option<u64>,
     pub head_count_kv: Option<u64>,
+    #[serde(default)]
+    pub head_count_kv_per_layer: Option<Vec<u64>>,
+    #[serde(default)]
+    pub head_count_per_layer: Option<Vec<u64>>,
+    #[serde(default)]
+    pub key_length: Option<u64>,
+    #[serde(default)]
+    pub value_length: Option<u64>,
+    #[serde(default)]
+    pub sliding_window: Option<u64>,
+    #[serde(default)]
+    pub non_kv_state: Vec<crate::model_architecture::NonKvStateMetadata>,
     pub context_max: Option<u64>,
     pub vocab_size: Option<u64>,
     pub tokenizer_model: Option<String>,
@@ -105,6 +117,34 @@ pub struct ModelProfile {
     pub routed_expert_bytes: Option<u64>,
     pub estimated_active_weight_bytes: Option<u64>,
     pub notes: Vec<String>,
+}
+
+impl ModelProfile {
+    /// Reconstruct the shared KV architecture view from this profile.
+    pub fn kv_architecture(&self) -> Result<crate::kv_intel::KvArchitecture, String> {
+        let metadata = crate::model_architecture::ModelArchitecture {
+            kind: self.kind,
+            architecture: self.architecture.clone(),
+            layer_count: self.layer_count,
+            head_count: self.head_count,
+            head_count_kv: self.head_count_kv,
+            head_count_kv_per_layer: self.head_count_kv_per_layer.clone(),
+            head_count_per_layer: self.head_count_per_layer.clone(),
+            key_length: self.key_length,
+            value_length: self.value_length,
+            sliding_window: self.sliding_window,
+            non_kv_state: self.non_kv_state.clone(),
+            embedding_length: self.embedding_length,
+            context_max: self.context_max,
+            expert_count: self.expert_count,
+            expert_used_count: self.expert_used_count,
+            routed_expert_fraction_bps: None,
+            provenance: "ModelProfile".to_string(),
+            notes: Vec::new(),
+            limitations: Vec::new(),
+        };
+        crate::kv_intel::KvArchitecture::from_architecture(&metadata, self.fingerprint.clone())
+    }
 }
 
 pub fn model_profile(model: &GgufModel) -> ModelProfile {
@@ -130,12 +170,31 @@ pub fn model_profile(model: &GgufModel) -> ModelProfile {
         })
         .collect();
     let experts = expert_accounting(model);
+    let storage = model.tensor_storage_summary();
     let mut notes = architecture.notes.clone();
+    notes.extend(
+        architecture
+            .limitations
+            .iter()
+            .map(|limitation| format!("metadata limitation: {limitation}")),
+    );
+    notes.extend(
+        storage
+            .limitations()
+            .iter()
+            .map(|limitation| format!("tensor storage: {limitation}")),
+    );
     if info.embedding_length.is_none() || info.head_count.is_none() {
         notes.push("attention shape metadata is incomplete".to_string());
     }
     if info.vocab_size.is_none() {
         notes.push("vocabulary size is unavailable from GGUF metadata".to_string());
+    }
+    if info.head_count_kv.is_none() && architecture.head_count_kv_per_layer.is_some() {
+        notes.push(
+            "per-layer attention.head_count_kv metadata is present; scalar profile head_count_kv is unavailable; use structured architecture metadata"
+                .to_string(),
+        );
     }
     if experts.routed_expert_bytes > 0 {
         notes.push(
@@ -157,6 +216,12 @@ pub fn model_profile(model: &GgufModel) -> ModelProfile {
         embedding_length: info.embedding_length,
         head_count: info.head_count,
         head_count_kv: info.head_count_kv,
+        head_count_kv_per_layer: architecture.head_count_kv_per_layer.clone(),
+        head_count_per_layer: architecture.head_count_per_layer.clone(),
+        key_length: architecture.key_length,
+        value_length: architecture.value_length,
+        sliding_window: architecture.sliding_window,
+        non_kv_state: architecture.non_kv_state.clone(),
         context_max: info.context_length,
         vocab_size: info.vocab_size.map(|value| value as u64),
         tokenizer_model: info.tokenizer_model,

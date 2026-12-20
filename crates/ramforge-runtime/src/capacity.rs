@@ -28,6 +28,11 @@ pub struct ExpertAccounting {
     /// This is an arithmetic lower bound for a decode step, not a residency
     /// observation and not a complete peak-memory figure.
     pub estimated_active_weight_bytes: Option<u64>,
+    /// Count of tensors whose byte length was unavailable. Totals cover known
+    /// byte lengths only; active estimates are withheld when relevant unknown
+    /// tensor lengths could change them.
+    #[serde(default)]
+    pub unknown_tensor_byte_lengths: usize,
     pub scope: String,
 }
 
@@ -37,10 +42,24 @@ pub fn expert_accounting(model: &GgufModel) -> ExpertAccounting {
     let mut routed = 0u64;
     let mut shared = 0u64;
     let mut routed_tensors = 0usize;
+    let mut unknown_tensor_byte_lengths = 0usize;
+    let mut routed_unknown = false;
+    let mut shared_unknown = false;
+    let mut other_unknown = false;
     for tensor in &model.tensors {
-        let bytes = tensor.byte_length.unwrap_or(0);
-        total = total.saturating_add(bytes);
         let name = tensor.name.as_str();
+        let Some(bytes) = tensor.byte_length else {
+            unknown_tensor_byte_lengths += 1;
+            if name.contains("_shexp") || name.contains("shared_expert") {
+                shared_unknown = true;
+            } else if name.contains("_exps") || name.contains(".expert") {
+                routed_unknown = true;
+            } else {
+                other_unknown = true;
+            }
+            continue;
+        };
+        total = total.saturating_add(bytes);
         if name.contains("_shexp") || name.contains("shared_expert") {
             shared = shared.saturating_add(bytes);
         } else if name.contains("_exps") || name.contains(".expert") {
@@ -56,7 +75,7 @@ pub fn expert_accounting(model: &GgufModel) -> ExpertAccounting {
         .map(|(count, used)| {
             u32::try_from(used.saturating_mul(10_000) / count).unwrap_or(u32::MAX)
         });
-    let active_expert = if routed > 0 {
+    let active_expert = if routed > 0 && !routed_unknown {
         info.expert_count
             .filter(|count| *count > 1)
             .zip(info.expert_used_count)
@@ -64,8 +83,21 @@ pub fn expert_accounting(model: &GgufModel) -> ExpertAccounting {
     } else {
         None
     };
-    let active_weight =
-        active_expert.map(|active| other.saturating_add(shared).saturating_add(active));
+    let active_weight = active_expert.and_then(|active| {
+        if shared_unknown || other_unknown {
+            None
+        } else {
+            Some(other.saturating_add(shared).saturating_add(active))
+        }
+    });
+    let mut scope = format!(
+        "metadata-derived estimate from {routed_tensors} routed-expert tensors; not a native allocation, residency proof, or guarantee of routing locality"
+    );
+    if unknown_tensor_byte_lengths > 0 {
+        scope.push_str(&format!(
+            "; {unknown_tensor_byte_lengths} tensor(s) have unknown byte length and are excluded from attributed totals"
+        ));
+    }
     ExpertAccounting {
         total_tensor_bytes: total,
         routed_expert_bytes: routed,
@@ -76,9 +108,8 @@ pub fn expert_accounting(model: &GgufModel) -> ExpertAccounting {
         routed_expert_fraction_bps: fraction,
         estimated_active_expert_bytes: active_expert,
         estimated_active_weight_bytes: active_weight,
-        scope: format!(
-            "metadata-derived estimate from {routed_tensors} routed-expert tensors; not a native allocation, residency proof, or guarantee of routing locality"
-        ),
+        unknown_tensor_byte_lengths,
+        scope,
     }
 }
 
@@ -156,5 +187,22 @@ mod tests {
         assert_eq!(accounting.routed_expert_bytes, 0);
         assert_eq!(accounting.estimated_active_expert_bytes, None);
         assert_eq!(accounting.estimated_active_weight_bytes, None);
+        assert_eq!(accounting.unknown_tensor_byte_lengths, 0);
+    }
+
+    #[test]
+    fn unknown_byte_lengths_withhold_active_estimates() {
+        let mut model = model(&[
+            ("blk.0.attn_q.weight", 100),
+            ("blk.1.ffn_gate_exps.weight", 640),
+            ("blk.1.ffn_down_exps.weight", 640),
+        ]);
+        model.tensors[2].byte_length = None;
+        let accounting = expert_accounting(&model);
+        assert_eq!(accounting.unknown_tensor_byte_lengths, 1);
+        assert_eq!(accounting.routed_expert_bytes, 640);
+        assert_eq!(accounting.estimated_active_expert_bytes, None);
+        assert_eq!(accounting.estimated_active_weight_bytes, None);
+        assert!(accounting.scope.contains("unknown byte length"));
     }
 }

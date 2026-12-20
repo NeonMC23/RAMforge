@@ -172,6 +172,98 @@ impl GgufModel {
         }
         Some(total)
     }
+
+    /// Structural consistency summary of tensor payload accounting.
+    ///
+    /// This is metadata arithmetic over descriptors only: it does not read
+    /// payload bytes, claim native allocation, or account for runtime buffers.
+    pub fn tensor_storage_summary(&self) -> TensorStorageSummary {
+        let known: Vec<(u64, u64)> = self
+            .tensors
+            .iter()
+            .filter_map(|tensor| {
+                let len = tensor.byte_length?;
+                tensor
+                    .file_offset
+                    .checked_add(len)
+                    .map(|end| (tensor.file_offset, end))
+            })
+            .collect();
+        let planned_known = known.len();
+        let mut sorted = known;
+        sorted.sort_unstable();
+        let mut overlapping_range_pairs = 0usize;
+        let mut previous_end: Option<u64> = None;
+        for (start, end) in &sorted {
+            if let Some(previous) = previous_end {
+                if *start < previous {
+                    overlapping_range_pairs += 1;
+                }
+                previous_end = Some(previous.max(*end));
+            } else {
+                previous_end = Some(*end);
+            }
+        }
+        let max_tensor_end_offset = sorted.iter().map(|(_, end)| *end).max();
+        let exceeds_file_size = max_tensor_end_offset.is_some_and(|end| end > self.file_size);
+        let total_known_tensor_bytes = self
+            .tensors
+            .iter()
+            .filter_map(|tensor| tensor.byte_length)
+            .try_fold(0u64, |total, bytes| total.checked_add(bytes));
+        let tensors_with_unknown_byte_length = self.tensors.len().saturating_sub(planned_known);
+        let total_known_tensor_bytes = total_known_tensor_bytes.unwrap_or(0);
+        let consistent = tensors_with_unknown_byte_length == 0
+            && !exceeds_file_size
+            && overlapping_range_pairs == 0;
+        TensorStorageSummary {
+            tensor_count: self.tensors.len(),
+            tensors_with_known_byte_length: planned_known,
+            tensors_with_unknown_byte_length,
+            total_known_tensor_bytes,
+            file_size: self.file_size,
+            max_tensor_end_offset,
+            exceeds_file_size,
+            overlapping_range_pairs,
+            consistent,
+        }
+    }
+}
+
+/// Structural descriptor-level tensor payload accounting summary.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TensorStorageSummary {
+    pub tensor_count: usize,
+    pub tensors_with_known_byte_length: usize,
+    pub tensors_with_unknown_byte_length: usize,
+    pub total_known_tensor_bytes: u64,
+    pub file_size: u64,
+    pub max_tensor_end_offset: Option<u64>,
+    pub exceeds_file_size: bool,
+    pub overlapping_range_pairs: usize,
+    pub consistent: bool,
+}
+
+impl TensorStorageSummary {
+    pub fn limitations(&self) -> Vec<String> {
+        let mut notes = Vec::new();
+        if self.tensors_with_unknown_byte_length > 0 {
+            notes.push(format!(
+                "{} tensor(s) have unknown byte length",
+                self.tensors_with_unknown_byte_length
+            ));
+        }
+        if self.exceeds_file_size {
+            notes.push("tensor ranges extend past the model file size".to_string());
+        }
+        if self.overlapping_range_pairs > 0 {
+            notes.push(format!(
+                "{} overlapping tensor range pair(s) detected",
+                self.overlapping_range_pairs
+            ));
+        }
+        notes
+    }
 }
 
 /// Generic inspection summary derived from GGUF metadata. Execution-specific
@@ -203,5 +295,81 @@ pub fn align_offset(offset: u64, alignment: u64) -> u64 {
         offset
     } else {
         offset + (alignment - remainder)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::GgmlType;
+
+    fn descriptor(name: &str, file_offset: u64, byte_length: Option<u64>) -> TensorDescriptor {
+        TensorDescriptor {
+            name: name.to_string(),
+            dimensions: vec![4],
+            ggml_type: GgmlType::F32,
+            offset: file_offset,
+            file_offset,
+            byte_length,
+            num_elements: 4,
+        }
+    }
+
+    #[test]
+    fn tensor_storage_summary_tracks_consistency_overlaps_and_unknowns() {
+        let base = GgufModel {
+            path: PathBuf::from("/models/test.gguf"),
+            file_size: 200,
+            version: 3,
+            metadata: BTreeMap::new(),
+            tensors: vec![
+                descriptor("a", 0, Some(100)),
+                descriptor("b", 100, Some(100)),
+            ],
+            alignment: 32,
+            data_start_offset: 0,
+        };
+        let summary = base.tensor_storage_summary();
+        assert!(summary.consistent);
+        assert_eq!(summary.total_known_tensor_bytes, 200);
+        assert_eq!(summary.overlapping_range_pairs, 0);
+        assert!(!summary.exceeds_file_size);
+        assert_eq!(summary.tensors_with_unknown_byte_length, 0);
+
+        let overlapping = GgufModel {
+            tensors: vec![
+                descriptor("a", 0, Some(100)),
+                descriptor("b", 50, Some(100)),
+            ],
+            ..base.clone()
+        };
+        let summary = overlapping.tensor_storage_summary();
+        assert!(!summary.consistent);
+        assert_eq!(summary.overlapping_range_pairs, 1);
+        assert!(summary
+            .limitations()
+            .iter()
+            .any(|note| note.contains("overlapping")));
+
+        let exceeds = GgufModel {
+            file_size: 120,
+            ..overlapping
+        };
+        let summary = exceeds.tensor_storage_summary();
+        assert!(summary.exceeds_file_size);
+        assert!(summary
+            .limitations()
+            .iter()
+            .any(|note| note.contains("past the model file size")));
+
+        let unknown = GgufModel {
+            tensors: vec![descriptor("a", 0, Some(100)), descriptor("b", 100, None)],
+            ..base
+        };
+        let summary = unknown.tensor_storage_summary();
+        assert!(!summary.consistent);
+        assert_eq!(summary.tensors_with_known_byte_length, 1);
+        assert_eq!(summary.tensors_with_unknown_byte_length, 1);
+        assert_eq!(summary.total_known_tensor_bytes, 100);
     }
 }

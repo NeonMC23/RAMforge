@@ -765,6 +765,13 @@ mod tests {
             routed_expert_fraction_bps: None,
             provenance: "test".to_string(),
             notes: Vec::new(),
+            head_count_kv_per_layer: None,
+            head_count_per_layer: None,
+            key_length: None,
+            value_length: None,
+            sliding_window: None,
+            non_kv_state: Vec::new(),
+            limitations: Vec::new(),
         });
         let plan = RuntimePlan::resolve(
             &machine,
