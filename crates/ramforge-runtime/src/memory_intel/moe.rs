@@ -182,21 +182,21 @@ mod tests {
         for layer in 0..2 {
             tensors.push(TensorDescriptor {
                 name: format!("blk.{layer}.ffn_gate_exps.weight"),
-                dimensions: vec![8, 8],
+                dimensions: vec![8, 8, 8],
                 ggml_type: GgmlType::F32,
                 offset: 0,
                 file_offset: 0,
                 byte_length: Some(1_600),
-                num_elements: 64,
+                num_elements: 512,
             });
             tensors.push(TensorDescriptor {
                 name: format!("blk.{layer}.ffn_up_exps.weight"),
-                dimensions: vec![8, 8],
+                dimensions: vec![8, 8, 8],
                 ggml_type: GgmlType::F32,
                 offset: 0,
                 file_offset: 0,
                 byte_length: Some(1_600),
-                num_elements: 64,
+                num_elements: 512,
             });
         }
         GgufModel {

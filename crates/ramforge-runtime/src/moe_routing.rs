@@ -19,9 +19,10 @@ pub const MOE_ROUTING_SCHEMA_VERSION: u32 = 1;
 
 /// Validated expert-axis and byte-slice geometry for one routed tensor.
 ///
-/// GGUF tensors whose expert axis is not the contiguous outermost non-singleton
-/// dimension are rejected rather than sliced as if contiguous. Trailing
-/// singleton dimensions are ignored when locating that axis.
+/// Native routed-expert tensors use `ne[2] == expert_count` with any trailing
+/// dimensions (for example `ne[3]`) equal to 1, so each expert occupies a
+/// contiguous `bytes / expert_count` slice. Other layouts are rejected rather
+/// than sliced as if contiguous.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExpertTensorGeometry {
     pub expert_axis: usize,
@@ -33,6 +34,9 @@ pub struct ExpertTensorGeometry {
 
 /// Resolve and validate a routed expert tensor's layout from GGUF dimensions
 /// and byte length. This is metadata-only and does not claim native allocation.
+///
+/// The pinned native convention is `ne[2] == expert_count` with `ne[3] == 1`
+/// (3D or 4D tensors; any dimensions after `ne[2]` must be singleton).
 pub fn expert_tensor_geometry(
     tensor: &TensorDescriptor,
     expert_count: u64,
@@ -43,37 +47,33 @@ pub fn expert_tensor_geometry(
             tensor.name
         ));
     }
-    if tensor.dimensions.is_empty() {
+    if tensor.dimensions.len() < 3 {
         return Err(format!(
-            "tensor '{}' has no dimensions; expert layout is unsupported",
-            tensor.name
+            "tensor '{}' dimensions {:?} have fewer than 3 dimensions; native MoE expert layout requires expert axis ne[2] == expert_count and trailing singleton dimensions; per-expert slicing is unsupported for this layout",
+            tensor.name, tensor.dimensions
         ));
     }
-    let mut significant = tensor.dimensions.len();
-    while significant > 0 && tensor.dimensions[significant - 1] == 1 {
-        significant -= 1;
-    }
-    let trailing_singleton_dimensions = tensor.dimensions.len() - significant;
-    if significant == 0 {
+    let trailing = &tensor.dimensions[3..];
+    if trailing.iter().any(|dimension| *dimension != 1) {
         return Err(format!(
-            "tensor '{}' dimensions {:?} contain no non-singleton expert axis for expert_count {}",
-            tensor.name, tensor.dimensions, expert_count
+            "tensor '{}' dimensions {:?} have a non-singleton dimension after expert axis ne[2]; native MoE expert layout requires trailing dimensions equal to 1; per-expert slicing is unsupported for this layout",
+            tensor.name, tensor.dimensions
         ));
     }
-    let axis = significant - 1;
+    let axis = 2usize;
     if tensor.dimensions[axis] != expert_count {
         if let Some(other_axis) = tensor.dimensions[..axis]
             .iter()
             .position(|dimension| *dimension == expert_count)
         {
             return Err(format!(
-                "tensor '{}' has expert count {} at dimension {} but not at the contiguous outermost non-singleton dimension {} (dimensions {:?}); per-expert slicing is unsupported for this layout",
-                tensor.name, expert_count, other_axis, axis, tensor.dimensions
+                "tensor '{}' has expert_count {} at dimension {} but native MoE expert convention requires contiguous expert axis ne[2] (dimensions {:?}); per-expert slicing is unsupported for this layout",
+                tensor.name, expert_count, other_axis, tensor.dimensions
             ));
         }
         return Err(format!(
-            "tensor '{}' dimensions {:?} contain no axis equal to expert_count {}; expert layout is unsupported",
-            tensor.name, tensor.dimensions, expert_count
+            "tensor '{}' dimensions {:?} have ne[2]={} which disagrees with expert_count {}; native MoE expert convention requires ne[2] == expert_count; per-expert slicing is unsupported for this layout",
+            tensor.name, tensor.dimensions, tensor.dimensions[axis], expert_count
         ));
     }
     let bytes = tensor.byte_length.ok_or_else(|| {
@@ -94,7 +94,7 @@ pub fn expert_tensor_geometry(
     Ok(ExpertTensorGeometry {
         expert_axis: axis,
         expert_count,
-        trailing_singleton_dimensions,
+        trailing_singleton_dimensions: trailing.len(),
         non_expert_dimensions: tensor.dimensions[..axis].to_vec(),
         per_expert_bytes: bytes / expert_count,
     })
@@ -258,7 +258,7 @@ pub fn expert_layout(model: &GgufModel) -> ExpertLayout {
         total_routed_expert_bytes,
         total_shared_expert_bytes,
         total_other_bytes,
-        note: "GGUF tensor-name/byte arithmetic; per-expert sizes require validated outermost non-singleton expert-axis geometry and are not native allocations"
+        note: "GGUF tensor-name/byte arithmetic; per-expert sizes require validated native ne[2] expert-axis geometry and are not native allocations"
             .to_string(),
         limitations,
     }
@@ -292,12 +292,11 @@ pub struct ExpertByteRange {
 
 /// Compute per-expert byte ranges for the selected experts in one layer.
 ///
-/// The expert axis must be the contiguous outermost non-singleton GGUF tensor
-/// dimension (trailing singleton dimensions are ignored) and the tensor byte
-/// length must divide evenly by `expert_count`. Non-contiguous or ambiguous
-/// layouts are rejected instead of being sliced as if contiguous. The result
-/// is file-backed metadata only; the pinned native API still operates on whole
-/// tensor indices.
+/// The native MoE layout requires the expert axis at `ne[2]` (`dimensions[2]`)
+/// with trailing singleton dimensions and a tensor byte length divisible by
+/// `expert_count`. Other layouts are rejected instead of being sliced as if
+/// contiguous. The result is file-backed metadata only; the pinned native API
+/// still operates on whole tensor indices.
 pub fn expert_byte_ranges(
     model: &GgufModel,
     mappings: &[crate::TensorMappingInfo],
@@ -1122,21 +1121,45 @@ mod tests {
         assert_eq!(geometry.trailing_singleton_dimensions, 1);
         assert_eq!(geometry.non_expert_dimensions, vec![32, 4]);
         assert_eq!(geometry.per_expert_bytes, 68);
+        // Three-dimensional native layout with ne[2] == experts is also valid.
+        let three_d = TensorDescriptor {
+            dimensions: vec![32, 8, 4],
+            ..trailing.clone()
+        };
+        let geometry = expert_tensor_geometry(&three_d, 4).unwrap();
+        assert_eq!(geometry.expert_axis, 2);
+        assert_eq!(geometry.trailing_singleton_dimensions, 0);
+        assert_eq!(geometry.non_expert_dimensions, vec![32, 8]);
 
         let noncontiguous = TensorDescriptor {
             dimensions: vec![4, 32, 8, 1],
             ..trailing.clone()
         };
         let error = expert_tensor_geometry(&noncontiguous, 4).unwrap_err();
-        assert!(error.contains("not at the contiguous outermost non-singleton dimension"));
+        assert!(error.contains("ne[2]"));
         assert!(error.contains("unsupported"));
+
+        let non_singleton_trailing = TensorDescriptor {
+            dimensions: vec![4, 32, 4, 2],
+            ..trailing.clone()
+        };
+        let error = expert_tensor_geometry(&non_singleton_trailing, 4).unwrap_err();
+        assert!(error.contains("trailing dimensions equal to 1"));
+
+        let two_dimensional = TensorDescriptor {
+            dimensions: vec![32, 4],
+            ..trailing.clone()
+        };
+        let error = expert_tensor_geometry(&two_dimensional, 4).unwrap_err();
+        assert!(error.contains("fewer than 3 dimensions"));
 
         let missing_axis = TensorDescriptor {
             dimensions: vec![32, 8, 2, 1],
             ..trailing.clone()
         };
         let error = expert_tensor_geometry(&missing_axis, 4).unwrap_err();
-        assert!(error.contains("contain no axis equal to expert_count 4"));
+        assert!(error.contains("ne[2]=2"));
+        assert!(error.contains("disagrees with expert_count 4"));
 
         let unknown_length = TensorDescriptor {
             byte_length: None,
@@ -1179,7 +1202,8 @@ mod tests {
             file_size: Some(1000),
         }];
         let error = expert_byte_ranges(&model, &mappings, 3, &[0]).unwrap_err();
-        assert!(error.contains("contiguous"));
+        assert!(error.contains("ne[2]"));
+        assert!(error.contains("unsupported"));
     }
 
     #[test]
