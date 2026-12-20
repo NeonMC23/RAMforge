@@ -345,6 +345,8 @@ Before claiming a run can execute, N3 must implement and record a fail-closed ad
 
 **Handoff issued:** RAMforge issue #21 `[Coordination → forgeCORE] N2 NemoChonk execution gap analysis & implementation design — provider/native requirements and questions` (Project #6 item `PVTI_lAHOBCifs84BwXpczhTRVXk`, Cross-repository/Shared/MoE/Architecture/High, N2 milestone, OPEN pending response). **No forgeCORE change, pin change, native patch or implementation is requested or authorized by the handoff.**
 
+**Counterpart coordination observed:** forgeCORE independently established its N2 native/provider investigation issue #9 (`https://github.com/NeonMC23/forgeCORE/issues/9`, Project #6 item `PVTI_lAHOBCifs84BwXpczhTRSYA`, active/open at N2 close; investigation/design only, no source/API/ABI/native/pin changes authorized or made). Its planned deliverable is a forgeCORE-only execution-path/MXFP4/expert/streaming/lifecycle design report; no factual response or design report from that counterpart was available when this RAMforge N2 report was finalized. Handoff #21 is linked to the counterpart investigation; N2 design does not block on its response, but N2-I/N2-P/N3 do.
+
 **Concrete provider questions / requested factual input:**
 
 1. **Q1 Upstream check:** Does any newer upstream llama.cpp/ggml revision already implement `nemochonk` and `tekken-num3`? If yes: candidate SHA(s), patch/native manifest, validation evidence and known limitations. If no: confirm provider-owned implementation at the pin is required.
@@ -392,7 +394,7 @@ Before claiming a run can execute, N3 must implement and record a fail-closed ad
 - **Coordination structure:**
   - N2 RAMforge tracking issue #20 (`https://github.com/NeonMC23/RAMforge/issues/20`, Project item `PVTI_lAHOBCifs84BwXpczhTRQjo`).
   - N2 shared campaign parent Project #6 item `PVTI_lAHOBCifs84BwXpczhTRQkQ`.
-  - Provider/native coordination handoff issue #21 (`https://github.com/NeonMC23/RAMforge/issues/21`, Project item `PVTI_lAHOBCifs84BwXpczhTRVXk`, OPEN pending response).
+  - Provider/native coordination handoff issue #21 (`https://github.com/NeonMC23/RAMforge/issues/21`, Project item `PVTI_lAHOBCifs84BwXpczhTRVXk`, OPEN pending response); counterpart forgeCORE N2 investigation issue #9 (`https://github.com/NeonMC23/forgeCORE/issues/9`, Project item `PVTI_lAHOBCifs84BwXpczhTRSYA`, active/open at N2 finalization).
   - Hub Project #6 README updated with N2 design-complete entry, repository/roadmap/journal state and open handoff.
 - **State separation:** N2 design complete = docs/coordination only; provider/native implementation and pin adoption remain not authorized; NemoChonk remains unregistered/unimplemented/unvalidated/non-executable; N3 first bounded inference remains not started/blocked; async pipeline/overlap/production remain NO-GO; historical 177B target retained as subsequent.
 
