@@ -85,10 +85,11 @@ without access to historical conversations.
 
 > **N1 generalized metadata & admission hardening (2026-12-20 — implemented
 > and tested RAMforge-only; no architecture-specific execution support):**
-> code commit `5d93e4bda5582ab68890d67f1d513a52b75db517` hardens generic
+> code commits `5d93e4b` + `50fb8b0` harden generic
 > format geometry/physical storage accounting (exact MXFP4 17-byte block
 > geometry, storage consistency summary), MoE expert-axis/layout validation
-> (trailing singleton dimensions accepted; non-contiguous/ambiguous rejected),
+> aligned to provider-confirmed native `ne[2]` (3D/4D trailing-singleton
+> layouts accepted; non-`ne[2]`/non-contiguous/ambiguous rejected),
 > structured per-layer KV + explicit K/V + SSM/indexer metadata, shared
 > inspect/plan/memory/forecast KV accounting with native padding and explicit
 > unknowns, and staged capability assessment (metadata recognition,
@@ -97,7 +98,9 @@ without access to historical conversations.
 > 0 failed / 138 ignored** parallel and serial; synthetic fixture and
 > metadata-only CLI regression checks pass; N0 NemoChonk regressions corrected
 > (consistent storage, catalog succeeds with corrected bytes, KV honestly
-> unknown, execution still unsupported). No full-model load/inference, no
+> unknown, execution still unsupported). forgeCORE counterpart audit (`0f254cb6`,
+> issue #8) confirmed the native MXFP4/expert-axis/KV/capability facts and no
+> provider change required. No full-model load/inference, no
 > forgeCORE/pin/native change; N2/N3 remain **NOT STARTED / NOT AUTHORIZED**;
 > manual validation **NOT TESTED**. Report:
 > [`docs/research/N1_METADATA_ADMISSION_HARDENING_2026-12-20/README.md`](../research/N1_METADATA_ADMISSION_HARDENING_2026-12-20/README.md);
@@ -2163,7 +2166,8 @@ defined in `VALIDATION_STRATEGY.md`; no gate has passed.
 
 - **Status:** N0 metadata characterization complete (research/docs only);
   **N1 generic metadata/admission hardening implemented and tested**
-  (`5d93e4bda5582ab68890d67f1d513a52b75db517`, 2026-12-20); **N2/N3 proposed —
+  (`5d93e4bda5582ab68890d67f1d513a52b75db517` +
+  `50fb8b0b6f515f39f8895f0936e815a138caccd2`, 2026-12-20); **N2/N3 proposed —
   NOT STARTED**; no inference attempted.
 - **Priority:** P1 (planning/architecture ordering; N1 implementation complete
   for generic RAMforge scope; no N2/N3 authorization)
@@ -2172,8 +2176,8 @@ defined in `VALIDATION_STRATEGY.md`; no gate has passed.
   is the primary upcoming MoE target; 177B remains subsequent (R10-C-08). N0
   metadata-only characterization completed 2026-12-20. N1 completed generic
   RAMforge-only hardening: exact MXFP4 17-byte format geometry/physical
-  storage summary, shared MoE expert-axis/layout validation and corrected
-  catalog/byte arithmetic, structured per-layer KV + explicit K/V +
+  storage summary, shared native-`ne[2]` MoE expert-axis/layout validation and
+  corrected catalog/byte arithmetic, structured per-layer KV + explicit K/V +
   SSM/indexer metadata, consistent inspect/plan/memory/forecast KV accounting
   with native padding and explicit unknowns, and staged capability assessment;
   N0 NemoChonk metadata regressions corrected while execution remains

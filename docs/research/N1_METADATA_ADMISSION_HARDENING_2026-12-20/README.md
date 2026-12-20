@@ -1,11 +1,12 @@
 # N1 — Generalized metadata & admission hardening (2026-12-20)
 
-**Campaign:** `N1-GENERALIZED-METADATA-ADMISSION-HARDENING` (RAMforge repository only)  
-**Status:** **implementation and tests complete for RAMforge scope**; N2 provider/native work and N3 first real inference remain **NOT STARTED / NOT AUTHORIZED**  
-**Baseline:** `main` `0b9f38fcc17650a8a9b9d44a089d71708917f921` (N0 docs)  
-**N1 code commit:** `5d93e4bda5582ab68890d67f1d513a52b75db517` — `feat(metadata): harden generic geometry, KV and capability admission (N1)`  
-**Dependency pin:** forgeCORE `55166f98327187c45be245c7b734e90555ab2192` unchanged; verified pinned native tree 13 patches / 29 files at upstream `v0.5.0` `7fe450e19305b828c199d602c23a8337aaa1f03b`; no native rebuild or patch change  
-**Scope non-claims:** no NemoChonk-specific execution support, no full-model load, no inference/decode, no model file changes, no forgeCORE/Studio/root/llama.cpp edits, no performance or manual hardware validation claim.  
+**Campaign:** `N1-GENERALIZED-METADATA-ADMISSION-HARDENING` (RAMforge repository only)
+**Status:** **implementation and tests complete for RAMforge scope**; N2 provider/native work and N3 first real inference remain **NOT STARTED / NOT AUTHORIZED**
+**Baseline:** `main` `0b9f38fcc17650a8a9b9d44a089d71708917f921` (N0 docs)
+**N1 code commits:** `5d93e4bda5582ab68890d67f1d513a52b75db517` — `feat(metadata): harden generic geometry, KV and capability admission (N1)`; `50fb8b0b6f515f39f8895f0936e815a138caccd2` — `fix(metadata): align expert layout validation with native ne[2] convention`
+**Dependency pin:** forgeCORE `55166f98327187c45be245c7b734e90555ab2192` unchanged; verified pinned native tree 13 patches / 29 files at upstream `v0.5.0` `7fe450e19305b828c199d602c23a8337aaa1f03b`; no native rebuild or patch change
+**Counterpart audit:** forgeCORE read-only audit `N1-NATIVE-CONTRACT-METADATA-CAPABILITY-AUDIT` (public `0f254cb6f3dcf61e9781e78e48ed8bf220533bee`; issue #8 closed/Done; response comment on RAMforge #19 `#issuecomment-7891313878`) confirmed the format/expert/KV/capability facts and reported no provider change required; no RAMforge files were modified by forgeCORE.
+**Scope non-claims:** no NemoChonk-specific execution support, no full-model load, no inference/decode, no model file changes, no forgeCORE/Studio/root/llama.cpp edits, no performance or manual hardware validation claim.
 **Manual validation:** **NOT TESTED**
 
 ## 1. Outcome
@@ -28,9 +29,10 @@ Generic metadata, tensor-geometry, MoE layout, KV/non-KV metadata, memory-estima
    - Product effect: 56 MXFP4 routed tensors in the N0 artifact were overcounted by 2,818,572,288 bytes, reported payload exceeded file size and tensor ranges overlapped.
 
 2. **MoE expert-axis assumption.**
-   - `crates/ramforge-runtime/src/weight_streaming.rs` compared `descriptor.dimensions.last()` to `expert_count`; 4D expert tensors with a trailing singleton (`[4096, 768, 512, 1]`) failed even though the expert axis is the contiguous outermost non-singleton dimension (`ne[2]`).
+   - `crates/ramforge-runtime/src/weight_streaming.rs` compared `descriptor.dimensions.last()` to `expert_count`; 4D expert tensors with a trailing singleton (`[4096, 768, 512, 1]`) failed even though native routed layout uses `ne[2] == n_expert` with trailing `ne[3] == 1`.
    - `crates/ramforge-runtime/src/moe_routing.rs` computed per-expert byte ranges by dividing byte length by expert count without validating the axis, and documented the expert dimension as always outermost.
    - `crates/ramforge-runtime/src/cuda_dynamic_expert.rs` had a separate ad-hoc dimension check. Unsupported/non-contiguous layouts were not uniformly rejected.
+   - forgeCORE's N1 counterpart audit independently confirmed the native pinned convention (`ne[2] == n_expert`, trailing `ne[3] == 1`, contiguous, `ne[0]`/`ne[1]` non-expert dimensions); follow-up code commit `50fb8b0` aligns RAMforge's shared resolver exactly to `ne[2]` rather than accepting arbitrary 2D/outermost layouts.
 
 3. **Scalar-only KV metadata and duplicated KV formulas.**
    - `crates/ramforge-core/src/model.rs` read `attention.head_count_kv` as `Option<u64>`, silently returning `None` for per-layer arrays.
@@ -60,11 +62,12 @@ Generic metadata, tensor-geometry, MoE layout, KV/non-KV metadata, memory-estima
 
 ### 3.2 Generic MoE expert-axis/layout handling
 
-- Added `ExpertTensorGeometry` and `expert_tensor_geometry(tensor, expert_count)` in `moe_routing.rs`:
-  - trims trailing singleton dimensions before locating the axis;
-  - requires the expert axis to be the contiguous outermost non-singleton dimension;
-  - rejects missing axes, non-contiguous expert axes, unknown byte lengths, zero byte lengths and non-divisible byte lengths with precise errors;
-  - records trailing-singleton count, non-expert dimensions and validated per-expert bytes.
+- Added `ExpertTensorGeometry` and `expert_tensor_geometry(tensor, expert_count)` in `moe_routing.rs`, aligned by follow-up commit `50fb8b0` with provider-confirmed native `ne[2]` convention:
+  - requires at least 3 dimensions and `dimensions[2] == expert_count`;
+  - requires all trailing dimensions (`ne[3]` and beyond) to equal 1 (3D or 4D trailing-singleton layouts);
+  - rejects missing/wrong `ne[2]`, non-singleton trailing dimensions, unknown byte lengths, zero byte lengths and non-divisible byte lengths with precise errors;
+  - records `expert_axis=2`, trailing-singleton count, `ne[0..2]` non-expert dimensions and validated per-expert bytes.
+  - Existing synthetic tests with 2D expert fixtures were updated to native 3D `ne[2]` shapes; no real supported architecture regression was found.
 - `weight_streaming::resolve_weight_unit` (and therefore `ExpertCatalog`/expert cache) uses the shared resolver instead of checking `dimensions.last()`.
 - `moe_routing::expert_layout` validates routed tensors, accumulates validated per-expert bytes, leaves `per_expert_bytes=None` when layout/length validation fails, and exposes `limitations` per layer and overall.
 - `moe_routing::expert_byte_ranges` uses the resolver and rejects non-contiguous/unsupported layouts.
@@ -110,13 +113,23 @@ Generic metadata, tensor-geometry, MoE layout, KV/non-KV metadata, memory-estima
 - Surfaced in `inspect` and `plan` JSON (`capability_assessment`), human inspect/plan output, and a capability-stage legend in `support`.
 - **Compatibility note:** current capability registry entries carry validated execution claims, so `implemented` and `validated` fields are equal for existing entries; unregistered/inspect-only architectures report both false and explicit reasons. The fields are separate to preserve the distinction for future evidence states without inventing an implemented-but-unvalidated claim now.
 
+### 3.6 forgeCORE counterpart audit alignment
+
+forgeCORE's independent read-only audit (issue #8, public docs commit `0f254cb6f3dcf61e9781e78e48ed8bf220533bee`, response on RAMforge #19 `#issuecomment-7891313878`) confirmed:
+
+- **Q1/MXFP4:** pinned native `GGML_TYPE_MXFP4=39`, `QK_MXFP4=32`, `block_mxfp4` is 17 bytes (1 E8M0 scale + 16 packed bytes); no alternate/versioned MXFP4 block layout was found; NVFP4 is a separate type (`id 40`, 64 values / 36 bytes) and must not be conflated with MXFP4. RAMforge's 17-byte exact table matches; no provider change requested.
+- **Q2/expert axis:** native routed-tensor convention is `ne[2] == n_expert`, `ne[3] == 1`, contiguous, `slice_bytes = tensor_bytes / n_expert`; `ne[2]` is the expert axis, not `ne[3]`/last dimension. `Model::expert_tensors()` requires a loaded native model and there is no metadata-only provider helper; pinned native has no `nemochonk` architecture support and CUDA validated dtypes exclude MXFP4. RAMforge follow-up `50fb8b0` aligns generic layout validation to this convention.
+- **Q3/per-layer KV & non-KV state:** forgeCORE public model getters expose layer-0 scalar values only and no per-layer KV/head-dim/SSM/indexer/hybrid state geometry; its GGUF inspector does not represent MXFP4/Q5_0. Provider confirms there are no authoritative provider/native semantics for NemoChonk hybrid KV/SSM/indexer state at this pin, so RAMforge must parse arrays/explicit dimensions/non-KV metadata itself and surface unknowns/unsupported (as N1 does).
+- **Q4/capability taxonomy:** forgeCORE has evidence classes/capability bits/typed `Unsupported` errors/non-claims, not a public five-level consumer taxonomy; it suggested RAMforge keep its consumer taxonomy/preflight while provider records implemented/tested/hardware-validated facts separately. N1's staged assessment follows that boundary.
+- **Additional provider facts (not N1 blockers):** `QuantFormat::from_dtype` omits `DType::Q5_0` even though geometry exists, so forgeCORE `gguf::inspect` rejects Q5_0; `reference::quant` is a separate frozen oracle; provider memory facts (`size_bytes`, `tensor_storage`, `memory_breakdown`, `state_size`, device memory, runtime stats) are not admission/policy/residency proof; no provider admission/budget/planning API exists and RAMforge owns policy. Optional provider P1–P4 follow-ups are future/unauthorized, not N1 requirements.
+
 ## 4. Implementation and test coverage
 
 | Area | Primary files | Added/updated coverage |
 |---|---|---|
 | Format geometry | `crates/ramforge-core/src/types.rs`, `gguf.rs`, `resource.rs` | MXFP4 exact `(32,17)` geometry; parser 4D MXFP4 byte length 68 vs old 72; incomplete-block unknown; resource exactness; no overcount. |
 | Physical storage summary | `crates/ramforge-core/src/model.rs`, CLI/profile | Consistent, overlapping, file-size-exceeded and unknown-length summaries; inspect JSON/human projection. |
-| Expert layout/catalog | `moe_routing.rs`, `weight_streaming.rs`, `cuda_dynamic_expert.rs`, via `expert_cache.rs` | Trailing singleton axes accepted; non-contiguous/missing axis rejected; byte ranges and layout limitations; 4D MXFP4 catalog per-expert bytes; existing 3D DeepSeek-style fixtures still pass. |
+| Expert layout/catalog | `moe_routing.rs`, `weight_streaming.rs`, `cuda_dynamic_expert.rs`, via `expert_cache.rs` | Native `ne[2]` + trailing-singleton layouts accepted (3D and 4D); non-singleton trailing dims, wrong/missing `ne[2]`, 2D, non-contiguous and missing axes rejected; byte ranges and layout limitations; 4D MXFP4 catalog per-expert bytes; existing 3D DeepSeek-style fixtures still pass. |
 | Structured KV/non-KV metadata | `model_architecture.rs`, `profiling.rs` | Per-layer arrays, explicit K/V lengths, SSM/indexer state, zero-entry/invalid-type/length-mismatch limitations; inspect/profile metadata exposure. |
 | KV consistency/estimates | `kv_intel/architecture.rs`, `model_requirements.rs`, `memory_intel/estimate.rs`, `intelligence/predict.rs` | Positive per-layer arrays summed; zero arrays refused; explicit K/V lengths honored; 256-token padding parity; plan/memory unknown propagation; predictor abstention path; existing scalar/Q8/Q4 accounting preserved. |
 | Capability assessment | `support.rs`, CLI | Separate recognition/registration/planning/implemented/validated/preflight stages for legacy, forgeCORE-validated, format-blocked and unknown architectures; no false positive execution. |
@@ -182,8 +195,8 @@ Notes on test scope:
 
 - **Branch:** `main` (no new branch created); no destructive Git operations.
 - **Starting HEAD:** `0b9f38fcc17650a8a9b9d44a089d71708917f921`.
-- **N1 code commit:** `5d93e4bda5582ab68890d67f1d513a52b75db517` (`feat(metadata): harden generic geometry, KV and capability admission (N1)`), 31 files, +2607/-295.
-- **Docs/report commit:** follow-up documentation commit on `main`; final pushed HEAD is recorded in Hub issue #18 and the Project #6 README. No local absolute model paths or private credentials are committed.
-- **Coordination structure:** RAMforge tracking issue #18 / Project item `PVTI_lAHOBCifs84BwXpczhTQl9w`; forgeCORE coordination handoff issue #19 / Project item `PVTI_lAHOBCifs84BwXpczhTQl-w` (OPEN, awareness/questions only; no forgeCORE changes requested/authorized); shared N1 campaign parent `PVTI_lAHOBCifs84BwXpczhTQmEs`.
-- **Cross-repository dependencies/questions recorded in #19:** MXFP4 geometry variants; generic MoE expert-axis/layout facts exposed to consumers; authoritative per-layer heterogeneous KV and SSM/indexer state metadata semantics; capability taxonomy alignment. No provider response is fabricated; N2 provider/native NemoChonk/MXFP4/tokenizer/KV support and any pin adoption remain separate prerequisites.
+- **N1 code commits:** `5d93e4bda5582ab68890d67f1d513a52b75db517` (initial generic implementation/tests) and `50fb8b0b6f515f39f8895f0936e815a138caccd2` (native `ne[2]` expert-axis alignment and fixture updates).
+- **Docs commit:** `9e2a3414188c04a5ddb004471cb68d3ace6a3605` (N1 report/docs index/roadmap) plus the final documentation update commit that adds the forgeCORE audit alignment and commit references; final pushed HEAD is recorded in Hub issue #18 and the Project #6 README. No local absolute model paths or private credentials are committed.
+- **Coordination structure:** RAMforge tracking issue #18 / Project item `PVTI_lAHOBCifs84BwXpczhTQl9w`; forgeCORE coordination handoff issue #19 / Project item `PVTI_lAHOBCifs84BwXpczhTQl-w` (provider audit response received `2026-12-20T17:34Z`, issue #8 closed/Done; no forgeCORE changes requested/authorized); shared N1 campaign parent `PVTI_lAHOBCifs84BwXpczhTQmEs`.
+- **Cross-repository facts/questions:** provider audit confirmed native MXFP4 17-byte geometry, native `ne[2]` expert-axis convention, layer-0-only platform getters/no per-layer hybrid-state API, no `nemochonk` native support, MXFP4 excluded from validated CUDA expert dtypes and no provider admission/budget/taxonomy API. RAMforge N1 aligns with these facts; provider P1–P4 proposals remain future/unauthorized. N2 provider/native NemoChonk/MXFP4/tokenizer/KV support and any pin adoption remain separate prerequisites.
 - **Async readiness unchanged:** bounded async architecture design remains GO WITH PREREQUISITES; async contract implementation, pipeline implementation, real overlap and production readiness remain NO-GO.
