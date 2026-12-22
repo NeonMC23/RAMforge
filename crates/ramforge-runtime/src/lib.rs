@@ -20,6 +20,7 @@ pub mod async_bench;
 pub mod async_streaming;
 pub mod backend;
 pub mod benchmark_runner;
+pub mod bounded_cpu;
 pub mod budget_coordination;
 pub mod capacity;
 pub mod context_config;
@@ -265,6 +266,14 @@ pub use crate::cuda_paged_kv_bench::{
     ModelMetadataEvidence, NativeCounterEvidence, OutputEvidence, ProbeStepSummary, RemapEvidence,
     StepParityEvidence, CUDA_PAGED_KV_BENCH_SCHEMA_VERSION, CUDA_PAGED_KV_M2_BENCH_SCHEMA_VERSION,
 };
+pub use crate::bounded_cpu::{
+    evaluate_bounded_cpu_admission, verify_bounded_cpu_tensor_residency,
+    BoundedCpuAdmissionDecision, BoundedCpuAdmissionOutcome, BoundedCpuComponent, BoundedCpuMemoryClass,
+    BoundedCpuPolicy, BoundedCpuRejection, BoundedCpuRejectionCode, BoundedCpuRequest,
+    BoundedCpuResidencyReport, BOUNDED_CPU_DEFAULT_HEADROOM_BYTES,
+    BOUNDED_CPU_DEFAULT_MAX_CONTEXT_TOKENS, BOUNDED_CPU_DEFAULT_MAX_HOST_UTILIZATION_BPS,
+    BOUNDED_CPU_DEFAULT_MAX_SEQUENCES, BOUNDED_CPU_SCHEMA_VERSION,
+};
 pub use crate::budget_coordination::{
     BudgetCoordinationError, BudgetCoordinator, DeviceBudgetView, HostBudgetEntry,
     HostBudgetMetricSupport, HostBudgetView, HostDeviceBudgetSnapshot,
@@ -422,10 +431,10 @@ pub use inference_service::{
     BatchedGenerationOutput, BatchedGenerationReport, BatchedGenerationRequest,
     ContinuousGenerationInput, ContinuousGenerationRequest, CudaPagedKvDiagnosticsSnapshot,
     CudaPagedKvRecoveryReport, CudaPagedKvSequenceReply, GenerationOptions, GenerationReport,
-    GenerationStats,
-    InferenceService, PipelineCommitReport, SequenceGenerationOutput, SequenceGenerationReport,
-    SequenceProbeOutput, SequenceProbeReport, ServiceCapabilities, ServiceError, ServiceState,
-    ServiceStatus, StagedLayerStatus, StagingLifecycleStatus, INFERENCE_SERVICE_API_VERSION,
+    GenerationStats, InferenceService, PipelineCommitReport, SequenceGenerationOutput,
+    SequenceGenerationReport, SequenceProbeOutput, SequenceProbeReport, ServiceCapabilities,
+    ServiceError, ServiceState, ServiceStatus, StagedLayerStatus, StagingLifecycleStatus,
+    TokenGenerationOptions, INFERENCE_SERVICE_API_VERSION,
 };
 pub use service_server::{serve_stdio, ServiceServerError};
 pub use host_staging::{

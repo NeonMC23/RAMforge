@@ -3813,6 +3813,12 @@ enum Commands {
         /// Skip whole-file mmap prefaulting
         #[arg(long)]
         no_prefetch: bool,
+
+        /// Enforce the fail-closed bounded CPU contract: CPU-only,
+        /// mmap-no-prefetch, no repacking, one sequence, measured host-memory
+        /// admission with explicit rejection. Incompatible with GPU/staging flags.
+        #[arg(long)]
+        bounded_cpu: bool,
     },
     /// Run bounded repeated generation and report measured tokens per second
     Benchmark {
@@ -5061,6 +5067,7 @@ fn main() {
             staged_margin,
             no_repack,
             no_prefetch,
+            bounded_cpu,
         } => {
             if let Err(error) = run_service_stdio(
                 model,
@@ -5076,6 +5083,7 @@ fn main() {
                 staged_margin,
                 no_repack,
                 no_prefetch,
+                bounded_cpu,
             ) {
                 eprintln!("Error: {error}");
                 std::process::exit(1);
@@ -6380,6 +6388,7 @@ fn run_service_stdio(
     staged_margin: Option<String>,
     no_repack: bool,
     no_prefetch: bool,
+    bounded_cpu: bool,
 ) -> anyhow::Result<()> {
     let ram_bytes = ram
         .as_deref()
@@ -6387,6 +6396,23 @@ fn run_service_stdio(
         .transpose()
         .map_err(|error| anyhow::anyhow!("invalid --ram: {error}"))?;
     let context_config = context_args.config()?;
+    if bounded_cpu {
+        if !device.eq_ignore_ascii_case("cpu") || gpu_layers != 0 {
+            return Err(anyhow::anyhow!(
+                "--bounded-cpu requires --device cpu and --gpu-layers 0"
+            ));
+        }
+        if !staged_layers.is_empty() || staged_auto || staged_budget.is_some() {
+            return Err(anyhow::anyhow!(
+                "--bounded-cpu cannot be combined with staged layer flags"
+            ));
+        }
+        if context_config.sequence_max.unwrap_or(1) > 1 {
+            return Err(anyhow::anyhow!(
+                "--bounded-cpu allows at most one sequence (remove --sequence-max or use 1)"
+            ));
+        }
+    }
     let threads = resolve_thread_count(context_args.threads)?;
     let model_set = discover_model_set(&model_path).map_err(|error| anyhow::anyhow!(error))?;
     let gguf = model_set.merged_model();
@@ -6413,30 +6439,47 @@ fn run_service_stdio(
         },
         ..MachineProfileConfig::default()
     });
-    let plan = RuntimePlan::resolve_with_context(
-        &machine,
-        &requirements,
-        model_path.to_string_lossy().as_ref(),
-        parse_runtime_profile(&profile)?,
-        &ramforge_runtime::CustomRuntimeRequest {
-            context_tokens: Some(context),
-            batch_tokens: context_config.batch_tokens,
-            threads: Some(threads),
-            load_mode: Some(
-                if no_prefetch {
-                    "mmap-no-prefetch"
-                } else {
-                    "mmap"
-                }
-                .to_string(),
-            ),
-            no_repack: Some(no_repack),
-            device: Some(device),
-            gpu_layers: Some(gpu_layers),
-        },
-        &context_config,
-    )
-    .map_err(|error| anyhow::anyhow!(error))?;
+    let plan = if bounded_cpu {
+        RuntimePlan::resolve_bounded_cpu(
+            &machine,
+            &requirements,
+            model_path.to_string_lossy().as_ref(),
+            &ramforge_runtime::BoundedCpuRequest {
+                context_tokens: context,
+                batch_tokens: context_config.batch_tokens.unwrap_or(1),
+                ubatch_tokens: context_config.ubatch_tokens,
+                threads,
+                kv_type_k: context_config.kv_type_k,
+                kv_type_v: context_config.kv_type_v,
+            },
+        )
+        .map_err(|error| anyhow::anyhow!(error))?
+    } else {
+        RuntimePlan::resolve_with_context(
+            &machine,
+            &requirements,
+            model_path.to_string_lossy().as_ref(),
+            parse_runtime_profile(&profile)?,
+            &ramforge_runtime::CustomRuntimeRequest {
+                context_tokens: Some(context),
+                batch_tokens: context_config.batch_tokens,
+                threads: Some(threads),
+                load_mode: Some(
+                    if no_prefetch {
+                        "mmap-no-prefetch"
+                    } else {
+                        "mmap"
+                    }
+                    .to_string(),
+                ),
+                no_repack: Some(no_repack),
+                device: Some(device),
+                gpu_layers: Some(gpu_layers),
+            },
+            &context_config,
+        )
+        .map_err(|error| anyhow::anyhow!(error))?
+    };
     let staged_budget_bytes = staged_budget
         .as_deref()
         .map(parse_memory_size)
@@ -6449,13 +6492,19 @@ fn run_service_stdio(
         .map_err(|error| anyhow::anyhow!("invalid --staged-margin: {error}"))?
         .unwrap_or(ramforge_runtime::DEFAULT_STAGING_SAFETY_MARGIN_BYTES);
     let mut service = ramforge_runtime::InferenceService::new(plan)
-        .map_err(|error| anyhow::anyhow!(error))?
-        .with_staging_request(ramforge_runtime::StagingRequest {
+        .map_err(|error| anyhow::anyhow!(error))?;
+    if bounded_cpu {
+        service = service
+            .with_bounded_cpu(ramforge_runtime::BoundedCpuPolicy::default())
+            .map_err(|error| anyhow::anyhow!(error))?;
+    } else {
+        service = service.with_staging_request(ramforge_runtime::StagingRequest {
             layers: staged_layers,
             budget_bytes: staged_budget_bytes,
             auto: staged_auto,
             safety_margin_bytes: staged_margin_bytes,
         });
+    }
     service.load().map_err(|error| anyhow::anyhow!(error))?;
     service
         .create_session()

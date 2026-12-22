@@ -12,7 +12,9 @@ use std::sync::{mpsc, Arc};
 
 use serde::Deserialize;
 
-use crate::inference_service::{GenerationOptions, InferenceService, ServiceError, ServiceState};
+use crate::inference_service::{
+    GenerationOptions, InferenceService, ServiceError, ServiceState, TokenGenerationOptions,
+};
 use crate::machine_profile::{collect_machine_profile, MachineProfileConfig};
 use crate::memory_hierarchy::{
     build_memory_hierarchy, build_placement_model_for_plan, evaluate_hierarchy_feasibility,
@@ -26,6 +28,9 @@ struct LineRequest {
     command: String,
     #[serde(default)]
     prompt: String,
+    /// Explicit prompt token IDs. Mutually exclusive with a non-empty `prompt`.
+    #[serde(default)]
+    prompt_tokens: Option<Vec<u32>>,
     #[serde(default = "default_max_tokens")]
     max_tokens: u32,
     #[serde(default)]
@@ -245,28 +250,64 @@ pub fn serve_stdio(mut service: InferenceService) -> Result<(), ServiceServerErr
             }
             "generate" => {
                 cancel.store(false, Ordering::Relaxed);
-                let options = GenerationOptions {
-                    prompt: request.prompt,
-                    max_tokens: request.max_tokens,
-                    temperature: request.temperature,
-                    top_k: request.top_k,
-                    top_p: request.top_p,
-                };
                 let mut sink_error = None;
-                let result = service.generate(&options, &cancel, |piece| {
-                    if let Err(error) = write_event(
-                        &mut output,
-                        serde_json::json!({
-                            "id": id,
-                            "event": "token",
-                            "text": piece,
-                        }),
-                    ) {
-                        sink_error = Some(error);
-                        return Err("transport closed".to_string());
+                let result = if let Some(prompt_tokens) = request.prompt_tokens {
+                    if !request.prompt.is_empty() {
+                        write_event(
+                            &mut output,
+                            serde_json::json!({
+                                "id": id,
+                                "event": "error",
+                                "kind": "invalid_request",
+                                "error": "supply either 'prompt' or 'prompt_tokens', not both",
+                            }),
+                        )?;
+                        continue;
                     }
-                    Ok(())
-                });
+                    let options = TokenGenerationOptions {
+                        prompt_tokens,
+                        max_tokens: request.max_tokens,
+                        temperature: request.temperature,
+                        top_k: request.top_k,
+                        top_p: request.top_p,
+                    };
+                    service.generate_from_tokens(&options, &cancel, |piece| {
+                        if let Err(error) = write_event(
+                            &mut output,
+                            serde_json::json!({
+                                "id": id,
+                                "event": "token",
+                                "text": piece,
+                            }),
+                        ) {
+                            sink_error = Some(error);
+                            return Err("transport closed".to_string());
+                        }
+                        Ok(())
+                    })
+                } else {
+                    let options = GenerationOptions {
+                        prompt: request.prompt,
+                        max_tokens: request.max_tokens,
+                        temperature: request.temperature,
+                        top_k: request.top_k,
+                        top_p: request.top_p,
+                    };
+                    service.generate(&options, &cancel, |piece| {
+                        if let Err(error) = write_event(
+                            &mut output,
+                            serde_json::json!({
+                                "id": id,
+                                "event": "token",
+                                "text": piece,
+                            }),
+                        ) {
+                            sink_error = Some(error);
+                            return Err("transport closed".to_string());
+                        }
+                        Ok(())
+                    })
+                };
                 match result {
                     Ok(report) => write_event(
                         &mut output,
@@ -395,6 +436,7 @@ fn error_kind(error: &ServiceError) -> &'static str {
         ServiceError::Sink(_) => "transport",
         ServiceError::Operational(_) => "operational",
         ServiceError::AdmissionRejected(_) => "admission_rejected",
+        ServiceError::BoundedCpuAdmissionRejected(_) => "bounded_cpu_admission_rejected",
     }
 }
 
@@ -413,6 +455,17 @@ mod tests {
             serde_json::from_str(r#"{"command":"generate","prompt":"x"}"#).unwrap();
         assert_eq!(request.max_tokens, 32);
         assert_eq!(request.temperature, 0.0);
+        assert!(request.prompt_tokens.is_none());
+    }
+
+    #[test]
+    fn request_accepts_explicit_prompt_tokens() {
+        let request: LineRequest = serde_json::from_str(
+            r#"{"command":"generate","prompt_tokens":[1,2,3],"max_tokens":2}"#,
+        )
+        .unwrap();
+        assert_eq!(request.prompt_tokens, Some(vec![1, 2, 3]));
+        assert_eq!(request.max_tokens, 2);
     }
 
     #[test]

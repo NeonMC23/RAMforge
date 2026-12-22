@@ -15,10 +15,17 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
+use crate::bounded_cpu::{
+    evaluate_bounded_cpu_admission, verify_bounded_cpu_tensor_residency, BoundedCpuAdmissionDecision,
+    BoundedCpuPolicy, BoundedCpuRejectionCode, BoundedCpuResidencyReport,
+};
 use crate::context_config::{FlashAttentionMode, KvCacheType};
 use crate::budget_coordination::{
     BudgetCoordinationError, BudgetCoordinator, HostDeviceBudgetSnapshot,
 };
+use crate::machine_profile::{collect_machine_profile, MachineProfileConfig};
+use crate::model_requirements::{model_requirements, ModelRequirementConfig};
+use crate::profiling::model_profile;
 use crate::cuda_paged_kv::{
     layout_for_model, validate_model_metadata_binding, validate_model_preflight,
     CudaPagedKvAttachment, CudaPagedKvBlockObservationSnapshot,
@@ -434,6 +441,31 @@ impl Default for GenerationOptions {
     }
 }
 
+/// Explicit token-ID generation options for runtimes that must not depend on
+/// text tokenization (for example a model whose native tokenizer pre-type is
+/// not yet validated). Token IDs are validated against the loaded model
+/// vocabulary before decode; no tokenizer-parity claim is made.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TokenGenerationOptions {
+    pub prompt_tokens: Vec<u32>,
+    pub max_tokens: u32,
+    pub temperature: f32,
+    pub top_k: Option<usize>,
+    pub top_p: Option<f32>,
+}
+
+impl Default for TokenGenerationOptions {
+    fn default() -> Self {
+        Self {
+            prompt_tokens: Vec::new(),
+            max_tokens: 32,
+            temperature: 0.0,
+            top_k: None,
+            top_p: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TokenPhase {
@@ -653,6 +685,7 @@ pub enum ServiceError {
     Sink(String),
     Operational(GpuOperationalError),
     AdmissionRejected(GpuAdmissionDecision),
+    BoundedCpuAdmissionRejected(Box<BoundedCpuAdmissionDecision>),
 }
 
 impl std::fmt::Display for ServiceError {
@@ -691,6 +724,15 @@ impl std::fmt::Display for ServiceError {
             Self::AdmissionRejected(decision) => {
                 write!(formatter, "GPU paged-KV admission rejected: {decision}")
             }
+            Self::BoundedCpuAdmissionRejected(decision) => match decision.as_ref().rejection.as_ref() {
+                Some(rejection) => write!(
+                    formatter,
+                    "bounded CPU admission rejected ({}): {}",
+                    rejection.code.label(),
+                    rejection.detail
+                ),
+                None => formatter.write_str("bounded CPU admission rejected"),
+            },
         }
     }
 }
@@ -1108,6 +1150,11 @@ pub struct InferenceService {
     multi_tensor_split: Option<Vec<f32>>,
     multi_split_mode: crate::multi_gpu::MultiGpuSplitMode,
     layer_devices: Vec<String>,
+    bounded_cpu_policy: Option<BoundedCpuPolicy>,
+    bounded_cpu_admission: Option<BoundedCpuAdmissionDecision>,
+    bounded_cpu_residency: Option<BoundedCpuResidencyReport>,
+    bounded_cpu_requirements: Option<crate::model_requirements::ModelRequirements>,
+    bounded_cpu_model_profile: Option<crate::profiling::ModelProfile>,
 }
 
 fn sequence_probe_output(
@@ -1146,6 +1193,22 @@ fn argmax(values: &[f32]) -> u32 {
         }
     }
     u32::try_from(best).unwrap_or(u32::MAX)
+}
+
+fn validate_prompt_token_ids(tokens: &[u32], vocab_size: usize) -> Result<(), ServiceError> {
+    if vocab_size == 0 {
+        return Err(ServiceError::Tokenizer(
+            "loaded tokenizer reports vocabulary size 0".to_string(),
+        ));
+    }
+    for (index, token) in tokens.iter().enumerate() {
+        if *token as usize >= vocab_size {
+            return Err(ServiceError::Configuration(format!(
+                "prompt token id {token} at index {index} is outside vocabulary size {vocab_size}"
+            )));
+        }
+    }
+    Ok(())
 }
 
 fn fnv1a64(bytes: &[u8]) -> u64 {
@@ -1240,6 +1303,11 @@ impl InferenceService {
             multi_tensor_split: None,
             multi_split_mode: crate::multi_gpu::MultiGpuSplitMode::Layer,
             layer_devices: Vec::new(),
+            bounded_cpu_policy: None,
+            bounded_cpu_admission: None,
+            bounded_cpu_residency: None,
+            bounded_cpu_requirements: None,
+            bounded_cpu_model_profile: None,
         })
     }
 
@@ -1395,6 +1463,33 @@ impl InferenceService {
             .map_err(|error| ServiceError::Configuration(error.to_string()))?;
         self.native_kv_cache = Some(Arc::new(cache));
         Ok(self)
+    }
+
+    /// Attach the fail-closed bounded CPU contract to this service.
+    ///
+    /// The policy is evaluated before tokenizer/native model allocations and
+    /// again before context creation. Incompatible features such as GPU
+    /// placement, repacking, prefetching, callbacks, paged KV, staging,
+    /// speculative drafts or native KV snapshot caches are rejected before
+    /// native work.
+    pub fn with_bounded_cpu(mut self, policy: BoundedCpuPolicy) -> Result<Self, ServiceError> {
+        policy.validate().map_err(ServiceError::Configuration)?;
+        self.bounded_cpu_policy = Some(policy);
+        Ok(self)
+    }
+
+    pub fn bounded_cpu_policy(&self) -> Option<&BoundedCpuPolicy> {
+        self.bounded_cpu_policy.as_ref()
+    }
+
+    /// Last bounded-CPU admission decision, including typed rejection details.
+    pub fn bounded_cpu_admission(&self) -> Option<&BoundedCpuAdmissionDecision> {
+        self.bounded_cpu_admission.as_ref()
+    }
+
+    /// Last post-load native tensor-residency verification for the bounded path.
+    pub fn bounded_cpu_residency(&self) -> Option<&BoundedCpuResidencyReport> {
+        self.bounded_cpu_residency.as_ref()
     }
 
     pub fn native_kv_state_cache(&self) -> Option<&Arc<NativeKvStateCache>> {
@@ -4048,7 +4143,47 @@ impl InferenceService {
             }
         }
         self.prefix_cache = None;
+        self.bounded_cpu_admission = None;
+        self.bounded_cpu_residency = None;
+        self.bounded_cpu_requirements = None;
+        self.bounded_cpu_model_profile = None;
         let path = PathBuf::from(&self.plan.model_path);
+        if self.bounded_cpu_policy.is_some() {
+            let mut conflicts = Vec::new();
+            if self.draft_path.is_some() {
+                conflicts.push("speculative draft");
+            }
+            if self.cuda_paged_kv_config.is_some() {
+                conflicts.push("CUDA paged KV");
+            }
+            if self.native_kv_cache.is_some() {
+                conflicts.push("native KV snapshot cache");
+            }
+            if self.expert_boundary.is_some() {
+                conflicts.push("static expert boundary");
+            }
+            if self.dynamic_expert_boundary.is_some() {
+                conflicts.push("CPU dynamic expert streaming");
+            }
+            if self.cuda_dynamic_expert_boundary.is_some() {
+                conflicts.push("CUDA dynamic expert streaming");
+            }
+            if self.routing_options.is_some() {
+                conflicts.push("routing observation");
+            }
+            if !self.staging_request.layers.is_empty() || self.staging_request.auto {
+                conflicts.push("staged layers");
+            }
+            if !self.multi_device_ids.is_empty() {
+                conflicts.push("multi-device offload");
+            }
+            if !conflicts.is_empty() {
+                return Err(ServiceError::Configuration(format!(
+                    "bounded CPU contract cannot be combined with: {}",
+                    conflicts.join(", ")
+                )));
+            }
+        }
         if self.expert_boundary.is_some() && self.dynamic_expert_boundary.is_some() {
             return Err(ServiceError::Configuration(
                 "cannot combine classic R11.4 static expert boundary with R11.8 callback-scoped dynamic expert streaming on one service"
@@ -4072,6 +4207,27 @@ impl InferenceService {
         let model_set =
             discover_model_set(&path).map_err(|error| ServiceError::Model(error.to_string()))?;
         let gguf = model_set.merged_model();
+        if let Some(policy) = self.bounded_cpu_policy.clone() {
+            let profile = model_profile(&gguf);
+            let requirements = model_requirements(
+                &gguf,
+                ModelRequirementConfig {
+                    context_tokens: self.plan.effective.context_tokens,
+                    batch_tokens: self.plan.effective.batch_tokens,
+                    kv_bytes_per_element: 2,
+                },
+            );
+            let machine = collect_machine_profile(&MachineProfileConfig::default());
+            let decision =
+                evaluate_bounded_cpu_admission(&machine, &profile, &requirements, &self.plan, &policy);
+            if !decision.is_admitted() {
+                self.bounded_cpu_admission = Some(decision.clone());
+                return Err(ServiceError::BoundedCpuAdmissionRejected(Box::new(decision)));
+            }
+            self.bounded_cpu_admission = Some(decision);
+            self.bounded_cpu_requirements = Some(requirements);
+            self.bounded_cpu_model_profile = Some(profile);
+        }
         let tokenizer = Tokenizer::from_gguf(&gguf).map_err(ServiceError::Tokenizer)?;
         if let Some(config) = self.cuda_paged_kv_config.as_ref() {
             config
@@ -4240,9 +4396,15 @@ impl InferenceService {
             extra_device_index,
             ..ForgeCoreModelOptions::default()
         };
-        if self.plan.effective.load_mode == "mmap-no-prefetch" {
-            options = options.with_no_prefetch();
-        }
+        options = match self.plan.effective.load_mode.as_str() {
+            "mmap" => options,
+            "mmap-no-prefetch" => options.with_no_prefetch(),
+            other => {
+                return Err(ServiceError::Configuration(format!(
+                    "unsupported runtime load_mode '{other}'; expected 'mmap' or 'mmap-no-prefetch'"
+                )))
+            }
+        };
         if !self.multi_device_ids.is_empty() {
             let mut indices = Vec::with_capacity(self.multi_device_ids.len());
             for id in &self.multi_device_ids {
@@ -4293,6 +4455,32 @@ impl InferenceService {
                 self.plan.effective.gpu_layers
             ));
         }
+        if self.bounded_cpu_policy.is_some() {
+            let storage = model
+                .tensor_storage()
+                .map_err(|error| ServiceError::Execution(error.to_string()))?;
+            let report = verify_bounded_cpu_tensor_residency(&storage);
+            let verified = report.is_verified();
+            self.bounded_cpu_residency = Some(report.clone());
+            if !verified {
+                let code = if !report.host_only_verified {
+                    BoundedCpuRejectionCode::ResidencyNotHostOnly
+                } else {
+                    BoundedCpuRejectionCode::ResidencyNotFileBacked
+                };
+                let detail = report.detail.join("; ");
+                self.bounded_cpu_requirements = None;
+                self.bounded_cpu_model_profile = None;
+                if let Some(decision) = self.bounded_cpu_admission.take() {
+                    let rejected = decision.with_rejection(code, detail);
+                    self.bounded_cpu_admission = Some(rejected.clone());
+                    return Err(ServiceError::BoundedCpuAdmissionRejected(Box::new(rejected)));
+                }
+                return Err(ServiceError::UnsupportedExecution(format!(
+                    "bounded CPU residency could not be verified: {detail}"
+                )));
+            }
+        }
         if let Some(config) = self.cuda_paged_kv_config.as_ref() {
             let metadata = model.metadata();
             if metadata.cpu_transformer_layers != 0
@@ -4331,9 +4519,15 @@ impl InferenceService {
                 use_extra_bufts: self.plan.effective.weight_repacking,
                 ..ForgeCoreModelOptions::default()
             };
-            if self.plan.effective.load_mode == "mmap-no-prefetch" {
-                draft_options = draft_options.with_no_prefetch();
-            }
+            draft_options = match self.plan.effective.load_mode.as_str() {
+                "mmap" => draft_options,
+                "mmap-no-prefetch" => draft_options.with_no_prefetch(),
+                other => {
+                    return Err(ServiceError::Configuration(format!(
+                        "unsupported runtime load_mode '{other}'; expected 'mmap' or 'mmap-no-prefetch'"
+                    )))
+                }
+            };
             Some(
                 ForgeCoreModel::load_with_options(draft_path, draft_options)
                     .map_err(|error| ServiceError::Model(error.to_string()))?,
@@ -4415,6 +4609,84 @@ impl InferenceService {
         self.create_session()
     }
 
+    fn evaluate_bounded_cpu_now(&self) -> Option<BoundedCpuAdmissionDecision> {
+        let policy = self.bounded_cpu_policy.as_ref()?;
+        let requirements = self.bounded_cpu_requirements.as_ref()?;
+        let profile = self.bounded_cpu_model_profile.as_ref()?;
+        let machine = collect_machine_profile(&MachineProfileConfig::default());
+        Some(evaluate_bounded_cpu_admission(
+            &machine,
+            profile,
+            requirements,
+            &self.plan,
+            policy,
+        ))
+    }
+
+    fn verify_bounded_cpu_context(&mut self) -> Result<(), ServiceError> {
+        let context_breakdown = {
+            let session = self.session.as_ref().ok_or_else(|| ServiceError::InvalidState {
+                expected: "session ready".to_string(),
+                actual: self.state,
+            })?;
+            session
+                .memory_breakdown()
+                .map_err(|error| ServiceError::Execution(error.to_string()))?
+        };
+        let is_host = |buffer_type: &str, device_name: &str| {
+            buffer_type.to_ascii_lowercase().contains("host")
+                || buffer_type.eq_ignore_ascii_case("cpu")
+                || device_name.is_empty()
+                || device_name.eq_ignore_ascii_case("cpu")
+        };
+        let mut observed_context = 0u64;
+        let mut observed_compute = 0u64;
+        for buffer in &context_breakdown {
+            if is_host(&buffer.buffer_type, &buffer.device_name) {
+                observed_context = observed_context.saturating_add(buffer.context_bytes);
+                observed_compute = observed_compute.saturating_add(buffer.compute_bytes);
+            }
+        }
+        let admitted_anonymous = self
+            .bounded_cpu_admission
+            .as_ref()
+            .and_then(|decision| decision.host_anonymous_required_bytes);
+        let observed_total = observed_context.saturating_add(observed_compute);
+        let within = admitted_anonymous.map(|limit| observed_total <= limit);
+        if let Some(report) = self.bounded_cpu_residency.as_mut() {
+            report.observed_host_context_bytes = Some(observed_context);
+            report.observed_host_compute_bytes = Some(observed_compute);
+            report.observed_context_within_admission = within;
+            report.post_context_sampled_at_unix_ms = crate::profiling::now_unix_ms();
+            report.detail.push(format!(
+                "post-context observed host context={} compute={} total={} admitted_anonymous={:?} within={:?}",
+                observed_context, observed_compute, observed_total, admitted_anonymous, within
+            ));
+        }
+        if within == Some(false) {
+            let detail = format!(
+                "observed host context+compute bytes {} exceed admitted anonymous requirement {:?}",
+                observed_total, admitted_anonymous
+            );
+            let rejected = self
+                .bounded_cpu_admission
+                .take()
+                .map(|decision| {
+                    decision.with_rejection(
+                        BoundedCpuRejectionCode::MeasuredContextExceedsAdmission,
+                        detail.clone(),
+                    )
+                });
+            self.unload();
+            if let Some(rejected) = rejected {
+                self.bounded_cpu_admission = Some(rejected.clone());
+                return Err(ServiceError::BoundedCpuAdmissionRejected(Box::new(rejected)));
+            }
+            return Err(ServiceError::UnsupportedExecution(detail));
+        }
+        Ok(())
+    }
+
     /// Create the single reusable context for this service.
     pub fn create_session(&mut self) -> Result<(), ServiceError> {
         if self.state != ServiceState::ModelLoaded && self.state != ServiceState::Ready {
@@ -4435,6 +4707,21 @@ impl InferenceService {
         // contexts are not held simultaneously during a benchmark reset.
         self.session = None;
         self.draft_session = None;
+        if self.bounded_cpu_policy.is_some() {
+            let Some(decision) = self.evaluate_bounded_cpu_now() else {
+                return Err(ServiceError::InvalidState {
+                    expected: "bounded CPU planning context loaded".to_string(),
+                    actual: self.state,
+                });
+            };
+            if !decision.is_admitted() {
+                let rejected = decision;
+                self.unload();
+                self.bounded_cpu_admission = Some(rejected.clone());
+                return Err(ServiceError::BoundedCpuAdmissionRejected(Box::new(rejected)));
+            }
+            self.bounded_cpu_admission = Some(decision);
+        }
         let speculative_outputs = self
             .draft_model
             .as_ref()
@@ -4562,6 +4849,9 @@ impl InferenceService {
                     return Err(ServiceError::Context(error.to_string()));
                 }
             }
+        }
+        if self.bounded_cpu_policy.is_some() {
+            self.verify_bounded_cpu_context()?;
         }
         Ok(())
     }
@@ -5970,7 +6260,7 @@ impl InferenceService {
         &mut self,
         options: &GenerationOptions,
         cancel: &AtomicBool,
-        mut sink: F,
+        sink: F,
     ) -> Result<GenerationReport, ServiceError>
     where
         F: FnMut(&str) -> Result<(), String>,
@@ -5987,6 +6277,94 @@ impl InferenceService {
         if options.prompt.is_empty() {
             return Err(ServiceError::Configuration("prompt is empty".to_string()));
         }
+        let prompt_tokens = {
+            let tokenizer = self
+                .tokenizer
+                .as_ref()
+                .ok_or_else(|| ServiceError::InvalidState {
+                    expected: "tokenizer loaded".to_string(),
+                    actual: self.state,
+                })?;
+            tokenizer.encode(&options.prompt, true)
+        };
+        if prompt_tokens.is_empty() {
+            return Err(ServiceError::Tokenizer(
+                "prompt tokenization produced no tokens".to_string(),
+            ));
+        }
+        self.generate_with_prompt_tokens(prompt_tokens, options, cancel, sink)
+    }
+
+    /// Generate tokens from explicit token IDs without text prompt
+    /// tokenization. No tokenizer-parity claim is made; the loaded model's
+    /// vocabulary bound is enforced before decode. Decoding output text still
+    /// uses the loaded tokenizer's decoder.
+    pub fn generate_from_tokens<F>(
+        &mut self,
+        options: &TokenGenerationOptions,
+        cancel: &AtomicBool,
+        sink: F,
+    ) -> Result<GenerationReport, ServiceError>
+    where
+        F: FnMut(&str) -> Result<(), String>,
+    {
+        if self.cuda_paged_kv_config.is_some() {
+            return Err(ServiceError::UnsupportedExecution(
+                "explicit token-ID generation is not supported with CUDA paged KV"
+                    .to_string(),
+            ));
+        }
+        if self.state != ServiceState::Ready {
+            return Err(ServiceError::InvalidState {
+                expected: "ready".to_string(),
+                actual: self.state,
+            });
+        }
+        if options.prompt_tokens.is_empty() {
+            return Err(ServiceError::Configuration(
+                "prompt token IDs are empty".to_string(),
+            ));
+        }
+        let vocab_size = self
+            .tokenizer
+            .as_ref()
+            .ok_or_else(|| ServiceError::InvalidState {
+                expected: "tokenizer loaded".to_string(),
+                actual: self.state,
+            })?
+            .vocab_size();
+        validate_prompt_token_ids(&options.prompt_tokens, vocab_size)?;
+        let generation = GenerationOptions {
+            prompt: String::new(),
+            max_tokens: options.max_tokens,
+            temperature: options.temperature,
+            top_k: options.top_k,
+            top_p: options.top_p,
+        };
+        self.generate_with_prompt_tokens(
+            options.prompt_tokens.clone(),
+            &generation,
+            cancel,
+            sink,
+        )
+    }
+
+    fn generate_with_prompt_tokens<F>(
+        &mut self,
+        prompt_tokens: Vec<u32>,
+        options: &GenerationOptions,
+        cancel: &AtomicBool,
+        mut sink: F,
+    ) -> Result<GenerationReport, ServiceError>
+    where
+        F: FnMut(&str) -> Result<(), String>,
+    {
+        if self.state != ServiceState::Ready {
+            return Err(ServiceError::InvalidState {
+                expected: "ready".to_string(),
+                actual: self.state,
+            });
+        }
         let tokenizer = self
             .tokenizer
             .as_ref()
@@ -5994,12 +6372,6 @@ impl InferenceService {
                 expected: "tokenizer loaded".to_string(),
                 actual: self.state,
             })?;
-        let prompt_tokens = tokenizer.encode(&options.prompt, true);
-        if prompt_tokens.is_empty() {
-            return Err(ServiceError::Tokenizer(
-                "prompt tokenization produced no tokens".to_string(),
-            ));
-        }
         // Decide prefix reuse before borrowing the session mutably.
         let mut reused = self.reusable_prefix(&prompt_tokens);
         // No cached prefix can remain valid once this generation mutates KV.
@@ -7452,6 +7824,10 @@ impl InferenceService {
         self.tokenizer = None;
         self.staging_status.clear();
         self.staging_plan = None;
+        self.bounded_cpu_admission = None;
+        self.bounded_cpu_residency = None;
+        self.bounded_cpu_requirements = None;
+        self.bounded_cpu_model_profile = None;
         self.state = ServiceState::Terminated;
     }
 }
@@ -8003,6 +8379,16 @@ mod tests {
         assert_eq!(common_reusable_prefix(&[1, 2, 3], &[9, 2, 3]), 0);
         assert_eq!(common_reusable_prefix(&[1], &[1]), 0);
         assert_eq!(common_reusable_prefix(&[], &[1, 2]), 0);
+    }
+
+    #[test]
+    fn prompt_token_id_validation_is_bounded_by_vocabulary() {
+        assert!(validate_prompt_token_ids(&[0, 1, 9], 10).is_ok());
+        let error = validate_prompt_token_ids(&[1, 10], 10).unwrap_err();
+        assert!(matches!(error, ServiceError::Configuration(_)));
+        assert!(error.to_string().contains("outside vocabulary size 10"));
+        let error = validate_prompt_token_ids(&[1], 0).unwrap_err();
+        assert!(matches!(error, ServiceError::Tokenizer(_)));
     }
 
     #[test]

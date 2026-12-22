@@ -137,6 +137,15 @@ impl RuntimePlan {
         if self.effective.sequence_max == 0 {
             return Err("effective sequence count must be greater than zero".to_string());
         }
+        if !matches!(
+            self.effective.load_mode.as_str(),
+            "mmap" | "mmap-no-prefetch"
+        ) {
+            return Err(format!(
+                "unsupported runtime load_mode '{}'; this adapter currently forwards only 'mmap' or 'mmap-no-prefetch'",
+                self.effective.load_mode
+            ));
+        }
         match self.effective.execution_mode {
             ExecutionMode::Cpu if self.effective.gpu_layers != 0 => {
                 return Err("CPU plan carries a non-zero GPU layer count".to_string())
@@ -189,6 +198,54 @@ impl RuntimePlan {
             custom,
             &ContextConfig::default(),
         )
+    }
+
+    /// Resolve the explicit bounded CPU execution contract.
+    ///
+    /// The returned plan is CPU-only, file-backed `mmap-no-prefetch`, disables
+    /// CPU weight repacking, uses one sequence and requests no KQV/op offload.
+    /// Admission is a separate step: this plan does not imply that host memory
+    /// is sufficient.
+    pub fn resolve_bounded_cpu(
+        machine: &MachineProfile,
+        requirements: &ModelRequirements,
+        model_path: &str,
+        request: &crate::bounded_cpu::BoundedCpuRequest,
+    ) -> Result<Self, String> {
+        request.validate()?;
+        let custom = CustomRuntimeRequest {
+            context_tokens: Some(request.context_tokens),
+            batch_tokens: Some(request.batch_tokens),
+            threads: Some(request.threads),
+            load_mode: Some("mmap-no-prefetch".to_string()),
+            no_repack: Some(true),
+            device: Some("cpu".to_string()),
+            gpu_layers: Some(0),
+        };
+        let context = ContextConfig {
+            kv_type_k: request.kv_type_k,
+            kv_type_v: request.kv_type_v,
+            batch_tokens: Some(request.batch_tokens),
+            ubatch_tokens: request.ubatch_tokens,
+            sequence_max: Some(1),
+            threads_batch: Some(request.threads),
+            offload_kqv: Some(false),
+            op_offload: Some(false),
+            ..ContextConfig::default()
+        };
+        let mut plan = Self::resolve_with_context(
+            machine,
+            requirements,
+            model_path,
+            RuntimeProfileKind::Custom,
+            &custom,
+            &context,
+        )?;
+        plan.warnings.push(
+            "bounded CPU contract: CPU-only, file-backed mmap-no-prefetch, CPU repacking disabled, single sequence; separate admission must pass before load/context allocation"
+                .to_string(),
+        );
+        Ok(plan)
     }
 
     /// Resolve a plan with explicit context settings (KV dtype, flash
