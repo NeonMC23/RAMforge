@@ -20,6 +20,7 @@ Last M5-BOUNDED-CPU-RUNTIME-SAFETY-CLOSURE update: 2026-12-22
 Last M1-M4-NEMOCHONK-NATIVE-READINESS update: 2026-12-22
 Last M1-FOLLOWUP-N2.2-TRACKING update: 2026-12-22
 Last M1-N2.2-DELIVERY-REASSESSMENT update: 2026-12-22
+Last M1-B13531-CONSUMER-REVIEW update: 2026-12-22
 Native pin: `7fe450e19305b828c199d602c23a8337aaa1f03b` (forgeCORE 13-patch / 29-file series; patch 0013 adds fallback/coverage counters)
 forgeCORE: `55166f98327187c45be245c7b734e90555ab2192` (NIGHT-CUDA public callback-scoped CUDA demand + fallback contract; earlier R14 `52dd15a...`, M1/M2 `c7d80731...`)
 Root forge: `1ff9cda`
@@ -300,6 +301,36 @@ without access to historical conversations.
 > `v0.5.0` + 13/29 unchanged; manual validation NOT TESTED. Report:
 > `docs/research/M1_N2_2_DELIVERY_REASSESSMENT_2026-12-22/README.md`; issue #27 /
 > item `PVTI_lAHOBCifs84BwXpczhT8PCo`; shared phase/M1 items updated.
+
+> **M1 b13531 candidate consumer validation review (2026-12-22 — isolated
+> RAMforge validation; recommendation GO WITH PREREQUISITES; production pin
+> unchanged; M1 still open, N3 NO-GO):** isolated validation under
+> `/var/tmp/m1-consumer-review` of forgeCORE `38ee3ed` / target
+> `517de4be6`/`b13531` (manifest `1abc783...`, 14 patches/30 files): manifest
+> `hash-check`/`verify-applied`/`verify-series`/`verify-native-pin` exit 0;
+> independent clean CPU and CUDA target native builds; isolated RAMforge clone
+> pin-only compile exit 0 and tests **1,313 passed / 1 failed / 138 ignored**
+> (sole failure hardcoded `EXPECTED_FORGECORE_REV`); bounded 7-file isolated
+> metadata/verifier/test-helper migration (`Cargo.toml`, `Cargo.lock`,
+> `EXPECTED_FORGECORE_REV`, `gpu_runtime.rs`, `residency.rs`,
+> `verify-native-r124.sh`, `test.sh`) yields **1,314 passed / 0 failed / 138
+> ignored** on CPU and CUDA-linked builds; migrated verifier passes CPU and
+> full independent CUDA; plain Clippy exit 0, strict `-D warnings` hits 114
+> pre-existing lints (not candidate-specific). Classification: source/API
+> **Compatible**, compile/link **Compatible**, non-model workspace tests
+> **Requires Migration** (metadata/constants/verifier only; no behavioral
+> failure), hardware/real-model/NemoChonk/tokenizer/state
+> **Untested/Inconclusive**. **Recommendation: GO WITH PREREQUISITES** for a
+> separately authorized RAMforge production adoption commit (apply bounded
+> migration + current-reference docs, clean CPU/CUDA rebuild/relink, record
+> canonical CUDA artifact digest, rerun check/tests/verifier). No provider
+> clarification/correction required and no provider handoff created.
+> Production RAMforge pin `55166f9`/native `v0.5.0`+13/29 unchanged; **M1
+> remains In Progress/open** until explicit adoption; **M2–M4 Blocked**,
+> **M5 complete**, **M6/N3 NO-GO**. Report:
+> `docs/research/M1_B13531_CONSUMER_REVIEW_2026-12-22/README.md`; issue #28 /
+> item `PVTI_lAHOBCifs84BwXpczhT8vxw`; shared phase/M1 items updated; manual
+> validation NOT TESTED.
 
 ---
 
@@ -2486,7 +2517,15 @@ defined in `VALIDATION_STRATEGY.md`; no gate has passed.
   issue #27; provider N2.2 `38ee3ed` evidence reviewed and accepted at
   provider baseline/source-contract level; separately scoped RAMforge pin
   adoption/rebuild/relink/consumer workspace verification still required; M1
-  open, M2–M4 blocked, N3 NO-GO); N2 provider/native support with matching
+  open, M2–M4 blocked, N3 NO-GO); M1 b13531 candidate consumer validation
+  review (done: report
+  `docs/research/M1_B13531_CONSUMER_REVIEW_2026-12-22/README.md` / issue #28;
+  isolated target manifest 14/30 verified, independent clean CPU/CUDA builds,
+  pin-only compile + bounded 7-file metadata/verifier migration tests
+  **1,314 passed / 0 failed / 138 ignored** CPU and CUDA-linked, source/API
+  compatible, no behavioral failures; recommendation **GO WITH PREREQUISITES**
+  for separately authorized production adoption; production pin unchanged;
+  M1 open, M2–M4 blocked, N3 NO-GO); N2 provider/native support with matching
   verified native manifest and authorized adoption (not started/not
   authorized); N3 bounded real-inference evidence or typed capacity rejection
   with measured memory admission (not started); no performance or
@@ -2522,6 +2561,7 @@ defined in `VALIDATION_STRATEGY.md`; no gate has passed.
   `docs/research/M1M4_NEMOCHONK_NATIVE_READINESS_2026-12-22/README.md`;
   `docs/research/M1_FOLLOWUP_N2_2_TRACKING_2026-12-22/README.md`;
   `docs/research/M1_N2_2_DELIVERY_REASSESSMENT_2026-12-22/README.md`;
+  `docs/research/M1_B13531_CONSUMER_REVIEW_2026-12-22/README.md`;
   RAMforge Hub tracking issues #17 (N0, closed/Done), #18 (N1, closed/Done)
   / shared item `PVTI_lAHOBCifs84BwXpczhTQmEs`, #20 (N2 tracking) / shared
   item `PVTI_lAHOBCifs84BwXpczhTRQkQ`, #22 (N2-R tracking) / shared item
@@ -2532,7 +2572,9 @@ defined in `VALIDATION_STRATEGY.md`; no gate has passed.
   `PVTI_lAHOBCifs84BwXpczhT5-S4`, M2 `PVTI_lAHOBCifs84BwXpczhT5-WE`, M3
   `PVTI_lAHOBCifs84BwXpczhT5-Yk`, M4 `PVTI_lAHOBCifs84BwXpczhT5-bU`, issue
   #26 / item `PVTI_lAHOBCifs84BwXpczhT67E8` (M1 follow-up tracking), issue
-  #27 / item `PVTI_lAHOBCifs84BwXpczhT8PCo` (N2.2 delivery reassessment), N2
+  #27 / item `PVTI_lAHOBCifs84BwXpczhT8PCo` (N2.2 delivery reassessment), issue
+  #28 / item `PVTI_lAHOBCifs84BwXpczhT8vxw` (M1 b13531 consumer validation
+  review), N2
   handoff #21 resolved/closed (`PVTI_lAHOBCifs84BwXpczhTRVXk`), and N2-I
   provider-readiness brief (forgeCORE #10 /
   item `PVTI_lAHOBCifs84BwXpczhT3NdQ`, closed/Done); forgeCORE N2.1 design
@@ -6314,6 +6356,7 @@ falsely assigning it to R9/R10.
 - M1–M4 NemoChonk native readiness baseline: `docs/research/M1M4_NEMOCHONK_NATIVE_READINESS_2026-12-22/`
 - M1 follow-up N2.2 provider migration tracking: `docs/research/M1_FOLLOWUP_N2_2_TRACKING_2026-12-22/`
 - M1 N2.2 provider delivery consumer reassessment: `docs/research/M1_N2_2_DELIVERY_REASSESSMENT_2026-12-22/`
+- M1 b13531 candidate consumer validation review: `docs/research/M1_B13531_CONSUMER_REVIEW_2026-12-22/`
 - R2: `docs/research/R2_PERFORMANCE_INTELLIGENCE/`
 - R3/R3.1: `docs/research/R3_ADAPTIVE_ONBOARDING/`,
   `docs/research/R3_1_USER_CONTROLLED_VALIDATION/`
