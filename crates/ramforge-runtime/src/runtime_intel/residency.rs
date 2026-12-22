@@ -108,7 +108,7 @@ impl CapabilityMatrix {
             }
         };
         Self {
-            native_pin: "7fe450e19305b828c199d602c23a8337aaa1f03b".to_string(),
+            native_pin: "517de4be6d22b2a9d6612a384d8d4520ba519cd5".to_string(),
             contracts: vec![
                 contract(
                     ResidencyOperation::InitialLayerPlacement,

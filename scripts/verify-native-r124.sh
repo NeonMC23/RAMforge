@@ -1,13 +1,14 @@
 #!/usr/bin/env sh
 # Verify that a native llama.cpp/ggml tree matches the pinned forgeCORE
-# 13-patch / 29-file build required by RAMforge's forge-core dependency
-# (public forgeCORE revision 55166f98327187c45be245c7b734e90555ab2192).
+# 14-patch / 30-file build required by RAMforge's forge-core dependency
+# (public forgeCORE revision 8fe14e3df04bad9f980c8dba09a14942056d211e;
+# N2.3 manifest SHA-256 65a4b14b9f19a8d78c9ff7626b78e3a2b7c46a3951ef2dd62157585f11f0c02c).
 # The file name is retained for compatibility with existing evidence scripts.
 #
 # This script intentionally does not modify the native tree. It verifies:
-#   1. the upstream llama.cpp v0.5.0 pin;
-#   2. the applied critical source file hashes and 29-file patch state
-#      (13 patches; patch 0013 adds expert fallback/coverage counters);
+#   1. the upstream llama.cpp b13531 pin;
+#   2. the applied critical source file hashes and 30-file patch state
+#      (14 patches; patch 0014 adds paged-KV CUDA metadata stream ordering);
 #   3. the CPU build libraries exist;
 #   4. the CUDA artifact SHA-256 and required R12.2/R12.3/R12.4 proc symbols.
 #
@@ -16,16 +17,15 @@
 #   FORGE_LLAMA_DIR=/path/to/native-r124-tree scripts/verify-native-r124.sh
 #   scripts/verify-native-r124.sh --root PATH --skip-cuda
 #
-# The reference artifact hash for the pinned 13-patch native build exercised
-# by RAMforge stabilization is
-# 3e7319f0c166835d5d303b1d031ef199c14d1f58ced470caf27b7f1517c74071.
-# Pass --expected-sha256 HEX only when validating an independently rebuilt
-# artifact in a different toolchain environment; record the actual hash in
-# evidence.
+# The reference artifact hash for the pinned 14-patch native build is the
+# canonical production adoption build artifact (filled from the production
+# adoption build). Pass --expected-sha256 HEX when validating an independently
+# rebuilt artifact in a different toolchain environment; record the actual
+# hash in evidence.
 set -eu
 
 ROOT=""
-EXPECTED_SHA="3e7319f0c166835d5d303b1d031ef199c14d1f58ced470caf27b7f1517c74071"
+EXPECTED_SHA="a4f1e49c8ae743b3af4858adf26ac6c91f3bce512615b5d19cd57e6e9777ed9a"
 SKIP_CUDA=0
 
 usage() {
@@ -70,9 +70,9 @@ if [ ! -d "$ROOT/src/.git" ]; then
     exit 1
 fi
 
-EXPECTED_PIN="7fe450e19305b828c199d602c23a8337aaa1f03b"
-EXPECTED_PATCH_0013_SHA="41972642ff67fb7d8eaf77dcfb8c01b740277e35cf34ffc8cb043004bba6e00b"
-EXPECTED_CHANGED_FILES="29"
+EXPECTED_PIN="517de4be6d22b2a9d6612a384d8d4520ba519cd5"
+EXPECTED_PATCH_0014_SHA="7e4f4480c9465281f1cf645373ca163df771eb4d7dc0af2c5a935dd24f8ef86f"
+EXPECTED_CHANGED_FILES="30"
 
 actual_pin="$(git -C "$ROOT/src" rev-parse HEAD)"
 if [ "$actual_pin" != "$EXPECTED_PIN" ]; then
@@ -88,10 +88,10 @@ if [ "$untracked" != "0" ]; then
 fi
 modified_count="$(git -C "$ROOT/src" status --porcelain=v1 | awk 'NF{count++} END{print count+0}')"
 if [ "$modified_count" != "$EXPECTED_CHANGED_FILES" ]; then
-    echo "verify-native-r124: expected $EXPECTED_CHANGED_FILES modified files for the 13-patch series, got $modified_count" >&2
+    echo "verify-native-r124: expected $EXPECTED_CHANGED_FILES modified files for the 14-patch series, got $modified_count" >&2
     exit 1
 fi
-echo "patch-series: $modified_count changed files; 13-patch series, patch 0013 checksum $EXPECTED_PATCH_0013_SHA"
+echo "patch-series: $modified_count changed files; 14-patch series, patch 0014 checksum $EXPECTED_PATCH_0014_SHA"
 
 check_sha() {
     relative="$1"
@@ -106,12 +106,12 @@ check_sha() {
 }
 
 check_sha "ggml/include/ggml-cuda.h" "1b6ba110a89def673e2f7053d5828e012ee544e49048116b079debb725392301"
-check_sha "ggml/src/ggml-cuda/ggml-cuda.cu" "03d1dadeea302ef47f9cec54fd4afad9c272c680c8bc9060e01cff756d57f920"
-check_sha "include/llama.h" "4a966127fa1fc728980241d2c8f28b27e448e968b40fd5c5a9c8a509db0dae41"
-check_sha "src/llama-context.cpp" "6879560d29c79893a494511584627675f4b38d948bde2ef037e53de28c2c07d5"
-check_sha "src/llama-kv-cache.cpp" "894d64485f1436d8b25f65ab8a71aafa98dbf01f713645a9b4343ff88ae1bda7"
+check_sha "ggml/src/ggml-cuda/ggml-cuda.cu" "88fe865678fecc3aa5e7707b4d4e862c33c62cd8917a289cb8c02b6f49c40af2"
+check_sha "include/llama.h" "5b72a91c382b93ebc655abe642415517add79385fdd74e9dd8f8c30617fcc714"
+check_sha "src/llama-context.cpp" "5ee7f9c77edeed3d2d7c76e7b8be5ecb61f7917cc599a93134747b6d3c98589e"
+check_sha "src/llama-kv-cache.cpp" "19d87fce74713b1915a603d56e1d340109b404027af18fa0360ebc156325b5bc"
 
-for lib in "$ROOT/build/bin/libllama.so.0.5.0" "$ROOT/build/bin/libggml.so.0.25.1" "$ROOT/build/bin/libggml-base.so.0.25.1" "$ROOT/build/bin/libggml-cpu.so.0.25.1"; do
+for lib in "$ROOT/build/bin/libllama.so.1.2.0" "$ROOT/build/bin/libggml.so.1.3.0" "$ROOT/build/bin/libggml-base.so.1.3.0" "$ROOT/build/bin/libggml-cpu.so.1.3.0"; do
     if [ ! -f "$lib" ]; then
         echo "verify-native-r124: required CPU library missing: $lib" >&2
         exit 1
@@ -124,7 +124,7 @@ if [ "$SKIP_CUDA" = "1" ]; then
     exit 0
 fi
 
-CUDA_LIB="$ROOT/build-cuda/bin/libggml-cuda.so.0.25.1"
+CUDA_LIB="$ROOT/build-cuda/bin/libggml-cuda.so.1.3.0"
 if [ ! -f "$CUDA_LIB" ]; then
     echo "verify-native-r124: CUDA artifact missing: $CUDA_LIB" >&2
     exit 1
@@ -150,4 +150,4 @@ for symbol in $symbols; do
     fi
 done
 echo "cuda-procs: verified $(printf '%s\n' $symbols | wc -l | tr -d ' ') required symbols"
-echo "verify-native-r124: pinned 13-patch native artifact and patch state verified"
+echo "verify-native-r124: pinned 14-patch native artifact and patch state verified"

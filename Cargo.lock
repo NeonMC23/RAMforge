@@ -188,7 +188,7 @@ checksum = "1c66915cc5391097de7a2b0b972e8505aa33c0df401fd3a6811dbdb32881ba48"
 [[package]]
 name = "forge-core"
 version = "0.1.0"
-source = "git+https://github.com/NeonMC23/forgeCORE.git?rev=55166f98327187c45be245c7b734e90555ab2192#55166f98327187c45be245c7b734e90555ab2192"
+source = "git+https://github.com/NeonMC23/forgeCORE.git?rev=8fe14e3df04bad9f980c8dba09a14942056d211e#8fe14e3df04bad9f980c8dba09a14942056d211e"
 dependencies = [
  "forge-staging",
  "forge-sys",
@@ -198,7 +198,7 @@ dependencies = [
 [[package]]
 name = "forge-staging"
 version = "0.1.0"
-source = "git+https://github.com/NeonMC23/forgeCORE.git?rev=55166f98327187c45be245c7b734e90555ab2192#55166f98327187c45be245c7b734e90555ab2192"
+source = "git+https://github.com/NeonMC23/forgeCORE.git?rev=8fe14e3df04bad9f980c8dba09a14942056d211e#8fe14e3df04bad9f980c8dba09a14942056d211e"
 dependencies = [
  "cc",
 ]
@@ -206,7 +206,7 @@ dependencies = [
 [[package]]
 name = "forge-sys"
 version = "0.1.0"
-source = "git+https://github.com/NeonMC23/forgeCORE.git?rev=55166f98327187c45be245c7b734e90555ab2192#55166f98327187c45be245c7b734e90555ab2192"
+source = "git+https://github.com/NeonMC23/forgeCORE.git?rev=8fe14e3df04bad9f980c8dba09a14942056d211e#8fe14e3df04bad9f980c8dba09a14942056d211e"
 
 [[package]]
 name = "getrandom"
