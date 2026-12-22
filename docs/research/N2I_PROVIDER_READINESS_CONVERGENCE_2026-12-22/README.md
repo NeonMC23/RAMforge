@@ -211,3 +211,14 @@ Requirement IDs R1–R13 are the reconciled consumer requirements used by forgeC
 ### 8.3 Closeout addendum
 
 N2-I convergence is complete and published as RAMforge docs/coordination only; the decision remains **provider-contract readiness GO for the N2-R bounded CPU path** and **NO-GO for starting NemoChonk bounded CPU N3 at this baseline**. No provider/native/pin/API/ABI change, no RAMforge runtime code change, no NemoChonk artifact access/load/context/tokenizer/inference/hardware validation, and no N3 authorization occurred. The mandatory N3 gates (M1–M6), optional/deferred work (O1–O8), provider-vs-N2-R mismatches (X1 effective padded context policy; X2 finite-logit guard), capability-to-owner matrix and cross-repository handoff are recorded above and tracked in Project #6 through RAMforge issue #23 and shared N2-I item `PVTI_lAHOBCifs84BwXpczhT4BGc`.
+
+---
+
+## 9. M5 runtime safety closure addendum (2026-12-22)
+
+M5 (`M5-BOUNDED-CPU-RUNTIME-SAFETY-CLOSURE`) closed both RAMforge-owned N2-I consumer gaps in runtime code and tests at RAMforge commit `56af2c6d3fa6b5de06a4a407d327802f030afc59`; see [`../M5_BOUNDED_CPU_RUNTIME_SAFETY_CLOSURE_2026-12-22/README.md`](../M5_BOUNDED_CPU_RUNTIME_SAFETY_CLOSURE_2026-12-22/README.md), RAMforge issue #24 / item `PVTI_lAHOBCifs84BwXpczhT4fdY`, and shared M5 item `PVTI_lAHOBCifs84BwXpczhT4fgo`.
+
+- **X1 resolved:** `BoundedCpuEffectiveConfiguration` + `validate_bounded_cpu_effective_configuration` + `effective_bounded_cpu_requirements` enforce native effective `n_ctx`/`n_ctx_seq`/`n_seq_max`/`n_batch`/`n_ubatch` against `BoundedCpuPolicy`; `InferenceService::create_session` validates before retaining the session, re-admits with effective requirements and fresh machine observations, rejects with typed `BoundedCpuAdmissionRejected` (`ContextLimitExceeded`, `MultipleSequencesNotAllowed`, `InvalidPlan`, or the effective memory/unknown-state rejection) and unloads all runtime ownership while retaining policy; accepted effective values update requirements/admission and are recorded in residency diagnostics.
+- **X2 resolved:** `sampling::validate_finite_logits` rejects NaN, +Inf and -Inf before sampling; `Sampler::sample_checked*`, direct token/text generation helper, batched generation, CUDA paged-KV generation, continuous generation and speculative argmax/verification reject non-finite logits fail-closed without synthetic token substitution; valid finite behavior is preserved.
+- **Validation:** 11 new tests; workspace **1,314 passed / 0 failed / 138 ignored** across 44 targets parallel and serial; check/clippy exit 0; `git diff --check` clean. No real model context, real-model inference, NemoChonk access/load or hardware validation; **manual validation NOT TESTED**.
+- **Provider pin/external repos unchanged:** forgeCORE `55166f9` and native `v0.5.0` + 13/29 patches unchanged; no forgeCORE task created. **N3 remains NO-GO** (M1–M4/M6 remain open/unauthorized).
