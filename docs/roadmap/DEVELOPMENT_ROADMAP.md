@@ -15,6 +15,7 @@ Last N0-NEMOCHONK-TARGET-CHARACTERIZATION update: 2026-12-20
 Last N1-GENERALIZED-METADATA-ADMISSION-HARDENING update: 2026-12-20
 Last N2-NEMOCHONK-EXECUTION-GAP-ANALYSIS-DESIGN update: 2026-12-20
 Last N2-R-BOUNDED-CPU-EXECUTION-FOUNDATIONS update: 2026-12-22
+Last N2-I-PROVIDER-READINESS update: 2026-12-22
 Native pin: `7fe450e19305b828c199d602c23a8337aaa1f03b` (forgeCORE 13-patch / 29-file series; patch 0013 adds fallback/coverage counters)
 forgeCORE: `55166f98327187c45be245c7b734e90555ab2192` (NIGHT-CUDA public callback-scoped CUDA demand + fallback contract; earlier R14 `52dd15a...`, M1/M2 `c7d80731...`)
 Root forge: `1ff9cda`
@@ -160,6 +161,41 @@ without access to historical conversations.
 > breakdown, tokenizer validation) remain external N2-I/future N3 gates. See
 > `docs/research/N2R_BOUNDED_CPU_EXECUTION_FOUNDATIONS_2026-12-22/README.md`;
 > RAMforge tracking issue #22 / shared item `PVTI_lAHOBCifs84BwXpczhT3ERg`.
+
+> **N2-I provider readiness convergence (2026-12-22 — RAMforge docs/coordination
+> only; provider-contract readiness GO, NemoChonk N3 NO-GO now):**
+> `N2-I-PROVIDER-READINESS` convergence reconciled forgeCORE's published N2-I
+> provider evidence (`forgeCORE` public `3b9632a1cf17a68b6797ec4b9c84061d70d1ebce`,
+> evidence `3c9ce1b15d8a58318378d931ef436950f3ca3c60`, code/contract baseline
+> `635cc40de1f7661694439f9933b3e6122aa7c35c`; 14 patches/29 files, not adopted)
+> with RAMforge N1/N2/N2-R and Project #6. **Result:** provider contracts at
+> RAMforge's unchanged pin `55166f98327187c45be245c7b734e90555ab2192` already
+> satisfy the N2-R bounded CPU path (P0 provider deliverables none; no provider
+> change requested/authorized); tiny-fixture probe confirms all tensors
+> host+file-backed (12/12 and 37/37) and effective context padding 64→256, with
+> host context+compute 8,192+53,056 B / 32,768+58,304 B (not NemoChonk evidence).
+> **Confirmed RAMforge-owned N2-R consumer gaps (mandatory pre-N3):** effective
+> padded `n_ctx`/`n_ctx_seq`/`n_seq_max` is not checked against
+> `BoundedCpuPolicy` or re-admitted with effective context tokens (N2-R only
+> rejects zero effective context and measures post-context memory); finite-logit
+> validation is absent despite forgeCORE leaving NaN/Inf logits to the consumer
+> (`sampling.rs`/continuous generation). N2-R targeted bounded-CPU tests
+> re-verified **12 passed / 0 failed**; no RAMforge runtime code changed in
+> N2-I convergence. **Decision: NO-GO for starting NemoChonk bounded CPU N3 at
+> this baseline** — native pin still lacks `nemochonk`/`tekken-num3` (0 source
+> matches in pinned native check); KV/SSM/indexer state bytes unknown and N2-R
+> correctly rejects `RequiredResourcesUnknown`; mandatory gates are native pin
+> advancement + 14-patch rebase/adoption/ABI/build/regression, post-adoption
+> target residency/memory/cleanup measurements, authoritative state facts,
+> `tekken-num3` validation, the two RAMforge consumer fixes, and explicit N3
+> authorization. Optional/deferred: provider P2 docs/tests/typed host marker,
+> optional pin bump to `635cc40`, MXFP4 safe dtype/callback changes (not required
+> canonical N3), GPU streaming/async N4, 177B subsequent. **No provider/native/
+> pin/model/hardware validation occurred; N3 remains not started/not authorized;
+> manual validation NOT TESTED.** Report:
+> `docs/research/N2I_PROVIDER_READINESS_CONVERGENCE_2026-12-22/README.md`;
+> RAMforge issue #23 / item `PVTI_lAHOBCifs84BwXpczhT4BE0`, shared item
+> `PVTI_lAHOBCifs84BwXpczhT4BGc`; forgeCORE #10 Done; N2 handoff #21 resolved.
 
 ---
 
@@ -2224,12 +2260,23 @@ defined in `VALIDATION_STRATEGY.md`; no gate has passed.
   (`5d93e4bda5582ab68890d67f1d513a52b75db517` +
   `50fb8b0b6f515f39f8895f0936e815a138caccd2`, 2026-12-20); **N2 execution gap
   analysis and implementation design complete (design/docs only, 2026-12-20)**;
-  **N2 provider/native implementation, pin adoption and N3 first bounded
-  inference remain NOT AUTHORIZED / NOT STARTED**; no model load or inference
-  attempted; manual validation NOT TESTED.
-- **Priority:** P1 (planning/architecture ordering; N1 implementation complete
-  for generic RAMforge scope; N2 design complete; no N2/N3 implementation
-  authorization)
+  **N2-R bounded CPU execution foundations implemented and tested**
+  (`795250e48cca8ee9f771104a64c3bc2fc72a935d` + docs
+  `332d02b196f94c996e73c2c4c5bd03382a42695e`, 2026-12-22; 1,303 tests passed /
+  0 failed / 138 ignored); **N2-I provider-readiness convergence complete
+  (RAMforge docs/coordination only, 2026-12-22)**: provider-contract readiness
+  **GO** for N2-R bounded CPU path (no forgeCORE change required; pin
+  `55166f9` unchanged), confirmed RAMforge-owned N2-R gaps (effective padded
+  context/sequence policy enforcement; finite-logit guard), mandatory
+  native/NemoChonk prerequisites listed below, and **decision: NO-GO for
+  starting NemoChonk bounded CPU N3 at this baseline**. **N2 provider/native
+  implementation, pin adoption, N3 first bounded inference and the two
+  RAMforge consumer fixes remain NOT AUTHORIZED / NOT STARTED**; no model load
+  or inference attempted; manual validation NOT TESTED.
+- **Priority:** P1 (N1/N2-R/N2-I convergence complete for RAMforge planning
+  scope; provider contracts ready for bounded CPU; N3 blocked by separately
+  authorized native pin advancement/rebase and target validation; no N2/N3
+  implementation authorization)
 - **Phase:** pre-inference characterization / execution-gap design / future
   MoE execution
 - **Description:** `NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL` (`nemochonk`)
@@ -2248,31 +2295,42 @@ defined in `VALIDATION_STRATEGY.md`; no gate has passed.
   CPU-only canonical file-backed mmap/no-repack/no-prefetch tiny context with
   explicit-token/finite-logit determinism, measured admission and typed
   capacity rejection if admission fails; GPU streaming/async overlap deferred
-  to N4. See `docs/research/N2_EXECUTION_GAP_ANALYSIS_AND_DESIGN_2026-12-20/`
-  and N1 report.
+  to N4. N2-I convergence confirmed no forgeCORE provider change is required
+  for the bounded CPU path and recorded the exact N3 gates. See `docs/research/N2I_PROVIDER_READINESS_CONVERGENCE_2026-12-22/README.md`,
+  `docs/research/N2_EXECUTION_GAP_ANALYSIS_AND_DESIGN_2026-12-20/` and N1
+  report.
 - **Scope:** N1 (implemented/tested) generic RAMforge metadata/accounting/
   capability foundations; N2 (design complete, docs/coordination only)
   execution gap analysis/implementation design/provider handoff #21; N2-R
   (RAMforge-only implementation/tests complete) bounded CPU policy/admission,
   file-backed residency contract, service lifecycle/typed rejection, explicit
-  token-ID input path and CLI `serve --bounded-cpu`; N2 provider/native
-  implementation of `nemochonk` architecture/hybrid components, MXFP4 routed
-  layout/compute, tokenizer and KV/SSM/indexer state plus separately
-  authorized pin/native-manifest adoption (N2-I provider readiness brief
-  open, not authorized/not started); N3 first bounded CPU canonical
-  real-inference smoke only after N2 implementation/adoption + measured
-  memory admission (tiny context, finite logits/determinism/cleanup, or typed
-  capacity rejection; not started/not authorized). Larger
-  out-of-core/expert-streaming/async overlap work requires separate
-  provider/native contracts and existing async Stage 0/provider adoption
-  gates.
-- **Ownership:** RAMforge (N0/N1/N2 design/N3); forgeCORE + native pin
-  (N2 implementation/provider facts, separate authorization); 177B
-  subsequent.
-- **Dependencies:** N1 before N3 (complete for generic scope); N2 provider
-  implementation + verified pin adoption before N3; N3 before larger
-  out-of-core or overlap claims; 177B after proven primary path where
-  feasible.
+  token-ID input path and CLI `serve --bounded-cpu`; N2-I (RAMforge
+  docs/coordination convergence complete) provider readiness reconciliation,
+  capability-to-owner matrix, provider-vs-N2-R mismatch register (X1 effective
+  padded context policy, X2 finite-logit guard), mandatory vs optional/deferred
+  N3 gates and explicit decision (provider-contract readiness GO; **N3
+  NO-GO now**); N2 provider/native implementation of `nemochonk`
+  architecture/hybrid components, MXFP4 routed layout/compute, tokenizer and
+  KV/SSM/indexer state plus separately authorized pin/native-manifest adoption
+  (not authorized/not started); N3 first bounded CPU canonical real-inference
+  smoke only after M1–M6 prerequisites (native pin advancement + 14-patch
+  rebase/adoption, target residency/memory/state/tokenizer validation, RAMforge
+  effective-context + finite-logit hardening, explicit N3 authorization; not
+  started/not authorized). Larger out-of-core/expert-streaming/async overlap
+  work requires separate provider/native contracts and existing async Stage 0/
+  provider adoption gates.
+- **Ownership:** RAMforge (N0/N1/N2 design/N2-R/N2-I convergence/N3 and
+  consumer policy fixes); forgeCORE + native pin (N2-I provider contracts
+  already sufficient for bounded CPU; native NemoChonk/`tekken-num3`
+  implementation, pin advancement + patch rebase and target facts require
+  separate authorization); 177B subsequent.
+- **Dependencies:** N1 before N3 (complete for generic scope); N2-R bounded CPU
+  foundations complete; N2-I provider readiness convergence complete; mandatory
+  N3 gates M1–M6 (native pin advancement + 14-patch rebase/adoption; re-audit
+  + real target residency/memory/cleanup; authoritative KV/SSM/indexer state
+  facts; `tekken-num3` validation/tokenizer decision; RAMforge effective-context
+  and finite-logit fixes; explicit N3 authorization) before N3; N3 before larger
+  out-of-core or overlap claims; 177B after proven primary path where feasible.
 - **Acceptance:** N0 report/evidence index + roadmap/index/Hub sync (done);
   N1 generic consistency/resolution tests and fail-closed capability status
   (done: 1,291 tests passed / 0 failed / 138 ignored parallel+serial,
@@ -2281,34 +2339,46 @@ defined in `VALIDATION_STRATEGY.md`; no gate has passed.
   memory feasibility, recommended N3 scope, validation criteria and provider
   handoff (done/docs-only); N2-R bounded CPU foundations implementation/tests
   (done: workspace 1,303 passed / 0 failed / 138 ignored parallel+serial;
-  12 new tests; no model load/inference); N2 provider/native support with
-  matching verified native manifest and authorized adoption (not
-  started/not authorized); N3 bounded real-inference evidence or typed
+  12 new tests; no model load/inference; 12 targeted tests re-verified in
+  N2-I); N2-I convergence report, capability-to-owner matrix, mismatch
+  register, prerequisites and decision (done/docs+coordination only:
+  provider-contract readiness GO; NemoChonk N3 NO-GO now; no provider/native/
+  pin/model/hardware change); N2 provider/native support with matching
+  verified native manifest and authorized adoption (not started/not
+  authorized); RAMforge effective-context and finite-logit hardening (not
+  started, mandatory M5); N3 bounded real-inference evidence or typed
   capacity rejection with measured memory admission (not started); no
   performance or manual-validation claim without executed evidence.
 - **Blockers/limits:** pinned native tree lacks `nemochonk` and rejects
-  `tekken-num3`; several tensor families/hybrid state layouts unestablished;
-  RAMforge legacy executor and capability registry mark execution unsupported;
-  MXFP4 is unsupported in legacy list, provider safe `DType`/`QuantFormat`/
-  GGUF inspect and dynamic-expert validated dtypes (`F32`, `Q4_K`, `Q5_0`,
-  `Q8_0` only); native CPU/CUDA MXFP4 kernels exist but are unvalidated on
-  this architecture; native page API whole-tensor blocker for expert-granular
-  residency; 53.38 GB artifact vs 15.39 GiB host RAM / 4 GiB VRAM with active
-  working set 5.945 GiB and observed available ~4.7–4.8 GiB; per-layer
-  zero-entry KV/non-KV state semantics unvalidated (reported unknown by N1);
-  canonical mmap memory feasibility unproven; no inference or manual
-  validation.
+  `tekken-num3` (0 matching source files); several tensor families/hybrid
+  state layouts unestablished; N2-I confirmed no provider API change needed
+  for bounded CPU but native pin advancement + 14-patch rebase/adoption is
+  unauthorized/not started; NemoChonk KV/SSM/indexer state bytes unknown so
+  N2-R rejects `RequiredResourcesUnknown`; N2-R effective padded context/
+  sequence policy enforcement (X1) and finite-logit guard (X2) absent; RAMforge
+  legacy executor and capability registry mark execution unsupported; MXFP4
+  is unsupported in legacy list, provider safe `DType`/`QuantFormat`/GGUF
+  inspect and dynamic-expert validated dtypes (`F32`, `Q4_K`, `Q5_0`, `Q8_0`
+  only); native CPU/CUDA MXFP4 kernels exist but are unvalidated on this
+  architecture; native page API whole-tensor blocker for expert-granular
+  residency; 53.38 GB artifact vs 15.39 GiB host RAM / 4 GiB VRAM (observed
+  ~6.4 GiB available at N2-I refresh) with active working set 5.945 GiB;
+  per-layer zero-entry KV/non-KV state semantics unvalidated (unknown by N1);
+  canonical mmap target memory feasibility unproven; no target load/inference
+  or manual validation.
 - **References:** `docs/research/NEMOCHONK_95B_TARGET_ASSESSMENT/README.md`
   (and `EVIDENCE_INDEX.md`, `evidence/derived_metadata.json`);
   `docs/research/N1_METADATA_ADMISSION_HARDENING_2026-12-20/README.md`;
   `docs/research/N2_EXECUTION_GAP_ANALYSIS_AND_DESIGN_2026-12-20/README.md`;
   `docs/research/N2R_BOUNDED_CPU_EXECUTION_FOUNDATIONS_2026-12-22/README.md`;
+  `docs/research/N2I_PROVIDER_READINESS_CONVERGENCE_2026-12-22/README.md`;
   RAMforge Hub tracking issues #17 (N0, closed/Done), #18 (N1, closed/Done)
   / shared item `PVTI_lAHOBCifs84BwXpczhTQmEs`, #20 (N2 tracking) / shared
-  item `PVTI_lAHOBCifs84BwXpczhTRQkQ`, and open coordination handoff #21 /
-  item `PVTI_lAHOBCifs84BwXpczhTRVXk`, plus N2-R tracking #22 / shared item
-  `PVTI_lAHOBCifs84BwXpczhT3ERg` and N2-I provider-readiness brief
-  (forgeCORE #10 / item `PVTI_lAHOBCifs84BwXpczhT3NdQ`).
+  item `PVTI_lAHOBCifs84BwXpczhTRQkQ`, #22 (N2-R tracking) / shared item
+  `PVTI_lAHOBCifs84BwXpczhT3ERg`, and #23 (N2-I convergence tracking) /
+  shared item `PVTI_lAHOBCifs84BwXpczhT4BGc`, N2 handoff #21 resolved/closed
+  (`PVTI_lAHOBCifs84BwXpczhTRVXk`), and N2-I provider-readiness brief
+  (forgeCORE #10 / item `PVTI_lAHOBCifs84BwXpczhT3NdQ`, closed/Done).
 
 ## R10-D — Advanced I/O and Execution Pipeline
 
@@ -6080,6 +6150,7 @@ falsely assigning it to R9/R10.
 - N1 generalized metadata & admission hardening: `docs/research/N1_METADATA_ADMISSION_HARDENING_2026-12-20/`
 - N2 NemoChonk execution gap analysis & implementation design: `docs/research/N2_EXECUTION_GAP_ANALYSIS_AND_DESIGN_2026-12-20/`
 - N2-R bounded CPU execution foundations: `docs/research/N2R_BOUNDED_CPU_EXECUTION_FOUNDATIONS_2026-12-22/`
+- N2-I provider readiness convergence: `docs/research/N2I_PROVIDER_READINESS_CONVERGENCE_2026-12-22/`
 - R2: `docs/research/R2_PERFORMANCE_INTELLIGENCE/`
 - R3/R3.1: `docs/research/R3_ADAPTIVE_ONBOARDING/`,
   `docs/research/R3_1_USER_CONTROLLED_VALIDATION/`

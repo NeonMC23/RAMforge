@@ -4,7 +4,7 @@
 **Status:** **RAMforge implementation and tests complete for bounded CPU foundations**; NemoChonk execution, provider/native pin advancement and N3 first inference remain **NOT AUTHORIZED / NOT STARTED**
 **Starting baseline:** RAMforge `main` `c814d4f4436a1d0484fa3f104d82687a2b33a7eb` (N2 final; clean)
 **Dependency pin:** forgeCORE `55166f98327187c45be245c7b734e90555ab2192` unchanged; pinned native upstream `v0.5.0` `7fe450e19305b828c199d602c23a8337aaa1f03b` + 13 patches / 29 changed files
-**Provider/public observation:** forgeCORE `main` `2670523f4c72dafb60a38a6fcddb3e776192b79a` (N2 audit docs; code baseline `635cc40`, 14/29 native series; not adopted); N2-I provider-readiness brief forgeCORE issue #10 / Project item `PVTI_lAHOBCifs84BwXpczhT3NdQ` (open, investigation/design only)
+**Provider/public observation:** forgeCORE `main` `2670523f4c72dafb60a38a6fcddb3e776192b79a` at N2-R closeout (N2 audit docs; code baseline `635cc40`, 14/29 native series; not adopted); N2-I provider-readiness brief forgeCORE issue #10 / Project item `PVTI_lAHOBCifs84BwXpczhT3NdQ` was open at N2-R closeout and **completed 2026-12-22** (`3b9632a`; see §9 N2-I addendum and `docs/research/N2I_PROVIDER_READINESS_CONVERGENCE_2026-12-22/README.md`)
 **Related evidence:** N2 report `docs/research/N2_EXECUTION_GAP_ANALYSIS_AND_DESIGN_2026-12-20/README.md`; N1 report `docs/research/N1_METADATA_ADMISSION_HARDENING_2026-12-20/README.md`
 **Manual validation:** **NOT TESTED**
 
@@ -277,3 +277,17 @@ N2-I brief / forgeCORE N2 response established:
 - **Tracking/coordination:** RAMforge tracking issue #22 (`https://github.com/NeonMC23/RAMforge/issues/22`, Project item `PVTI_lAHOBCifs84BwXpczhT3EOs`); N2-R shared campaign item `PVTI_lAHOBCifs84BwXpczhT3ERg`; N2-I provider brief forgeCORE issue #10 / Project item `PVTI_lAHOBCifs84BwXpczhT3NdQ` (open; linked through Project #6).
 - **Hub README:** updated with N2-R implementation summary, repository/roadmap/open-handoff/journal entries and read back; manual validation NOT TESTED.
 - **No NemoChonk execution support, no pin adoption, no async/pipeline authorization, no hardware validation claim.**
+
+---
+
+## 9. N2-I convergence addendum (2026-12-22)
+
+N2-I provider-readiness convergence reconciled forgeCORE's published N2-I evidence (`forgeCORE` public `3b9632a1cf17a68b6797ec4b9c84061d70d1ebce`, evidence `3c9ce1b15d8a58318378d931ef436950f3ca3c60`, code baseline `635cc40de1f7661694439f9933b3e6122aa7c35c`) with this N2-R implementation and N1/N2 requirements. Full reconciliation and decision: [`../N2I_PROVIDER_READINESS_CONVERGENCE_2026-12-22/README.md`](../N2I_PROVIDER_READINESS_CONVERGENCE_2026-12-22/README.md) (RAMforge tracking issue #23).
+
+- **Provider readiness:** **no forgeCORE provider change is required** for the N2-R bounded CPU path; existing stable contracts at pin `55166f9` supply all consumed facts/APIs. The provider brief Q1–Q5 are answered and Q1 (no change / keep pin `55166f9`) is confirmed. Pin remains `55166f9` (13 patches/29 files at `v0.5.0` `7fe450e...`); public `635cc40`/14-patch series is not adopted.
+- **Fixture evidence (not NemoChonk):** provider tiny-fixture probe observed all tensors host+file-backed (12/12 `tiny-llama`, 37/37 `tiny-qwen2moe`), requested context 64 → effective `n_ctx=256`, host context+compute 8,192 + 53,056 B / 32,768 + 58,304 B, and `state_size` 17/20 B serialization-only. `Context::memory_breakdown` also contains a `CPU_Mapped` entry with `device_name=""` and model bytes only; summing `context_bytes+compute_bytes` excludes it as intended.
+- **Confirmed N2-R consumer gaps (mandatory pre-N3, not fixed in N2-R/N2-I convergence docs):**
+  1. **Effective padded context/sequence policy (X1):** N2-R checks requested context/sequence against policy (`bounded_cpu.rs:338-357`), but `create_session` only rejects zero effective context (`inference_service.rs:4785-4790`) and does not enforce effective padded `n_ctx`/`n_ctx_seq`/`n_seq_max` against `BoundedCpuPolicy` or re-admit with effective context tokens. Fix required before N3.
+  2. **Finite-logit guard (X2):** forgeCORE returns exact native logits without sanitization and leaves finiteness to the consumer; `sampling.rs`/continuous generation in `inference_service.rs` do not reject NaN/Inf logits. Add a finite-logit guard and N3 determinism checks before any execution-readiness claim.
+- **N3 decision:** **NO-GO for starting NemoChonk bounded CPU N3 at this baseline.** Pinned native has no `nemochonk`/`tekken-num3` source support; NemoChonk KV/SSM/indexer state remains unknown (N2-R correctly rejects `RequiredResourcesUnknown`); pin advancement + 14-patch rebase/adoption, target residency/memory/state/tokenizer validation, the two RAMforge fixes above, and explicit N3 authorization are mandatory prerequisites (M1–M6 in the convergence report). Provider-contract readiness alone is necessary but not sufficient.
+- **Validation:** N2-R targeted bounded-CPU regression tests were re-run in N2-I convergence: 12 passed / 0 failed (6 `bounded_cpu` unit, 4 `bounded_cpu_foundations` integration, 2 service/protocol); no real-model load/context/tokenizer/inference, no hardware validation, no provider/native/pin change; manual validation **NOT TESTED**.
