@@ -222,3 +222,16 @@ M5 (`M5-BOUNDED-CPU-RUNTIME-SAFETY-CLOSURE`) closed both RAMforge-owned N2-I con
 - **X2 resolved:** `sampling::validate_finite_logits` rejects NaN, +Inf and -Inf before sampling; `Sampler::sample_checked*`, direct token/text generation helper, batched generation, CUDA paged-KV generation, continuous generation and speculative argmax/verification reject non-finite logits fail-closed without synthetic token substitution; valid finite behavior is preserved.
 - **Validation:** 11 new tests; workspace **1,314 passed / 0 failed / 138 ignored** across 44 targets parallel and serial; check/clippy exit 0; `git diff --check` clean. No real model context, real-model inference, NemoChonk access/load or hardware validation; **manual validation NOT TESTED**.
 - **Provider pin/external repos unchanged:** forgeCORE `55166f9` and native `v0.5.0` + 13/29 patches unchanged; no forgeCORE task created. **N3 remains NO-GO** (M1–M4/M6 remain open/unauthorized).
+
+---
+
+## 10. M1–M4 NemoChonk native readiness baseline addendum (2026-12-22)
+
+The Hub phase `M1-M4-NEMOCHONK-NATIVE-READINESS` opened with RAMforge readiness assessment at [`../M1M4_NEMOCHONK_NATIVE_READINESS_2026-12-22/README.md`](../M1M4_NEMOCHONK_NATIVE_READINESS_2026-12-22/README.md), RAMforge issue #25 / item `PVTI_lAHOBCifs84BwXpczhT5-MU`, and shared Hub phase `PVTI_lAHOBCifs84BwXpczhT5-Ps` with M1–M4 outcome items. Current baseline assessment remains **NO-GO for NemoChonk bounded CPU N3**:
+
+- **M1:** design-only at forgeCORE public `1e6b48c` / code baseline `635cc40`; N2.1 proposed target `517de4be6`/`b13531`, all 14 patches need semantic re-authoring, target unbuilt/untested; provider-owned N2.2 issue #12 open with no public evidence at check; RAMforge pin `55166f9` (13/29) unchanged.
+- **M2:** RAMforge bounded CPU policy and M5 safety closure complete/tested synthetic (workspace 1,314 passed / 0 failed / 138 ignored); target NemoChonk load/residency/effective-config/memory/cleanup evidence absent (fixture/source-level only); blocked on M1 + separate target validation authorization.
+- **M3:** no authoritative attention/KV/SSM/indexer state-byte facts or runtime measurement path; `state_size` serialization-only, `memory_breakdown` aggregate; RAMforge `RequiredResourcesUnknown` fail-closed behavior remains correct.
+- **M4:** `tekken-num3` source-present at proposed target only; current pinned native rejects it; no target build/load/encode/decode/parity evidence; explicit-token-ID smoke boundary documented without tokenizer parity claim.
+
+No RAMforge/provider/native pin change, model access/load, inference or hardware validation; **manual validation NOT TESTED**. N3 remains not authorized/not started.

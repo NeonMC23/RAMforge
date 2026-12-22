@@ -146,3 +146,9 @@ Environment: existing verified pinned native tree via `FORGE_LLAMA_DIR` + `LD_LI
 - **Docs updates:** new M5 report, `docs/README.md`, `docs/roadmap/DEVELOPMENT_ROADMAP.md`, N2-I convergence §9 addendum, N2-R §10 addendum.
 - **Git state at implementation:** code commit `56af2c6d3fa6b5de06a4a407d327802f030afc59` on `main`; documentation commit containing this report and closeout Hub/issue readback recorded in issue #24 and the final Project #6 README readback. Local/origin/public synchronization and clean worktree verified; no untracked work remains.
 - **N3 status:** **NO-GO** for NemoChonk bounded CPU N3; M5 closure resolves only X1/X2 and does not authorize N3, native pin adoption, model loading, inference or hardware validation. **Manual validation: NOT TESTED.**
+
+---
+
+## 7. M1–M4 readiness phase addendum (2026-12-22)
+
+The next Hub phase `M1-M4-NEMOCHONK-NATIVE-READINESS` opened with RAMforge readiness assessment [`../M1M4_NEMOCHONK_NATIVE_READINESS_2026-12-22/README.md`](../M1M4_NEMOCHONK_NATIVE_READINESS_2026-12-22/README.md) (RAMforge issue #25 / shared Hub phase `PVTI_lAHOBCifs84BwXpczhT5-Ps`). M5 remains complete and valid for RAMforge bounded CPU safety; target native readiness remains absent/unverified: M1 design-only (N2.1 target `517de4be6`/`b13531` proposed, 14 patches need re-authoring, target unbuilt; N2.2 #12 open), M2 target runtime guarantees unverified, M3 authoritative state bytes absent, M4 `tekken-num3` source-only/unvalidated. **N3 remains NO-GO**; no RAMforge/provider/native pin or model execution change; manual validation NOT TESTED.
