@@ -214,3 +214,10 @@ Generic infrastructure does not receive target-specific execution credit. Source
 - **Downstream:** M2, M3, M4 remain Blocked pending their own separately authorized evidence; M6/N3 remains NO-GO/not authorized. **Manual validation: NOT TESTED. NemoChonk execution: NOT TESTED.**
 
 - **Manual validation: NOT TESTED. NemoChonk execution: NOT TESTED.**
+
+
+---
+
+## 13. M2-A NemoChonk bounded CPU load addendum (2026-12-23)
+
+The authorized M2-A target-specific validation was subsequently performed against the actual read-only NemoChonk artifact on this adopted N2.3 baseline: metadata inspection succeeded; native target source/compiled `llama_model_nemochonk` symbols were confirmed (source/compiled evidence only); bounded CPU `serve --bounded-cpu` (context 64/batch 1/ubatch 1/seq 1/f16/threads 2/CPU-only) rejected at admission with **`required_resources_unknown`** before tokenizer/native model load because of 32 zero per-layer KV entries and unknown SSM/indexer non-KV state bytes. No model load/context/tensor-residency/effective-context/tokenizer/inference/CUDA occurred; failure path was clean with no residue and artifact unchanged. M2 remains Blocked pending M3 authoritative hybrid-state facts; M3/M4 remain Blocked; N3 remains NO-GO; readiness remains ~34%. Report: [`../M2A_NEMOCHONK_BOUNDED_CPU_LOAD_AND_RESIDENCY_2026-12-23/README.md`](../M2A_NEMOCHONK_BOUNDED_CPU_LOAD_AND_RESIDENCY_2026-12-23/README.md) (issue #31 / item `PVTI_lAHOBCifs84BwXpczhUFl8g`). Manual validation/NemoChonk execution NOT TESTED.
