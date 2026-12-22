@@ -183,3 +183,10 @@ N2.3 is a provider assurance successor: it fixes the confirmed paged multi-strea
 - Isolated environment retained only as local validation trace under an isolated root; no production checkout contamination and no N2.2/N2.3 artifact mixing.
 - Production RAMforge runtime/pin/native/verifier/scripts remain unchanged from `910bb0ea1f762813b5fefbafdd1d1cc7993a2064`; docs-only review commit containing this report is recorded in RAMforge issue #29/Hub.
 - **Manual validation: NOT TESTED.**
+
+
+---
+
+## 10. Production adoption addendum (2026-12-23)
+
+The reviewed N2.3 candidate was subsequently adopted into RAMforge production under explicit authorization: forgeCORE `8fe14e3df04bad9f980c8dba09a14942056d211e` / native `b13531` `517de4be6d22b2a9d6612a384d8d4520ba519cd5` + N2.3 manifest `65a4b14b...` (14 patches / 30 files); canonical production CUDA digest `a4f1e49c8ae743b3af4858adf26ac6c91f3bce512615b5d19cd57e6e9777ed9a`; clean CPU/CUDA builds, full verifier, production relink, CPU/CUDA-linked workspace **1,314/0/138** and focused/ABI checks passed. **M1 production adoption complete/closed**; NemoChonk readiness assessment **~34%** (range 28–40%; end-to-end execution gates blocked); M2–M4 remain Blocked and N3 NO-GO. Full adoption and readiness report: [`../M1_N2_3_PRODUCTION_ADOPTION_AND_NEMOCHONK_READINESS_2026-12-23/README.md`](../M1_N2_3_PRODUCTION_ADOPTION_AND_NEMOCHONK_READINESS_2026-12-23/README.md) (RAMforge issue #30 / item `PVTI_lAHOBCifs84BwXpczhUEpmE`). No NemoChonk execution; manual validation NOT TESTED. This addendum does not rewrite the review findings above.

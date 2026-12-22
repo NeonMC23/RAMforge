@@ -1,6 +1,6 @@
 # forgeCORE → RAMforge integration contract
 
-**Status:** current reference (2026-12-19; forgeCORE `55166f98...` dependency pin with callback-scoped CUDA expert demand and native fallback observations, preserving prior R14/R15/R12.4 CUDA paged-KV integration and M3 R14 ownership/copy/fork/COW behavior; REAL-MOE-CUDA-VALIDATION added validated quantized routed dtypes `Q4_K`/`Q5_0`/`Q8_0` and partial-GPU placement handling in RAMforge and validated real DeepSeek-Coder-V2-Lite Q4_K_M partial-offload callback execution on RTX 3050; Qwen3.8-177B remains metadata-only rejected).
+**Status:** current reference (2026-12-22; N2.3 production adoption: forgeCORE `8fe14e3...` dependency pin with native `b13531` and the 14-patch / 30-file manifest `65a4b14b...`; public safe Rust API/C ABI/contracts unchanged from the N2.2/N2.3 review baseline. Earlier validation evidence recorded at prior pins remains historical; the N2.3 adoption verification scope is in `docs/research/M1_N2_3_PRODUCTION_ADOPTION_AND_NEMOCHONK_READINESS_2026-12-23/README.md`.)
 
 RAMforge consumes the safe Rust facade of the independent
 [forgeCORE](https://github.com/NeonMC23/forgeCORE) repository. This document
@@ -14,7 +14,7 @@ RAMforge declares one direct forgeCORE dependency in the workspace manifest:
 
 ```toml
 [workspace.dependencies]
-forge-core = { git = "https://github.com/NeonMC23/forgeCORE.git", rev = "55166f98327187c45be245c7b734e90555ab2192", package = "forge-core" }
+forge-core = { git = "https://github.com/NeonMC23/forgeCORE.git", rev = "8fe14e3df04bad9f980c8dba09a14942056d211e", package = "forge-core" }
 ```
 
 - The revision is an **immutable full 40-character commit SHA**, not a branch
@@ -31,8 +31,15 @@ forge-core = { git = "https://github.com/NeonMC23/forgeCORE.git", rev = "55166f9
 - R14 supplies the stable ownership extension used by M3:
   `NATIVE_STREAMING_RELEASE_COMPLETION_CONTRACT_VERSION = 1` and
   `CUDA_PAGED_KV_OWNERSHIP_CONTRACT_VERSION = 1`.
-- Public revision `55166f98...` adds callback-scoped CUDA external-expert
-  demand (`CUDA_EXPERT_DEMAND_STREAMING_CONTRACT_VERSION = 1`) and native
+- Public revision `8fe14e3df0...` is the adopted N2.3 provider assurance
+  successor (implementation `9d11a9e...`; native target `b13531`; manifest
+  `65a4b14b9f19a8d78c9ff7626b78e3a2b7c46a3951ef2dd62157585f11f0c02c`; 14 patches / 30 files). It fixes the paged multi-stream
+  native batch splitter in patch 0006 and internal `deepseek41` /
+  `hy_v4_flash` bounds without changing public Rust API, C ABI or contract
+  versions.
+- Earlier public revision `55166f98...` (historical) added callback-scoped
+  CUDA external-expert demand
+  (`CUDA_EXPERT_DEMAND_STREAMING_CONTRACT_VERSION = 1`) and native
   model-storage fallback observations (`EXPERT_FALLBACK_CONTRACT_VERSION = 1`,
   native patch 0013 / 13-patch 29-file series) without changing prior public
   contract versions.
@@ -90,27 +97,33 @@ fetched from Git by Cargo, but native shared libraries still come from a
 prebuilt native tree selected by `FORGE_LLAMA_DIR` (default in
 `scripts/test.sh`: sibling `../native`, then `/var/tmp/forge-native`):
 
-- native upstream pin: `v0.5.0` / `7fe450e19305b828c199d602c23a8337aaa1f03b`;
-- with forgeCORE's unchanged 13-patch / 29-changed-file native series applied
-  (`patches/0001`–`0013`; patch 0013 adds native expert fallback/coverage
-  counters; R12.4 patch 0011 SHA-256
-  `3775f9d4aaca848b1db51afdba6d2721a821d1c2b61d4c9e2eee3248ad1ca8d3`) and
-  `build/bin/libllama.so`/`libggml*.so` plus
-  `build-cuda/bin/libggml-cuda.so` present. R14's copy/fork/COW uses the
-  existing R12.0 D2D transfer and R13 CUDA-event paths; the callback-scoped
-  CUDA dynamic-expert contract uses this CUDA-enabled native build.
+- native upstream pin: `b13531` / `517de4be6d22b2a9d6612a384d8d4520ba519cd5`;
+- with forgeCORE's N2.3 14-patch / 30-changed-file native series applied
+  (patches `0001`–`0014`; manifest SHA-256
+  `65a4b14b9f19a8d78c9ff7626b78e3a2b7c46a3951ef2dd62157585f11f0c02c`; applied `src/llama-kv-cache.cpp` SHA-256
+  `19d87fce74713b1915a603d56e1d340109b404027af18fa0360ebc156325b5bc`; patch 0006 folds the paged multi-stream splitter fix and patch
+  0014 adds paged-KV CUDA metadata stream ordering). CPU libraries
+  `libllama.so.1.2.0`, `libggml.so.1.3.0`, `libggml-base.so.1.3.0`,
+  `libggml-cpu.so.1.3.0` under `build/bin` and CUDA
+  `build-cuda/bin/libggml-cuda.so.1.3.0` are required (reference SHA-256
+  `a4f1e49c8ae743b3af4858adf26ac6c91f3bce512615b5d19cd57e6e9777ed9a`). R14's copy/fork/COW uses the existing R12.0 D2D transfer and
+  R13 CUDA-event paths; the callback-scoped CUDA dynamic-expert contract uses
+  this CUDA-enabled native build.
 
 The native tree is produced by forgeCORE's `scripts/setup-native.sh` and
-`scripts/setup-native-cuda.sh` (see forgeCORE `docs/NATIVE.md`) or reused from
-an existing build. It does not need to be inside the RAMforge repository or
-checked out as a sibling at build time when `FORGE_LLAMA_DIR` is set; the
-native tree is outside Cargo workspace resolution. At runtime/test time,
-arrange `LD_LIBRARY_PATH` to include `$FORGE_LLAMA_DIR/build/bin` for CPU or
-`$FORGE_LLAMA_DIR/build-cuda/bin` plus CUDA runtime libs for CUDA. Run
+`scripts/setup-native-cuda.sh` (see forgeCORE `docs/NATIVE.md`) or rebuilt
+cleanly from the pinned target and manifest. It does not need to be inside the
+RAMforge repository or checked out as a sibling at build time when
+`FORGE_LLAMA_DIR` is set; the native tree is outside Cargo workspace
+resolution. `forge-sys` and `scripts/test.sh` honor `FORGE_LLAMA_BUILD_DIR`
+(default `build`; `build-cuda` for CUDA). At runtime/test time, arrange
+`LD_LIBRARY_PATH` to include `$FORGE_LLAMA_DIR/$FORGE_LLAMA_BUILD_DIR/bin` for
+CPU or `build-cuda/bin` plus CUDA runtime libs for CUDA. Run
 `scripts/verify-native-r124.sh --root "$FORGE_LLAMA_DIR"` to verify the source
 pin, applied R12.4-critical hashes, CPU libraries, CUDA artifact SHA-256 and
 required R12.2–R12.4 procedure symbols before GPU validation. CPU-only builds
-remain possible without initializing CUDA.
+remain possible without initializing CUDA. Do not mix old `v0.5.0`/13-patch
+libraries or Cargo targets with the N2.3 baseline; rebuild/relink cleanly.
 
 ## 5. Fresh checkout instructions
 
@@ -161,16 +174,35 @@ GGUF path (`FORGE_TEST_MODEL`, `FORGE_GPTNEOX_MODEL`,
 4. Regenerate `Cargo.lock` (for example with `cargo metadata --format-version 1`
    or `cargo update`) and confirm only the forgeCORE package source entries
    changed as intended; review `git diff Cargo.lock`.
-5. Run the full integration verification: workspace check, strict Clippy,
-   `scripts/test.sh --workspace --locked`, expert-boundary tests, native smoke
-   checks where prerequisites exist, and a fresh-target/fresh-Cargo-home
-   resolution check when changing the pin source.
-6. Commit and push the dependency update with the lockfile and contract test in
-   the same coherent change; do not use a local `[patch]` bridge as the
-   committed default.
+5. Rebuild the pinned native CPU/CUDA trees cleanly from the manifest, record
+   the actual canonical CUDA artifact digest, and update
+   `scripts/verify-native-r124.sh` (manifest/patch/applied source hashes,
+   SONAMEs and reference digest), `crates/ramforge-runtime/src/gpu_runtime.rs`
+   native/forgeCORE constants and comment,
+   `crates/ramforge-runtime/src/runtime_intel/residency.rs` native pin, and
+   current-reference documentation.
+6. Run the full integration verification: workspace check, plain Clippy
+   (strict Clippy remains subject to documented pre-existing lint status),
+   `scripts/test.sh --workspace --locked` on CPU and `build-cuda` with
+   `FORGE_LLAMA_BUILD_DIR`, `scripts/verify-native-r124.sh`, expert-boundary
+   tests, native smoke checks where prerequisites exist, and a
+   fresh-target/fresh-Cargo-home resolution check when changing the pin
+   source.
+7. Commit and push the dependency update with the lockfile, contract test,
+   verifier/metadata/script migration and documentation in the same coherent
+   change; do not use a local `[patch]` bridge as the committed default.
 
 ## 7. Current limits
 
+- N2.3 adoption verification (2026-12-22) establishes source/API compatibility,
+  clean native CPU/CUDA builds, verifier success, relinking and non-model
+  workspace tests on forgeCORE `8fe14e3...` / native `b13531`. It does not
+  establish NemoChonk or real-model compatibility, tokenizer/state facts,
+  target-model hardware validation or manual validation; downstream M2–M4
+  remain Blocked and N3 remains NO-GO. See
+  `docs/research/M1_N2_3_PRODUCTION_ADOPTION_AND_NEMOCHONK_READINESS_2026-12-23/README.md`. The validation
+  evidence below was recorded at earlier pins (including `55166f9`) and is
+  historical where it names that pin.
 - Expert streaming has four distinct validated scopes: R11.8 CPU
   callback-scoped dynamic expert execution (including real
   DeepSeek-Coder-V2-Lite Q4_K_M CPU evidence); R12.3 quiescent-boundary CUDA

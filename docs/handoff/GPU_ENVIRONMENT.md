@@ -1,5 +1,13 @@
 # GPU environment and CUDA validation (2026-11-21)
 
+> **Historical snapshot (2026-11-21):** this document records the v0.5.0-era
+> native environment and `libggml-cuda.so.0.25.1` observations. Current
+> adopted baseline (2026-12-22) is forgeCORE `8fe14e3...` / native `b13531`
+> (`517de4be...`) with the N2.3 14-patch / 30-file manifest `65a4b14b...`
+> and `libggml-cuda.so.1.3.0`; see
+> `docs/research/M1_N2_3_PRODUCTION_ADOPTION_AND_NEMOCHONK_READINESS_2026-12-23/README.md` for canonical
+> production build digests and verification scope.
+
 This document records the resolved NVIDIA environment and the physical CUDA
 validation. The previous blocker (module 595 vs userspace 620, no toolkit) was
 resolved by the user with a reboot and package installation; this repository did

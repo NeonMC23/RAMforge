@@ -22,8 +22,9 @@ Last M1-FOLLOWUP-N2.2-TRACKING update: 2026-12-22
 Last M1-N2.2-DELIVERY-REASSESSMENT update: 2026-12-22
 Last M1-B13531-CONSUMER-REVIEW update: 2026-12-22
 Last M1-N2.3-CONSUMER-REVIEW update: 2026-12-22
-Native pin: `7fe450e19305b828c199d602c23a8337aaa1f03b` (forgeCORE 13-patch / 29-file series; patch 0013 adds fallback/coverage counters)
-forgeCORE: `55166f98327187c45be245c7b734e90555ab2192` (NIGHT-CUDA public callback-scoped CUDA demand + fallback contract; earlier R14 `52dd15a...`, M1/M2 `c7d80731...`)
+Last M1-N2.3-ADOPTION update: 2026-12-22
+Native pin: `517de4be6d22b2a9d6612a384d8d4520ba519cd5` (forgeCORE N2.3 14-patch / 30-file series; manifest SHA-256 `65a4b14b9f19a8d78c9ff7626b78e3a2b7c46a3951ef2dd62157585f11f0c02c`; patch 0006 adds paged multi-stream splitter fix, patch 0014 adds paged-KV metadata ordering)
+forgeCORE: `8fe14e3df04bad9f980c8dba09a14942056d211e` (N2.3 provider assurance successor; native b13531 14/30; earlier NIGHT-CUDA `55166f9`, R14 `52dd15a...`, M1/M2 `c7d80731...` historical)
 Root forge: `1ff9cda`
 
 This document is the single source of truth for RAMforge's current state,
@@ -375,6 +376,30 @@ without access to historical conversations.
 > `docs/research/M1_N2_3_CONSUMER_REVIEW_2026-12-22/README.md`; issue #29 /
 > item `PVTI_lAHOBCifs84BwXpczhUEXiw`; shared phase/M1 items updated; manual
 > validation NOT TESTED.
+
+> **M1 N2.3 production pin adoption & native integration (2026-12-22/23 —
+> explicitly authorized RAMforge adoption; M1 production adoption complete
+> and closed; NemoChonk readiness ~34%; M2–M4 Blocked; N3 NO-GO):** forgeCORE production pin adopted from
+> `55166f98...` / native `v0.5.0` `7fe450e1...` + 13/29 to
+> `8fe14e3df04bad9f980c8dba09a14942056d211e` / native `b13531`
+> `517de4be6d22b2a9d6612a384d8d4520ba519cd5` + N2.3 manifest
+> `65a4b14b9f19a8d78c9ff7626b78e3a2b7c46a3951ef2dd62157585f11f0c02c`
+> (14 patches / 30 files; applied `src/llama-kv-cache.cpp` hash
+> `19d87fce...`). Bounded 7-file migration + current-reference docs:
+> pin/lock, `EXPECTED_FORGECORE_REV`, `gpu_runtime.rs` constants (canonical
+> CUDA digest `a4f1e49c8ae743b3af4858adf26ac6c91f3bce512615b5d19cd57e6e9777ed9a`), `residency.rs` native pin,
+> `verify-native-r124.sh`, `test.sh` (`FORGE_LLAMA_BUILD_DIR`). Fresh canonical
+> workspace native tree built cleanly from exact target + manifest;
+> independent CPU/CUDA builds, ABI/symbol verification, migrated verifier,
+> full non-model workspace CPU/CUDA-linked tests **1,314 passed / 0 failed /
+> 138 ignored**; NemoChonk readiness assessment **~34%** (range 28–40%;
+> generic/foundation ~87%, target-specific ~17%, end-to-end load/inference 0%;
+> end-to-end execution gates blocked); M1 production adoption complete and
+> closed; no runtime logic/public API change; no real-model/NemoChonk/
+> tokenizer/inference/manual/hardware-model validation. Report:
+> `docs/research/M1_N2_3_PRODUCTION_ADOPTION_AND_NEMOCHONK_READINESS_2026-12-23/README.md`; issue #30 / item
+> `PVTI_lAHOBCifs84BwXpczhUEpmE`; existing M1 item/parent phase updated; M2–M4
+> remain Blocked pending their own evidence/authorization; N3 remains NO-GO.
 
 ---
 
@@ -2577,7 +2602,15 @@ defined in `VALIDATION_STRATEGY.md`; no gate has passed.
   no public API/ABI change; manifest/builds/migrated tests **1,314/0/138**
   CPU/CUDA-linked; source/API compatible, recommendation **GO WITH
   PREREQUISITES** for separate production adoption; production pin unchanged;
-  M1 open, M2–M4 blocked, N3 NO-GO); N2 provider/native support with matching
+  M1 open, M2–M4 blocked, N3 NO-GO); M1 N2.3 production pin adoption &
+  native integration (done: report
+  `docs/research/M1_N2_3_PRODUCTION_ADOPTION_AND_NEMOCHONK_READINESS_2026-12-23/README.md` / issue #30;
+  adopted forgeCORE `8fe14e3` / native `b13531` + manifest `65a4b14b` 14/30;
+  bounded migration + verifier/docs; fresh canonical CPU/CUDA native builds;
+  full non-model workspace **1,314 passed / 0 failed / 138 ignored** CPU and
+  CUDA-linked; M1 production adoption complete/closed; NemoChonk readiness
+  assessment ~34% (range 28–40%; execution gates blocked); M2–M4 blocked,
+  N3 NO-GO); N2 provider/native support with matching
   verified native manifest and authorized adoption (not started/not
   authorized); N3 bounded real-inference evidence or typed capacity rejection
   with measured memory admission (not started); no performance or
@@ -2615,6 +2648,7 @@ defined in `VALIDATION_STRATEGY.md`; no gate has passed.
   `docs/research/M1_N2_2_DELIVERY_REASSESSMENT_2026-12-22/README.md`;
   `docs/research/M1_B13531_CONSUMER_REVIEW_2026-12-22/README.md`;
   `docs/research/M1_N2_3_CONSUMER_REVIEW_2026-12-22/README.md`;
+  `docs/research/M1_N2_3_PRODUCTION_ADOPTION_AND_NEMOCHONK_READINESS_2026-12-23/README.md`;
   RAMforge Hub tracking issues #17 (N0, closed/Done), #18 (N1, closed/Done)
   / shared item `PVTI_lAHOBCifs84BwXpczhTQmEs`, #20 (N2 tracking) / shared
   item `PVTI_lAHOBCifs84BwXpczhTRQkQ`, #22 (N2-R tracking) / shared item
@@ -2628,7 +2662,8 @@ defined in `VALIDATION_STRATEGY.md`; no gate has passed.
   #27 / item `PVTI_lAHOBCifs84BwXpczhT8PCo` (N2.2 delivery reassessment), issue
   #28 / item `PVTI_lAHOBCifs84BwXpczhT8vxw` (M1 b13531 consumer validation
   review), issue #29 / item `PVTI_lAHOBCifs84BwXpczhUEXiw` (M1 N2.3 provider
-  successor consumer review), N2
+  successor consumer review), issue #30 / item `PVTI_lAHOBCifs84BwXpczhUEpmE`
+  (M1 N2.3 production pin adoption & native integration), N2
   handoff #21 resolved/closed (`PVTI_lAHOBCifs84BwXpczhTRVXk`), and N2-I
   provider-readiness brief (forgeCORE #10 /
   item `PVTI_lAHOBCifs84BwXpczhT3NdQ`, closed/Done); forgeCORE N2.1 design
@@ -6412,6 +6447,7 @@ falsely assigning it to R9/R10.
 - M1 N2.2 provider delivery consumer reassessment: `docs/research/M1_N2_2_DELIVERY_REASSESSMENT_2026-12-22/`
 - M1 b13531 candidate consumer validation review: `docs/research/M1_B13531_CONSUMER_REVIEW_2026-12-22/`
 - M1 N2.3 provider successor consumer review: `docs/research/M1_N2_3_CONSUMER_REVIEW_2026-12-22/`
+- M1 N2.3 production pin adoption & native integration: `docs/research/M1_N2_3_PRODUCTION_ADOPTION_AND_NEMOCHONK_READINESS_2026-12-23/`
 - R2: `docs/research/R2_PERFORMANCE_INTELLIGENCE/`
 - R3/R3.1: `docs/research/R3_ADAPTIVE_ONBOARDING/`,
   `docs/research/R3_1_USER_CONTROLLED_VALIDATION/`
