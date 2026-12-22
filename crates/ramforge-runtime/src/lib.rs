@@ -267,12 +267,14 @@ pub use crate::cuda_paged_kv_bench::{
     StepParityEvidence, CUDA_PAGED_KV_BENCH_SCHEMA_VERSION, CUDA_PAGED_KV_M2_BENCH_SCHEMA_VERSION,
 };
 pub use crate::bounded_cpu::{
-    evaluate_bounded_cpu_admission, verify_bounded_cpu_tensor_residency,
-    BoundedCpuAdmissionDecision, BoundedCpuAdmissionOutcome, BoundedCpuComponent, BoundedCpuMemoryClass,
-    BoundedCpuPolicy, BoundedCpuRejection, BoundedCpuRejectionCode, BoundedCpuRequest,
-    BoundedCpuResidencyReport, BOUNDED_CPU_DEFAULT_HEADROOM_BYTES,
-    BOUNDED_CPU_DEFAULT_MAX_CONTEXT_TOKENS, BOUNDED_CPU_DEFAULT_MAX_HOST_UTILIZATION_BPS,
-    BOUNDED_CPU_DEFAULT_MAX_SEQUENCES, BOUNDED_CPU_SCHEMA_VERSION,
+    effective_bounded_cpu_requirements, evaluate_bounded_cpu_admission,
+    validate_bounded_cpu_effective_configuration, verify_bounded_cpu_tensor_residency,
+    BoundedCpuAdmissionDecision, BoundedCpuAdmissionOutcome, BoundedCpuComponent,
+    BoundedCpuEffectiveConfiguration, BoundedCpuMemoryClass, BoundedCpuPolicy, BoundedCpuRejection,
+    BoundedCpuRejectionCode, BoundedCpuRequest, BoundedCpuResidencyReport,
+    BOUNDED_CPU_DEFAULT_HEADROOM_BYTES, BOUNDED_CPU_DEFAULT_MAX_CONTEXT_TOKENS,
+    BOUNDED_CPU_DEFAULT_MAX_HOST_UTILIZATION_BPS, BOUNDED_CPU_DEFAULT_MAX_SEQUENCES,
+    BOUNDED_CPU_SCHEMA_VERSION,
 };
 pub use crate::budget_coordination::{
     BudgetCoordinationError, BudgetCoordinator, DeviceBudgetView, HostBudgetEntry,

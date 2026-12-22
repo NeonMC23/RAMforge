@@ -2,6 +2,26 @@
 
 use rand::Rng;
 
+/// Reject NaN, positive infinity and negative infinity before any sampling.
+///
+/// forgeCORE returns native logits unchanged and does not sanitize them. The
+/// consumer-side safety contract is fail-closed: non-finite logits are an
+/// execution error rather than a value silently replaced or coerced.
+pub fn validate_finite_logits(logits: &[f32]) -> Result<(), String> {
+    for (index, value) in logits.iter().copied().enumerate() {
+        if value.is_nan() {
+            return Err(format!("logits contain NaN at index {index}"));
+        }
+        if value == f32::INFINITY {
+            return Err(format!("logits contain +Inf at index {index}"));
+        }
+        if value == f32::NEG_INFINITY {
+            return Err(format!("logits contain -Inf at index {index}"));
+        }
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone)]
 pub struct Sampler {
     pub temperature: f32,
@@ -27,16 +47,16 @@ impl Sampler {
     }
 
     /// Compatibility sampler API. Managed execution should use
-    /// [`Self::sample_checked`] so scratch-buffer reservation failures become
-    /// ordinary runtime errors instead of an unaccounted infallible allocation.
+    /// [`Self::sample_checked`] so non-finite logits and scratch-buffer
+    /// reservation failures become ordinary runtime errors instead of panics
+    /// or unaccounted infallible allocations.
     pub fn sample(&self, logits: &[f32]) -> u32 {
-        self.sample_checked(logits)
-            .expect("sampler scratch allocation failed")
+        self.sample_checked(logits).expect("sampler failed")
     }
 
-    /// Sample a token while making the scratch allocations fallible. The
-    /// caller is responsible for keeping its `tmp:sampling` charge live for the
-    /// duration of this operation.
+    /// Sample a token while making non-finite logit rejection and scratch
+    /// allocations fallible. The caller is responsible for keeping its
+    /// `tmp:sampling` charge live for the duration of this operation.
     pub fn sample_checked(&self, logits: &[f32]) -> Result<u32, String> {
         let mut rng = rand::thread_rng();
         self.sample_checked_with_rng(logits, &mut rng)
@@ -52,6 +72,7 @@ impl Sampler {
         if logits.is_empty() {
             return Ok(0);
         }
+        validate_finite_logits(logits)?;
 
         if self.temperature <= 0.0 {
             // Greedy argmax
@@ -224,5 +245,43 @@ mod tests {
         // Since after filtering only top 1 remains, sampling should return 1
         let id = sampler.sample(&logits);
         assert_eq!(id, 1);
+    }
+
+    #[test]
+    fn non_finite_logits_are_rejected_before_sampling() {
+        use rand::SeedableRng;
+        let cases = [
+            (f32::NAN, "NaN"),
+            (f32::INFINITY, "+Inf"),
+            (f32::NEG_INFINITY, "-Inf"),
+        ];
+        for (invalid, label) in cases {
+            let logits = [0.0, invalid, 1.0];
+            let error = validate_finite_logits(&logits).unwrap_err();
+            assert_eq!(error, format!("logits contain {label} at index 1"));
+            for sampler in [Sampler::greedy(), Sampler::new(1.0, None, None)] {
+                let mut rng = rand::rngs::StdRng::seed_from_u64(7);
+                let error = sampler
+                    .sample_checked_with_rng(&logits, &mut rng)
+                    .unwrap_err();
+                assert_eq!(error, format!("logits contain {label} at index 1"));
+                assert_eq!(
+                    sampler.sample_checked(&logits).unwrap_err(),
+                    format!("logits contain {label} at index 1")
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn finite_logits_preserve_existing_sampling_semantics() {
+        let logits = [-10.0, 0.25, 0.5];
+        let greedy = Sampler::greedy();
+        assert_eq!(greedy.sample_checked(&logits).unwrap(), 2);
+        let temperature = Sampler::new(1.0, Some(1), None);
+        assert_eq!(temperature.sample_checked(&logits).unwrap(), 2);
+        let logits = [0.0, 10.0, 0.0];
+        let temperature = Sampler::new(1.0, None, None);
+        assert!(temperature.sample_checked(&logits).unwrap() < 3);
     }
 }

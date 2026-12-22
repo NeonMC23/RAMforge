@@ -90,6 +90,137 @@ impl BoundedCpuRequest {
     }
 }
 
+/// Requested and native-accepted effective values for the bounded context.
+///
+/// Upstream may pad `n_ctx`/`n_ctx_seq` and scale `n_seq_max`; these values are
+/// read back after `Context::open` and checked against the active bounded
+/// policy before the context is retained.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BoundedCpuEffectiveConfiguration {
+    pub requested_context_tokens: u32,
+    pub requested_sequence_max: u32,
+    pub effective_context_tokens: u32,
+    pub effective_context_tokens_per_sequence: u32,
+    pub effective_sequence_max: u32,
+    pub effective_batch_tokens: u32,
+    pub effective_ubatch_tokens: u32,
+}
+
+impl BoundedCpuEffectiveConfiguration {
+    pub fn summary(&self) -> String {
+        format!(
+            "requested n_ctx={} requested n_seq_max={} effective n_ctx={} effective n_ctx_seq={} effective n_seq_max={} effective n_batch={} effective n_ubatch={}",
+            self.requested_context_tokens,
+            self.requested_sequence_max,
+            self.effective_context_tokens,
+            self.effective_context_tokens_per_sequence,
+            self.effective_sequence_max,
+            self.effective_batch_tokens,
+            self.effective_ubatch_tokens
+        )
+    }
+}
+
+/// Validate native effective context/sequence configuration against policy.
+///
+/// Requested values are checked before context creation; this boundary checks
+/// the actual values accepted by the backend so padding or normalization cannot
+/// silently exceed `max_context_tokens` or `max_sequences`.
+pub fn validate_bounded_cpu_effective_configuration(
+    policy: &BoundedCpuPolicy,
+    effective: &BoundedCpuEffectiveConfiguration,
+) -> Result<(), BoundedCpuRejection> {
+    if let Err(error) = policy.validate() {
+        return Err(BoundedCpuRejection::new(
+            BoundedCpuRejectionCode::InvalidPolicy,
+            error,
+        ));
+    }
+    if effective.effective_context_tokens == 0
+        || effective.effective_context_tokens_per_sequence == 0
+        || effective.effective_sequence_max == 0
+        || effective.effective_batch_tokens == 0
+        || effective.effective_ubatch_tokens == 0
+    {
+        return Err(BoundedCpuRejection::new(
+            BoundedCpuRejectionCode::InvalidPlan,
+            format!(
+                "native context reported invalid effective configuration: {}",
+                effective.summary()
+            ),
+        ));
+    }
+    if effective.effective_context_tokens_per_sequence > effective.effective_context_tokens
+        || effective.effective_batch_tokens > effective.effective_context_tokens
+        || effective.effective_ubatch_tokens > effective.effective_batch_tokens
+    {
+        return Err(BoundedCpuRejection::new(
+            BoundedCpuRejectionCode::InvalidPlan,
+            format!(
+                "native context reported inconsistent effective configuration: {}",
+                effective.summary()
+            ),
+        ));
+    }
+    if effective.effective_context_tokens > policy.max_context_tokens
+        || effective.effective_context_tokens_per_sequence > policy.max_context_tokens
+    {
+        return Err(BoundedCpuRejection::new(
+            BoundedCpuRejectionCode::ContextLimitExceeded,
+            format!(
+                "bounded CPU policy allows at most {} context tokens, but native context accepted effective n_ctx={} and effective n_ctx_seq={} for requested context {} ({})",
+                policy.max_context_tokens,
+                effective.effective_context_tokens,
+                effective.effective_context_tokens_per_sequence,
+                effective.requested_context_tokens,
+                effective.summary()
+            ),
+        ));
+    }
+    if effective.effective_sequence_max > policy.max_sequences {
+        return Err(BoundedCpuRejection::new(
+            BoundedCpuRejectionCode::MultipleSequencesNotAllowed,
+            format!(
+                "bounded CPU policy allows at most {} sequence(s), but native context accepted effective n_seq_max={} for requested sequence count {} ({})",
+                policy.max_sequences,
+                effective.effective_sequence_max,
+                effective.requested_sequence_max,
+                effective.summary()
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// Clone requirements with the native-accepted effective context and batch
+/// values so admission uses the post-normalization resource estimate instead of
+/// the requested minimum.
+pub fn effective_bounded_cpu_requirements(
+    requirements: &ModelRequirements,
+    effective_context_tokens: u32,
+    effective_batch_tokens: u32,
+) -> Result<ModelRequirements, BoundedCpuRejection> {
+    if effective_context_tokens == 0 || effective_batch_tokens == 0 {
+        return Err(BoundedCpuRejection::new(
+            BoundedCpuRejectionCode::InvalidPlan,
+            format!(
+                "cannot re-admit bounded CPU requirements with effective context={} batch={}",
+                effective_context_tokens, effective_batch_tokens
+            ),
+        ));
+    }
+    let mut effective = requirements.clone();
+    effective.context_tokens = effective_context_tokens;
+    effective.batch_tokens = effective_batch_tokens;
+    if let Err(error) = effective.validate() {
+        return Err(BoundedCpuRejection::new(
+            BoundedCpuRejectionCode::InvalidPlan,
+            format!("effective bounded CPU requirements are invalid: {error}"),
+        ));
+    }
+    Ok(effective)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BoundedCpuMemoryClass {
@@ -864,12 +995,20 @@ mod tests {
     }
 
     fn bounded_plan(requirements: &ModelRequirements, machine: &MachineProfile) -> RuntimePlan {
+        bounded_plan_with_context(requirements, machine, 128)
+    }
+
+    fn bounded_plan_with_context(
+        requirements: &ModelRequirements,
+        machine: &MachineProfile,
+        context_tokens: u32,
+    ) -> RuntimePlan {
         RuntimePlan::resolve_bounded_cpu(
             machine,
             requirements,
             "/not/loaded.gguf",
             &BoundedCpuRequest {
-                context_tokens: 128,
+                context_tokens,
                 batch_tokens: 1,
                 ubatch_tokens: Some(1),
                 threads: 2,
@@ -878,6 +1017,26 @@ mod tests {
             },
         )
         .expect("plan")
+    }
+
+    fn effective_config(
+        requested_context: u32,
+        requested_sequences: u32,
+        effective_context: u32,
+        effective_context_per_sequence: u32,
+        effective_sequences: u32,
+        effective_batch: u32,
+        effective_ubatch: u32,
+    ) -> BoundedCpuEffectiveConfiguration {
+        BoundedCpuEffectiveConfiguration {
+            requested_context_tokens: requested_context,
+            requested_sequence_max: requested_sequences,
+            effective_context_tokens: effective_context,
+            effective_context_tokens_per_sequence: effective_context_per_sequence,
+            effective_sequence_max: effective_sequences,
+            effective_batch_tokens: effective_batch,
+            effective_ubatch_tokens: effective_ubatch,
+        }
     }
 
     #[test]
@@ -1058,6 +1217,146 @@ mod tests {
             decision.rejection.unwrap().code,
             BoundedCpuRejectionCode::HostMemoryUnavailable
         );
+    }
+
+    #[test]
+    fn effective_context_padding_cannot_bypass_policy() {
+        let policy = BoundedCpuPolicy {
+            max_context_tokens: 128,
+            ..BoundedCpuPolicy::default()
+        };
+        let padded = effective_config(64, 1, 256, 256, 1, 16, 16);
+        let rejection = validate_bounded_cpu_effective_configuration(&policy, &padded).unwrap_err();
+        assert_eq!(
+            rejection.code,
+            BoundedCpuRejectionCode::ContextLimitExceeded
+        );
+        assert!(rejection.detail.contains("effective n_ctx=256"));
+        assert!(rejection.detail.contains("effective n_ctx_seq=256"));
+        assert!(rejection.detail.contains("requested context 64"));
+        assert!(rejection.detail.contains("at most 128"));
+
+        let boundary = effective_config(64, 1, 128, 128, 1, 16, 16);
+        assert!(validate_bounded_cpu_effective_configuration(&policy, &boundary).is_ok());
+
+        let default_policy = BoundedCpuPolicy::default();
+        let padded_within_default = effective_config(64, 1, 256, 256, 1, 16, 16);
+        assert!(validate_bounded_cpu_effective_configuration(
+            &default_policy,
+            &padded_within_default
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn effective_sequence_configuration_cannot_exceed_policy() {
+        let policy = BoundedCpuPolicy {
+            max_context_tokens: 4_096,
+            max_sequences: 1,
+            ..BoundedCpuPolicy::default()
+        };
+        let scaled = effective_config(64, 1, 512, 256, 2, 16, 16);
+        let rejection = validate_bounded_cpu_effective_configuration(&policy, &scaled).unwrap_err();
+        assert_eq!(
+            rejection.code,
+            BoundedCpuRejectionCode::MultipleSequencesNotAllowed
+        );
+        assert!(rejection.detail.contains("effective n_seq_max=2"));
+        assert!(rejection.detail.contains("requested sequence count 1"));
+        assert!(rejection.detail.contains("at most 1 sequence"));
+
+        let allowed = BoundedCpuPolicy {
+            max_context_tokens: 4_096,
+            max_sequences: 2,
+            ..BoundedCpuPolicy::default()
+        };
+        assert!(validate_bounded_cpu_effective_configuration(&allowed, &scaled).is_ok());
+    }
+
+    #[test]
+    fn effective_invalid_or_inconsistent_limits_fail_closed_as_invalid_plan() {
+        let policy = BoundedCpuPolicy::default();
+        for invalid in [
+            effective_config(64, 1, 0, 256, 1, 16, 16),
+            effective_config(64, 1, 256, 0, 1, 16, 16),
+            effective_config(64, 1, 256, 256, 0, 16, 16),
+            effective_config(64, 1, 256, 256, 1, 0, 16),
+            effective_config(64, 1, 256, 256, 1, 16, 0),
+            effective_config(64, 1, 256, 257, 1, 16, 16),
+            effective_config(64, 1, 256, 256, 1, 257, 16),
+            effective_config(64, 1, 256, 256, 1, 16, 17),
+        ] {
+            let rejection =
+                validate_bounded_cpu_effective_configuration(&policy, &invalid).unwrap_err();
+            assert_eq!(rejection.code, BoundedCpuRejectionCode::InvalidPlan);
+        }
+    }
+
+    #[test]
+    fn post_normalization_requirements_are_re_admitted_or_rejected_safely() {
+        let requirement = requirements(256, true);
+        let model = model_profile(10_000, 9_000);
+        let generous = machine(8 * 1024 * 1024 * 1024, None, None);
+        let plan = bounded_plan_with_context(&requirement, &generous, 256);
+        let policy = BoundedCpuPolicy::default();
+        let requested =
+            evaluate_bounded_cpu_admission(&generous, &model, &requirement, &plan, &policy);
+        assert!(requested.is_admitted(), "{requested:?}");
+
+        let effective_requirement =
+            effective_bounded_cpu_requirements(&requirement, 512, 1).unwrap();
+        assert_eq!(effective_requirement.context_tokens, 512);
+        let effective = evaluate_bounded_cpu_admission(
+            &generous,
+            &model,
+            &effective_requirement,
+            &plan,
+            &policy,
+        );
+        assert!(effective.is_admitted(), "{effective:?}");
+        let kv_component = |decision: &BoundedCpuAdmissionDecision| {
+            decision
+                .components
+                .iter()
+                .find(|component| component.name == "kv-cache")
+                .and_then(|component| component.bytes)
+                .unwrap()
+        };
+        assert!(kv_component(&effective) > kv_component(&requested));
+        assert!(
+            effective.host_anonymous_required_bytes.unwrap()
+                > requested.host_anonymous_required_bytes.unwrap()
+        );
+
+        let requested_required_with_headroom = requested.host_required_with_headroom_bytes.unwrap();
+        let tight = machine(requested_required_with_headroom, None, None);
+        let full_utilization_policy = BoundedCpuPolicy {
+            max_host_utilization_bps: 10_000,
+            ..BoundedCpuPolicy::default()
+        };
+        let requested_tight = evaluate_bounded_cpu_admission(
+            &tight,
+            &model,
+            &requirement,
+            &plan,
+            &full_utilization_policy,
+        );
+        assert!(requested_tight.is_admitted(), "{requested_tight:?}");
+        let effective_tight = evaluate_bounded_cpu_admission(
+            &tight,
+            &model,
+            &effective_requirement,
+            &plan,
+            &full_utilization_policy,
+        );
+        assert!(!effective_tight.is_admitted());
+        assert_eq!(
+            effective_tight.rejection.unwrap().code,
+            BoundedCpuRejectionCode::InsufficientHostMemory
+        );
+
+        let rejection = effective_bounded_cpu_requirements(&requirement, 0, 1).unwrap_err();
+        assert_eq!(rejection.code, BoundedCpuRejectionCode::InvalidPlan);
     }
 
     #[test]

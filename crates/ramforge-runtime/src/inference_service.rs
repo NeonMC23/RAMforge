@@ -16,8 +16,10 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 use crate::bounded_cpu::{
-    evaluate_bounded_cpu_admission, verify_bounded_cpu_tensor_residency, BoundedCpuAdmissionDecision,
-    BoundedCpuPolicy, BoundedCpuRejectionCode, BoundedCpuResidencyReport,
+    effective_bounded_cpu_requirements, evaluate_bounded_cpu_admission,
+    validate_bounded_cpu_effective_configuration, verify_bounded_cpu_tensor_residency,
+    BoundedCpuAdmissionDecision, BoundedCpuEffectiveConfiguration, BoundedCpuPolicy,
+    BoundedCpuRejection, BoundedCpuRejectionCode, BoundedCpuResidencyReport,
 };
 use crate::context_config::{FlashAttentionMode, KvCacheType};
 use crate::budget_coordination::{
@@ -1193,6 +1195,18 @@ fn argmax(values: &[f32]) -> u32 {
         }
     }
     u32::try_from(best).unwrap_or(u32::MAX)
+}
+
+/// Sample the next generation token through the checked sampler path.
+///
+/// Non-finite native logits (NaN, +Inf, -Inf) are rejected by the sampler's
+/// shared finite-logit validator before any sampling arithmetic runs; the
+/// failure is surfaced as a typed execution error, never replaced with a
+/// synthetic finite token.
+fn sample_generation_token(sampler: &Sampler, logits: &[f32]) -> Result<u32, ServiceError> {
+    sampler
+        .sample_checked(logits)
+        .map_err(|error| ServiceError::Execution(format!("sampling failed: {error}")))
 }
 
 fn validate_prompt_token_ids(tokens: &[u32], vocab_size: usize) -> Result<(), ServiceError> {
@@ -3612,7 +3626,9 @@ impl InferenceService {
                 }
                 let token = samplers[index]
                     .sample_checked_with_rng(logits[index].values(), &mut rngs[index])
-                    .map_err(ServiceError::Configuration)?;
+                    .map_err(|error| {
+                        ServiceError::Execution(format!("sampling failed: {error}"))
+                    })?;
                 generated[index].push(token);
                 if first_token_ns[index].is_none() {
                     first_token_ns[index] = Some(duration_ns(start.elapsed()));
@@ -4623,7 +4639,37 @@ impl InferenceService {
         ))
     }
 
-    fn verify_bounded_cpu_context(&mut self) -> Result<(), ServiceError> {
+    /// Drop all model/context ownership and retain only the rejected bounded
+    /// decision plus the attached policy for diagnostics and a later retry.
+    fn reject_bounded_cpu_decision(
+        &mut self,
+        decision: BoundedCpuAdmissionDecision,
+    ) -> ServiceError {
+        self.unload();
+        self.bounded_cpu_admission = Some(decision.clone());
+        ServiceError::BoundedCpuAdmissionRejected(Box::new(decision))
+    }
+
+    fn reject_bounded_cpu_with_rejection(
+        &mut self,
+        rejection: BoundedCpuRejection,
+    ) -> ServiceError {
+        match self.bounded_cpu_admission.take() {
+            Some(decision) => {
+                let rejected = decision.with_rejection(rejection.code, rejection.detail);
+                self.reject_bounded_cpu_decision(rejected)
+            }
+            None => {
+                self.unload();
+                ServiceError::UnsupportedExecution(rejection.detail)
+            }
+        }
+    }
+
+    fn verify_bounded_cpu_context(
+        &mut self,
+        effective: BoundedCpuEffectiveConfiguration,
+    ) -> Result<(), ServiceError> {
         let context_breakdown = {
             let session = self.session.as_ref().ok_or_else(|| ServiceError::InvalidState {
                 expected: "session ready".to_string(),
@@ -4633,6 +4679,12 @@ impl InferenceService {
                 .memory_breakdown()
                 .map_err(|error| ServiceError::Execution(error.to_string()))?
         };
+        if let Some(report) = self.bounded_cpu_residency.as_mut() {
+            report.detail.push(format!(
+                "effective context configuration: {}",
+                effective.summary()
+            ));
+        }
         let is_host = |buffer_type: &str, device_name: &str| {
             buffer_type.to_ascii_lowercase().contains("host")
                 || buffer_type.eq_ignore_ascii_case("cpu")
@@ -4665,24 +4717,15 @@ impl InferenceService {
         }
         if within == Some(false) {
             let detail = format!(
-                "observed host context+compute bytes {} exceed admitted anonymous requirement {:?}",
-                observed_total, admitted_anonymous
+                "observed host context+compute bytes {} exceed admitted anonymous requirement {:?}; {}",
+                observed_total,
+                admitted_anonymous,
+                effective.summary()
             );
-            let rejected = self
-                .bounded_cpu_admission
-                .take()
-                .map(|decision| {
-                    decision.with_rejection(
-                        BoundedCpuRejectionCode::MeasuredContextExceedsAdmission,
-                        detail.clone(),
-                    )
-                });
-            self.unload();
-            if let Some(rejected) = rejected {
-                self.bounded_cpu_admission = Some(rejected.clone());
-                return Err(ServiceError::BoundedCpuAdmissionRejected(Box::new(rejected)));
-            }
-            return Err(ServiceError::UnsupportedExecution(detail));
+            return Err(self.reject_bounded_cpu_with_rejection(BoundedCpuRejection {
+                code: BoundedCpuRejectionCode::MeasuredContextExceedsAdmission,
+                detail,
+            }));
         }
         Ok(())
     }
@@ -4715,10 +4758,7 @@ impl InferenceService {
                 });
             };
             if !decision.is_admitted() {
-                let rejected = decision;
-                self.unload();
-                self.bounded_cpu_admission = Some(rejected.clone());
-                return Err(ServiceError::BoundedCpuAdmissionRejected(Box::new(rejected)));
+                return Err(self.reject_bounded_cpu_decision(decision));
             }
             self.bounded_cpu_admission = Some(decision);
         }
@@ -4782,6 +4822,83 @@ impl InferenceService {
                 ))
             })?;
         }
+        let effective_configuration = BoundedCpuEffectiveConfiguration {
+            requested_context_tokens: self.plan.effective.context_tokens,
+            requested_sequence_max: self.plan.effective.sequence_max,
+            effective_context_tokens: session.context_length(),
+            effective_context_tokens_per_sequence: session.context_length_per_sequence(),
+            effective_sequence_max: session.effective_sequence_max(),
+            effective_batch_tokens: session.effective_batch_tokens(),
+            effective_ubatch_tokens: session.effective_ubatch_tokens(),
+        };
+        let bounded_effective = if let Some(policy) = self.bounded_cpu_policy.clone() {
+            if let Err(rejection) =
+                validate_bounded_cpu_effective_configuration(&policy, &effective_configuration)
+            {
+                drop(session);
+                return Err(self.reject_bounded_cpu_with_rejection(rejection));
+            }
+            let requirements = match self.bounded_cpu_requirements.as_ref().cloned() {
+                Some(requirements) => requirements,
+                None => {
+                    drop(session);
+                    return Err(self.reject_bounded_cpu_with_rejection(BoundedCpuRejection {
+                        code: BoundedCpuRejectionCode::InvalidPlan,
+                        detail: "bounded CPU planning requirements are unavailable at effective-context validation".to_string(),
+                    }));
+                }
+            };
+            let effective_requirements = match effective_bounded_cpu_requirements(
+                &requirements,
+                effective_configuration.effective_context_tokens,
+                effective_configuration.effective_batch_tokens,
+            ) {
+                Ok(requirements) => requirements,
+                Err(rejection) => {
+                    drop(session);
+                    return Err(self.reject_bounded_cpu_with_rejection(rejection));
+                }
+            };
+            let profile = match self.bounded_cpu_model_profile.as_ref().cloned() {
+                Some(profile) => profile,
+                None => {
+                    drop(session);
+                    return Err(self.reject_bounded_cpu_with_rejection(BoundedCpuRejection {
+                        code: BoundedCpuRejectionCode::InvalidPlan,
+                        detail: "bounded CPU model profile is unavailable at effective-context validation".to_string(),
+                    }));
+                }
+            };
+            let machine = collect_machine_profile(&MachineProfileConfig::default());
+            let decision = evaluate_bounded_cpu_admission(
+                &machine,
+                &profile,
+                &effective_requirements,
+                &self.plan,
+                &policy,
+            );
+            if !decision.is_admitted() {
+                let decision = match decision.rejection.as_ref() {
+                    Some(rejection) => {
+                        let code = rejection.code;
+                        let detail = format!(
+                            "{}; effective configuration: {}",
+                            rejection.detail,
+                            effective_configuration.summary()
+                        );
+                        decision.with_rejection(code, detail)
+                    }
+                    None => decision,
+                };
+                drop(session);
+                return Err(self.reject_bounded_cpu_decision(decision));
+            }
+            self.bounded_cpu_requirements = Some(effective_requirements);
+            self.bounded_cpu_admission = Some(decision);
+            Some(effective_configuration)
+        } else {
+            None
+        };
         let effective_context = session.context_length();
         if effective_context == 0 {
             return Err(ServiceError::Context(
@@ -4850,8 +4967,8 @@ impl InferenceService {
                 }
             }
         }
-        if self.bounded_cpu_policy.is_some() {
-            self.verify_bounded_cpu_context()?;
+        if let Some(effective) = bounded_effective {
+            self.verify_bounded_cpu_context(effective)?;
         }
         Ok(())
     }
@@ -6540,7 +6657,13 @@ impl InferenceService {
                 stop_reason = "context_length";
                 break;
             }
-            let next = sampler.sample(logits.values());
+            let next = match sample_generation_token(&sampler, logits.values()) {
+                Ok(token) => token,
+                Err(error) => {
+                    self.state = ServiceState::Ready;
+                    return Err(error);
+                }
+            };
             if Some(next) == eos {
                 stop_reason = "eos";
                 break;
@@ -7222,7 +7345,23 @@ impl InferenceService {
                 stop_reason = "context_length";
                 break;
             }
-            let next = sampler.sample(logits.values());
+            let next = match sample_generation_token(&sampler, logits.values()) {
+                Ok(token) => token,
+                Err(original) => {
+                    let (error, report) = cleanup_pool_after_generate_error(
+                        &mut self.cuda_paged_kv_operational,
+                        session,
+                        attachment,
+                        "generate.sampling",
+                        original,
+                    );
+                    if let Some(report) = report {
+                        self.last_cuda_paged_kv_cleanup = Some(report);
+                    }
+                    self.state = ServiceState::Ready;
+                    return Err(error);
+                }
+            };
             if Some(next) == eos {
                 stop_reason = "eos";
                 break;
@@ -8389,6 +8528,132 @@ mod tests {
         assert!(error.to_string().contains("outside vocabulary size 10"));
         let error = validate_prompt_token_ids(&[1], 0).unwrap_err();
         assert!(matches!(error, ServiceError::Tokenizer(_)));
+    }
+
+    fn bounded_decision(
+        admitted: bool,
+    ) -> BoundedCpuAdmissionDecision {
+        BoundedCpuAdmissionDecision {
+            schema_version: crate::bounded_cpu::BOUNDED_CPU_SCHEMA_VERSION,
+            model_fingerprint: Some("fnv:test".to_string()),
+            outcome: if admitted {
+                crate::bounded_cpu::BoundedCpuAdmissionOutcome::Admitted
+            } else {
+                crate::bounded_cpu::BoundedCpuAdmissionOutcome::Rejected
+            },
+            rejection: (!admitted).then(|| BoundedCpuRejection {
+                code: BoundedCpuRejectionCode::InvalidPlan,
+                detail: "test rejection".to_string(),
+            }),
+            policy: BoundedCpuPolicy::default(),
+            model_file_bytes: None,
+            model_payload_bytes: None,
+            file_backed_model_bytes: None,
+            host_anonymous_required_bytes: Some(1024),
+            known_host_anonymous_lower_bound_bytes: 1024,
+            safety_headroom_bytes: 0,
+            host_required_with_headroom_bytes: Some(1024),
+            host_available_bytes: Some(2048),
+            os_available_bytes: Some(2048),
+            cgroup_limit_bytes: None,
+            cgroup_current_bytes: None,
+            cgroup_available_bytes: None,
+            swap_total_bytes: None,
+            swap_free_bytes: None,
+            host_remaining_after_admission_bytes: Some(1024),
+            components: Vec::new(),
+            assumptions: Vec::new(),
+            unknowns: Vec::new(),
+            observed_at_unix_ms: None,
+            observation_sequence: None,
+        }
+    }
+
+    fn service_with_bounded_policy() -> InferenceService {
+        InferenceService::new(plan())
+            .expect("service")
+            .with_bounded_cpu(BoundedCpuPolicy::default())
+            .expect("bounded policy")
+    }
+
+    #[test]
+    fn bounded_rejection_cleanup_clears_runtime_state_and_retains_policy() {
+        let mut service = service_with_bounded_policy();
+        service.state = ServiceState::ModelLoaded;
+        service.bounded_cpu_residency =
+            Some(crate::bounded_cpu::verify_bounded_cpu_tensor_residency(&[]));
+        let error = service.reject_bounded_cpu_decision(bounded_decision(false));
+        assert!(matches!(
+            error,
+            ServiceError::BoundedCpuAdmissionRejected(_)
+        ));
+        assert_eq!(service.state(), ServiceState::Terminated);
+        assert!(service.session.is_none());
+        assert!(service.model.is_none());
+        assert!(service.tokenizer.is_none());
+        assert!(service.draft_session.is_none());
+        assert!(service.bounded_cpu_residency.is_none());
+        assert!(service.bounded_cpu_requirements.is_none());
+        assert!(service.bounded_cpu_model_profile.is_none());
+        assert!(service.bounded_cpu_policy().is_some());
+        assert_eq!(
+            service
+                .bounded_cpu_admission()
+                .and_then(|decision| decision.rejection.as_ref())
+                .map(|rejection| rejection.code),
+            Some(BoundedCpuRejectionCode::InvalidPlan)
+        );
+
+        let mut service = service_with_bounded_policy();
+        service.state = ServiceState::Ready;
+        service.bounded_cpu_admission = Some(bounded_decision(true));
+        service.bounded_cpu_residency =
+            Some(crate::bounded_cpu::verify_bounded_cpu_tensor_residency(&[]));
+        let error = service.reject_bounded_cpu_with_rejection(BoundedCpuRejection {
+            code: BoundedCpuRejectionCode::ContextLimitExceeded,
+            detail: "effective n_ctx=256 exceeds policy".to_string(),
+        });
+        assert!(matches!(
+            error,
+            ServiceError::BoundedCpuAdmissionRejected(_)
+        ));
+        assert_eq!(service.state(), ServiceState::Terminated);
+        assert!(service.session.is_none());
+        assert!(service.model.is_none());
+        assert!(service.tokenizer.is_none());
+        assert!(service.bounded_cpu_residency.is_none());
+        assert!(service.bounded_cpu_policy().is_some());
+        let rejection = service
+            .bounded_cpu_admission()
+            .and_then(|decision| decision.rejection.as_ref())
+            .expect("stored rejection");
+        assert_eq!(
+            rejection.code,
+            BoundedCpuRejectionCode::ContextLimitExceeded
+        );
+        assert!(rejection.detail.contains("effective n_ctx=256"));
+    }
+
+    #[test]
+    fn sampling_helper_rejects_non_finite_logits_and_preserves_finite_greedy() {
+        let cases = [
+            (f32::NAN, "NaN"),
+            (f32::INFINITY, "+Inf"),
+            (f32::NEG_INFINITY, "-Inf"),
+        ];
+        for (invalid, label) in cases {
+            let error = sample_generation_token(&Sampler::greedy(), &[0.0, invalid, 1.0])
+                .unwrap_err();
+            assert!(matches!(error, ServiceError::Execution(_)));
+            assert_eq!(
+                error.to_string(),
+                format!("execution: sampling failed: logits contain {label} at index 1")
+            );
+        }
+        assert_eq!(
+            sample_generation_token(&Sampler::greedy(), &[-1.0, 3.0, 2.0]).unwrap(),
+            1
+        );
     }
 
     #[test]

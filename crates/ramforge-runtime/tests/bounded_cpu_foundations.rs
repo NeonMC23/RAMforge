@@ -6,10 +6,11 @@ use std::sync::atomic::AtomicBool;
 
 use ramforge_core::parse_gguf_file;
 use ramforge_runtime::{
-    collect_machine_profile, evaluate_bounded_cpu_admission, model_requirements, BoundedCpuPolicy,
-    BoundedCpuRejectionCode, BoundedCpuRequest, CustomRuntimeRequest, InferenceService,
-    MachineProfileConfig, ModelRequirementConfig, RuntimePlan, RuntimeProfileKind, ServiceError,
-    ServiceState, TokenGenerationOptions,
+    collect_machine_profile, effective_bounded_cpu_requirements, evaluate_bounded_cpu_admission,
+    model_requirements, validate_bounded_cpu_effective_configuration,
+    BoundedCpuEffectiveConfiguration, BoundedCpuPolicy, BoundedCpuRejectionCode, BoundedCpuRequest,
+    CustomRuntimeRequest, InferenceService, MachineProfileConfig, ModelRequirementConfig,
+    RuntimePlan, RuntimeProfileKind, ServiceError, ServiceState, TokenGenerationOptions,
 };
 use tempfile::NamedTempFile;
 
@@ -152,6 +153,60 @@ fn bounded_plan_builder_enforces_file_backed_cpu_no_repack_no_prefetch() {
         .warnings
         .iter()
         .any(|warning| warning.contains("bounded CPU")));
+}
+
+#[test]
+fn effective_native_configuration_is_policy_checked_for_bounded_plans() {
+    let policy = BoundedCpuPolicy {
+        max_context_tokens: 128,
+        max_sequences: 1,
+        ..BoundedCpuPolicy::default()
+    };
+    let padded = BoundedCpuEffectiveConfiguration {
+        requested_context_tokens: 64,
+        requested_sequence_max: 1,
+        effective_context_tokens: 256,
+        effective_context_tokens_per_sequence: 256,
+        effective_sequence_max: 1,
+        effective_batch_tokens: 16,
+        effective_ubatch_tokens: 16,
+    };
+    let rejection = validate_bounded_cpu_effective_configuration(&policy, &padded).unwrap_err();
+    assert_eq!(
+        rejection.code,
+        BoundedCpuRejectionCode::ContextLimitExceeded
+    );
+    assert!(rejection.detail.contains("effective n_ctx=256"));
+
+    let default_policy = BoundedCpuPolicy::default();
+    assert!(validate_bounded_cpu_effective_configuration(&default_policy, &padded).is_ok());
+    let scaled_sequences = BoundedCpuEffectiveConfiguration {
+        effective_sequence_max: 2,
+        ..padded
+    };
+    let rejection =
+        validate_bounded_cpu_effective_configuration(&default_policy, &scaled_sequences)
+            .unwrap_err();
+    assert_eq!(
+        rejection.code,
+        BoundedCpuRejectionCode::MultipleSequencesNotAllowed
+    );
+
+    let fixture = synthetic_unexecutable_fixture();
+    let model = parse_gguf_file(fixture.path()).unwrap();
+    let requirements = model_requirements(
+        &model,
+        ModelRequirementConfig {
+            context_tokens: 64,
+            batch_tokens: 1,
+            kv_bytes_per_element: 2,
+        },
+    );
+    let effective = effective_bounded_cpu_requirements(&requirements, 256, 16).unwrap();
+    assert_eq!(effective.context_tokens, 256);
+    assert_eq!(effective.batch_tokens, 16);
+    let zero = effective_bounded_cpu_requirements(&requirements, 0, 1).unwrap_err();
+    assert_eq!(zero.code, BoundedCpuRejectionCode::InvalidPlan);
 }
 
 #[test]

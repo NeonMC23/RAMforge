@@ -15,6 +15,7 @@ use std::time::Instant;
 use serde::{Deserialize, Serialize};
 
 use crate::forgecore::{ForgeCoreAdapterError, ForgeCoreLogits, ForgeCoreSession};
+use crate::sampling::validate_finite_logits;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SpeculativeConfig {
@@ -367,6 +368,12 @@ fn argmax(values: &[f32]) -> u32 {
     best as u32
 }
 
+fn finite_argmax(values: &[f32]) -> Result<u32, ForgeCoreAdapterError> {
+    validate_finite_logits(values)
+        .map_err(|error| ForgeCoreAdapterError::Logits(format!("sampling failed: {error}")))?;
+    Ok(argmax(values))
+}
+
 /// Pure acceptance logic shared by the decoder and unit tests.
 ///
 /// `target_logits` has one entry per candidate when there is no pending token,
@@ -378,7 +385,13 @@ fn verify_candidates(
     has_pending: bool,
     prompt_logits: &[f32],
     target_logits: &[&[f32]],
-) -> (u32, u32) {
+) -> Result<(u32, u32), ForgeCoreAdapterError> {
+    validate_finite_logits(prompt_logits)
+        .map_err(|error| ForgeCoreAdapterError::Logits(format!("sampling failed: {error}")))?;
+    for logits in target_logits {
+        validate_finite_logits(logits)
+            .map_err(|error| ForgeCoreAdapterError::Logits(format!("sampling failed: {error}")))?;
+    }
     let pending_offset = usize::from(has_pending);
     let mut accepted = 0u32;
     let fallback: u32;
@@ -397,11 +410,11 @@ fn verify_candidates(
                 .unwrap_or(&[]);
         } else {
             fallback = target;
-            return (accepted, fallback);
+            return Ok((accepted, fallback));
         }
     }
     fallback = target_logits.last().copied().map(argmax).unwrap_or(0);
-    (accepted, fallback)
+    Ok((accepted, fallback))
 }
 
 /// Run one greedy speculative generation.
@@ -546,7 +559,7 @@ where
                 target_position += 1;
                 while token_ids.len() < config.max_tokens as usize && target_position < max_context
                 {
-                    let next = argmax(logits.values());
+                    let next = finite_argmax(logits.values())?;
                     if Some(next) == eos {
                         hit_eos = true;
                         break;
@@ -620,7 +633,7 @@ where
         let mut candidates = Vec::new();
         let mut drafted_ns = 0u64;
         for _ in 0..draft_limit {
-            let token = argmax(draft_logits.values());
+            let token = finite_argmax(draft_logits.values())?;
             candidates.push(token);
             let started = Instant::now();
             draft_logits = draft.decode_token(token, draft_position)?;
@@ -663,7 +676,7 @@ where
             pending_for_target.is_some(),
             prompt_values,
             &verified_values,
-        );
+        )?;
 
         for (position, _) in candidates.iter().enumerate() {
             if let Some(attempts) = stats.position_attempts.get_mut(position) {
@@ -939,7 +952,7 @@ mod tests {
         let l0 = [2.0, 0.0, 0.0];
         let l1 = [0.0, 1.0, 0.0];
         let logits: Vec<&[f32]> = vec![&l0, &l1];
-        let (accepted, fallback) = verify_candidates(&[2, 0], false, &prompt, &logits);
+        let (accepted, fallback) = verify_candidates(&[2, 0], false, &prompt, &logits).unwrap();
         assert_eq!(accepted, 2);
         assert_eq!(fallback, 1); // argmax of l1
     }
@@ -951,9 +964,28 @@ mod tests {
         let prompt = [0.0, 0.0, 1.0];
         let l0 = [0.0, 0.0, 2.0];
         let logits: Vec<&[f32]> = vec![&l0];
-        let (accepted, fallback) = verify_candidates(&[2, 1], false, &prompt, &logits);
+        let (accepted, fallback) = verify_candidates(&[2, 1], false, &prompt, &logits).unwrap();
         assert_eq!(accepted, 1);
         assert_eq!(fallback, 2); // target argmax after candidate 2
+    }
+
+    #[test]
+    fn verifies_non_finite_logits_are_rejected_before_argmax() {
+        for (invalid, label) in [
+            (f32::NAN, "NaN"),
+            (f32::INFINITY, "+Inf"),
+            (f32::NEG_INFINITY, "-Inf"),
+        ] {
+            let error = finite_argmax(&[0.0, invalid, 1.0]).unwrap_err();
+            assert!(matches!(error, ForgeCoreAdapterError::Logits(_)));
+            assert!(error
+                .to_string()
+                .contains(&format!("logits contain {label} at index 1")));
+            let error = verify_candidates(&[1], false, &[0.0, invalid], &[]).unwrap_err();
+            assert!(error
+                .to_string()
+                .contains(&format!("logits contain {label} at index 1")));
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1130,7 +1162,7 @@ mod tests {
         let l0 = [0.0, 1.0, 0.0];
         let l1 = [0.0, 0.0, 1.0];
         let logits: Vec<&[f32]> = vec![&l0, &l1];
-        let (accepted, fallback) = verify_candidates(&[1, 2], true, &[], &logits);
+        let (accepted, fallback) = verify_candidates(&[1, 2], true, &[], &logits).unwrap();
         assert_eq!(accepted, 2);
         assert_eq!(fallback, 2);
     }

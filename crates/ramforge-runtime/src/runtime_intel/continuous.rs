@@ -2591,6 +2591,7 @@ mod tests {
         released: Vec<u32>,
         context_length: u32,
         step_delay: std::time::Duration,
+        invalid_logit: Option<f32>,
     }
 
     impl FakeEngine {
@@ -2599,6 +2600,7 @@ mod tests {
                 released: Vec::new(),
                 context_length: 64,
                 step_delay: std::time::Duration::ZERO,
+                invalid_logit: None,
             }
         }
 
@@ -2607,6 +2609,16 @@ mod tests {
                 released: Vec::new(),
                 context_length: 64,
                 step_delay: delay,
+                invalid_logit: None,
+            }
+        }
+
+        fn with_invalid_logit(value: f32) -> Self {
+            Self {
+                released: Vec::new(),
+                context_length: 64,
+                step_delay: std::time::Duration::ZERO,
+                invalid_logit: Some(value),
             }
         }
     }
@@ -2626,7 +2638,7 @@ mod tests {
                     let last = *step.tokens.last().unwrap_or(&0) as usize;
                     let mut values = vec![0.0f32; 16];
                     let token = (step.sequence as usize * 7 + position + last) % values.len();
-                    values[token] = 1.0;
+                    values[token] = self.invalid_logit.unwrap_or(1.0);
                     Some(values)
                 } else {
                     None
@@ -2733,6 +2745,37 @@ mod tests {
 
         fn context_length_per_sequence(&self) -> u32 {
             self.inner.context_length_per_sequence()
+        }
+    }
+
+    #[test]
+    fn continuous_generation_rejects_non_finite_logits_before_sampling() {
+        let cases = [
+            (f32::NAN, "NaN"),
+            (f32::INFINITY, "+Inf"),
+            (f32::NEG_INFINITY, "-Inf"),
+        ];
+        for (invalid, label) in cases {
+            let mut engine = FakeEngine::with_invalid_logit(invalid);
+            let report = run_continuous_session(
+                &mut engine,
+                input(vec![request(1, 4, Some(0))], 1_000_000),
+            )
+            .expect("session report");
+            let outcome = &report.outcomes[0];
+            assert_eq!(outcome.state, ContinuousRequestState::Failed);
+            assert!(outcome.generated_tokens.is_empty());
+            let error = outcome.error.as_deref().unwrap_or_default();
+            assert!(
+                error.contains(&format!("sampling failed: logits contain {label} at index ")),
+                "{error}"
+            );
+            assert_eq!(report.totals.failed, 1);
+            assert_eq!(report.totals.generated_tokens, 0);
+            assert_eq!(report.reconciliation.failed, 1);
+            assert_eq!(report.reconciliation.ledger_active_bytes, 0);
+            assert_eq!(report.reconciliation.sequences_remaining, 0);
+            assert!(engine.released.contains(&0));
         }
     }
 
