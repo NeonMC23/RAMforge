@@ -21,6 +21,7 @@ Last M1-M4-NEMOCHONK-NATIVE-READINESS update: 2026-12-22
 Last M1-FOLLOWUP-N2.2-TRACKING update: 2026-12-22
 Last M1-N2.2-DELIVERY-REASSESSMENT update: 2026-12-22
 Last M1-B13531-CONSUMER-REVIEW update: 2026-12-22
+Last M1-N2.3-CONSUMER-REVIEW update: 2026-12-22
 Native pin: `7fe450e19305b828c199d602c23a8337aaa1f03b` (forgeCORE 13-patch / 29-file series; patch 0013 adds fallback/coverage counters)
 forgeCORE: `55166f98327187c45be245c7b734e90555ab2192` (NIGHT-CUDA public callback-scoped CUDA demand + fallback contract; earlier R14 `52dd15a...`, M1/M2 `c7d80731...`)
 Root forge: `1ff9cda`
@@ -330,6 +331,49 @@ without access to historical conversations.
 > **M5 complete**, **M6/N3 NO-GO**. Report:
 > `docs/research/M1_B13531_CONSUMER_REVIEW_2026-12-22/README.md`; issue #28 /
 > item `PVTI_lAHOBCifs84BwXpczhT8vxw`; shared phase/M1 items updated; manual
+> validation NOT TESTED.
+
+> **M1 N2.3 provider successor consumer review (2026-12-22 — incremental
+> isolated RAMforge validation; recommendation GO WITH PREREQUISITES;
+> production pin unchanged; M1 still open, N3 NO-GO):** reviewed authoritative
+> N2.3 successor at forgeCORE public `8fe14e3` / implementation `9d11a9e`
+> (fast-forward `38ee3ed..9d11a9e..8fe14e3`; target `517de4be6`/`b13531`
+> unchanged; manifest `65a4b14b...`; 14 patches/30 files; issue #13
+> closed/Done). N2.2→N2.3 diff is internal provider code/tests/patch-series:
+> patch 0006 fixes the paged multi-stream batch splitter (`split_simple` only
+> for `n_stream == 1`; multi-stream paged uses target `split_equal`, fixing
+> FC-N23-01 native abort on mixed multi-sequence batches); patches
+> 0007/0008/0011 only update blob index lines; internal Rust helpers add exact
+> `deepseek41` DSV4-memory detection and `hy_v4_flash` effective unified-KV
+> caching (FC-N23-02/03) with no public API/C ABI/contract change. RAMforge
+> consumer trace: dedicated CUDA paged path uses single-sequence batches and
+> remains compatible; generic multi-sequence batch helpers benefit from the
+> fix if used on a paged context; no runtime adaptation required. `deepseek41`
+> and `hy_v4_flash` remain unregistered/fail-closed at RAMforge execution
+> registry/preflight/paged-KV layers; RAMforge already treats `deepseek4*` as
+> MLA-like conservative estimates and records indexer/SSM non-KV state as
+> unknown; no architecture-specific execution support is claimed, and both
+> remain runtime-untested at provider/consumer level. N2.2 seven-file
+> migration must be adjusted for N2.3 revision (`8fe14e3`), new
+> `llama-kv-cache.cpp` hash `19d87fce...`, manifest `65a4b14b...`, and new
+> canonical CUDA digest; N2.2-migrated verifier correctly fails on the N2.3
+> source hash. Isolated validation: manifest apply/replay/verify exit 0;
+> independent clean CPU/CUDA builds; pre-migration check exit 0/tests
+> **1,313/1/138** (sole failure `EXPECTED_FORGECORE_REV`); N2.3-adjusted
+> migration yields **1,314 passed / 0 failed / 138 ignored** CPU and
+> CUDA-linked, migrated verifier CPU/full CUDA exit 0, focused tests pass,
+> provider pure context 9/9 and forge-sys 13/13 against independent build;
+> plain Clippy exit 0 (pre-existing warnings only). Classification: source/API
+> **Compatible**, compile/link **Compatible**, non-model tests **Requires
+> Migration** (metadata/constants/verifier only), hardware/real-model/
+> NemoChonk/tokenizer/state **Untested/Inconclusive**. **Recommendation: GO
+> WITH PREREQUISITES** for separate authorized production adoption; no
+> provider clarification/correction required and no provider handoff created.
+> Production RAMforge pin `55166f9`/native `v0.5.0`+13/29 unchanged; **M1
+> In Progress/open** until explicit adoption; **M2–M4 Blocked**, **M5
+> complete**, **M6/N3 NO-GO**. Report:
+> `docs/research/M1_N2_3_CONSUMER_REVIEW_2026-12-22/README.md`; issue #29 /
+> item `PVTI_lAHOBCifs84BwXpczhUEXiw`; shared phase/M1 items updated; manual
 > validation NOT TESTED.
 
 ---
@@ -2525,6 +2569,14 @@ defined in `VALIDATION_STRATEGY.md`; no gate has passed.
   **1,314 passed / 0 failed / 138 ignored** CPU and CUDA-linked, source/API
   compatible, no behavioral failures; recommendation **GO WITH PREREQUISITES**
   for separately authorized production adoption; production pin unchanged;
+  M1 open, M2–M4 blocked, N3 NO-GO); M1 N2.3 provider successor consumer
+  review (done: report
+  `docs/research/M1_N2_3_CONSUMER_REVIEW_2026-12-22/README.md` / issue #29;
+  N2.3 `8fe14e3`/`9d11a9e` provenance/diff verified, patch 0006 paged
+  multi-stream splitter fix, `deepseek41`/`hy_v4_flash` internal bounds fixes,
+  no public API/ABI change; manifest/builds/migrated tests **1,314/0/138**
+  CPU/CUDA-linked; source/API compatible, recommendation **GO WITH
+  PREREQUISITES** for separate production adoption; production pin unchanged;
   M1 open, M2–M4 blocked, N3 NO-GO); N2 provider/native support with matching
   verified native manifest and authorized adoption (not started/not
   authorized); N3 bounded real-inference evidence or typed capacity rejection
@@ -2562,6 +2614,7 @@ defined in `VALIDATION_STRATEGY.md`; no gate has passed.
   `docs/research/M1_FOLLOWUP_N2_2_TRACKING_2026-12-22/README.md`;
   `docs/research/M1_N2_2_DELIVERY_REASSESSMENT_2026-12-22/README.md`;
   `docs/research/M1_B13531_CONSUMER_REVIEW_2026-12-22/README.md`;
+  `docs/research/M1_N2_3_CONSUMER_REVIEW_2026-12-22/README.md`;
   RAMforge Hub tracking issues #17 (N0, closed/Done), #18 (N1, closed/Done)
   / shared item `PVTI_lAHOBCifs84BwXpczhTQmEs`, #20 (N2 tracking) / shared
   item `PVTI_lAHOBCifs84BwXpczhTRQkQ`, #22 (N2-R tracking) / shared item
@@ -2574,7 +2627,8 @@ defined in `VALIDATION_STRATEGY.md`; no gate has passed.
   #26 / item `PVTI_lAHOBCifs84BwXpczhT67E8` (M1 follow-up tracking), issue
   #27 / item `PVTI_lAHOBCifs84BwXpczhT8PCo` (N2.2 delivery reassessment), issue
   #28 / item `PVTI_lAHOBCifs84BwXpczhT8vxw` (M1 b13531 consumer validation
-  review), N2
+  review), issue #29 / item `PVTI_lAHOBCifs84BwXpczhUEXiw` (M1 N2.3 provider
+  successor consumer review), N2
   handoff #21 resolved/closed (`PVTI_lAHOBCifs84BwXpczhTRVXk`), and N2-I
   provider-readiness brief (forgeCORE #10 /
   item `PVTI_lAHOBCifs84BwXpczhT3NdQ`, closed/Done); forgeCORE N2.1 design
@@ -6357,6 +6411,7 @@ falsely assigning it to R9/R10.
 - M1 follow-up N2.2 provider migration tracking: `docs/research/M1_FOLLOWUP_N2_2_TRACKING_2026-12-22/`
 - M1 N2.2 provider delivery consumer reassessment: `docs/research/M1_N2_2_DELIVERY_REASSESSMENT_2026-12-22/`
 - M1 b13531 candidate consumer validation review: `docs/research/M1_B13531_CONSUMER_REVIEW_2026-12-22/`
+- M1 N2.3 provider successor consumer review: `docs/research/M1_N2_3_CONSUMER_REVIEW_2026-12-22/`
 - R2: `docs/research/R2_PERFORMANCE_INTELLIGENCE/`
 - R3/R3.1: `docs/research/R3_ADAPTIVE_ONBOARDING/`,
   `docs/research/R3_1_USER_CONTROLLED_VALIDATION/`
