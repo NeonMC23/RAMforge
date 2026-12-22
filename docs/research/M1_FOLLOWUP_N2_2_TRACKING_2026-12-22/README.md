@@ -99,3 +99,9 @@ RAMforge will review provider evidence against the following non-prescriptive ch
 - **Provider authority:** forgeCORE N2.2 issue #12 remains OPEN/In Progress (item `PVTI_lAHOBCifs84BwXpczhT57vg`); no provider implementation edits by RAMforge; no pin/native change; no NemoChonk access/load/context/tokenizer/inference/hardware; no N3 authorization.
 - **Docs updates:** new M1 follow-up report, M1–M4 baseline report addendum, docs README, roadmap.
 - **Git state:** starting public `main` `2003dc305a92eaacc70b93cf727dc982d65603c6`; docs commit containing this report and closeout readback recorded in RAMforge issue #26/Hub; branch `main`, local/origin/public match, clean worktree; code and pin unchanged. **Manual validation: NOT TESTED.**
+
+---
+
+## 7. N2.2 delivery reassessment addendum (2026-12-22)
+
+Superseding watch update: forgeCORE published N2.2 evidence at public `38ee3ed907a5759ebffd2df887df0c39eaf4b315` / implementation `8e2667b0ac850a5c2d674b44b8b4dd91690ffe19`, closing issue #12 at `2026-12-22T15:27:34Z`. RAMforge consumer reassessment is recorded at [`../M1_N2_2_DELIVERY_REASSESSMENT_2026-12-22/README.md`](../M1_N2_2_DELIVERY_REASSESSMENT_2026-12-22/README.md) (issue #27 / item `PVTI_lAHOBCifs84BwXpczhT8PCo`). Provider migration/ABI/build/regression and public API/contract preservation evidence is **accepted at provider/native baseline and source-contract level**; **M1 remains In Progress/open** pending a separately scoped RAMforge pin-adoption/native rebuild/relink/consumer-workspace verification and target-model validation. **M2–M4 remain Blocked; N3 remains NO-GO**; no RAMforge pin/runtime/native change or NemoChonk/model/hardware validation; manual validation NOT TESTED.

@@ -19,6 +19,7 @@ Last N2-I-PROVIDER-READINESS update: 2026-12-22
 Last M5-BOUNDED-CPU-RUNTIME-SAFETY-CLOSURE update: 2026-12-22
 Last M1-M4-NEMOCHONK-NATIVE-READINESS update: 2026-12-22
 Last M1-FOLLOWUP-N2.2-TRACKING update: 2026-12-22
+Last M1-N2.2-DELIVERY-REASSESSMENT update: 2026-12-22
 Native pin: `7fe450e19305b828c199d602c23a8337aaa1f03b` (forgeCORE 13-patch / 29-file series; patch 0013 adds fallback/coverage counters)
 forgeCORE: `55166f98327187c45be245c7b734e90555ab2192` (NIGHT-CUDA public callback-scoped CUDA demand + fallback contract; earlier R14 `52dd15a...`, M1/M2 `c7d80731...`)
 Root forge: `1ff9cda`
@@ -276,6 +277,29 @@ without access to historical conversations.
 > explicit decode/batch wrapper, memory/state facts, lifecycle/cleanup, ABI raw
 > layout, tokenizer/M4) recorded in the follow-up report; no pin/runtime/native/
 > model/hardware change; manual validation NOT TESTED.
+
+> **M1 N2.2 provider delivery watch & consumer reassessment (2026-12-22 — RAMforge
+> consumer review; provider baseline accepted at source/API level; M1 still open,
+> N3 NO-GO):** forgeCORE published N2.2 at public `38ee3ed907a5759ebffd2df887df0c39eaf4b315`
+> (implementation `8e2667b0ac850a5c2d674b44b8b4dd91690ffe19`; issue #12 closed/Done
+> `15:27:34Z`; target `517de4be6`/`b13531`; manifest SHA `1abc783...`; 14 patches
+> / 30 files verified by hash/apply/replay). Reviewed evidence: forge-sys layout
+> 13/13, clean CPU builds, workspace CPU **544 passed / 0 failed / 78 ignored**
+> (69 binaries), CUDA 13.5.37 build + RTX 3050 fixture/contract hardware **44/44**
+> (Qwen2.5 model-env skipped), public `forge-core` API/contracts unchanged per
+> provider docs, independent public-source comparison confirms `model.rs`/
+> `batch.rs`/`residency.rs`/`memory.rs` identical to pinned `55166f9` and bounded
+> `context.rs` APIs/`ContextOptions` preserved. **No confirmed public API/contract
+> mismatch affecting RAMforge bounded CPU path at source/API level; provider
+> baseline accepted at source-contract level. Separately scoped RAMforge
+> pin-adoption/native rebuild/relink/verifier/dependency-contract-tests/workspace
+> verification is still required** before M1 closure/adoption; **M1 remains In
+> Progress/open**, **M2–M4 Blocked**, **M5 complete**, **M6/N3 NO-GO**. No
+> NemoChonk/real model artifact load/context/tokenizer/inference, target-model
+> validation or hardware model validation occurred; RAMforge pin `55166f9`/native
+> `v0.5.0` + 13/29 unchanged; manual validation NOT TESTED. Report:
+> `docs/research/M1_N2_2_DELIVERY_REASSESSMENT_2026-12-22/README.md`; issue #27 /
+> item `PVTI_lAHOBCifs84BwXpczhT8PCo`; shared phase/M1 items updated.
 
 ---
 
@@ -2360,10 +2384,13 @@ defined in `VALIDATION_STRATEGY.md`; no gate has passed.
   M5 synthetic ready), M3 authoritative state bytes absent/unknown, M4
   `tekken-num3` source-only/unvalidated; **N3 NO-GO**; **M1–M4 provider/native
   implementation, pin adoption, target validation and M6/N3 remain NOT
-  AUTHORIZED / NOT STARTED**; follow-up tracking confirms forgeCORE N2.2 #12
-  OPEN with no public migration/ABI/build/regression evidence at check, M1
-  remains In Progress/open, M2–M4 Blocked, N3 NO-GO; no model load or
-  inference attempted; manual validation NOT TESTED.
+  AUTHORIZED / NOT STARTED**; N2.2 delivery reassessment (2026-12-22) confirms
+  provider public `38ee3ed` target `517de4be6`/`b13531`, 14 patches/30 files,
+  clean CPU/CUDA builds, workspace CPU 544/0/78, CUDA fixture/contract hardware
+  44/44, public API/source-contract compatibility accepted at provider level;
+  **separately scoped RAMforge pin-adoption/native rebuild/relink/workspace
+  verification required; M1 remains In Progress/open, M2–M4 Blocked, N3
+  NO-GO; no model load or inference attempted; manual validation NOT TESTED.**
 - **Priority:** P1 (N1/N2-R/N2-I/M5 RAMforge scope complete; provider contracts
   ready for bounded CPU and X1/X2 consumer gaps closed; M1–M4 phase baseline
   recorded with NO-GO; N3 blocked by separately authorized native pin
@@ -2453,12 +2480,17 @@ defined in `VALIDATION_STRATEGY.md`; no gate has passed.
   model/hardware evidence); M1 follow-up N2.2 tracking snapshot (done:
   RAMforge report `docs/research/M1_FOLLOWUP_N2_2_TRACKING_2026-12-22/README.md`
   / issue #26; forgeCORE N2.2 #12 OPEN/no public evidence, M1 remains open,
-  M2–M4 blocked, consumer evidence checklist/contract review recorded); N2
-  provider/native support with matching verified native manifest and
-  authorized adoption (not started/not authorized); N3 bounded real-inference
-  evidence or typed capacity rejection with measured memory admission (not
-  started); no performance or manual-validation claim without executed
-  evidence.
+  M2–M4 blocked, consumer evidence checklist/contract review recorded); M1
+  N2.2 provider delivery consumer reassessment (done: report
+  `docs/research/M1_N2_2_DELIVERY_REASSESSMENT_2026-12-22/README.md` /
+  issue #27; provider N2.2 `38ee3ed` evidence reviewed and accepted at
+  provider baseline/source-contract level; separately scoped RAMforge pin
+  adoption/rebuild/relink/consumer workspace verification still required; M1
+  open, M2–M4 blocked, N3 NO-GO); N2 provider/native support with matching
+  verified native manifest and authorized adoption (not started/not
+  authorized); N3 bounded real-inference evidence or typed capacity rejection
+  with measured memory admission (not started); no performance or
+  manual-validation claim without executed evidence.
 - **Blockers/limits:** pinned native tree lacks `nemochonk` and rejects
   `tekken-num3` (0 matching source files); proposed target `517de4be6`/`b13531`
   design-only, all 14 patches fail direct apply and require semantic
@@ -2489,6 +2521,7 @@ defined in `VALIDATION_STRATEGY.md`; no gate has passed.
   `docs/research/M5_BOUNDED_CPU_RUNTIME_SAFETY_CLOSURE_2026-12-22/README.md`;
   `docs/research/M1M4_NEMOCHONK_NATIVE_READINESS_2026-12-22/README.md`;
   `docs/research/M1_FOLLOWUP_N2_2_TRACKING_2026-12-22/README.md`;
+  `docs/research/M1_N2_2_DELIVERY_REASSESSMENT_2026-12-22/README.md`;
   RAMforge Hub tracking issues #17 (N0, closed/Done), #18 (N1, closed/Done)
   / shared item `PVTI_lAHOBCifs84BwXpczhTQmEs`, #20 (N2 tracking) / shared
   item `PVTI_lAHOBCifs84BwXpczhTRQkQ`, #22 (N2-R tracking) / shared item
@@ -2498,12 +2531,13 @@ defined in `VALIDATION_STRATEGY.md`; no gate has passed.
   phase `PVTI_lAHOBCifs84BwXpczhT5-Ps`, outcomes M1
   `PVTI_lAHOBCifs84BwXpczhT5-S4`, M2 `PVTI_lAHOBCifs84BwXpczhT5-WE`, M3
   `PVTI_lAHOBCifs84BwXpczhT5-Yk`, M4 `PVTI_lAHOBCifs84BwXpczhT5-bU`, issue
-  #26 / item `PVTI_lAHOBCifs84BwXpczhT67E8` (M1 follow-up tracking), N2
+  #26 / item `PVTI_lAHOBCifs84BwXpczhT67E8` (M1 follow-up tracking), issue
+  #27 / item `PVTI_lAHOBCifs84BwXpczhT8PCo` (N2.2 delivery reassessment), N2
   handoff #21 resolved/closed (`PVTI_lAHOBCifs84BwXpczhTRVXk`), and N2-I
   provider-readiness brief (forgeCORE #10 /
   item `PVTI_lAHOBCifs84BwXpczhT3NdQ`, closed/Done); forgeCORE N2.1 design
-  #11 / item `PVTI_lAHOBCifs84BwXpczhT4ISo` done, N2.2 provider #12 open /
-  item `PVTI_lAHOBCifs84BwXpczhT57vg` In Progress.
+  #11 / item `PVTI_lAHOBCifs84BwXpczhT4ISo` done, N2.2 provider #12 done /
+  item `PVTI_lAHOBCifs84BwXpczhT57vg` Done.
 
 ## R10-D — Advanced I/O and Execution Pipeline
 
@@ -6279,6 +6313,7 @@ falsely assigning it to R9/R10.
 - M5 bounded CPU runtime safety closure: `docs/research/M5_BOUNDED_CPU_RUNTIME_SAFETY_CLOSURE_2026-12-22/`
 - M1–M4 NemoChonk native readiness baseline: `docs/research/M1M4_NEMOCHONK_NATIVE_READINESS_2026-12-22/`
 - M1 follow-up N2.2 provider migration tracking: `docs/research/M1_FOLLOWUP_N2_2_TRACKING_2026-12-22/`
+- M1 N2.2 provider delivery consumer reassessment: `docs/research/M1_N2_2_DELIVERY_REASSESSMENT_2026-12-22/`
 - R2: `docs/research/R2_PERFORMANCE_INTELLIGENCE/`
 - R3/R3.1: `docs/research/R3_ADAPTIVE_ONBOARDING/`,
   `docs/research/R3_1_USER_CONTROLLED_VALIDATION/`
