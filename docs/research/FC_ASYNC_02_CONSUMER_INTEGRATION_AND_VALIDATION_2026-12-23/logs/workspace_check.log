@@ -1,0 +1,75 @@
+    Checking cfg-if v1.0.4
+    Checking itoa v1.0.18
+    Checking libc v0.2.189
+    Checking serde_core v1.0.229
+    Checking zmij v1.0.23
+    Checking memchr v2.8.3
+    Checking crossbeam-utils v0.8.22
+    Checking zerocopy v0.8.56
+    Checking thiserror v1.0.69
+    Checking forge-staging v0.1.0 (https://github.com/NeonMC23/forgeCORE.git?rev=692d6003f1ef6461106a968399090fa7bff758fb#692d6003)
+    Checking forge-sys v0.1.0 (https://github.com/NeonMC23/forgeCORE.git?rev=692d6003f1ef6461106a968399090fa7bff758fb#692d6003)
+    Checking either v1.18.0
+    Checking bitflags v2.13.1
+    Checking linux-raw-sys v0.12.1
+    Checking fastrand v2.5.0
+    Checking once_cell v1.21.4
+    Checking utf8parse v0.2.2
+    Checking is_terminal_polyfill v1.70.2
+    Checking anstyle v1.0.14
+    Checking colorchoice v1.0.5
+    Checking anstyle-parse v1.0.0
+    Checking anstyle-query v1.1.5
+    Checking clap_lex v1.1.0
+    Checking strsim v0.11.1
+    Checking anyhow v1.0.104
+    Checking anstream v1.0.0
+    Checking rustix v1.1.4
+    Checking crossbeam-epoch v0.9.20
+    Checking clap_builder v4.6.6
+    Checking crossbeam-deque v0.8.7
+    Checking rayon-core v1.13.0
+    Checking getrandom v0.2.17
+    Checking forge-core v0.1.0 (https://github.com/NeonMC23/forgeCORE.git?rev=692d6003f1ef6461106a968399090fa7bff758fb#692d6003)
+    Checking getrandom v0.4.3
+    Checking rayon v1.12.0
+    Checking rand_core v0.6.4
+    Checking tempfile v3.27.0
+    Checking serde_json v1.0.151
+    Checking serde v1.0.229
+    Checking clap v4.6.6
+    Checking ramforge-core v0.1.0 (/var/tmp/ramforge-fc-async-02/crates/ramforge-core)
+    Checking ppv-lite86 v0.2.21
+    Checking half v2.7.1
+    Checking rand_chacha v0.3.1
+    Checking rand v0.8.7
+    Checking ramforge-runtime v0.1.0 (/var/tmp/ramforge-fc-async-02/crates/ramforge-runtime)
+warning: variable does not need to be mutable
+   --> crates/ramforge-runtime/src/execution_intel/preflight.rs:440:13
+    |
+440 |         let mut model = crate::profiling::ModelProfile {
+    |             ----^^^^^
+    |             |
+    |             help: remove this `mut`
+    |
+    = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+    Checking ramforge-cli v0.1.0 (/var/tmp/ramforge-fc-async-02/crates/ramforge-cli)
+warning: `ramforge-runtime` (lib test) generated 1 warning (run `cargo fix --lib -p ramforge-runtime --tests` to apply 1 suggestion)
+warning: unused dependency `serde`
+  --> crates/ramforge-core/Cargo.toml:10:1
+   |
+10 | serde = { workspace = true, optional = true }
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `cargo::unused_dependencies` is set to `warn` by default
+help: consider removing the dependency on `serde`
+warning: unused dependency `serde_json`
+  --> crates/ramforge-core/Cargo.toml:11:1
+   |
+11 | serde_json = { workspace = true, optional = true }
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: consider removing the dependency on `serde_json`
+warning: `ramforge-core` (manifest) generated 2 warnings
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1m 17s

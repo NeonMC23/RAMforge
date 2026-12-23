@@ -1,0 +1,11 @@
+native-pin: 517de4be6d22b2a9d6612a384d8d4520ba519cd5
+patch-series: 30 changed files; 14-patch series, patch 0014 checksum 66396433e5455f858524860b9ee643887a236533a7a7ca00475bb5bbc9bf7e5d
+source-hash: ggml/include/ggml-cuda.h 1b6ba110a89def673e2f7053d5828e012ee544e49048116b079debb725392301
+source-hash: ggml/src/ggml-cuda/ggml-cuda.cu 364cb4f63945a7dbbd745fed4b6ba46510f7d1565ff893f60f3ab38c82778e82
+source-hash: include/llama.h 5b72a91c382b93ebc655abe642415517add79385fdd74e9dd8f8c30617fcc714
+source-hash: src/llama-context.cpp 210707682e389e55701f4dc933f143e606a4b898b3807e0662c51dc03c020a79
+source-hash: src/llama-kv-cache.cpp c5b31f0cd049fa8839323c87c3868f0761f8867d8a3dcdcee0de8d841ba11426
+cpu-libraries: present
+cuda-artifact: /var/tmp/forge-async02-native/build-cuda/bin/libggml-cuda.so.1.3.0 sha256=a64c20eb71d93dd57a819c28012ffc70cf1105bf2b6dbcda8703fa705a07676f
+cuda-procs: verified 7 required symbols
+verify-native-r124: pinned 14-patch native artifact and patch state verified

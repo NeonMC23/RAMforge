@@ -1,0 +1,15 @@
+native-patches: applied patches/0001-ggml-backend-observability-and-expert-hooks.patch
+native-patches: applied patches/0002-llama-mmap-load-mode-and-page-control.patch
+native-patches: applied patches/0003-llama-model-residency-and-expert-contracts.patch
+native-patches: applied patches/0004-llama-context-runtime-staging-and-expert.patch
+native-patches: applied patches/0005-llama-public-api-contracts.patch
+native-patches: applied patches/0006-paged-kv-native-execution.patch
+native-patches: applied patches/0007-streaming-execution-resources.patch
+native-patches: applied patches/0008-paged-kv-qwen2moe.patch
+native-patches: applied patches/0009-cuda-non-owning-external-device-buffer.patch
+native-patches: applied patches/0010-cuda-external-expert-streaming.patch
+native-patches: applied patches/0011-cuda-native-paged-kv-attention.patch
+native-patches: applied patches/0012-cuda-async-event-interop.patch
+native-patches: applied patches/0013-expert-fallback-coverage-counters.patch
+native-patches: applied patches/0014-paged-kv-metadata-stream-ordering.patch
+native-patches: all 30 patched files match manifest hashes

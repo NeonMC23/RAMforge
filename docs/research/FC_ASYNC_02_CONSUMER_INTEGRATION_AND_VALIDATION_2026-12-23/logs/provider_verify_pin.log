@@ -1,0 +1,2 @@
+native-patches: verified 14 patches apply cleanly to b13531 517de4be6d22b2a9d6612a384d8d4520ba519cd5 and reproduce 30 changed files
+native pin verified: b13531 517de4be6d22b2a9d6612a384d8d4520ba519cd5; patch series matches manifest
