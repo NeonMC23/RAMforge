@@ -24,6 +24,7 @@ Last M1-B13531-CONSUMER-REVIEW update: 2026-12-22
 Last M1-N2.3-CONSUMER-REVIEW update: 2026-12-22
 Last M1-N2.3-ADOPTION update: 2026-12-22
 Last M2A-NEMOCHONK-BOUNDED-CPU-LOAD update: 2026-12-23
+Last M3B-NEMOCHONK-NATIVE-BRINGUP-AND-READINESS-CONVERGENCE update: 2026-12-23
 Native pin: `517de4be6d22b2a9d6612a384d8d4520ba519cd5` (forgeCORE N2.3 14-patch / 30-file series; manifest SHA-256 `65a4b14b9f19a8d78c9ff7626b78e3a2b7c46a3951ef2dd62157585f11f0c02c`; patch 0006 adds paged multi-stream splitter fix, patch 0014 adds paged-KV metadata ordering)
 forgeCORE: `8fe14e3df04bad9f980c8dba09a14942056d211e` (N2.3 provider assurance successor; native b13531 14/30; earlier NIGHT-CUDA `55166f9`, R14 `52dd15a...`, M1/M2 `c7d80731...` historical)
 Root forge: `1ff9cda`
@@ -405,6 +406,8 @@ without access to historical conversations.
 > **M2-A NemoChonk bounded CPU load & residency validation (2026-12-23 — target-specific investigation; M2/M3/M4 Blocked; N3 NO-GO):** actual read-only `NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL` artifact inspected (2 shards, 53,382,844,864 bytes; shard SHA-256 `acaa1922...` / `c874ab8b...`; `nemochonk`, 1,048 tensors, 56 MXFP4 tensors, 40 layers, 512 experts top-10, `tekken-num3` metadata; exact KV array with 32 zero entries; SSM/indexer metadata). Machine before attempt: 15.39 GiB host RAM, ~6.4 GiB available, ~6.85 GB machine-profile host available, cgroup limit unavailable, 12 logical CPUs; no GPU used. Bounded CPU policy defaults (256 MiB headroom, 80% max utilization, max 4,096 context, max 1 sequence); bounded request context 64/batch 1/ubatch 1/threads 2/f16/f16, CPU-only mmap-no-prefetch/no-repack enforced. `ramforge serve --bounded-cpu ...` exited **1** in **0.843 s** (max RSS 315,756 KiB) with **`required_resources_unknown`** before tokenizer/native model load: KV accounting refused due 32 zero per-layer entries and SSM/indexer non-KV state bytes unestablished; generic `plan` preflight also reports `nemochonk` unsupported execution architecture. Native target source/compiled `llama_model_nemochonk` symbols present (source/compiled evidence only; target load not reached). No model load/context/tensor residency/effective context/tokenizer/inference/CUDA; process exited cleanly with no leftover/residue and artifact unchanged. **M2 remains Blocked** pending M3 authoritative hybrid-state accounting (recommended next step: M3-A state-fact derivation/measurement, separate authorization), M3/M4 remain Blocked, N3 NO-GO; readiness remains ~34%; manual validation/NemoChonk execution NOT TESTED. Report: `docs/research/M2A_NEMOCHONK_BOUNDED_CPU_LOAD_AND_RESIDENCY_2026-12-23/README.md`; issue #31 / item `PVTI_lAHOBCifs84BwXpczhUFl8g`; existing M2/M3/phase items updated; no duplicate campaign/provider issue.
 
 > **M3-A NemoChonk hybrid state semantics & memory accounting (2026-12-23 — source-derived state facts + RAMforge implementation/tests; M3 source-fact/accounting outcome complete, M2 Blocked pending separate M2-A retry, M4 independent/Blocked, N3 NO-GO):** adopted b13531 native source traced (`models/nemochonk.cpp`, `llama-model.cpp`, `llama-memory-hybrid-idx.cpp`, `llama-memory-recurrent.cpp`, `llama-kv-cache.cpp`): 32 zero per-layer `attention.head_count_kv` entries are recurrent SSM layers (`is_recr_impl[i] = n_head_kv(i)==0`); 8 positive layers `[3,7,12,17,22,27,32,36]` own 1-KV-head attention KV plus K-only indexer side cache; 32 recurrent layers own F32 conv state (50,688 elements) + recurrent state (393,216 elements) per sequence cell; provider path `n_rs_seq=0`, default trunk only, no MTP/sliding-window/kpool/paged-KV. RAMforge adds a strictly validated `nemochonk-hybrid-v1` layout (`HybridStateLayout`) with source formulas, 256-token/32-byte padding and quantized rotation buffers; `ModelRequirements.state_breakdown` (optional/additive) exposes attention KV, indexer cache and recurrent state; bounded CPU admission maps them to `kv-cache`, `indexer-cache`, `non-kv-state:ssm` HostAnonymous Estimated components and preserves `RequiredResourcesUnknown` for unsupported/unvalidated variants/architectures. Actual target **metadata-only** probes (`machine --json --export --context 64 ...`, `kv inspect --context 64 --json`; no model/context/tokenizer/native load) report **59,441,152 B** total state at effective 256 cells F16: attention KV `2,097,152` + indexer `524,288` + recurrent/SSM `56,819,712`; `unknown_requirements=[]`, `certainty=estimated`; F32/F32 62,062,592 B; Q8_0/Q8_0 60,964,864 B including rotation buffers; 4,096 context 98,762,752 B. Workspace **1,319 passed / 0 failed / 138 ignored** (5 new focused tests); scoped Clippy exit 0 (pre-existing warnings only); artifact sizes/mtimes/SHA-256 unchanged; no NemoChonk model load/context/tokenizer/inference/CUDA; no provider/native change or new provider issue requested (existing N2.3 aggregate `memory_breakdown` suffices to validate predicted state bytes post-context). **M2 remains Blocked** pending separately authorized M2-A retry to validate predicted state bytes/effective config/cleanup against native facts; **M3 shared outcome Done** for authoritative source-derived state facts accepted by RAMforge policy; **M4 remains independent/Blocked**; **N3 remains NO-GO/not authorized**. Readiness updated to **~39%** (range ~32–45%, medium-low confidence; not execution probability; end-to-end load/inference 0%); manual validation/NemoChonk execution NOT TESTED. Report: `docs/research/M3A_NEMOCHONK_HYBRID_STATE_SEMANTICS_AND_MEMORY_ACCOUNTING_2026-12-23/README.md`.
+
+> **M3-B NemoChonk native bring-up & readiness convergence (2026-12-23 — bounded CPU native load/context validated; M2/M4 readiness resolved; N3 NO-GO):** on the adopted N2.3 production baseline (`8fe14e3` / `b13531` + manifest `65a4b14b`, 14/30) and unchanged bounded CPU policy, actual read-only target probes (requested context 64/batch 1/ubatch 1/seq 1/threads 2, CPU-only, GPU layers 0, `mmap-no-prefetch`, no repack; F16 then F32) passed admission (`outcome=admitted`, empty unknowns), loaded the native CPU model (**`nemochonk ?B MXFP4 MoE`**, 95,192,439,439 params, 40 CPU layers / 0 GPU layers, output cpu, repack disabled) and created a ready native context with effective **`n_ctx=256`, `n_ctx_seq=256`, `n_batch=1`, `n_ubatch=1`, `n_seq_max=1`, threads 2**. All **1,048/1,048 tensors were host+file-backed** (`53,363,567,164 B`: 598 F32 + 56 MXFP4 + 394 Q8_0; zero non-host/non-file-backed); corrected two-shard mapping diagnostics aggregate `53,363,580,928 B` mapped with zero resident model RSS (no prefetch/no execution). Native `Context::memory_breakdown` context bytes were **59,441,152 B** (F16) and **62,062,592 B** (F32), matching M3-A predictions exactly (attention KV 2,097,152/4,194,304 + indexer 524,288/1,048,576 + recurrent/SSM 56,819,712), with native compute `2,095,840 B` and post-context residency `within=true` (admitted anonymous 864,755,712/867,377,152 B; process peak RSS ~704.6–705.3 MB). Provider-native `tekken-num3` tokenizer was independently validated on the actual target (`Bpe`, vocab 262,144, BOS/EOS/PAD/NL ids; ASCII/whitespace/digits/accents/CJK/emoji/specials/trailing-space encode+decode correct; out-of-range typed error); the pure-Rust RAMforge tokenizer is **not** `tekken-num3`-correct, so RAMforge service prompt/streaming-decode paths were routed to the provider-native tokenizer (explicit-token path unchanged) and multi-shard smaps residency diagnostics were fixed. Service unload returned `terminated`, cleared model/context IDs, and removed both mappings; in-process RSS remained ~570.9 MB in the probe harness (process exit clean; in-process zero-residue partially validated). Workspace **1,322 passed / 0 failed / 138 ignored**; focused tests + tiny-fixture native tokenizer/streaming test passed; scoped Clippy warnings pre-existing only; artifact sizes/mtimes/SHA-256 unchanged; no forgeCORE/native/provider change; **no inference, decode, generation, tokenization-to-model, CUDA or N3 occurred**. M1 Done; M2/M3/M4 readiness items Done at bounded scope (M2 load/residency/effective-config/accounting/service-cleanup; M4 provider tokenizer validation + service integration); M1–M4 phase Done; **N3 remains NO-GO/not authorized** (execution registration/preflight and explicit N3 authorization remain prerequisites). Readiness updated to **~66%** (range **~58–73%**, medium confidence; not execution probability; end-to-end inference 0%). Report: `docs/research/M3B_NEMOCHONK_NATIVE_BRINGUP_AND_READINESS_CONVERGENCE_2026-12-23/README.md`; issue #33. Manual validation/NemoChonk inference NOT TESTED.
 
 ---
 
@@ -2628,7 +2631,17 @@ defined in `VALIDATION_STRATEGY.md`; no gate has passed.
   unknown requirements empty; no model/context/tokenizer/inference; workspace
   1,319 passed/0 failed/138 ignored; fail-closed preserved; M3 source-fact/
   accounting outcome complete, M2 blocked pending separate M2-A retry, M4
-  independent/blocked, N3 NO-GO; readiness ~39%); N2 provider/native support with matching
+  independent/blocked, N3 NO-GO; readiness ~39%); M3-B NemoChonk native
+  bring-up & readiness convergence (done: report
+  `docs/research/M3B_NEMOCHONK_NATIVE_BRINGUP_AND_READINESS_CONVERGENCE_2026-12-23/README.md`
+  / issue #33; bounded CPU-only F16/F32 target admission, native load with
+  all 1,048 tensors host+file-backed, ready context 64→256 cells, native
+  context bytes 59,441,152/62,062,592 B exact M3-A match, compute 2,095,840 B,
+  provider-native `tekken-num3` validated, RAMforge service routed to provider
+  tokenizer, multi-shard mapping diagnostics fixed, service unload terminated;
+  workspace 1,322 passed/0 failed/138 ignored; no inference/decode/CUDA/N3;
+  M2/M4 readiness resolved, M1–M4 phase Done, N3 NO-GO; readiness ~66%);
+  N2 provider/native support with matching
   verified native manifest and authorized adoption (not started/not
   authorized); N3 bounded real-inference evidence or typed capacity rejection
   with measured memory admission (not started); no performance or
@@ -2648,7 +2661,16 @@ defined in `VALIDATION_STRATEGY.md`; no gate has passed.
   RAMforge code/tests (no real model context/inference validation yet); M2
   target residency/memory/cleanup and post-context state validation
   unmeasured; M4 tokenizer validation/parity absent; RAMforge legacy executor and
-  capability registry mark execution unsupported; MXFP4 is unsupported in
+  capability registry mark execution unsupported; **M3-B update (2026-12-23):**
+  target bounded CPU load/context/residency/accounting and service unload are
+  now hardware-validated (F16/F32; all 1,048 tensors host+file-backed; native
+  context bytes match M3-A exactly; 0 resident model mappings without prefetch
+  or decode), provider-native `tekken-num3` tokenizer is validated and
+  RAMforge service text paths now route through it; inference/decode/logits/
+  determinism/generation remain untested/not authorized (N3 NO-GO), generic
+  `nemochonk` execution registration/preflight remains unsupported, in-process
+  post-unload RSS did not return to baseline (process exit clean), and legacy
+  non-service tokenizer call sites remain pure-Rust; MXFP4 is unsupported in
   legacy list, provider safe `DType`/`QuantFormat`/GGUF inspect and
   dynamic-expert validated dtypes (`F32`, `Q4_K`, `Q5_0`, `Q8_0` only);
   native CPU/CUDA MXFP4 kernels exist but are unvalidated on this architecture;
@@ -2689,7 +2711,8 @@ defined in `VALIDATION_STRATEGY.md`; no gate has passed.
   (M1 N2.3 production pin adoption & native integration), issue #31 / item
   `PVTI_lAHOBCifs84BwXpczhUFl8g` (M2-A NemoChonk bounded CPU load validation),
   issue #32 / item `PVTI_lAHOBCifs84BwXpczhURUbw` (M3-A NemoChonk hybrid state
-  semantics & memory accounting),
+  semantics & memory accounting), issue #33 / item `PVTI_lAHOBCifs84BwXpczhUSeiQ`
+  (M3-B NemoChonk native bring-up & readiness convergence),
   N2
   handoff #21 resolved/closed (`PVTI_lAHOBCifs84BwXpczhTRVXk`), and N2-I
   provider-readiness brief (forgeCORE #10 /
@@ -6477,6 +6500,7 @@ falsely assigning it to R9/R10.
 - M1 N2.3 production pin adoption & native integration: `docs/research/M1_N2_3_PRODUCTION_ADOPTION_AND_NEMOCHONK_READINESS_2026-12-23/`
 - M2-A NemoChonk bounded CPU load & residency validation: `docs/research/M2A_NEMOCHONK_BOUNDED_CPU_LOAD_AND_RESIDENCY_2026-12-23/`
 - M3-A NemoChonk hybrid state semantics & memory accounting: `docs/research/M3A_NEMOCHONK_HYBRID_STATE_SEMANTICS_AND_MEMORY_ACCOUNTING_2026-12-23/`
+- M3-B NemoChonk native bring-up & readiness convergence: `docs/research/M3B_NEMOCHONK_NATIVE_BRINGUP_AND_READINESS_CONVERGENCE_2026-12-23/`
 - R2: `docs/research/R2_PERFORMANCE_INTELLIGENCE/`
 - R3/R3.1: `docs/research/R3_ADAPTIVE_ONBOARDING/`,
   `docs/research/R3_1_USER_CONTROLLED_VALIDATION/`
