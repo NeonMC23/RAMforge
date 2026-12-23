@@ -99,7 +99,7 @@ fn map_tokenizer_error(error: forge_core::Error) -> ForgeCoreAdapterError {
 
 /// Read-only metadata observed from the provider's native tokenizer for one
 /// loaded model.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ForgeCoreTokenizerInfo {
     pub n_vocab: u32,
     pub vocab_type: String,

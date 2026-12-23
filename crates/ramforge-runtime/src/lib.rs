@@ -138,9 +138,20 @@ pub mod streaming_model;
 pub mod streaming_overlap;
 pub mod shared_budget;
 pub mod weight_streaming;
+pub mod n3_experiment;
 pub mod support;
 pub mod tokenizer_contract;
 pub use tokenizer_contract::{ProviderStreamingDecoder, TokenizerContract, TokenizerContractError};
+pub use n3_experiment::{
+    check_n3_resource_guard, capture_n3_resource_snapshot, run_n3_bounded_cpu_experiment,
+    validate_n3_activation, N3DecodeObservation, N3DeterminismReport, N3ExperimentAuthorization,
+    N3ExperimentInputMode, N3ExperimentReport, N3ExperimentRequest, N3ExperimentRun,
+    N3ResourceSnapshot, N3StageSnapshot, N3_AVAILABLE_MEMORY_STOP_BYTES,
+    N3_EXPERIMENT_SCHEMA_VERSION, N3_MAX_GENERATED_TOKENS, N3_MAX_PROMPT_TOKENS,
+    N3_REQUIRED_BATCH_TOKENS, N3_REQUIRED_CONTEXT_TOKENS, N3_REQUIRED_SEQUENCE_MAX,
+    N3_REQUIRED_THREADS, N3_REQUIRED_UBATCH_TOKENS, N3_TARGET_ARCHITECTURE,
+    N3_TARGET_MODEL_FINGERPRINT,
+};
 pub mod telemetry;
 pub mod validation;
 

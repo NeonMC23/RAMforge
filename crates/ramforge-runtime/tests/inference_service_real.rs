@@ -6,7 +6,7 @@ use std::sync::atomic::AtomicBool;
 use ramforge_runtime::{
     collect_machine_profile, model_requirements, CustomRuntimeRequest, GenerationOptions,
     InferenceService, MachineProfileConfig, ModelRequirementConfig, RuntimePlan,
-    RuntimeProfileKind, ServiceError,
+    RuntimeProfileKind, ServiceError, ServiceState, TokenGenerationOptions,
 };
 
 fn fixture() -> Option<PathBuf> {
@@ -222,6 +222,51 @@ fn service_cancellation_is_explicit() {
         )
         .unwrap_err();
     assert!(matches!(error, ServiceError::Cancelled));
+    assert_eq!(service.state(), ServiceState::Ready);
+    let explicit_error = service
+        .generate_from_tokens(
+            &TokenGenerationOptions {
+                prompt_tokens: vec![1],
+                max_tokens: 1,
+                ..TokenGenerationOptions::default()
+            },
+            &cancel,
+            |_| Ok(()),
+        )
+        .unwrap_err();
+    assert!(matches!(explicit_error, ServiceError::Cancelled));
+    assert_eq!(service.state(), ServiceState::Ready);
+    // A pre-cancelled request must not run a prompt decode, and an
+    // out-of-range explicit token must be rejected before touching native
+    // session state; the ready context must remain usable afterward.
+    let out_of_range = service
+        .generate_from_tokens(
+            &TokenGenerationOptions {
+                prompt_tokens: vec![u32::MAX],
+                max_tokens: 1,
+                ..TokenGenerationOptions::default()
+            },
+            &AtomicBool::new(false),
+            |_| Ok(()),
+        )
+        .unwrap_err();
+    assert!(matches!(out_of_range, ServiceError::Configuration(_)));
+    assert_eq!(service.state(), ServiceState::Ready);
+    let report = service
+        .generate(
+            &GenerationOptions {
+                prompt: "test".to_string(),
+                max_tokens: 1,
+                temperature: 0.0,
+                top_k: None,
+                top_p: None,
+            },
+            &AtomicBool::new(false),
+            |_| Ok(()),
+        )
+        .expect("context remains usable after pre-cancel and rejected input");
+    assert_eq!(report.stats.generated_tokens, 1);
+    assert!(report.stats.generated_tokens > 0);
     let after_cancel = service
         .memory_observability()
         .expect("post-cancel snapshot");

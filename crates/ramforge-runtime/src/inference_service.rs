@@ -22,6 +22,9 @@ use crate::bounded_cpu::{
     BoundedCpuRejection, BoundedCpuRejectionCode, BoundedCpuResidencyReport,
 };
 use crate::context_config::{FlashAttentionMode, KvCacheType};
+use crate::n3_experiment::{
+    N3DecodeObservation, N3ExperimentAuthorization, N3ExperimentInputMode, N3_EXPERIMENT_SCHEMA_VERSION,
+};
 use crate::tokenizer_contract::{
     ProviderStreamingDecoder, TokenizerContract, TokenizerContractError,
 };
@@ -142,6 +145,10 @@ pub struct ServiceCapabilities {
     pub inference_execution_reason: Option<String>,
     #[serde(default)]
     pub tokenizer_contract: Option<String>,
+    /// Explicit target-scoped N3 experiment authorization active on this
+    /// service; distinct from general inference capability.
+    #[serde(default)]
+    pub n3_experiment_authorization: Option<N3ExperimentAuthorization>,
     pub notes: Vec<String>,
 }
 
@@ -212,6 +219,7 @@ impl ServiceCapabilities {
             inference_execution_supported,
             inference_execution_reason,
             tokenizer_contract,
+            n3_experiment_authorization: None,
             notes: {
                 let mut notes = Vec::new();
                 if inference_execution_supported {
@@ -501,6 +509,8 @@ pub struct ServiceStatus {
     pub model_instance_id: Option<u64>,
     pub context_id: Option<u64>,
     pub rss_bytes: Option<u64>,
+    #[serde(default)]
+    pub n3_experiment_authorization: Option<N3ExperimentAuthorization>,
     pub errors: Vec<String>,
 }
 
@@ -794,6 +804,9 @@ pub struct GenerationReport {
     pub effective_sequence_max: u32,
     /// Present only for greedy speculative generation.
     pub speculative: Option<crate::SpeculativeStats>,
+    /// Explicit N3 experiment authorization scope active for this run, when any.
+    #[serde(default)]
+    pub n3_experiment_authorization: Option<N3ExperimentAuthorization>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1228,6 +1241,8 @@ pub struct InferenceService {
     tokenizer: Option<Tokenizer>,
     provider_tokenizer_info: Option<crate::forgecore::ForgeCoreTokenizerInfo>,
     last_unload_report: Option<ServiceUnloadReport>,
+    n3_experiment_authorization: Option<N3ExperimentAuthorization>,
+    n3_decode_observations: Vec<N3DecodeObservation>,
     errors: Vec<String>,
     staged_layers: Vec<u32>,
     staging_request: StagingRequest,
@@ -1407,6 +1422,82 @@ fn decode_token_text(
         .map_err(tokenizer_contract_error)
 }
 
+fn observe_n3_decode(
+    observations: &mut Vec<N3DecodeObservation>,
+    session: &ForgeCoreSession,
+    phase: &str,
+    tokens_decoded: u32,
+    start_position: u32,
+    elapsed_ns: u64,
+    values: &[f32],
+) -> Result<(), ServiceError> {
+    let (finite_ok, finite_check) = crate::n3_experiment::finite_logits_summary(values);
+    let (argmax_token, min, max) = if finite_ok && !values.is_empty() {
+        let mut min = values[0];
+        let mut max = values[0];
+        for value in values.iter().skip(1) {
+            if *value < min {
+                min = *value;
+            }
+            if *value > max {
+                max = *value;
+            }
+        }
+        (Some(argmax(values)), Some(min), Some(max))
+    } else {
+        (None, None, None)
+    };
+    let (native_model_bytes, native_context_bytes, native_compute_bytes) =
+        match session.memory_breakdown() {
+            Ok(entries) => {
+                let mut model = 0u64;
+                let mut context = 0u64;
+                let mut compute = 0u64;
+                for entry in entries {
+                    model = model.saturating_add(entry.model_bytes);
+                    context = context.saturating_add(entry.context_bytes);
+                    compute = compute.saturating_add(entry.compute_bytes);
+                }
+                (Some(model), Some(context), Some(compute))
+            }
+            Err(_) => (None, None, None),
+        };
+    let split = process_memory_split();
+    let observation = N3DecodeObservation {
+        schema_version: N3_EXPERIMENT_SCHEMA_VERSION,
+        step: u32::try_from(observations.len() + 1).unwrap_or(u32::MAX),
+        phase: phase.to_string(),
+        tokens_decoded,
+        start_position,
+        elapsed_ns,
+        logits_len: values.len(),
+        logits_copy_bytes: (values.len() as u64).saturating_mul(4),
+        finite_logits_ok: finite_ok,
+        finite_logits_check: finite_check.clone(),
+        argmax_token,
+        logits_checksum_fnv1a64: crate::n3_experiment::logits_checksum(values),
+        logits_min: min,
+        logits_max: max,
+        process_rss_bytes: split
+            .as_ref()
+            .map(|split| split.rss_bytes)
+            .or_else(process_rss),
+        process_pss_bytes: split.as_ref().map(|split| split.pss_bytes),
+        process_anonymous_bytes: split.as_ref().map(|split| split.anonymous_bytes),
+        native_model_bytes,
+        native_context_bytes,
+        native_compute_bytes,
+    };
+    observations.push(observation);
+    if finite_ok {
+        Ok(())
+    } else {
+        Err(ServiceError::Execution(format!(
+            "sampling failed: {finite_check}"
+        )))
+    }
+}
+
 impl InferenceService {
     pub fn new(plan: RuntimePlan) -> Result<Self, ServiceError> {
         plan.validate().map_err(ServiceError::Configuration)?;
@@ -1418,6 +1509,8 @@ impl InferenceService {
             tokenizer: None,
             provider_tokenizer_info: None,
             last_unload_report: None,
+            n3_experiment_authorization: None,
+            n3_decode_observations: Vec::new(),
             errors: Vec::new(),
             staged_layers: Vec::new(),
             staging_request: StagingRequest::default(),
@@ -1485,6 +1578,20 @@ impl InferenceService {
 
     pub fn capabilities(&self) -> ServiceCapabilities {
         let mut capabilities = ServiceCapabilities::for_plan(&self.plan);
+        capabilities.n3_experiment_authorization = self.n3_experiment_authorization.clone();
+        if let Some(authorization) = self.n3_experiment_authorization.as_ref() {
+            capabilities.notes.insert(
+                0,
+                format!(
+                    "Explicit N3 bounded experiment authorization active: id={} mode={} max_generated_tokens={} max_prompt_tokens={} target={}",
+                    authorization.experiment_id,
+                    authorization.input_mode.label(),
+                    authorization.max_generated_tokens,
+                    authorization.max_prompt_tokens,
+                    authorization.target_model_fingerprint
+                ),
+            );
+        }
         capabilities.cuda_paged_kv_requested = self.cuda_paged_kv_config.is_some();
         if let Some(assessment) = self.cuda_paged_kv_capability.as_ref() {
             capabilities.r12_cuda_paged_kv = assessment.native_paged_kv_capability;
@@ -1496,6 +1603,143 @@ impl InferenceService {
             );
         }
         capabilities
+    }
+
+    /// Explicitly authorize the narrowly scoped N3 bounded CPU experiment.
+    /// This is the only way NemoChonk inference can be activated at this
+    /// baseline; ordinary service/CLI requests remain fail-closed.
+    pub fn authorize_n3_bounded_cpu_experiment(
+        &mut self,
+        authorization: N3ExperimentAuthorization,
+    ) -> Result<(), ServiceError> {
+        if self.state != ServiceState::Empty {
+            return Err(ServiceError::InvalidState {
+                expected: "empty".to_string(),
+                actual: self.state,
+            });
+        }
+        crate::n3_experiment::validate_n3_activation(
+            &self.plan,
+            self.bounded_cpu_policy.as_ref(),
+            &authorization,
+        )
+        .map_err(ServiceError::UnsupportedExecution)?;
+        self.n3_experiment_authorization = Some(authorization);
+        self.n3_decode_observations.clear();
+        Ok(())
+    }
+
+    pub fn n3_experiment_authorization(&self) -> Option<&N3ExperimentAuthorization> {
+        self.n3_experiment_authorization.as_ref()
+    }
+
+    pub fn n3_decode_observations(&self) -> &[N3DecodeObservation] {
+        &self.n3_decode_observations
+    }
+
+    pub fn provider_tokenizer_info(&self) -> Option<&crate::forgecore::ForgeCoreTokenizerInfo> {
+        self.provider_tokenizer_info.as_ref()
+    }
+
+    /// Read-only provider-native prompt tokenization preview used by the N3
+    /// experiment/diagnostics. Does not decode or mutate model state.
+    pub fn encode_prompt_ids(&self, prompt: &str) -> Result<Vec<u32>, ServiceError> {
+        self.encode_prompt_text(prompt)
+    }
+
+    /// Read-only provider-native token decode for experiment output checks.
+    pub fn decode_token_ids_with_provider_tokenizer(
+        &self,
+        tokens: &[u32],
+    ) -> Result<String, ServiceError> {
+        let model = self
+            .model
+            .as_ref()
+            .ok_or_else(|| ServiceError::InvalidState {
+                expected: "model loaded".to_string(),
+                actual: self.state,
+            })?;
+        let contract = TokenizerContract::new(model).map_err(tokenizer_contract_error)?;
+        contract
+            .decode(tokens, false, false)
+            .map_err(tokenizer_contract_error)
+    }
+
+    /// Current resident/mapped bytes for all model shard mappings in this
+    /// process. Observation only; no prefetch or reclaim is performed.
+    pub fn mapping_residency_observation(&self) -> Option<crate::page_residency::MappingResidency> {
+        let paths = self.unload_mapping_paths();
+        if paths.is_empty() {
+            return None;
+        }
+        crate::page_residency::model_mapping_residency_paths(paths.iter().map(PathBuf::as_path))
+    }
+
+    fn generation_gate(
+        &self,
+        mode: N3ExperimentInputMode,
+        prompt_token_count: Option<usize>,
+        options: &GenerationOptions,
+    ) -> Result<(), ServiceError> {
+        let architecture = self
+            .plan
+            .architecture
+            .as_ref()
+            .and_then(|architecture| architecture.architecture.as_deref())
+            .ok_or_else(|| {
+                ServiceError::UnsupportedExecution(
+                    "plan architecture metadata is unavailable; inference execution eligibility is unestablished"
+                        .to_string(),
+                )
+            })?;
+        match crate::support::ensure_forgecore_inference_supported(architecture) {
+            Ok(()) => Ok(()),
+            Err(general_error) => {
+                let Some(authorization) = self.n3_experiment_authorization.as_ref() else {
+                    return Err(ServiceError::UnsupportedExecution(general_error));
+                };
+                crate::n3_experiment::validate_n3_activation(
+                    &self.plan,
+                    self.bounded_cpu_policy.as_ref(),
+                    authorization,
+                )
+                .map_err(ServiceError::UnsupportedExecution)?;
+                if authorization.input_mode != mode {
+                    return Err(ServiceError::UnsupportedExecution(format!(
+                        "N3 bounded experiment authorization input mode is {}, requested {}",
+                        authorization.input_mode.label(),
+                        mode.label()
+                    )));
+                }
+                if options.max_tokens == 0
+                    || options.max_tokens > authorization.max_generated_tokens
+                {
+                    return Err(ServiceError::Configuration(format!(
+                        "N3 bounded experiment allows at most {} generated tokens per request; requested {}",
+                        authorization.max_generated_tokens, options.max_tokens
+                    )));
+                }
+                if options.temperature != 0.0
+                    || !options.temperature.is_finite()
+                    || options.top_k.is_some()
+                    || options.top_p.is_some()
+                {
+                    return Err(ServiceError::Configuration(
+                        "N3 bounded experiment is greedy-only: temperature must be 0 and top-k/top-p unset"
+                            .to_string(),
+                    ));
+                }
+                if let Some(count) = prompt_token_count {
+                    if count == 0 || count > authorization.max_prompt_tokens as usize {
+                        return Err(ServiceError::Configuration(format!(
+                            "N3 bounded experiment prompt has {} tokens; authorization limit is 1..={}",
+                            count, authorization.max_prompt_tokens
+                        )));
+                    }
+                }
+                Ok(())
+            }
+        }
     }
 
     /// Reject execution entry points when the resolved architecture is not
@@ -4315,6 +4559,7 @@ impl InferenceService {
             model_instance_id: model_id,
             context_id,
             rss_bytes: process_rss(),
+            n3_experiment_authorization: self.n3_experiment_authorization.clone(),
             errors: self.errors.clone(),
         }
     }
@@ -6754,14 +6999,20 @@ impl InferenceService {
         if options.prompt.is_empty() {
             return Err(ServiceError::Configuration("prompt is empty".to_string()));
         }
-        self.ensure_inference_execution_supported()?;
+        self.generation_gate(N3ExperimentInputMode::TextPromptStreaming, None, options)?;
         let prompt_tokens = self.encode_prompt_text(&options.prompt)?;
         if prompt_tokens.is_empty() {
             return Err(ServiceError::Tokenizer(
                 "prompt tokenization produced no tokens".to_string(),
             ));
         }
-        self.generate_with_prompt_tokens(prompt_tokens, options, cancel, sink)
+        self.generate_with_prompt_tokens(
+            prompt_tokens,
+            options,
+            cancel,
+            sink,
+            N3ExperimentInputMode::TextPromptStreaming,
+        )
     }
 
     /// Generate tokens from explicit token IDs without text prompt
@@ -6794,7 +7045,18 @@ impl InferenceService {
                 "prompt token IDs are empty".to_string(),
             ));
         }
-        self.ensure_inference_execution_supported()?;
+        let gate_options = GenerationOptions {
+            prompt: String::new(),
+            max_tokens: options.max_tokens,
+            temperature: options.temperature,
+            top_k: options.top_k,
+            top_p: options.top_p,
+        };
+        self.generation_gate(
+            N3ExperimentInputMode::ExplicitTokens,
+            Some(options.prompt_tokens.len()),
+            &gate_options,
+        )?;
         let vocab_size = self
             .model
             .as_ref()
@@ -6818,6 +7080,7 @@ impl InferenceService {
             &generation,
             cancel,
             sink,
+            N3ExperimentInputMode::ExplicitTokens,
         )
     }
 
@@ -6827,6 +7090,7 @@ impl InferenceService {
         options: &GenerationOptions,
         cancel: &AtomicBool,
         mut sink: F,
+        n3_mode: N3ExperimentInputMode,
     ) -> Result<GenerationReport, ServiceError>
     where
         F: FnMut(&str) -> Result<(), String>,
@@ -6837,7 +7101,11 @@ impl InferenceService {
                 actual: self.state,
             });
         }
-        self.ensure_inference_execution_supported()?;
+        self.generation_gate(n3_mode, Some(prompt_tokens.len()), options)?;
+        if cancel.load(Ordering::Relaxed) {
+            return Err(ServiceError::Cancelled);
+        }
+        let n3_active = self.n3_experiment_authorization.is_some();
         let native_model = self
             .model
             .as_ref()
@@ -6932,6 +7200,7 @@ impl InferenceService {
         let prompt_started = Instant::now();
         let prompt_io_before = process_io();
         let prompt_faults_before = process_faults();
+        let n3_prompt_decode_started = Instant::now();
         let mut logits = if let Some(cache) = native_cache.as_ref() {
             let prompt_len = prompt_tokens.len();
             let last_index = prompt_len.saturating_sub(1);
@@ -6981,6 +7250,21 @@ impl InferenceService {
             }
         };
         session.synchronize();
+        if n3_active {
+            if let Err(error) = observe_n3_decode(
+                &mut self.n3_decode_observations,
+                session,
+                "prompt",
+                u32::try_from(prompt_tokens.len()).unwrap_or(u32::MAX),
+                u32::try_from(reused).unwrap_or(u32::MAX),
+                duration_ns(n3_prompt_decode_started.elapsed()),
+                logits.values(),
+            ) {
+                self.state = ServiceState::Ready;
+                self.prefix_cache = None;
+                return Err(error);
+            }
+        }
         let prompt_ns = duration_ns(prompt_started.elapsed());
         token_io.push(token_io_sample(
             TokenPhase::Prompt,
@@ -7070,6 +7354,21 @@ impl InferenceService {
                 }
             };
             session.synchronize();
+            if n3_active {
+                if let Err(error) = observe_n3_decode(
+                    &mut self.n3_decode_observations,
+                    session,
+                    "continuation",
+                    1,
+                    next_position,
+                    duration_ns(decode_token_started.elapsed()),
+                    logits.values(),
+                ) {
+                    self.state = ServiceState::Ready;
+                    self.prefix_cache = None;
+                    return Err(error);
+                }
+            }
             token_io.push(token_io_sample(
                 TokenPhase::Decode,
                 token_ids.len() as u32,
@@ -7145,6 +7444,7 @@ impl InferenceService {
             effective_threads: session.effective_threads(),
             effective_sequence_max: session.effective_sequence_max(),
             speculative: None,
+            n3_experiment_authorization: self.n3_experiment_authorization.clone(),
         };
         self.state = ServiceState::Ready;
         if self.prefix_reuse {
@@ -8045,6 +8345,7 @@ impl InferenceService {
             effective_threads: session.effective_threads(),
             effective_sequence_max: session.effective_sequence_max(),
             speculative: None,
+            n3_experiment_authorization: self.n3_experiment_authorization.clone(),
         };
         // `session` and `attachment` borrows end here before mutating other
         // service fields.
@@ -8294,6 +8595,7 @@ impl InferenceService {
                 .map(|value| value.4)
                 .unwrap_or(self.plan.effective.sequence_max),
             speculative: Some(output.stats),
+            n3_experiment_authorization: self.n3_experiment_authorization.clone(),
         };
         if self.prefix_reuse {
             self.prefix_cache = Some(PrefixCache {
@@ -8428,6 +8730,7 @@ impl InferenceService {
         self.draft_model = None;
         self.tokenizer = None;
         self.provider_tokenizer_info = None;
+        self.n3_experiment_authorization = None;
         self.staging_status.clear();
         self.staging_plan = None;
         self.bounded_cpu_admission = None;
@@ -9375,6 +9678,231 @@ mod tests {
             sample_generation_token(&Sampler::greedy(), &[-1.0, 3.0, 2.0]).unwrap(),
             1
         );
+    }
+
+    fn n3_plan() -> RuntimePlan {
+        let machine = collect_machine_profile(&MachineProfileConfig::default());
+        let mut requirements = crate::model_requirements::ModelRequirements {
+            schema_version: crate::model_requirements::MODEL_REQUIREMENTS_SCHEMA_VERSION,
+            model_fingerprint: Some(crate::n3_experiment::N3_TARGET_MODEL_FINGERPRINT.to_string()),
+            model_name: Some("synthetic nemo target metadata".to_string()),
+            architecture: Some("nemochonk".to_string()),
+            architecture_info: Some(nemochonk_architecture()),
+            quantization: Some("MXFP4".to_string()),
+            tensor_count: 1,
+            file_bytes: RequirementBytes::exact(53_382_844_864, "test"),
+            tensor_payload_bytes: RequirementBytes::exact(53_363_567_164, "test"),
+            fully_resident_weight_bytes: RequirementBytes::exact(53_363_567_164, "test"),
+            kv_cache_bytes: RequirementBytes::estimated(10, "test"),
+            state_breakdown: None,
+            context_tokens: 64,
+            batch_tokens: 1,
+            model_max_context_tokens: Some(1_048_576),
+            resident_weights_plus_kv_bytes: RequirementBytes::estimated(53_363_567_174, "test"),
+            mapped_weights_plus_kv_bytes: RequirementBytes::estimated(10, "test"),
+            unknown_requirements: Vec::new(),
+            assumptions: Vec::new(),
+        };
+        requirements
+            .apply_kv_cache_types(KvCacheType::F16, KvCacheType::F16)
+            .unwrap();
+        RuntimePlan::resolve_bounded_cpu(
+            &machine,
+            &requirements,
+            "/definitely/not/a/model.gguf",
+            &crate::bounded_cpu::BoundedCpuRequest {
+                context_tokens: 64,
+                batch_tokens: 1,
+                ubatch_tokens: Some(1),
+                threads: 2,
+                kv_type_k: Some(KvCacheType::F16),
+                kv_type_v: Some(KvCacheType::F16),
+            },
+        )
+        .unwrap()
+    }
+
+    fn n3_service() -> InferenceService {
+        InferenceService::new(n3_plan())
+            .expect("service")
+            .with_bounded_cpu(BoundedCpuPolicy::default())
+            .expect("bounded policy")
+    }
+
+    fn n3_authorization(mode: N3ExperimentInputMode) -> N3ExperimentAuthorization {
+        N3ExperimentAuthorization {
+            schema_version: N3_EXPERIMENT_SCHEMA_VERSION,
+            experiment_id: "n3-unit-test".to_string(),
+            target_model_fingerprint: crate::n3_experiment::N3_TARGET_MODEL_FINGERPRINT.to_string(),
+            input_mode: mode,
+            max_generated_tokens: 2,
+            max_prompt_tokens: 8,
+        }
+    }
+
+    #[test]
+    fn n3_activation_is_explicit_target_scoped_and_scoped_by_request() {
+        let mut service = n3_service();
+        let explicit = n3_authorization(N3ExperimentInputMode::ExplicitTokens);
+        assert!(service
+            .authorize_n3_bounded_cpu_experiment(explicit.clone())
+            .is_ok());
+        assert_eq!(service.n3_experiment_authorization(), Some(&explicit));
+        assert!(service
+            .capabilities()
+            .n3_experiment_authorization
+            .as_ref()
+            .is_some());
+
+        let explicit_options = GenerationOptions {
+            prompt: String::new(),
+            max_tokens: 2,
+            temperature: 0.0,
+            top_k: None,
+            top_p: None,
+        };
+        assert!(service
+            .generation_gate(
+                N3ExperimentInputMode::ExplicitTokens,
+                Some(1),
+                &explicit_options
+            )
+            .is_ok());
+        // Wrong input mode, over-budget output, non-greedy sampling and prompt
+        // over authorization limit must fail closed.
+        assert!(matches!(
+            service.generation_gate(
+                N3ExperimentInputMode::TextPromptStreaming,
+                Some(1),
+                &explicit_options
+            ),
+            Err(ServiceError::UnsupportedExecution(_))
+        ));
+        let mut over_budget = explicit_options.clone();
+        over_budget.max_tokens = 3;
+        assert!(matches!(
+            service.generation_gate(N3ExperimentInputMode::ExplicitTokens, Some(1), &over_budget),
+            Err(ServiceError::Configuration(_))
+        ));
+        let mut non_greedy = explicit_options.clone();
+        non_greedy.temperature = 0.5;
+        assert!(matches!(
+            service.generation_gate(N3ExperimentInputMode::ExplicitTokens, Some(1), &non_greedy),
+            Err(ServiceError::Configuration(_))
+        ));
+        assert!(matches!(
+            service.generation_gate(
+                N3ExperimentInputMode::ExplicitTokens,
+                Some(9),
+                &explicit_options
+            ),
+            Err(ServiceError::Configuration(_))
+        ));
+
+        // Missing authorization fails closed; supported architectures are
+        // unaffected and still pass the general gate.
+        let no_auth = n3_service();
+        assert!(matches!(
+            no_auth.generation_gate(
+                N3ExperimentInputMode::ExplicitTokens,
+                Some(1),
+                &explicit_options
+            ),
+            Err(ServiceError::UnsupportedExecution(_))
+        ));
+        let llama = InferenceService::new(plan()).expect("llama service");
+        assert!(llama
+            .generation_gate(
+                N3ExperimentInputMode::TextPromptStreaming,
+                None,
+                &GenerationOptions {
+                    prompt: "hi".to_string(),
+                    ..GenerationOptions::default()
+                }
+            )
+            .is_ok());
+    }
+
+    #[test]
+    fn n3_activation_rejects_wrong_target_policy_configuration_and_variants() {
+        // Wrong fingerprint.
+        let mut bad_auth = n3_authorization(N3ExperimentInputMode::ExplicitTokens);
+        bad_auth.target_model_fingerprint = "fnv1a64:0000000000000000:size=1".to_string();
+        assert!(n3_service()
+            .authorize_n3_bounded_cpu_experiment(bad_auth)
+            .is_err());
+        // Wrong architecture.
+        let mut llama = InferenceService::new(plan())
+            .expect("service")
+            .with_bounded_cpu(BoundedCpuPolicy::default())
+            .expect("policy");
+        assert!(llama
+            .authorize_n3_bounded_cpu_experiment(n3_authorization(
+                N3ExperimentInputMode::ExplicitTokens
+            ))
+            .is_err());
+        // Wrong bounded policy.
+        let mut non_default_policy = n3_service();
+        non_default_policy.bounded_cpu_policy = Some(BoundedCpuPolicy {
+            safety_headroom_bytes: 128 * 1024 * 1024,
+            ..BoundedCpuPolicy::default()
+        });
+        assert!(non_default_policy
+            .authorize_n3_bounded_cpu_experiment(n3_authorization(
+                N3ExperimentInputMode::ExplicitTokens
+            ))
+            .is_err());
+        // Wrong context / batch / KV / thread / GPU configuration.
+        let explicit_auth = n3_authorization(N3ExperimentInputMode::ExplicitTokens);
+        for mutate in [
+            |plan: &mut RuntimePlan| plan.effective.context_tokens = 32,
+            |plan: &mut RuntimePlan| plan.effective.batch_tokens = 2,
+            |plan: &mut RuntimePlan| plan.effective.threads = 1,
+            |plan: &mut RuntimePlan| plan.effective.kv_type_k = "f32".to_string(),
+            |plan: &mut RuntimePlan| plan.effective.gpu_layers = 1,
+        ] {
+            let mut plan = n3_plan();
+            mutate(&mut plan);
+            assert!(crate::n3_experiment::validate_n3_activation(
+                &plan,
+                Some(&BoundedCpuPolicy::default()),
+                &explicit_auth
+            )
+            .is_err());
+        }
+        // Unsupported NemoChonk metadata variant stays rejected.
+        let mut invalid_plan = n3_plan();
+        invalid_plan
+            .architecture
+            .as_mut()
+            .expect("architecture")
+            .non_kv_state[0]
+            .parameters
+            .insert("state_size".to_string(), 8);
+        let mut invalid = InferenceService::new(invalid_plan)
+            .expect("service")
+            .with_bounded_cpu(BoundedCpuPolicy::default())
+            .expect("policy");
+        assert!(invalid
+            .authorize_n3_bounded_cpu_experiment(n3_authorization(
+                N3ExperimentInputMode::ExplicitTokens
+            ))
+            .is_err());
+        // Authorization clears at unload; missing/invalid id fails validation.
+        let mut auth = n3_authorization(N3ExperimentInputMode::ExplicitTokens);
+        auth.experiment_id.clear();
+        assert!(n3_service()
+            .authorize_n3_bounded_cpu_experiment(auth)
+            .is_err());
+        let mut service = n3_service();
+        assert!(service
+            .authorize_n3_bounded_cpu_experiment(n3_authorization(
+                N3ExperimentInputMode::ExplicitTokens
+            ))
+            .is_ok());
+        let report = service.unload_with_report();
+        assert_eq!(report.state_after, ServiceState::Terminated);
+        assert!(service.n3_experiment_authorization().is_none());
     }
 
     #[test]

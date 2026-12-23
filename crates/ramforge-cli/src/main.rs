@@ -3762,6 +3762,38 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
+    /// Narrowly scoped N3 first-inference experiment (requires explicit confirmation)
+    N3Experiment {
+        /// GGUF model file (first shard for a split model)
+        model: PathBuf,
+        /// Explicit experiment identifier recorded in the report
+        #[arg(long)]
+        experiment_id: String,
+        /// Exact target model fingerprint required for N3 authorization
+        #[arg(long)]
+        target_model_fingerprint: String,
+        /// Input mode: explicit-tokens or text-prompt
+        #[arg(long)]
+        input_mode: String,
+        /// Explicit prompt token IDs (comma-separated, explicit-tokens mode)
+        #[arg(long)]
+        prompt_tokens: Option<String>,
+        /// Text prompt (text-prompt mode)
+        #[arg(long)]
+        prompt: Option<String>,
+        /// Generated tokens per run (1..=2)
+        #[arg(long, default_value_t = 2)]
+        max_tokens: u32,
+        /// Repeat the smallest experiment in a fresh context for determinism
+        #[arg(long)]
+        repeat_determinism: bool,
+        /// Explicit confirmation required to run the bounded N3 experiment
+        #[arg(long)]
+        confirm_bounded_cpu_n3: bool,
+        /// Write JSON report to this file (default stdout)
+        #[arg(long)]
+        report_out: Option<PathBuf>,
+    },
     /// Serve the local inference service over JSON-lines stdin/stdout
     Serve {
         /// GGUF model file
@@ -5048,6 +5080,34 @@ fn main() {
                 no_repack,
                 no_prefetch,
                 json,
+            ) {
+                eprintln!("Error: {error}");
+                std::process::exit(1);
+            }
+        }
+        Commands::N3Experiment {
+            model,
+            experiment_id,
+            target_model_fingerprint,
+            input_mode,
+            prompt_tokens,
+            prompt,
+            max_tokens,
+            repeat_determinism,
+            confirm_bounded_cpu_n3,
+            report_out,
+        } => {
+            if let Err(error) = run_n3_experiment_cli(
+                model,
+                experiment_id,
+                target_model_fingerprint,
+                input_mode,
+                prompt_tokens,
+                prompt,
+                max_tokens,
+                repeat_determinism,
+                confirm_bounded_cpu_n3,
+                report_out,
             ) {
                 eprintln!("Error: {error}");
                 std::process::exit(1);
@@ -6375,6 +6435,173 @@ fn run_staging_cycle(
 }
 
 #[allow(clippy::too_many_arguments)]
+fn parse_n3_input_mode(value: &str) -> anyhow::Result<ramforge_runtime::N3ExperimentInputMode> {
+    match value {
+        "explicit-tokens" | "explicit_tokens" => {
+            Ok(ramforge_runtime::N3ExperimentInputMode::ExplicitTokens)
+        }
+        "text-prompt" | "text_prompt_streaming" | "text-prompt-streaming" => {
+            Ok(ramforge_runtime::N3ExperimentInputMode::TextPromptStreaming)
+        }
+        other => Err(anyhow::anyhow!(
+            "unknown N3 input mode '{other}' (expected explicit-tokens or text-prompt)"
+        )),
+    }
+}
+
+fn parse_n3_prompt_tokens(value: &str) -> anyhow::Result<Vec<u32>> {
+    if value.trim().is_empty() {
+        return Err(anyhow::anyhow!("--prompt-tokens must not be empty"));
+    }
+    value
+        .split(',')
+        .map(|part| {
+            part.trim()
+                .parse::<u32>()
+                .map_err(|error| anyhow::anyhow!("invalid prompt token id '{part}': {error}"))
+        })
+        .collect()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_n3_experiment_cli(
+    model_path: PathBuf,
+    experiment_id: String,
+    target_model_fingerprint: String,
+    input_mode: String,
+    prompt_tokens: Option<String>,
+    prompt: Option<String>,
+    max_tokens: u32,
+    repeat_determinism: bool,
+    confirm_bounded_cpu_n3: bool,
+    report_out: Option<PathBuf>,
+) -> anyhow::Result<()> {
+    if !confirm_bounded_cpu_n3 {
+        return Err(anyhow::anyhow!(
+            "--confirm-bounded-cpu-n3 is required for the explicitly authorized N3 experiment"
+        ));
+    }
+    let input_mode = parse_n3_input_mode(&input_mode)?;
+    let prompt_tokens = match input_mode {
+        ramforge_runtime::N3ExperimentInputMode::ExplicitTokens => {
+            if prompt.is_some() {
+                return Err(anyhow::anyhow!(
+                    "explicit-tokens mode does not accept --prompt text"
+                ));
+            }
+            let raw = prompt_tokens
+                .ok_or_else(|| anyhow::anyhow!("explicit-tokens mode requires --prompt-tokens"))?;
+            Some(parse_n3_prompt_tokens(&raw)?)
+        }
+        ramforge_runtime::N3ExperimentInputMode::TextPromptStreaming => {
+            if prompt_tokens.is_some() {
+                return Err(anyhow::anyhow!(
+                    "text-prompt mode does not accept --prompt-tokens"
+                ));
+            }
+            None
+        }
+    };
+    if max_tokens == 0 || max_tokens > ramforge_runtime::N3_MAX_GENERATED_TOKENS {
+        return Err(anyhow::anyhow!(
+            "--max-tokens must be in 1..={}",
+            ramforge_runtime::N3_MAX_GENERATED_TOKENS
+        ));
+    }
+    let authorization = ramforge_runtime::N3ExperimentAuthorization {
+        schema_version: ramforge_runtime::N3_EXPERIMENT_SCHEMA_VERSION,
+        experiment_id,
+        target_model_fingerprint,
+        input_mode,
+        max_generated_tokens: max_tokens,
+        max_prompt_tokens: ramforge_runtime::N3_MAX_PROMPT_TOKENS,
+    };
+    authorization
+        .validate()
+        .map_err(|error| anyhow::anyhow!(error))?;
+    let request = ramforge_runtime::N3ExperimentRequest {
+        input_mode,
+        prompt,
+        prompt_tokens,
+        max_tokens,
+        repeat_determinism,
+    };
+    request.validate().map_err(|error| anyhow::anyhow!(error))?;
+
+    let model_set = discover_model_set(&model_path).map_err(|error| anyhow::anyhow!(error))?;
+    let gguf = model_set.merged_model();
+    let mut requirements = model_requirements(
+        &gguf,
+        ModelRequirementConfig {
+            context_tokens: ramforge_runtime::N3_REQUIRED_CONTEXT_TOKENS,
+            batch_tokens: ramforge_runtime::N3_REQUIRED_BATCH_TOKENS,
+            kv_bytes_per_element: 2,
+        },
+    );
+    requirements
+        .apply_kv_cache_types(
+            ramforge_runtime::KvCacheType::F16,
+            ramforge_runtime::KvCacheType::F16,
+        )
+        .map_err(|error| anyhow::anyhow!(error))?;
+    let threads = ramforge_runtime::N3_REQUIRED_THREADS;
+    let machine = collect_machine_profile(&MachineProfileConfig {
+        model_path: Some(model_path.clone()),
+        ram_budget_bytes: None,
+        cpu: CpuRuntimeSettings {
+            selected_threads: Some(threads),
+            user_thread_limit: None,
+        },
+        ..MachineProfileConfig::default()
+    });
+    let plan = RuntimePlan::resolve_bounded_cpu(
+        &machine,
+        &requirements,
+        model_path.to_string_lossy().as_ref(),
+        &ramforge_runtime::BoundedCpuRequest {
+            context_tokens: ramforge_runtime::N3_REQUIRED_CONTEXT_TOKENS,
+            batch_tokens: ramforge_runtime::N3_REQUIRED_BATCH_TOKENS,
+            ubatch_tokens: Some(ramforge_runtime::N3_REQUIRED_UBATCH_TOKENS),
+            threads,
+            kv_type_k: Some(ramforge_runtime::KvCacheType::F16),
+            kv_type_v: Some(ramforge_runtime::KvCacheType::F16),
+        },
+    )
+    .map_err(|error| anyhow::anyhow!(error))?;
+    let service = InferServiceBuilder::new(plan)?;
+    let cancel = AtomicBool::new(false);
+    let report =
+        ramforge_runtime::run_n3_bounded_cpu_experiment(service, authorization, request, &cancel);
+    let json = serde_json::to_string_pretty(&report)?;
+    if let Some(path) = report_out {
+        std::fs::write(&path, format!("{json}\n"))
+            .map_err(|error| anyhow::anyhow!("write N3 report {}: {error}", path.display()))?;
+        eprintln!("N3 experiment report written to {}", path.display());
+    } else {
+        println!("{json}");
+    }
+    if !report.success {
+        return Err(anyhow::anyhow!(
+            "N3 bounded experiment failed: {}",
+            report
+                .error
+                .clone()
+                .unwrap_or_else(|| "unknown N3 experiment failure".to_string())
+        ));
+    }
+    Ok(())
+}
+
+struct InferServiceBuilder;
+impl InferServiceBuilder {
+    fn new(plan: RuntimePlan) -> anyhow::Result<ramforge_runtime::InferenceService> {
+        ramforge_runtime::InferenceService::new(plan)
+            .map_err(|error| anyhow::anyhow!(error))?
+            .with_bounded_cpu(ramforge_runtime::BoundedCpuPolicy::default())
+            .map_err(|error| anyhow::anyhow!(error))
+    }
+}
+
 fn run_service_stdio(
     model_path: PathBuf,
     profile: String,
