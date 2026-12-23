@@ -1,5 +1,7 @@
 //! Architecture-derived KV dimensions and memory estimates.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use ramforge_core::GgufModel;
@@ -9,6 +11,279 @@ use crate::model_architecture::{inspect_architecture, ModelArchitecture, NonKvSt
 use crate::profiling::ModelProfile;
 
 pub const KV_ARCH_SCHEMA_VERSION: u32 = 1;
+
+/// ggml CPU tensor allocation alignment at the adopted native pin
+/// (`ggml/src/ggml-impl.h`, `TENSOR_ALIGNMENT`).
+const GGML_CPU_TENSOR_ALIGNMENT: u64 = 32;
+
+/// Fixed architecture constant from adopted `models/nemochonk.cpp`:
+/// `hparams.ssm_householder_count = 3`.
+const NEMOCHONK_SSM_HOUSEHOLDER_COUNT: u64 = 3;
+
+/// Validated hybrid state layout for the adopted NemoChonk architecture.
+///
+/// The fields are derived from GGUF metadata and the adopted native source
+/// (`models/nemochonk.cpp`, `llama-memory-hybrid-idx.cpp`,
+/// `llama-memory-recurrent.cpp`, `llama-kv-cache.cpp`). This is intentionally
+/// gated to the exact metadata shape the adopted native loader accepts; any
+/// variant outside that shape stays unknown rather than being guessed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HybridStateLayout {
+    pub layout: String,
+    pub attention_layers: u64,
+    pub recurrent_layers: u64,
+    pub indexer_layers: u64,
+    /// Head dimension of the K-only per-token indexer side cache.
+    pub indexer_head_dim: u64,
+    /// Conv-history elements per recurrent layer per cell (`n_embd_r`).
+    pub ssm_conv_state_elements: u64,
+    /// Recurrent state elements per recurrent layer per cell (`n_embd_s`).
+    pub ssm_recurrent_state_elements: u64,
+    /// Native recurrent cache type is forced to F32 in `create_memory`.
+    pub ssm_bytes_per_element: u64,
+    pub assumptions: Vec<String>,
+}
+
+/// Component breakdown for an architecture-derived hybrid context state.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KvStateBreakdown {
+    pub attention_kv_bytes: u64,
+    pub indexer_cache_bytes: u64,
+    pub recurrent_state_bytes: u64,
+    pub total_state_bytes: u64,
+}
+
+fn required_metadata_param(
+    params: &BTreeMap<String, u64>,
+    kind: &str,
+    key: &str,
+) -> Result<u64, String> {
+    params
+        .get(key)
+        .copied()
+        .ok_or_else(|| format!("missing {kind}.{key} metadata"))
+}
+
+impl HybridStateLayout {
+    /// Return `Ok(None)` for architectures other than `nemochonk`.
+    /// For `nemochonk`, validate every metadata fact that determines the
+    /// native state layout; unsupported variants return `Err` so RAMforge
+    /// keeps the requirement unknown.
+    pub fn from_architecture(metadata: &ModelArchitecture) -> Result<Option<Self>, String> {
+        if metadata.architecture.as_deref() != Some("nemochonk") {
+            return Ok(None);
+        }
+        if metadata.nextn_predict_layers.unwrap_or(0) != 0 {
+            return Err(
+                "NextN/MTP draft layers are not part of the default NemoChonk trunk-state layout"
+                    .to_string(),
+            );
+        }
+        if metadata.sliding_window.is_some() {
+            return Err(
+                "sliding-window metadata is outside the adopted NemoChonk hybrid memory layout"
+                    .to_string(),
+            );
+        }
+        let layers = metadata
+            .layer_count
+            .filter(|layers| *layers > 0)
+            .ok_or_else(|| "layer count is unavailable or zero".to_string())?;
+        if metadata.head_count_per_layer.is_some() {
+            return Err(
+                "per-layer attention.head_count is outside the adopted NemoChonk layout"
+                    .to_string(),
+            );
+        }
+        let query_heads = metadata
+            .head_count
+            .filter(|heads| *heads > 0)
+            .ok_or_else(|| "NemoChonk query head count is unavailable or zero".to_string())?;
+        let values = metadata.head_count_kv_per_layer.as_ref().ok_or_else(|| {
+            "NemoChonk per-layer attention.head_count_kv is unavailable".to_string()
+        })?;
+        if values.len() as u64 != layers {
+            return Err(format!(
+                "per-layer attention.head_count_kv array has {} entries but layer count is {}",
+                values.len(),
+                layers
+            ));
+        }
+        let mut attention_layers = 0u64;
+        let mut recurrent_layers = 0u64;
+        for value in values {
+            match value {
+                0 => recurrent_layers += 1,
+                1 => attention_layers += 1,
+                other => {
+                    return Err(format!(
+                        "unsupported NemoChonk attention.head_count_kv value {other}; expected 0 (recurrent SSM) or 1 (attention)"
+                    ))
+                }
+            }
+        }
+        if attention_layers == 0 || recurrent_layers == 0 {
+            return Err(
+                "NemoChonk hybrid layout requires both attention and recurrent layers".to_string(),
+            );
+        }
+        let key_dim = metadata
+            .key_length
+            .filter(|value| *value > 0)
+            .ok_or_else(|| "NemoChonk attention.key_length is unavailable or zero".to_string())?;
+        let value_dim = metadata
+            .value_length
+            .filter(|value| *value > 0)
+            .ok_or_else(|| "NemoChonk attention.value_length is unavailable or zero".to_string())?;
+        if key_dim != value_dim {
+            return Err(
+                "NemoChonk attention.key_length and attention.value_length must match".to_string(),
+            );
+        }
+
+        let ssm_matches: Vec<&NonKvStateMetadata> = metadata
+            .non_kv_state
+            .iter()
+            .filter(|state| state.kind == "ssm")
+            .collect();
+        if ssm_matches.len() != 1 {
+            return Err("NemoChonk ssm metadata is missing or duplicated".to_string());
+        }
+        let ssm = &ssm_matches[0].parameters;
+        let state_size = required_metadata_param(ssm, "ssm", "state_size")?;
+        let group_count = required_metadata_param(ssm, "ssm", "group_count")?;
+        let inner_size = required_metadata_param(ssm, "ssm", "inner_size")?;
+        let conv_kernel = required_metadata_param(ssm, "ssm", "conv_kernel")?;
+        let time_step_rank = required_metadata_param(ssm, "ssm", "time_step_rank")?;
+        // These invariants mirror the adopted native NemoChonk loader; a
+        // different configuration is rejected there (or would change layout).
+        if state_size != 128 {
+            return Err(format!(
+                "unsupported NemoChonk ssm.state_size {state_size}; adopted native layout requires 128"
+            ));
+        }
+        if conv_kernel != 4 {
+            return Err(format!(
+                "unsupported NemoChonk ssm.conv_kernel {conv_kernel}; adopted native layout requires 4"
+            ));
+        }
+        if group_count == 0 || group_count > 256 {
+            return Err(format!(
+                "unsupported NemoChonk ssm.group_count {group_count}; expected 1..=256"
+            ));
+        }
+        if time_step_rank != group_count {
+            return Err(format!(
+                "unsupported NemoChonk ssm.time_step_rank {time_step_rank}; expected ssm.group_count {group_count}"
+            ));
+        }
+        if inner_size != 64u64.saturating_mul(group_count) {
+            return Err(format!(
+                "unsupported NemoChonk ssm.inner_size {inner_size}; expected 64 * ssm.group_count"
+            ));
+        }
+        let q = group_count
+            .checked_mul(state_size)
+            .ok_or_else(|| "NemoChonk SSM conv-state arithmetic overflowed".to_string())?;
+        let q_plus_inner = q
+            .checked_add(inner_size)
+            .ok_or_else(|| "NemoChonk SSM conv-state arithmetic overflowed".to_string())?;
+        let householder_terms = NEMOCHONK_SSM_HOUSEHOLDER_COUNT
+            .checked_mul(q_plus_inner)
+            .ok_or_else(|| "NemoChonk SSM conv-state arithmetic overflowed".to_string())?;
+        let channels = q
+            .checked_add(householder_terms)
+            .ok_or_else(|| "NemoChonk SSM conv-state arithmetic overflowed".to_string())?;
+        let ssm_conv_state_elements = (conv_kernel - 1)
+            .checked_mul(channels)
+            .ok_or_else(|| "NemoChonk SSM conv-state arithmetic overflowed".to_string())?;
+        let ssm_recurrent_state_elements = state_size
+            .checked_mul(state_size)
+            .and_then(|value| value.checked_mul(group_count))
+            .ok_or_else(|| "NemoChonk SSM recurrent-state arithmetic overflowed".to_string())?;
+
+        let indexer_matches: Vec<&NonKvStateMetadata> = metadata
+            .non_kv_state
+            .iter()
+            .filter(|state| state.kind == "indexer")
+            .collect();
+        if indexer_matches.len() != 1 {
+            return Err("NemoChonk indexer metadata is missing or duplicated".to_string());
+        }
+        let indexer = &indexer_matches[0].parameters;
+        for key in indexer.keys() {
+            if !matches!(key.as_str(), "head_count" | "key_length" | "top_k") {
+                return Err(format!(
+                    "unsupported NemoChonk indexer metadata parameter '{key}' outside the adopted layout"
+                ));
+            }
+        }
+        let indexer_head_count = required_metadata_param(indexer, "indexer", "head_count")?;
+        let indexer_head_dim = required_metadata_param(indexer, "indexer", "key_length")?;
+        let indexer_top_k = required_metadata_param(indexer, "indexer", "top_k")?;
+        if indexer_head_count == 0 || indexer_head_dim == 0 || indexer_top_k == 0 {
+            return Err(
+                "NemoChonk indexer head_count, key_length and top_k must be greater than zero"
+                    .to_string(),
+            );
+        }
+        let indexer_layers = attention_layers;
+        let assumptions = vec![
+            "NemoChonk hybrid layout follows adopted native b13531 source: per-layer attention.head_count_kv==0 marks recurrent SSM layers, while positive entries are 1-KV-head attention layers with an indexer side cache".to_string(),
+            format!(
+                "NemoChonk hybrid state layout: {attention_layers} attention KV layers (query_heads={query_heads}, 1 KV head, head_dim={key_dim}), {indexer_layers} K-only indexer cache layers (cache key head dim={indexer_head_dim}, indexer query heads={indexer_head_count}, top_k={indexer_top_k}), {recurrent_layers} recurrent SSM layers (conv_state_elements={ssm_conv_state_elements}, recurrent_state_elements={ssm_recurrent_state_elements}, F32 per-sequence state)"
+            ),
+            "Hybrid state estimate uses 256-token-native context padding and 32-byte ggml CPU tensor padding; quantized K/V formats include the native per-layer rotation-matrix buffers when the head dimension is divisible by 64".to_string(),
+            "Hybrid state bytes are source-derived estimates from GGUF metadata and the adopted native layout; they are not a measured native context allocation and must be verified against the native memory breakdown when context creation is authorized (provider context n_rs_seq defaults to 0, MTP draft context is not included)".to_string(),
+        ];
+        Ok(Some(Self {
+            layout: "nemochonk-hybrid-v1".to_string(),
+            attention_layers,
+            recurrent_layers,
+            indexer_layers,
+            indexer_head_dim,
+            ssm_conv_state_elements,
+            ssm_recurrent_state_elements,
+            ssm_bytes_per_element: 4,
+            assumptions,
+        }))
+    }
+}
+
+fn align_tensor_bytes(bytes: u64) -> Option<u64> {
+    let remainder = bytes % GGML_CPU_TENSOR_ALIGNMENT;
+    if remainder == 0 {
+        Some(bytes)
+    } else {
+        bytes.checked_add(GGML_CPU_TENSOR_ALIGNMENT - remainder)
+    }
+}
+
+/// Native `llama_kv_cache::init_rotation` allocates one F32 Hadamard rotation
+/// tensor per matching layer when K/V is quantized and the head dimension is
+/// divisible by 64. The V rotation width is fixed at 64; the K rotation width
+/// doubles while it still divides the head dimension.
+fn rotation_matrix_bytes(
+    format: KvCacheType,
+    head_dim: u64,
+    layers: u64,
+    is_value: bool,
+) -> Option<u64> {
+    if !format.is_quantized() || !head_dim.is_multiple_of(64) || layers == 0 {
+        return Some(0);
+    }
+    let n_rot = if is_value {
+        64
+    } else {
+        let mut width = 64u64;
+        while head_dim.is_multiple_of(2 * width) {
+            width *= 2;
+        }
+        width
+    };
+    let per_layer = n_rot.checked_mul(n_rot)?.checked_mul(4)?;
+    align_tensor_bytes(per_layer)?.checked_mul(layers)
+}
 
 /// Native KV sequence-storage mode. The pinned runtime defaults to split
 /// per-sequence storage; unified storage is opt-in through `kv_unified`.
@@ -55,9 +330,15 @@ pub struct KvArchitecture {
     #[serde(default)]
     pub kv_heads_per_layer: Option<Vec<u64>>,
     /// Non-KV state metadata present on the model (SSM/indexer). These bytes
-    /// are not included in KV estimates; their presence is surfaced in unknowns.
+    /// are not included in generic KV estimates; their presence is surfaced in
+    /// unknowns unless an architecture-specific validated layout accounts for
+    /// them.
     #[serde(default)]
     pub non_kv_state: Vec<NonKvStateMetadata>,
+    /// Validated architecture-specific hybrid state layout (currently only the
+    /// adopted NemoChonk layout). `None` preserves fail-closed generic behavior.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hybrid_state: Option<HybridStateLayout>,
     pub head_dim_k: u64,
     pub head_dim_v: u64,
     pub context_max: Option<u64>,
@@ -115,6 +396,46 @@ impl KvArchitecture {
             );
         }
 
+        let hybrid_layout = match HybridStateLayout::from_architecture(metadata) {
+            Ok(layout) => layout,
+            Err(reason) => {
+                let zero_layers: Vec<usize> = metadata
+                    .head_count_kv_per_layer
+                    .as_ref()
+                    .map(|values| {
+                        values
+                            .iter()
+                            .enumerate()
+                            .filter_map(|(layer, value)| (*value == 0).then_some(layer))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                if !zero_layers.is_empty() {
+                    let positive_layers: Vec<usize> = metadata
+                        .head_count_kv_per_layer
+                        .as_ref()
+                        .map(|values| {
+                            values
+                                .iter()
+                                .enumerate()
+                                .filter_map(|(layer, value)| (*value > 0).then_some(layer))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    return Err(format!(
+                        "per-layer attention.head_count_kv array contains {} zero entries (positive layers {:?}, zero layers {:?}); zero-entry semantics and non-KV state are not established for this metadata variant (NemoChonk hybrid state accounting unavailable: {reason}), so scalar/homogeneous KV accounting is refused",
+                        zero_layers.len(),
+                        positive_layers,
+                        zero_layers
+                    ));
+                }
+                return Err(format!(
+                    "NemoChonk hybrid state accounting unavailable: {reason}"
+                ));
+            }
+        };
+        let mut hybrid_state = None;
+
         let mut kv_heads_per_layer = None;
         let attention_kind;
         let kv_heads: u64;
@@ -127,22 +448,26 @@ impl KvArchitecture {
                 ));
             }
             if values.contains(&0) {
-                let zero_layers: Vec<usize> = values
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(layer, value)| (*value == 0).then_some(layer))
-                    .collect();
-                let positive_layers: Vec<usize> = values
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(layer, value)| (*value > 0).then_some(layer))
-                    .collect();
-                return Err(format!(
-                    "per-layer attention.head_count_kv array contains {} zero entries (positive layers {:?}, zero layers {:?}); zero-entry semantics and non-KV state are not established, so scalar/homogeneous KV accounting is refused",
-                    zero_layers.len(),
-                    positive_layers,
-                    zero_layers
-                ));
+                if let Some(layout) = hybrid_layout {
+                    hybrid_state = Some(layout);
+                } else {
+                    let zero_layers: Vec<usize> = values
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(layer, value)| (*value == 0).then_some(layer))
+                        .collect();
+                    let positive_layers: Vec<usize> = values
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(layer, value)| (*value > 0).then_some(layer))
+                        .collect();
+                    return Err(format!(
+                        "per-layer attention.head_count_kv array contains {} zero entries (positive layers {:?}, zero layers {:?}); zero-entry semantics and non-KV state are not established, so scalar/homogeneous KV accounting is refused",
+                        zero_layers.len(),
+                        positive_layers,
+                        zero_layers
+                    ));
+                }
             }
             let uniform = values.iter().all(|value| *value == values[0]);
             if uniform {
@@ -154,10 +479,17 @@ impl KvArchitecture {
                 attention_kind = Self::attention_kind_for(query_heads, kv_heads, mla_like);
             } else {
                 kv_heads = 0;
-                assumptions.push(
-                    "per-layer attention.head_count_kv array used; KV estimate sums each layer's KV heads"
-                        .to_string(),
-                );
+                if hybrid_state.is_some() {
+                    assumptions.push(
+                        "per-layer attention.head_count_kv array used; zero entries are recurrent SSM layers and positive entries are attention KV layers"
+                            .to_string(),
+                    );
+                } else {
+                    assumptions.push(
+                        "per-layer attention.head_count_kv array used; KV estimate sums each layer's KV heads"
+                            .to_string(),
+                    );
+                }
                 attention_kind = if mla_like {
                     AttentionKind::MlaLike
                 } else {
@@ -259,7 +591,9 @@ impl KvArchitecture {
             assumptions.push("MLA-like architecture: K/V cache types must match".to_string());
         }
         let non_kv_state = metadata.non_kv_state.clone();
-        if !non_kv_state.is_empty() {
+        if let Some(layout) = hybrid_state.as_ref() {
+            assumptions.extend(layout.assumptions.iter().cloned());
+        } else if !non_kv_state.is_empty() {
             assumptions.push(
                 "non-KV state is represented separately and excluded from the KV byte estimate"
                     .to_string(),
@@ -274,10 +608,13 @@ impl KvArchitecture {
             ));
         }
         for limitation in &metadata.limitations {
-            if (limitation.contains("attention.")
-                || limitation.contains("head_count")
-                || limitation.contains("key_length")
-                || limitation.contains("value_length"))
+            let resolved_hybrid_note = hybrid_state.is_some()
+                && (limitation.contains("zero entries") || limitation.contains("non-KV state"));
+            if !resolved_hybrid_note
+                && (limitation.contains("attention.")
+                    || limitation.contains("head_count")
+                    || limitation.contains("key_length")
+                    || limitation.contains("value_length"))
                 && !unknowns.contains(limitation)
             {
                 unknowns.push(limitation.clone());
@@ -293,6 +630,7 @@ impl KvArchitecture {
             kv_heads,
             kv_heads_per_layer,
             non_kv_state,
+            hybrid_state,
             head_dim_k,
             head_dim_v,
             context_max: metadata.context_max,
@@ -397,6 +735,7 @@ impl KvArchitecture {
             kv_heads,
             kv_heads_per_layer: None,
             non_kv_state: Vec::new(),
+            hybrid_state: None,
             head_dim_k,
             head_dim_v,
             context_max: model.context_max,
@@ -420,6 +759,9 @@ impl KvArchitecture {
             let mut total = 0u64;
             for heads in layers {
                 if *heads == 0 {
+                    if self.hybrid_state.is_some() {
+                        continue;
+                    }
                     return None;
                 }
                 let layer_bytes =
@@ -502,7 +844,7 @@ impl KvArchitecture {
                     "per-layer KV head metadata length does not match layer count".to_string(),
                 );
             }
-            if layers.contains(&0) {
+            if layers.contains(&0) && self.hybrid_state.is_none() {
                 return Err(
                     "per-layer KV head metadata contains zero entries and cannot be estimated"
                         .to_string(),
@@ -513,15 +855,93 @@ impl KvArchitecture {
         }
         let (allocated_total, allocated_per_sequence) =
             allocated_context_tokens_checked(context_tokens, sequences, sequence_mode)?;
-        let k_bytes = self
-            .side_bytes_for_context(format_k, self.head_dim_k, allocated_total)
-            .ok_or_else(|| "K cache byte arithmetic overflowed".to_string())?;
-        let v_bytes = self
-            .side_bytes_for_context(format_v, self.head_dim_v, allocated_total)
-            .ok_or_else(|| "V cache byte arithmetic overflowed".to_string())?;
+        let (k_bytes, v_bytes, indexer_cache_bytes, recurrent_state_bytes) = if let Some(hybrid) =
+            &self.hybrid_state
+        {
+            let layers = self.kv_heads_per_layer.as_ref().ok_or_else(|| {
+                "hybrid state layout requires per-layer attention.head_count_kv metadata"
+                    .to_string()
+            })?;
+            let positive_layers = layers.iter().filter(|heads| **heads > 0).count() as u64;
+            if positive_layers != hybrid.attention_layers
+                || hybrid.indexer_layers != hybrid.attention_layers
+            {
+                return Err(
+                    "hybrid state layout does not match per-layer attention KV metadata"
+                        .to_string(),
+                );
+            }
+            let align = |bytes: u64| {
+                align_tensor_bytes(bytes)
+                    .ok_or_else(|| "hybrid state tensor alignment overflowed".to_string())
+            };
+            let attention_k_cache = format_k
+                .cache_side_bytes(1, 1, self.head_dim_k, allocated_total)
+                .ok_or_else(|| "K cache byte arithmetic overflowed".to_string())?;
+            let attention_v_cache = format_v
+                .cache_side_bytes(1, 1, self.head_dim_v, allocated_total)
+                .ok_or_else(|| "V cache byte arithmetic overflowed".to_string())?;
+            let k_bytes = align(attention_k_cache)?
+                .checked_mul(hybrid.attention_layers)
+                .and_then(|bytes| {
+                    rotation_matrix_bytes(format_k, self.head_dim_k, hybrid.attention_layers, false)
+                        .and_then(|rotation| bytes.checked_add(rotation))
+                })
+                .ok_or_else(|| "K cache byte arithmetic overflowed".to_string())?;
+            let v_bytes = align(attention_v_cache)?
+                .checked_mul(hybrid.attention_layers)
+                .and_then(|bytes| {
+                    rotation_matrix_bytes(format_v, self.head_dim_v, hybrid.attention_layers, true)
+                        .and_then(|rotation| bytes.checked_add(rotation))
+                })
+                .ok_or_else(|| "V cache byte arithmetic overflowed".to_string())?;
+            let indexer_tensor = format_k
+                .cache_side_bytes(1, 1, hybrid.indexer_head_dim, allocated_total)
+                .ok_or_else(|| "indexer cache byte arithmetic overflowed".to_string())?;
+            let indexer_cache_bytes = align(indexer_tensor)?
+                .checked_mul(hybrid.indexer_layers)
+                .and_then(|bytes| {
+                    rotation_matrix_bytes(
+                        format_k,
+                        hybrid.indexer_head_dim,
+                        hybrid.indexer_layers,
+                        false,
+                    )
+                    .and_then(|rotation| bytes.checked_add(rotation))
+                })
+                .ok_or_else(|| "indexer cache byte arithmetic overflowed".to_string())?;
+            // The provider path leaves n_rs_seq at its default 0; recurrent
+            // state has one row per sequence cell (max(1, n_seq_max)).
+            let rows = sequences.max(1);
+            let conv_tensor = hybrid
+                .ssm_conv_state_elements
+                .checked_mul(rows)
+                .and_then(|elements| elements.checked_mul(hybrid.ssm_bytes_per_element))
+                .ok_or_else(|| "SSM conv-state byte arithmetic overflowed".to_string())?;
+            let state_tensor = hybrid
+                .ssm_recurrent_state_elements
+                .checked_mul(rows)
+                .and_then(|elements| elements.checked_mul(hybrid.ssm_bytes_per_element))
+                .ok_or_else(|| "SSM recurrent-state byte arithmetic overflowed".to_string())?;
+            let recurrent_state_bytes = align(conv_tensor)?
+                .checked_add(align(state_tensor)?)
+                .and_then(|bytes| bytes.checked_mul(hybrid.recurrent_layers))
+                .ok_or_else(|| "SSM state byte arithmetic overflowed".to_string())?;
+            (k_bytes, v_bytes, indexer_cache_bytes, recurrent_state_bytes)
+        } else {
+            let k_bytes = self
+                .side_bytes_for_context(format_k, self.head_dim_k, allocated_total)
+                .ok_or_else(|| "K cache byte arithmetic overflowed".to_string())?;
+            let v_bytes = self
+                .side_bytes_for_context(format_v, self.head_dim_v, allocated_total)
+                .ok_or_else(|| "V cache byte arithmetic overflowed".to_string())?;
+            (k_bytes, v_bytes, 0, 0)
+        };
         let total = k_bytes
             .checked_add(v_bytes)
-            .ok_or_else(|| "KV total overflowed".to_string())?;
+            .and_then(|bytes| bytes.checked_add(indexer_cache_bytes))
+            .and_then(|bytes| bytes.checked_add(recurrent_state_bytes))
+            .ok_or_else(|| "KV/state total overflowed".to_string())?;
         let bytes_per_token = total / allocated_total.max(1);
         Ok(KvEstimate {
             schema_version: KV_ARCH_SCHEMA_VERSION,
@@ -536,9 +956,13 @@ impl KvArchitecture {
             allocated_context_tokens_per_sequence: allocated_per_sequence,
             k_bytes,
             v_bytes,
+            indexer_cache_bytes,
+            recurrent_state_bytes,
             total_bytes: total,
             bytes_per_token,
-            confidence_bps: if self.unknowns.is_empty() {
+            confidence_bps: if self.hybrid_state.is_some() {
+                6_500
+            } else if self.unknowns.is_empty() {
                 8_000
             } else {
                 6_000
@@ -675,8 +1099,16 @@ pub struct KvEstimate {
     /// partitioning. This is the quantity the memory estimate is based on.
     pub allocated_context_tokens: u64,
     pub allocated_context_tokens_per_sequence: u64,
+    /// Attention K cache bytes (including K rotation buffers for quantized K).
     pub k_bytes: u64,
+    /// Attention V cache bytes (including V rotation buffers for quantized V).
     pub v_bytes: u64,
+    /// Per-token indexer key-cache bytes for validated hybrid layouts.
+    #[serde(default)]
+    pub indexer_cache_bytes: u64,
+    /// Recurrent/SSM resident state bytes for validated hybrid layouts.
+    #[serde(default)]
+    pub recurrent_state_bytes: u64,
     pub total_bytes: u64,
     pub bytes_per_token: u64,
     pub confidence_bps: u16,
@@ -884,6 +1316,7 @@ mod tests {
             kind: ArchitectureKind::Dense,
             architecture: Some("llama".to_string()),
             layer_count: Some(layers),
+            nextn_predict_layers: None,
             head_count: Some(16),
             head_count_kv: kv_heads,
             head_count_kv_per_layer: kv_heads_per_layer,
@@ -979,5 +1412,143 @@ mod tests {
             .estimate(KvCacheType::Q8_0, KvCacheType::Q8_0, 256, 1)
             .unwrap();
         assert!(q8.total_bytes < f16.total_bytes);
+    }
+
+    fn nemochonk_hybrid() -> ModelArchitecture {
+        let mut head_count_kv = vec![0u64; 40];
+        for layer in [3usize, 7, 12, 17, 22, 27, 32, 36] {
+            head_count_kv[layer] = 1;
+        }
+        ModelArchitecture {
+            kind: ArchitectureKind::MixtureOfExperts,
+            architecture: Some("nemochonk".to_string()),
+            layer_count: Some(40),
+            nextn_predict_layers: None,
+            head_count: Some(16),
+            head_count_kv: None,
+            head_count_kv_per_layer: Some(head_count_kv),
+            head_count_per_layer: None,
+            key_length: Some(256),
+            value_length: Some(256),
+            sliding_window: None,
+            non_kv_state: vec![
+                NonKvStateMetadata {
+                    kind: "ssm".to_string(),
+                    parameters: [
+                        ("conv_kernel".to_string(), 4),
+                        ("group_count".to_string(), 24),
+                        ("inner_size".to_string(), 1536),
+                        ("state_size".to_string(), 128),
+                        ("time_step_rank".to_string(), 24),
+                    ]
+                    .into_iter()
+                    .collect(),
+                },
+                NonKvStateMetadata {
+                    kind: "indexer".to_string(),
+                    parameters: [
+                        ("head_count".to_string(), 4),
+                        ("key_length".to_string(), 128),
+                        ("top_k".to_string(), 2048),
+                    ]
+                    .into_iter()
+                    .collect(),
+                },
+            ],
+            embedding_length: Some(3072),
+            context_max: Some(1_048_576),
+            expert_count: Some(512),
+            expert_used_count: Some(10),
+            routed_expert_fraction_bps: None,
+            provenance: "synthetic nemochonk metadata".to_string(),
+            notes: Vec::new(),
+            limitations: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn nemochonk_hybrid_state_layout_matches_native_formulas() {
+        let arch =
+            KvArchitecture::from_architecture(&nemochonk_hybrid(), Some("m".to_string())).unwrap();
+        let hybrid = arch.hybrid_state.as_ref().expect("validated hybrid layout");
+        assert_eq!(hybrid.attention_layers, 8);
+        assert_eq!(hybrid.recurrent_layers, 32);
+        assert_eq!(hybrid.indexer_layers, 8);
+        assert_eq!(hybrid.ssm_conv_state_elements, 50_688);
+        assert_eq!(hybrid.ssm_recurrent_state_elements, 393_216);
+        assert_eq!(hybrid.ssm_bytes_per_element, 4);
+        assert!(arch.unknowns.is_empty());
+        assert_eq!(arch.kv_heads_per_layer.as_ref().map(Vec::len), Some(40));
+
+        // Requested context 64 pads to 256 cells, n_seq_max=1:
+        // attention K/V: 8 layers * 256 dim * 256 cells * 2 B = 1,048,576 each
+        // indexer: 8 layers * 128 dim * 256 cells * 2 B = 524,288
+        // recurrent: 32 layers * (50,688 + 393,216) * 4 B = 56,819,712
+        let f16 = arch
+            .estimate(KvCacheType::F16, KvCacheType::F16, 64, 1)
+            .unwrap();
+        assert_eq!(f16.allocated_context_tokens, 256);
+        assert_eq!(f16.k_bytes, 1_048_576);
+        assert_eq!(f16.v_bytes, 1_048_576);
+        assert_eq!(f16.indexer_cache_bytes, 524_288);
+        assert_eq!(f16.recurrent_state_bytes, 56_819_712);
+        assert_eq!(f16.total_bytes, 59_441_152);
+        assert_eq!(f16.confidence_bps, 6_500);
+
+        let f16_4096 = arch
+            .estimate(KvCacheType::F16, KvCacheType::F16, 4096, 1)
+            .unwrap();
+        assert_eq!(f16_4096.allocated_context_tokens, 4096);
+        assert_eq!(f16_4096.k_bytes, 16_777_216);
+        assert_eq!(f16_4096.v_bytes, 16_777_216);
+        assert_eq!(f16_4096.indexer_cache_bytes, 8_388_608);
+        assert_eq!(f16_4096.recurrent_state_bytes, 56_819_712);
+        assert_eq!(f16_4096.total_bytes, 98_762_752);
+
+        // Q8_0 includes the native rotation-matrix buffers: attention K rot
+        // 256x256 F32 per layer, V rot 64x64 F32 per layer, indexer K rot
+        // 128x128 F32 per layer.
+        let q8 = arch
+            .estimate(KvCacheType::Q8_0, KvCacheType::Q8_0, 256, 1)
+            .unwrap();
+        assert_eq!(q8.k_bytes, 2_654_208);
+        assert_eq!(q8.v_bytes, 688_128);
+        assert_eq!(q8.indexer_cache_bytes, 802_816);
+        assert_eq!(q8.recurrent_state_bytes, 56_819_712);
+        assert_eq!(q8.total_bytes, 60_964_864);
+    }
+
+    #[test]
+    fn nemochonk_hybrid_layout_variants_fail_closed() {
+        let mut meta = nemochonk_hybrid();
+        meta.nextn_predict_layers = Some(1);
+        let error = KvArchitecture::from_architecture(&meta, None).unwrap_err();
+        assert!(error.contains("zero entries"));
+        assert!(error.contains("NextN/MTP"));
+
+        let mut meta = nemochonk_hybrid();
+        meta.sliding_window = Some(128);
+        let error = KvArchitecture::from_architecture(&meta, None).unwrap_err();
+        assert!(error.contains("sliding-window"));
+
+        let mut meta = nemochonk_hybrid();
+        meta.non_kv_state[0]
+            .parameters
+            .insert("state_size".to_string(), 64);
+        let error = KvArchitecture::from_architecture(&meta, None).unwrap_err();
+        assert!(error.contains("ssm.state_size 64"));
+
+        let mut meta = nemochonk_hybrid();
+        meta.non_kv_state[1]
+            .parameters
+            .insert("kpool".to_string(), 4);
+        let error = KvArchitecture::from_architecture(&meta, None).unwrap_err();
+        assert!(error.contains("indexer metadata parameter 'kpool'"));
+
+        let mut meta = nemochonk_hybrid();
+        let values = meta.head_count_kv_per_layer.as_mut().unwrap();
+        values[3] = 2;
+        let error = KvArchitecture::from_architecture(&meta, None).unwrap_err();
+        assert!(error.contains("attention.head_count_kv value 2"));
     }
 }

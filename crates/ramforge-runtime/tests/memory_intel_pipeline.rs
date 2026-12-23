@@ -164,6 +164,7 @@ fn estimate() -> ramforge_runtime::memory_intel::MemoryEstimate {
         tensor_payload_bytes: RequirementBytes::exact(1_000, "payload"),
         fully_resident_weight_bytes: RequirementBytes::exact(1_000, "resident"),
         kv_cache_bytes: RequirementBytes::estimated(100, "kv"),
+        state_breakdown: None,
         context_tokens: 256,
         batch_tokens: 64,
         model_max_context_tokens: Some(4096),

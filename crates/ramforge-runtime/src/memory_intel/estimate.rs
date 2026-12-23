@@ -113,6 +113,12 @@ pub fn estimate_memory_with_repack(
             .to_string(),
         "backend alignment and fragmentation are not fully modelled".to_string(),
     ];
+    if requirements.state_breakdown.is_some() {
+        assumptions.push(
+            "hybrid state estimate includes attention KV, indexer cache and fixed F32 recurrent/SSM state; source-derived, not a native measurement"
+                .to_string(),
+        );
+    }
     let mut unknowns = Vec::new();
     if requirements.tensor_payload_bytes.certainty != RequirementCertainty::Exact {
         unknowns.push("tensor payload bytes are not exact".to_string());
@@ -243,6 +249,7 @@ mod tests {
             tensor_payload_bytes: RequirementBytes::exact(1_000, "payload"),
             fully_resident_weight_bytes: RequirementBytes::exact(1_000, "resident"),
             kv_cache_bytes: RequirementBytes::estimated(kv, "kv"),
+            state_breakdown: None,
             context_tokens: context,
             batch_tokens: 64,
             model_max_context_tokens: Some(4096),

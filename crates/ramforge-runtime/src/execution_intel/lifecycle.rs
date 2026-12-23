@@ -363,6 +363,7 @@ mod tests {
                         1, "r",
                     ),
                     kv_cache_bytes: crate::model_requirements::RequirementBytes::estimated(1, "kv"),
+                    state_breakdown: None,
                     context_tokens: 256,
                     batch_tokens: 64,
                     model_max_context_tokens: Some(4096),

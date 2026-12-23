@@ -582,16 +582,49 @@ pub fn evaluate_bounded_cpu_admission(
         .detail
         .clone()
         .unwrap_or_else(|| requirements.kv_cache_bytes.provenance.clone());
-    push_component(
-        "kv-cache",
-        requirements.kv_cache_bytes.bytes,
-        kv_certainty,
-        kv_class,
-        kv_detail,
-    );
+    if let Some(breakdown) = requirements.state_breakdown.as_ref() {
+        push_component(
+            "kv-cache",
+            Some(breakdown.attention_kv_bytes),
+            kv_certainty,
+            BoundedCpuMemoryClass::HostAnonymous,
+            "attention KV cache component of architecture-derived hybrid state estimate; source-derived, not a native measured allocation".to_string(),
+        );
+        push_component(
+            "indexer-cache",
+            Some(breakdown.indexer_cache_bytes),
+            kv_certainty,
+            BoundedCpuMemoryClass::HostAnonymous,
+            "indexer key-cache component of architecture-derived hybrid state estimate; source-derived, not a native measured allocation".to_string(),
+        );
+        push_component(
+            "non-kv-state:ssm",
+            Some(breakdown.recurrent_state_bytes),
+            kv_certainty,
+            BoundedCpuMemoryClass::HostAnonymous,
+            "recurrent/SSM F32 state component of architecture-derived hybrid state estimate; source-derived, not a native measured allocation".to_string(),
+        );
+        decision.assumptions.push(
+            "hybrid state components are derived from GGUF metadata and the adopted native layout; native context memory breakdown verification remains required after context creation"
+                .to_string(),
+        );
+    } else {
+        push_component(
+            "kv-cache",
+            requirements.kv_cache_bytes.bytes,
+            kv_certainty,
+            kv_class,
+            kv_detail,
+        );
+    }
 
     if let Some(architecture) = requirements.architecture_info.as_ref() {
         for state in &architecture.non_kv_state {
+            if requirements.state_breakdown.is_some()
+                && matches!(state.kind.as_str(), "ssm" | "indexer")
+            {
+                continue;
+            }
             push_component(
                 &format!("non-kv-state:{}", state.kind),
                 None,
@@ -914,6 +947,7 @@ mod tests {
             kind: ArchitectureKind::Dense,
             architecture: Some("llama".to_string()),
             layer_count: Some(2),
+            nextn_predict_layers: None,
             head_count: Some(4),
             head_count_kv: known_kv.then_some(2),
             head_count_kv_per_layer: (!known_kv).then_some(vec![1, 0]),
@@ -951,6 +985,7 @@ mod tests {
             tensor_payload_bytes: RequirementBytes::exact(9_000, "test payload"),
             fully_resident_weight_bytes: RequirementBytes::estimated(9_000, "test resident"),
             kv_cache_bytes: kv,
+            state_breakdown: None,
             context_tokens,
             batch_tokens: 1,
             model_max_context_tokens: Some(1024),
@@ -1396,5 +1431,124 @@ mod tests {
 
         let empty = verify_bounded_cpu_tensor_residency(&[]);
         assert!(!empty.is_verified());
+    }
+
+    #[test]
+    fn hybrid_state_breakdown_admits_without_unknown_requirement() {
+        use ramforge_core::types::{ArrayValue, GgufValueType};
+        use ramforge_core::{GgmlType, GgufModel, MetadataValue, TensorDescriptor};
+
+        fn u64_array(values: &[u64]) -> MetadataValue {
+            MetadataValue::Array(ArrayValue {
+                element_type: GgufValueType::UInt64,
+                values: values
+                    .iter()
+                    .map(|value| MetadataValue::UInt64(*value))
+                    .collect(),
+            })
+        }
+
+        let mut metadata = std::collections::BTreeMap::new();
+        metadata.insert(
+            "general.architecture".to_string(),
+            MetadataValue::String("nemochonk".to_string()),
+        );
+        metadata.insert(
+            "nemochonk.block_count".to_string(),
+            MetadataValue::UInt64(40),
+        );
+        metadata.insert(
+            "nemochonk.context_length".to_string(),
+            MetadataValue::UInt64(1_048_576),
+        );
+        metadata.insert(
+            "nemochonk.embedding_length".to_string(),
+            MetadataValue::UInt64(3072),
+        );
+        metadata.insert(
+            "nemochonk.attention.head_count".to_string(),
+            MetadataValue::UInt64(16),
+        );
+        let mut head_count_kv = vec![0u64; 40];
+        for layer in [3usize, 7, 12, 17, 22, 27, 32, 36] {
+            head_count_kv[layer] = 1;
+        }
+        metadata.insert(
+            "nemochonk.attention.head_count_kv".to_string(),
+            u64_array(&head_count_kv),
+        );
+        metadata.insert(
+            "nemochonk.attention.key_length".to_string(),
+            MetadataValue::UInt64(256),
+        );
+        metadata.insert(
+            "nemochonk.attention.value_length".to_string(),
+            MetadataValue::UInt64(256),
+        );
+        for (key, value) in [
+            ("nemochonk.ssm.conv_kernel", 4u64),
+            ("nemochonk.ssm.group_count", 24),
+            ("nemochonk.ssm.inner_size", 1536),
+            ("nemochonk.ssm.state_size", 128),
+            ("nemochonk.ssm.time_step_rank", 24),
+            ("nemochonk.attention.indexer.head_count", 4),
+            ("nemochonk.attention.indexer.key_length", 128),
+            ("nemochonk.attention.indexer.top_k", 2048),
+        ] {
+            metadata.insert(key.to_string(), MetadataValue::UInt64(value));
+        }
+        let gguf = GgufModel {
+            path: std::path::PathBuf::from("/models/synthetic-nemochonk.gguf"),
+            file_size: 4096,
+            version: 3,
+            metadata,
+            tensors: vec![TensorDescriptor {
+                name: "a".to_string(),
+                dimensions: vec![16, 16],
+                ggml_type: GgmlType::F16,
+                offset: 0,
+                file_offset: 0,
+                byte_length: Some(100),
+                num_elements: 256,
+            }],
+            alignment: 32,
+            data_start_offset: 0,
+        };
+        let requirements = crate::model_requirements::model_requirements(
+            &gguf,
+            crate::model_requirements::ModelRequirementConfig {
+                context_tokens: 64,
+                batch_tokens: 1,
+                kv_bytes_per_element: 2,
+            },
+        );
+        assert!(requirements.unknown_requirements.is_empty());
+        let model = crate::profiling::model_profile(&gguf);
+        let machine = machine(8 * 1024 * 1024 * 1024, None, None);
+        let plan = bounded_plan_with_context(&requirements, &machine, 64);
+        let decision = evaluate_bounded_cpu_admission(
+            &machine,
+            &model,
+            &requirements,
+            &plan,
+            &BoundedCpuPolicy::default(),
+        );
+        assert!(decision.is_admitted(), "{decision:?}");
+        assert!(decision.unknowns.is_empty());
+        assert!(!decision
+            .components
+            .iter()
+            .any(|component| component.class == BoundedCpuMemoryClass::Unknown));
+        let component = |name: &str| {
+            decision
+                .components
+                .iter()
+                .find(|component| component.name == name)
+                .unwrap_or_else(|| panic!("missing component {name}"))
+        };
+        assert_eq!(component("kv-cache").bytes, Some(2_097_152));
+        assert_eq!(component("indexer-cache").bytes, Some(524_288));
+        assert_eq!(component("non-kv-state:ssm").bytes, Some(56_819_712));
+        assert!(decision.host_anonymous_required_bytes.unwrap() >= 59_441_152);
     }
 }

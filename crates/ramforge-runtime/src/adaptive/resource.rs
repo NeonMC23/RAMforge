@@ -573,6 +573,7 @@ mod tests {
                 || RequirementBytes::unknown("missing KV heads"),
                 |bytes| RequirementBytes::estimated(bytes, "metadata KV estimate"),
             ),
+            state_breakdown: None,
             context_tokens: 256,
             batch_tokens: 64,
             model_max_context_tokens: Some(4096),

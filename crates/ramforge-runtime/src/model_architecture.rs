@@ -33,6 +33,10 @@ pub struct ModelArchitecture {
     pub kind: ArchitectureKind,
     pub architecture: Option<String>,
     pub layer_count: Option<u64>,
+    /// Optional trailing NextN/MTP block count (`nextn_predict_layers`).
+    /// `None` means the metadata key is absent (zero trailing blocks).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nextn_predict_layers: Option<u64>,
     pub head_count: Option<u64>,
     pub head_count_kv: Option<u64>,
     /// Per-layer `attention.head_count_kv` array when that metadata is encoded
@@ -239,18 +243,22 @@ pub fn inspect_architecture(model: &GgufModel) -> ModelArchitecture {
         .and_then(|value| {
             scalar_u64_from_value(value, "attention.sliding_window", &mut limitations)
         });
+    let nextn_predict_layers =
+        arch_metadata(model, architecture.as_deref(), "nextn_predict_layers").and_then(|value| {
+            scalar_u64_from_value(value, "nextn_predict_layers", &mut limitations)
+        });
     let non_kv_state = non_kv_state_metadata(model, architecture.as_deref(), &mut limitations);
     if let Some(values) = &head_count_kv_per_layer {
         if values.contains(&0) {
             let zero_count = values.iter().filter(|value| **value == 0).count();
             limitations.push(format!(
-                "per-layer attention.head_count_kv contains {zero_count} zero entries; zero semantics are not assumed"
+                "per-layer attention.head_count_kv contains {zero_count} zero entries; generic KV accounting refuses zero entries unless an architecture-specific validated layout accounts for them"
             ));
         }
     }
     if !non_kv_state.is_empty() {
         limitations.push(format!(
-            "non-KV state metadata present ({}); its runtime cache/state bytes are not included in KV or weight estimates",
+            "non-KV state metadata present ({}); these bytes are not included in generic KV/weight estimates unless an architecture-specific validated layout accounts for them",
             non_kv_state
                 .iter()
                 .map(|state| state.kind.as_str())
@@ -278,6 +286,7 @@ pub fn inspect_architecture(model: &GgufModel) -> ModelArchitecture {
         kind,
         architecture,
         layer_count: info.block_count,
+        nextn_predict_layers,
         head_count,
         head_count_kv,
         head_count_kv_per_layer,
@@ -455,5 +464,18 @@ mod tests {
             .iter()
             .any(|note| note.contains("attention.key_length")
                 && note.contains("unsupported metadata type")));
+    }
+
+    #[test]
+    fn nextn_predict_layers_is_preserved_as_optional_metadata() {
+        let architecture = inspect_architecture(&model(base()));
+        assert_eq!(architecture.nextn_predict_layers, None);
+        let mut metadata = base();
+        metadata.insert(
+            "llama.nextn_predict_layers".to_string(),
+            MetadataValue::UInt64(1),
+        );
+        let architecture = inspect_architecture(&model(metadata));
+        assert_eq!(architecture.nextn_predict_layers, Some(1));
     }
 }

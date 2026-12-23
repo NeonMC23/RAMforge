@@ -449,6 +449,7 @@ mod tests {
                 kind: ArchitectureKind::Dense,
                 architecture: Some("test".to_string()),
                 layer_count: Some(1),
+                nextn_predict_layers: None,
                 head_count: Some(1),
                 head_count_kv: Some(1),
                 embedding_length: Some(1),

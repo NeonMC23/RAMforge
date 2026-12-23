@@ -128,6 +128,7 @@ fn lifecycle_calibration_benchmark() {
         tensor_payload_bytes: RequirementBytes::exact(1024, "fixture"),
         fully_resident_weight_bytes: RequirementBytes::exact(1024, "fixture"),
         kv_cache_bytes: RequirementBytes::estimated(256, "fixture"),
+        state_breakdown: None,
         context_tokens: 256,
         batch_tokens: 1,
         model_max_context_tokens: Some(256),

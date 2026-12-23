@@ -126,6 +126,7 @@ impl ModelProfile {
             kind: self.kind,
             architecture: self.architecture.clone(),
             layer_count: self.layer_count,
+            nextn_predict_layers: None,
             head_count: self.head_count,
             head_count_kv: self.head_count_kv,
             head_count_kv_per_layer: self.head_count_kv_per_layer.clone(),

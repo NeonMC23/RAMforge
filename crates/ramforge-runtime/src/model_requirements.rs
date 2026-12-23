@@ -138,6 +138,10 @@ pub struct ModelRequirements {
     pub tensor_payload_bytes: RequirementBytes,
     pub fully_resident_weight_bytes: RequirementBytes,
     pub kv_cache_bytes: RequirementBytes,
+    /// Component breakdown when a validated architecture-specific hybrid state
+    /// layout accounts for attention KV, indexer cache and recurrent state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state_breakdown: Option<crate::kv_intel::KvStateBreakdown>,
     pub context_tokens: u32,
     pub batch_tokens: u32,
     pub model_max_context_tokens: Option<u64>,
@@ -183,6 +187,7 @@ impl ModelRequirements {
                         state.kind
                     ));
                 }
+                self.state_breakdown = None;
                 self.kv_cache_bytes = RequirementBytes::unknown(detail.clone());
                 self.resident_weights_plus_kv_bytes = self
                     .fully_resident_weight_bytes
@@ -192,33 +197,47 @@ impl ModelRequirements {
                 return Ok(());
             }
         };
-        let estimate = layout.estimate_with_mode(
+        let estimate = match layout.estimate_with_mode(
             kv_type_k,
             kv_type_v,
             u64::from(self.context_tokens),
             1,
             crate::kv_intel::KvSequenceMode::PerSequence,
-        )?;
-        let kv_heads_description = if layout.kv_heads_per_layer.is_some() {
-            "per-layer".to_string()
-        } else {
-            layout.kv_heads.to_string()
+        ) {
+            Ok(estimate) => estimate,
+            Err(reason) => {
+                self.state_breakdown = None;
+                return Err(reason);
+            }
         };
-        let head_dim_description = if layout.head_dim_k == layout.head_dim_v {
-            layout.head_dim_k.to_string()
+        if layout.hybrid_state.is_some() {
+            self.assumptions.push(hybrid_state_assumption(
+                &layout,
+                &estimate,
+                self.context_tokens,
+            ));
         } else {
-            format!("K={} / V={}", layout.head_dim_k, layout.head_dim_v)
-        };
-        let assumption = format!(
-            "KV estimate uses {} K / {} V block accounting: {} layers, {} KV heads, head dimension {}, {} context tokens; batch traffic is not included",
-            kv_type_k.label(),
-            kv_type_v.label(),
-            layout.layers,
-            kv_heads_description,
-            head_dim_description,
-            self.context_tokens
-        );
-        self.assumptions.push(assumption);
+            let kv_heads_description = if layout.kv_heads_per_layer.is_some() {
+                "per-layer".to_string()
+            } else {
+                layout.kv_heads.to_string()
+            };
+            let head_dim_description = if layout.head_dim_k == layout.head_dim_v {
+                layout.head_dim_k.to_string()
+            } else {
+                format!("K={} / V={}", layout.head_dim_k, layout.head_dim_v)
+            };
+            let assumption = format!(
+                "KV estimate uses {} K / {} V block accounting: {} layers, {} KV heads, head dimension {}, {} context tokens; batch traffic is not included",
+                kv_type_k.label(),
+                kv_type_v.label(),
+                layout.layers,
+                kv_heads_description,
+                head_dim_description,
+                self.context_tokens
+            );
+            self.assumptions.push(assumption);
+        }
         if layout.mla_like {
             self.assumptions.push(
                 "MLA architectures may allocate additional compressed/rope KV state beyond the head-count formula; treat this estimate as a lower bound and prefer native context readback"
@@ -226,17 +245,26 @@ impl ModelRequirements {
             );
         }
         push_kv_layout_unknowns(&layout, &mut self.unknown_requirements);
-        self.kv_cache_bytes = RequirementBytes::estimated(
-            estimate.total_bytes,
-            "architecture-derived KV cache estimate",
-        );
+        self.state_breakdown = state_breakdown_for(&layout, &estimate);
+        let (detail, mapped_detail) = if self.state_breakdown.is_some() {
+            (
+                hybrid_state_detail(&estimate),
+                "mapped weights are not assumed resident; only the hybrid state estimate is included"
+                    .to_string(),
+            )
+        } else {
+            (
+                "architecture-derived KV cache estimate".to_string(),
+                "mapped weights are not assumed resident; only the KV estimate is included"
+                    .to_string(),
+            )
+        };
+        self.kv_cache_bytes = RequirementBytes::estimated(estimate.total_bytes, detail);
         self.resident_weights_plus_kv_bytes = self
             .fully_resident_weight_bytes
             .checked_add(&self.kv_cache_bytes);
-        self.mapped_weights_plus_kv_bytes = RequirementBytes::estimated(
-            estimate.total_bytes,
-            "mapped weights are not assumed resident; only the KV estimate is included",
-        );
+        self.mapped_weights_plus_kv_bytes =
+            RequirementBytes::estimated(estimate.total_bytes, mapped_detail);
         Ok(())
     }
 
@@ -250,6 +278,23 @@ impl ModelRequirements {
             &self.mapped_weights_plus_kv_bytes,
         ] {
             requirement.validate()?;
+        }
+        if let Some(breakdown) = &self.state_breakdown {
+            let sum = breakdown
+                .attention_kv_bytes
+                .checked_add(breakdown.indexer_cache_bytes)
+                .and_then(|value| value.checked_add(breakdown.recurrent_state_bytes))
+                .ok_or_else(|| "hybrid state breakdown byte sum overflowed".to_string())?;
+            if sum != breakdown.total_state_bytes {
+                return Err(
+                    "hybrid state breakdown components do not sum to total_state_bytes".to_string(),
+                );
+            }
+            if let Some(bytes) = self.kv_cache_bytes.bytes {
+                if bytes != breakdown.total_state_bytes {
+                    return Err("hybrid state breakdown does not match kv_cache_bytes".to_string());
+                }
+            }
         }
         if self.context_tokens == 0 {
             return Err("context_tokens must be greater than zero".to_string());
@@ -307,7 +352,7 @@ pub fn model_requirements(model: &GgufModel, config: ModelRequirementConfig) -> 
     };
     let fingerprint = model_file_fingerprint(model);
     let architecture_info = crate::model_architecture::inspect_architecture(model);
-    let kv = kv_cache_requirement(
+    let (kv, state_breakdown) = kv_cache_requirement(
         &architecture_info,
         fingerprint.as_deref(),
         config,
@@ -339,6 +384,7 @@ pub fn model_requirements(model: &GgufModel, config: ModelRequirementConfig) -> 
         tensor_payload_bytes: tensor_payload,
         fully_resident_weight_bytes: fully_resident,
         kv_cache_bytes: kv,
+        state_breakdown,
         context_tokens: config.context_tokens,
         batch_tokens: config.batch_tokens,
         model_max_context_tokens: info.context_length,
@@ -361,6 +407,7 @@ fn sum_tensor_bytes(model: &GgufModel) -> Option<u64> {
 fn clear_kv_notes(assumptions: &mut Vec<String>, unknown: &mut Vec<String>) {
     assumptions.retain(|value| {
         !value.starts_with("KV estimate ")
+            && !value.starts_with("Hybrid state estimate")
             && !value.starts_with("MLA architectures")
             && !value.starts_with("KV accounting")
             && !value.starts_with("non-KV state")
@@ -369,6 +416,7 @@ fn clear_kv_notes(assumptions: &mut Vec<String>, unknown: &mut Vec<String>) {
         !value.starts_with("KV accounting")
             && !value.starts_with("non-KV state")
             && !value.starts_with("attention.head_count_kv metadata is absent")
+            && !value.starts_with("Hybrid state accounting")
     });
 }
 
@@ -385,16 +433,67 @@ fn push_kv_layout_unknowns(layout: &crate::kv_intel::KvArchitecture, unknown: &m
     }
 }
 
+fn state_breakdown_for(
+    layout: &crate::kv_intel::KvArchitecture,
+    estimate: &crate::kv_intel::KvEstimate,
+) -> Option<crate::kv_intel::KvStateBreakdown> {
+    layout
+        .hybrid_state
+        .as_ref()
+        .map(|_| crate::kv_intel::KvStateBreakdown {
+            attention_kv_bytes: estimate.k_bytes.saturating_add(estimate.v_bytes),
+            indexer_cache_bytes: estimate.indexer_cache_bytes,
+            recurrent_state_bytes: estimate.recurrent_state_bytes,
+            total_state_bytes: estimate.total_bytes,
+        })
+}
+
+fn hybrid_state_detail(estimate: &crate::kv_intel::KvEstimate) -> String {
+    format!(
+        "architecture-derived hybrid state estimate (attention KV + indexer cache + recurrent F32 state): attention_kv={} indexer_cache={} recurrent_state={} total={} bytes; source-derived estimate, not a native measured allocation",
+        estimate.k_bytes.saturating_add(estimate.v_bytes),
+        estimate.indexer_cache_bytes,
+        estimate.recurrent_state_bytes,
+        estimate.total_bytes
+    )
+}
+
+fn hybrid_state_assumption(
+    layout: &crate::kv_intel::KvArchitecture,
+    estimate: &crate::kv_intel::KvEstimate,
+    context_tokens: u32,
+) -> String {
+    let hybrid = layout
+        .hybrid_state
+        .as_ref()
+        .expect("hybrid assumption requires validated layout");
+    format!(
+        "Hybrid state estimate uses {} K / {} V block accounting (source-derived native layout): {} attention layers, {} indexer layers (key dim {}), {} recurrent SSM layers (F32 state), {} context tokens, allocated cells {} -> attention KV {} B + indexer cache {} B + recurrent state {} B = {} B; batch traffic is not included; n_rs_seq=0 and default trunk context only; not a native measured allocation",
+        estimate.format_k,
+        estimate.format_v,
+        hybrid.attention_layers,
+        hybrid.indexer_layers,
+        hybrid.indexer_head_dim,
+        hybrid.recurrent_layers,
+        context_tokens,
+        estimate.allocated_context_tokens,
+        estimate.k_bytes.saturating_add(estimate.v_bytes),
+        estimate.indexer_cache_bytes,
+        estimate.recurrent_state_bytes,
+        estimate.total_bytes,
+    )
+}
+
 fn kv_cache_requirement(
     architecture: &crate::model_architecture::ModelArchitecture,
     model_fingerprint: Option<&str>,
     config: ModelRequirementConfig,
     unknown: &mut Vec<String>,
     assumptions: &mut Vec<String>,
-) -> RequirementBytes {
+) -> (RequirementBytes, Option<crate::kv_intel::KvStateBreakdown>) {
     if config.kv_bytes_per_element == 0 {
         unknown.push("KV element size is zero".to_string());
-        return RequirementBytes::unknown("KV element size is zero");
+        return (RequirementBytes::unknown("KV element size is zero"), None);
     }
     let layout = match crate::kv_intel::KvArchitecture::from_architecture(
         architecture,
@@ -415,22 +514,32 @@ fn kv_cache_requirement(
                     unknown.push(note);
                 }
             }
-            return RequirementBytes::unknown(detail);
+            return (RequirementBytes::unknown(detail), None);
         }
     };
     let context_tokens = u64::from(config.context_tokens);
-    let bytes = if config.kv_bytes_per_element == 2 {
+    let (bytes, state_breakdown, estimate) = if config.kv_bytes_per_element == 2 {
         match layout.estimate(KvCacheType::F16, KvCacheType::F16, context_tokens, 1) {
-            Ok(estimate) => estimate.total_bytes,
+            Ok(estimate) => {
+                let breakdown = state_breakdown_for(&layout, &estimate);
+                (estimate.total_bytes, breakdown, Some(estimate))
+            }
             Err(reason) => {
                 let detail = format!("KV accounting unavailable: {reason}");
                 if !unknown.contains(&detail) {
                     unknown.push(detail.clone());
                 }
-                return RequirementBytes::unknown(detail);
+                return (RequirementBytes::unknown(detail), None);
             }
         }
     } else {
+        if layout.hybrid_state.is_some() {
+            let detail = "Hybrid state accounting unavailable: typed K/V cache types are required because recurrent state is fixed F32 and indexer cache follows K type; legacy bytes-per-element cannot represent this layout".to_string();
+            if !unknown.contains(&detail) {
+                unknown.push(detail.clone());
+            }
+            return (RequirementBytes::unknown(detail), None);
+        }
         let Some(elements) = layout.element_count(
             context_tokens,
             1,
@@ -441,38 +550,55 @@ fn kv_cache_requirement(
             if !unknown.contains(&detail) {
                 unknown.push(detail.clone());
             }
-            return RequirementBytes::unknown(detail);
+            return (RequirementBytes::unknown(detail), None);
         };
         let Some(bytes) = elements.checked_mul(u64::from(config.kv_bytes_per_element)) else {
             let detail = "KV accounting unavailable: KV byte count overflowed".to_string();
             if !unknown.contains(&detail) {
                 unknown.push(detail.clone());
             }
-            return RequirementBytes::unknown(detail);
+            return (RequirementBytes::unknown(detail), None);
         };
-        bytes
+        (bytes, None, None)
     };
-    let kv_heads_description = if layout.kv_heads_per_layer.is_some() {
-        "per-layer".to_string()
+    if layout.hybrid_state.is_some() {
+        let estimate = estimate.as_ref().expect("hybrid estimate is available");
+        assumptions.push(hybrid_state_assumption(
+            &layout,
+            estimate,
+            config.context_tokens,
+        ));
     } else {
-        layout.kv_heads.to_string()
-    };
-    let head_dim_description = if layout.head_dim_k == layout.head_dim_v {
-        layout.head_dim_k.to_string()
-    } else {
-        format!("K={} / V={}", layout.head_dim_k, layout.head_dim_v)
-    };
-    assumptions.push(format!(
-        "KV estimate uses {} bytes per element K and V with 256-token-native padding: {} layers, {} KV heads, head dimension {}, {} context tokens; batch {} is not included in the KV total",
-        config.kv_bytes_per_element,
-        layout.layers,
-        kv_heads_description,
-        head_dim_description,
-        config.context_tokens,
-        config.batch_tokens,
-    ));
+        let kv_heads_description = if layout.kv_heads_per_layer.is_some() {
+            "per-layer".to_string()
+        } else {
+            layout.kv_heads.to_string()
+        };
+        let head_dim_description = if layout.head_dim_k == layout.head_dim_v {
+            layout.head_dim_k.to_string()
+        } else {
+            format!("K={} / V={}", layout.head_dim_k, layout.head_dim_v)
+        };
+        assumptions.push(format!(
+            "KV estimate uses {} bytes per element K and V with 256-token-native padding: {} layers, {} KV heads, head dimension {}, {} context tokens; batch {} is not included in the KV total",
+            config.kv_bytes_per_element,
+            layout.layers,
+            kv_heads_description,
+            head_dim_description,
+            config.context_tokens,
+            config.batch_tokens,
+        ));
+    }
     push_kv_layout_unknowns(&layout, unknown);
-    RequirementBytes::estimated(bytes, "architecture-derived KV cache estimate")
+    let detail = if state_breakdown.is_some() {
+        estimate
+            .as_ref()
+            .map(hybrid_state_detail)
+            .unwrap_or_else(|| "architecture-derived hybrid state estimate".to_string())
+    } else {
+        "architecture-derived KV cache estimate".to_string()
+    };
+    (RequirementBytes::estimated(bytes, detail), state_breakdown)
 }
 
 pub fn quantization_label(file_type: u32) -> String {
@@ -838,5 +964,148 @@ mod tests {
             .unknown_requirements
             .iter()
             .any(|note| note.contains("non-KV state")));
+    }
+
+    fn nemochonk_target_metadata() -> BTreeMap<String, MetadataValue> {
+        let mut values = BTreeMap::new();
+        values.insert(
+            "general.architecture".to_string(),
+            MetadataValue::String("nemochonk".to_string()),
+        );
+        values.insert(
+            "nemochonk.block_count".to_string(),
+            MetadataValue::UInt64(40),
+        );
+        values.insert(
+            "nemochonk.context_length".to_string(),
+            MetadataValue::UInt64(1_048_576),
+        );
+        values.insert(
+            "nemochonk.embedding_length".to_string(),
+            MetadataValue::UInt64(3072),
+        );
+        values.insert(
+            "nemochonk.attention.head_count".to_string(),
+            MetadataValue::UInt64(16),
+        );
+        let mut head_count_kv = vec![0u64; 40];
+        for layer in [3usize, 7, 12, 17, 22, 27, 32, 36] {
+            head_count_kv[layer] = 1;
+        }
+        values.insert(
+            "nemochonk.attention.head_count_kv".to_string(),
+            u64_array(&head_count_kv),
+        );
+        values.insert(
+            "nemochonk.attention.key_length".to_string(),
+            MetadataValue::UInt64(256),
+        );
+        values.insert(
+            "nemochonk.attention.value_length".to_string(),
+            MetadataValue::UInt64(256),
+        );
+        values.insert(
+            "nemochonk.ssm.conv_kernel".to_string(),
+            MetadataValue::UInt64(4),
+        );
+        values.insert(
+            "nemochonk.ssm.group_count".to_string(),
+            MetadataValue::UInt64(24),
+        );
+        values.insert(
+            "nemochonk.ssm.inner_size".to_string(),
+            MetadataValue::UInt64(1536),
+        );
+        values.insert(
+            "nemochonk.ssm.state_size".to_string(),
+            MetadataValue::UInt64(128),
+        );
+        values.insert(
+            "nemochonk.ssm.time_step_rank".to_string(),
+            MetadataValue::UInt64(24),
+        );
+        values.insert(
+            "nemochonk.attention.indexer.head_count".to_string(),
+            MetadataValue::UInt64(4),
+        );
+        values.insert(
+            "nemochonk.attention.indexer.key_length".to_string(),
+            MetadataValue::UInt64(128),
+        );
+        values.insert(
+            "nemochonk.attention.indexer.top_k".to_string(),
+            MetadataValue::UInt64(2048),
+        );
+        values
+    }
+
+    #[test]
+    fn nemochonk_hybrid_state_requirements_are_accounted_from_metadata() {
+        let model = model(vec![tensor("a", Some(100))], nemochonk_target_metadata());
+        let mut requirements = model_requirements(
+            &model,
+            ModelRequirementConfig {
+                context_tokens: 64,
+                batch_tokens: 1,
+                kv_bytes_per_element: 2,
+            },
+        );
+        requirements.validate().unwrap();
+        assert!(requirements.unknown_requirements.is_empty());
+        assert_eq!(requirements.kv_cache_bytes.bytes, Some(59_441_152));
+        assert_eq!(
+            requirements.kv_cache_bytes.certainty,
+            RequirementCertainty::Estimated
+        );
+        let breakdown = requirements
+            .state_breakdown
+            .as_ref()
+            .expect("hybrid breakdown");
+        assert_eq!(breakdown.attention_kv_bytes, 2_097_152);
+        assert_eq!(breakdown.indexer_cache_bytes, 524_288);
+        assert_eq!(breakdown.recurrent_state_bytes, 56_819_712);
+        assert_eq!(breakdown.total_state_bytes, 59_441_152);
+        assert_eq!(
+            requirements.resident_weights_plus_kv_bytes.bytes,
+            Some(59_441_252)
+        );
+        assert!(requirements
+            .assumptions
+            .iter()
+            .any(|note| note.contains("Hybrid state estimate")));
+
+        requirements
+            .apply_kv_cache_types(KvCacheType::Q8_0, KvCacheType::Q8_0)
+            .unwrap();
+        requirements.validate().unwrap();
+        assert_eq!(requirements.kv_cache_bytes.bytes, Some(60_964_864));
+        assert_eq!(
+            requirements
+                .state_breakdown
+                .as_ref()
+                .map(|value| value.total_state_bytes),
+            Some(60_964_864)
+        );
+        assert!(requirements.unknown_requirements.is_empty());
+
+        requirements
+            .apply_kv_cache_types(KvCacheType::F16, KvCacheType::F16)
+            .unwrap();
+        assert_eq!(requirements.kv_cache_bytes.bytes, Some(59_441_152));
+
+        let legacy = model_requirements(
+            &model,
+            ModelRequirementConfig {
+                context_tokens: 64,
+                batch_tokens: 1,
+                kv_bytes_per_element: 4,
+            },
+        );
+        assert_eq!(legacy.kv_cache_bytes.bytes, None);
+        assert!(legacy.state_breakdown.is_none());
+        assert!(legacy
+            .unknown_requirements
+            .iter()
+            .any(|note| note.contains("typed K/V cache types are required")));
     }
 }

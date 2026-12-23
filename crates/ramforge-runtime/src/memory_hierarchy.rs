@@ -597,6 +597,7 @@ mod tests {
             tensor_payload_bytes: RequirementBytes::exact(900, "test"),
             fully_resident_weight_bytes: RequirementBytes::exact(900, "test"),
             kv_cache_bytes: RequirementBytes::estimated(100, "test"),
+            state_breakdown: None,
             context_tokens: 128,
             batch_tokens: 1,
             model_max_context_tokens: Some(128),
