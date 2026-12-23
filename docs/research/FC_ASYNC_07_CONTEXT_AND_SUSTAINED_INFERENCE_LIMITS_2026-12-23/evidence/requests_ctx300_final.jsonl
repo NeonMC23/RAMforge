@@ -1,0 +1,6 @@
+{"id":1,"command":"capabilities"}
+{"id":2,"command":"gpu_execution"}
+{"id":3,"command":"status"}
+{"id":4,"command":"memory"}
+{"id":5,"command":"unload"}
+{"id":6,"command":"status"}

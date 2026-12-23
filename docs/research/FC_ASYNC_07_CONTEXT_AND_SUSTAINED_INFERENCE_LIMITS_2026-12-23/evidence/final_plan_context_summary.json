@@ -1,0 +1,86 @@
+{
+  "model": "/mnt/ssd-2tb/models/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00001-of-00002.gguf",
+  "binary": "/var/tmp/ramforge-fc-async-05-target-cuda/debug/ramforge",
+  "f16": {
+    "256": {
+      "context_tokens": 256,
+      "estimated_bytes": 59441152
+    },
+    "300": {
+      "context_tokens": 300,
+      "estimated_bytes": 62062592
+    },
+    "512": {
+      "context_tokens": 512,
+      "estimated_bytes": 62062592
+    },
+    "1024": {
+      "context_tokens": 1024,
+      "estimated_bytes": 67305472
+    },
+    "2048": {
+      "context_tokens": 2048,
+      "estimated_bytes": 77791232
+    },
+    "4096": {
+      "context_tokens": 4096,
+      "estimated_bytes": 98762752
+    },
+    "8192": {
+      "context_tokens": 8192,
+      "estimated_bytes": 140705792
+    },
+    "16384": {
+      "context_tokens": 16384,
+      "estimated_bytes": 224591872
+    },
+    "32768": {
+      "context_tokens": 32768,
+      "estimated_bytes": 392364032
+    },
+    "65536": {
+      "context_tokens": 65536,
+      "estimated_bytes": 727908352
+    },
+    "131072": {
+      "context_tokens": 131072,
+      "estimated_bytes": 1398996992
+    },
+    "196608": {
+      "context_tokens": 196608,
+      "estimated_bytes": 2070085632
+    },
+    "262144": {
+      "context_tokens": 262144,
+      "estimated_bytes": 2741174272
+    }
+  },
+  "q8_0": {
+    "2048": {
+      "context_tokens": 2048,
+      "estimated_bytes": 70713344
+    },
+    "32768": {
+      "context_tokens": 32768,
+      "estimated_bytes": 237830144
+    },
+    "131072": {
+      "context_tokens": 131072,
+      "estimated_bytes": 772603904
+    }
+  },
+  "q4_0": {
+    "2048": {
+      "context_tokens": 2048,
+      "estimated_bytes": 65470464
+    },
+    "32768": {
+      "context_tokens": 32768,
+      "estimated_bytes": 153944064
+    },
+    "131072": {
+      "context_tokens": 131072,
+      "estimated_bytes": 437059584
+    }
+  }
+}

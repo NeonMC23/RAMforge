@@ -1,0 +1,6 @@
+{"id":1,"command":"capabilities"}
+{"id":2,"command":"generate","prompt_tokens":[1],"max_tokens":64,"temperature":0.0}
+{"id":3,"command":"gpu_execution"}
+{"id":4,"command":"memory"}
+{"id":5,"command":"unload"}
+{"id":6,"command":"status"}
