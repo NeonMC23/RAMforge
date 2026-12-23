@@ -1,0 +1,41 @@
+{
+  "args": [
+    "/home/neon/Documents/CODE LOCAL/forge/RAMforge/target/debug/ramforge",
+    "session-campaign",
+    "/mnt/ssd-2tb/models/DeepSeek-Coder-V2-Lite-Instruct-Q4_K_M/DeepSeek-Coder-V2-Lite-Instruct-Q4_K_M.gguf",
+    "--plan-file",
+    "/home/neon/Documents/CODE LOCAL/forge/n3-3-evidence/plans/target-deepseek-moe-threads2.json",
+    "--confirm-bounded-session",
+    "--report-out",
+    "/home/neon/Documents/CODE LOCAL/forge/n3-3-evidence/target-deepseek-moe-trial2.json"
+  ],
+  "exit_code": 0,
+  "breach": null,
+  "elapsed_s": 2.668,
+  "samples": 24,
+  "baseline_meminfo": {
+    "MemTotal": 16525172736,
+    "MemAvailable": 9531084800,
+    "SwapTotal": 16524505088,
+    "SwapFree": 214831104
+  },
+  "final_meminfo": {
+    "MemTotal": 16525172736,
+    "MemAvailable": 9232568320,
+    "SwapTotal": 16524505088,
+    "SwapFree": 250871808
+  },
+  "peak_process_rss_bytes": 3122696192,
+  "peak_process_anon_bytes": 203382784,
+  "peak_process_file_bytes": 2919313408,
+  "peak_process_pss_bytes": 3120202752,
+  "min_available_bytes": 9232568320,
+  "guards": {
+    "timeout_s": 900.0,
+    "available_stop_bytes": 1073741824,
+    "anon_stop_bytes": 778280140,
+    "rss_note": "total RSS/file-backed pages observation-only; anonymous RSS, host available memory and timeout stop the process"
+  },
+  "stdout_path": "/home/neon/Documents/CODE LOCAL/forge/n3-3-evidence/target-deepseek-moe-trial2.json.stdout.log",
+  "stderr_path": "/home/neon/Documents/CODE LOCAL/forge/n3-3-evidence/target-deepseek-moe-trial2.json.stderr.log"
+}

@@ -1,0 +1,29 @@
+{
+  "trials": [
+    {
+      "legacy_ns": 19240205,
+      "single_pass_ns": 14492122,
+      "speedup": 1.328,
+      "vocab": 262144,
+      "checksum": "739e9de1840eb73f"
+    },
+    {
+      "legacy_ns": 18947673,
+      "single_pass_ns": 14213565,
+      "speedup": 1.333,
+      "vocab": 262144,
+      "checksum": "739e9de1840eb73f"
+    },
+    {
+      "legacy_ns": 19787000,
+      "single_pass_ns": 14776655,
+      "speedup": 1.339,
+      "vocab": 262144,
+      "checksum": "739e9de1840eb73f"
+    }
+  ],
+  "legacy_median_ns": 19240205,
+  "single_pass_median_ns": 14492122,
+  "speedup_median": 1.333,
+  "reduction_percent": 24.677923130236923
+}

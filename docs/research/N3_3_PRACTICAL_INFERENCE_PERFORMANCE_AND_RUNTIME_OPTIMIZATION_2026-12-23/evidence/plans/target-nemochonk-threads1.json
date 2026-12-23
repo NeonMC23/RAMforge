@@ -1,0 +1,137 @@
+{
+  "schema_version": 1,
+  "experiment_id": "n3-3-target-nemochonk-threads1",
+  "bounded_cpu": {
+    "context_tokens": 64,
+    "batch_tokens": 1,
+    "ubatch_tokens": 1,
+    "threads": 1,
+    "kv_type_k": "f16",
+    "kv_type_v": "f16",
+    "prefix_reuse": true
+  },
+  "policy": {
+    "max_requests": 5,
+    "max_total_generated_tokens": 40,
+    "max_session_duration_ms": 600000,
+    "resource_limits": {
+      "min_host_available_bytes": 1073741824,
+      "max_anonymous_bytes": 864755712,
+      "max_anonymous_growth_bytes": 134217728,
+      "max_file_backed_resident_bytes": 12884901888,
+      "max_file_backed_growth_bytes": null
+    },
+    "context_reuse": "full_kv_reset_per_request"
+  },
+  "requests": [
+    {
+      "id": "warm-explicit-4-full",
+      "description": "target explicit-4 repeat (full observations)",
+      "prompt_tokens": [
+        1
+      ],
+      "max_generated_tokens": 4,
+      "max_prompt_tokens": 16,
+      "timeout_ms": 240000,
+      "min_host_available_bytes": 1073741824,
+      "max_anonymous_bytes": 864755712,
+      "max_anonymous_growth_bytes": 134217728,
+      "max_file_backed_resident_bytes": 12884901888,
+      "max_file_backed_growth_bytes": null,
+      "context_reuse": "service_default",
+      "observation_profile": "full",
+      "release_mapping_pages_before": false,
+      "expectation": "completed",
+      "expected_stop_reason": "max_tokens",
+      "expected_generated_tokens": 4
+    },
+    {
+      "id": "repeat-explicit-4-full",
+      "description": "target explicit-4 repeat (full observations)",
+      "prompt_tokens": [
+        1
+      ],
+      "max_generated_tokens": 4,
+      "max_prompt_tokens": 16,
+      "timeout_ms": 240000,
+      "min_host_available_bytes": 1073741824,
+      "max_anonymous_bytes": 864755712,
+      "max_anonymous_growth_bytes": 134217728,
+      "max_file_backed_resident_bytes": 12884901888,
+      "max_file_backed_growth_bytes": null,
+      "context_reuse": "service_default",
+      "observation_profile": "full",
+      "release_mapping_pages_before": false,
+      "expectation": "completed",
+      "expected_stop_reason": "max_tokens",
+      "expected_generated_tokens": 4,
+      "compare_to": "warm-explicit-4-full"
+    },
+    {
+      "id": "repeat-explicit-4-perf-a",
+      "description": "target explicit-4 repeat (performance observations)",
+      "prompt_tokens": [
+        1
+      ],
+      "max_generated_tokens": 4,
+      "max_prompt_tokens": 16,
+      "timeout_ms": 240000,
+      "min_host_available_bytes": 1073741824,
+      "max_anonymous_bytes": 864755712,
+      "max_anonymous_growth_bytes": 134217728,
+      "max_file_backed_resident_bytes": 12884901888,
+      "max_file_backed_growth_bytes": null,
+      "context_reuse": "service_default",
+      "observation_profile": "performance",
+      "release_mapping_pages_before": false,
+      "expectation": "completed",
+      "expected_stop_reason": "max_tokens",
+      "expected_generated_tokens": 4,
+      "compare_to": "warm-explicit-4-full"
+    },
+    {
+      "id": "repeat-explicit-4-perf-b",
+      "description": "target explicit-4 repeat (performance observations)",
+      "prompt_tokens": [
+        1
+      ],
+      "max_generated_tokens": 4,
+      "max_prompt_tokens": 16,
+      "timeout_ms": 240000,
+      "min_host_available_bytes": 1073741824,
+      "max_anonymous_bytes": 864755712,
+      "max_anonymous_growth_bytes": 134217728,
+      "max_file_backed_resident_bytes": 12884901888,
+      "max_file_backed_growth_bytes": null,
+      "context_reuse": "service_default",
+      "observation_profile": "performance",
+      "release_mapping_pages_before": false,
+      "expectation": "completed",
+      "expected_stop_reason": "max_tokens",
+      "expected_generated_tokens": 4,
+      "compare_to": "warm-explicit-4-full"
+    },
+    {
+      "id": "release-repeat-explicit-4-perf",
+      "description": "target explicit-4 repeat (performance observations)",
+      "prompt_tokens": [
+        1
+      ],
+      "max_generated_tokens": 4,
+      "max_prompt_tokens": 16,
+      "timeout_ms": 240000,
+      "min_host_available_bytes": 1073741824,
+      "max_anonymous_bytes": 864755712,
+      "max_anonymous_growth_bytes": 134217728,
+      "max_file_backed_resident_bytes": 12884901888,
+      "max_file_backed_growth_bytes": null,
+      "context_reuse": "service_default",
+      "observation_profile": "performance",
+      "release_mapping_pages_before": true,
+      "expectation": "completed",
+      "expected_stop_reason": "max_tokens",
+      "expected_generated_tokens": 4,
+      "compare_to": "warm-explicit-4-full"
+    }
+  ]
+}

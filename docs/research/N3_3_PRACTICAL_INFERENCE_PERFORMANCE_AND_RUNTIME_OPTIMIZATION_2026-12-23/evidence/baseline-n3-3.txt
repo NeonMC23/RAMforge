@@ -1,0 +1,20 @@
+timestamp: 2026-12-23T21:06:00+01:00
+mission_start_published_baseline: bc17c91964fdcf2ea71965b4e6de0a4e6cb5380a (N3.2)
+final_rebased_public_baseline: 7ce1ac9262df364ca7796d2f3363486aed01e0d7 (FC-ASYNC-06 code 9128231 + docs 7ce1ac9)
+code_commit: 143d3b304557e757559dae36df6976d7c4f27e0f
+provider_pin: forge-core = { git = "https://github.com/NeonMC23/forgeCORE.git", rev = "fce6ffce74214aef90be996d4854395aaf85ca02", package = "forge-core" }
+native_pin: 517de4be6d22b2a9d6612a384d8d4520ba519cd5
+native_manifest_sha256: c6a3ac772b6828d941c0095bb9c30700a15397338966987d911af40b3866aa9c (14 patches / 30 files, unchanged)
+artifact_stat:
+49524185280 2026-12-19 22:54:26.424055346 +0100 /home/neon/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00001-of-00002.gguf
+3858659584 2026-12-19 22:47:23.885159254 +0100 /home/neon/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00002-of-00002.gguf
+artifact_sha256:
+acaa1922b5c5ec587179a7781ae1d144a985b7929406e9a21c4d59dc0a594c8d  /home/neon/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00001-of-00002.gguf
+c874ab8b2eac25887ac94889ef1bf966f91945e35f107f020d1f1b84b94ff5c4  /home/neon/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00002-of-00002.gguf
+host_meminfo:
+MemTotal:       16137864 kB
+MemAvailable:    8730108 kB
+SwapTotal:      16137212 kB
+SwapFree:         915052 kB
+official_binary_sha256:
+295e36a43e0f4667c46297835923079f35b7d61e19e6150071dfa12b02386d22  /home/neon/Documents/CODE LOCAL/forge/RAMforge/target/debug/ramforge

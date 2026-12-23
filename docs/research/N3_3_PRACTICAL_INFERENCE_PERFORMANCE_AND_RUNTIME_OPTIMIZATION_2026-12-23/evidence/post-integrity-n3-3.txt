@@ -1,0 +1,33 @@
+timestamp: 2026-12-23T21:05:21+01:00
+repo_head: 143d3b304557e757559dae36df6976d7c4f27e0f
+origin_public_head: 7ce1ac9262df364ca7796d2f3363486aed01e0d7
+mission_start_public_head: bc17c91964fdcf2ea71965b4e6de0a4e6cb5380a
+git_status:
+warning: untracked cache is disabled on this system or location
+?? docs/research/N3_3_PRACTICAL_INFERENCE_PERFORMANCE_AND_RUNTIME_OPTIMIZATION_2026-12-23/
+provider_pin:
+12:forge-core = { git = "https://github.com/NeonMC23/forgeCORE.git", rev = "fce6ffce74214aef90be996d4854395aaf85ca02", package = "forge-core" }
+native_verifier:
+native-pin: 517de4be6d22b2a9d6612a384d8d4520ba519cd5
+patch-series: 30 changed files; 14-patch series, patch 0014 checksum 66396433e5455f858524860b9ee643887a236533a7a7ca00475bb5bbc9bf7e5d
+source-hash: ggml/include/ggml-cuda.h 1b6ba110a89def673e2f7053d5828e012ee544e49048116b079debb725392301
+source-hash: ggml/src/ggml-cuda/ggml-cuda.cu 364cb4f63945a7dbbd745fed4b6ba46510f7d1565ff893f60f3ab38c82778e82
+source-hash: include/llama.h 5b72a91c382b93ebc655abe642415517add79385fdd74e9dd8f8c30617fcc714
+source-hash: src/llama-context.cpp 210707682e389e55701f4dc933f143e606a4b898b3807e0662c51dc03c020a79
+source-hash: src/llama-kv-cache.cpp c5b31f0cd049fa8839323c87c3868f0761f8867d8a3dcdcee0de8d841ba11426
+cpu-libraries: present
+verify-native-r124: CPU-only verification complete
+artifact_stat:
+49524185280 2026-12-19 22:54:26.424055346 +0100 /home/neon/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00001-of-00002.gguf
+3858659584 2026-12-19 22:47:23.885159254 +0100 /home/neon/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00002-of-00002.gguf
+artifact_sha256:
+acaa1922b5c5ec587179a7781ae1d144a985b7929406e9a21c4d59dc0a594c8d  /home/neon/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00001-of-00002.gguf
+c874ab8b2eac25887ac94889ef1bf966f91945e35f107f020d1f1b84b94ff5c4  /home/neon/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00002-of-00002.gguf
+ramforge_processes: 0
+host_meminfo:
+MemTotal:       16137864 kB
+MemAvailable:    8705668 kB
+SwapTotal:      16137212 kB
+SwapFree:         909076 kB
+official_binary_sha256:
+295e36a43e0f4667c46297835923079f35b7d61e19e6150071dfa12b02386d22  /home/neon/Documents/CODE LOCAL/forge/RAMforge/target/debug/ramforge

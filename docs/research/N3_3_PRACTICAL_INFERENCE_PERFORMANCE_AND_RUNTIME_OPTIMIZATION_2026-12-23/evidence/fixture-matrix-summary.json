@@ -1,0 +1,1215 @@
+{
+  "configs": {
+    "threads1-full": {
+      "architecture": "gptneox",
+      "threads_requested": 1,
+      "threads_effective": 1,
+      "observation_profile": "full",
+      "token_ids": [
+        253,
+        5347,
+        273,
+        253
+      ],
+      "text": " the capital of the",
+      "prompt_tokenization_ns": {
+        "trial_medians": [
+          49237,
+          46262,
+          47593
+        ],
+        "median": 47593,
+        "min": 46262,
+        "max": 49237
+      },
+      "total_request_ns": {
+        "trial_medians": [
+          119886712,
+          121529524,
+          121279590
+        ],
+        "median": 121279590,
+        "min": 119886712,
+        "max": 121529524
+      },
+      "total_generation_ns": {
+        "trial_medians": [
+          110689540,
+          112489488,
+          112004017
+        ],
+        "median": 112004017,
+        "min": 110689540,
+        "max": 112489488
+      },
+      "prompt_processing_ns": {
+        "trial_medians": [
+          65726397,
+          66577997,
+          66000259
+        ],
+        "median": 66000259,
+        "min": 65726397,
+        "max": 66577997
+      },
+      "decode_ns": {
+        "trial_medians": [
+          41900352,
+          42800555,
+          42283265
+        ],
+        "median": 42283265,
+        "min": 41900352,
+        "max": 42800555
+      },
+      "prompt_decode_ns": {
+        "trial_medians": [
+          16493260,
+          16318875,
+          16391361
+        ],
+        "median": 16391361,
+        "min": 16318875,
+        "max": 16493260
+      },
+      "continuation_decode_ns": {
+        "trial_medians": [
+          9865442,
+          9865641,
+          9830245
+        ],
+        "median": 9865442,
+        "min": 9830245,
+        "max": 9865641
+      },
+      "sampling_ns": {
+        "trial_medians": [
+          3076808,
+          3084171,
+          3084134
+        ],
+        "median": 3084134,
+        "min": 3076808,
+        "max": 3084171
+      },
+      "tokenizer_decode_ns": {
+        "trial_medians": [
+          47979,
+          45283,
+          46270
+        ],
+        "median": 46270,
+        "min": 45283,
+        "max": 47979
+      },
+      "sink_ns": {
+        "trial_medians": [
+          850,
+          744,
+          1214
+        ],
+        "median": 850,
+        "min": 744,
+        "max": 1214
+      },
+      "checkpoint_observation_ns": {
+        "trial_medians": [
+          37793616,
+          37886612,
+          37974377
+        ],
+        "median": 37886612,
+        "min": 37793616,
+        "max": 37974377
+      },
+      "decode_observation_ns": {
+        "trial_medians": [
+          44777586,
+          46871210,
+          45791299
+        ],
+        "median": 45791299,
+        "min": 44777586,
+        "max": 46871210
+      },
+      "decode_resource_observation_ns": {
+        "trial_medians": [
+          24717108,
+          26093435,
+          25297921
+        ],
+        "median": 25297921,
+        "min": 24717108,
+        "max": 26093435
+      },
+      "token_io_observation_ns": {
+        "trial_medians": [
+          230969,
+          228169,
+          225204
+        ],
+        "median": 228169,
+        "min": 225204,
+        "max": 230969
+      },
+      "prompt_tokens_per_second": {
+        "trial_medians": [
+          76.07293611423732,
+          75.09988622817836,
+          75.75727846764966
+        ],
+        "median": 75.75727846764966,
+        "min": 75.09988622817836,
+        "max": 76.07293611423732
+      },
+      "generation_tokens_per_second": {
+        "trial_medians": [
+          36.13710925169623,
+          35.55887817713243,
+          35.71300482910358
+        ],
+        "median": 35.71300482910358,
+        "min": 35.55887817713243,
+        "max": 36.13710925169623
+      },
+      "decode_tokens_per_second": {
+        "trial_medians": [
+          71.59844385078198,
+          70.09254903353472,
+          70.95005553615597
+        ],
+        "median": 70.95005553615597,
+        "min": 70.09254903353472,
+        "max": 71.59844385078198
+      },
+      "observation_overhead_ns": {
+        "median": 84161990,
+        "min": 82037003,
+        "max": 87739747
+      },
+      "observation_overhead_share": {
+        "median": 0.6948418506282227,
+        "min": 0.6909850605408496,
+        "max": 0.6999835105748012
+      }
+    },
+    "threads1-performance": {
+      "architecture": "gptneox",
+      "threads_requested": 1,
+      "threads_effective": 1,
+      "observation_profile": "performance",
+      "token_ids": [
+        253,
+        5347,
+        273,
+        253
+      ],
+      "text": " the capital of the",
+      "prompt_tokenization_ns": {
+        "trial_medians": [
+          46473,
+          47011,
+          46559
+        ],
+        "median": 46559,
+        "min": 46473,
+        "max": 47011
+      },
+      "total_request_ns": {
+        "trial_medians": [
+          88500033,
+          89824527,
+          89222349
+        ],
+        "median": 89222349,
+        "min": 88500033,
+        "max": 89824527
+      },
+      "total_generation_ns": {
+        "trial_medians": [
+          79273639,
+          80446651,
+          79755428
+        ],
+        "median": 79755428,
+        "min": 79273639,
+        "max": 80446651
+      },
+      "prompt_processing_ns": {
+        "trial_medians": [
+          43477014,
+          44618650,
+          43743879
+        ],
+        "median": 43743879,
+        "min": 43477014,
+        "max": 44618650
+      },
+      "decode_ns": {
+        "trial_medians": [
+          35218085,
+          35679897,
+          34983589
+        ],
+        "median": 35218085,
+        "min": 34983589,
+        "max": 35679897
+      },
+      "prompt_decode_ns": {
+        "trial_medians": [
+          16548368,
+          16359366,
+          16183597
+        ],
+        "median": 16359366,
+        "min": 16183597,
+        "max": 16548368
+      },
+      "continuation_decode_ns": {
+        "trial_medians": [
+          9949049,
+          9774089,
+          9644719
+        ],
+        "median": 9774089,
+        "min": 9644719,
+        "max": 9949049
+      },
+      "sampling_ns": {
+        "trial_medians": [
+          3091896,
+          3086764,
+          3049171
+        ],
+        "median": 3086764,
+        "min": 3049171,
+        "max": 3091896
+      },
+      "tokenizer_decode_ns": {
+        "trial_medians": [
+          45790,
+          41766,
+          40043
+        ],
+        "median": 41766,
+        "min": 40043,
+        "max": 45790
+      },
+      "sink_ns": {
+        "trial_medians": [
+          737,
+          705,
+          768
+        ],
+        "median": 737,
+        "min": 705,
+        "max": 768
+      },
+      "checkpoint_observation_ns": {
+        "trial_medians": [
+          31051751,
+          32187295,
+          32027667
+        ],
+        "median": 32027667,
+        "min": 31051751,
+        "max": 32187295
+      },
+      "decode_observation_ns": {
+        "trial_medians": [
+          20240103,
+          20725279,
+          20062397
+        ],
+        "median": 20240103,
+        "min": 20062397,
+        "max": 20725279
+      },
+      "decode_resource_observation_ns": {
+        "trial_medians": [
+          0,
+          0,
+          0
+        ],
+        "median": 0,
+        "min": 0,
+        "max": 0
+      },
+      "token_io_observation_ns": {
+        "trial_medians": [
+          310338,
+          289718,
+          299087
+        ],
+        "median": 299087,
+        "min": 289718,
+        "max": 310338
+      },
+      "prompt_tokens_per_second": {
+        "trial_medians": [
+          115.0032980645819,
+          112.0607638285784,
+          114.30170607412296
+        ],
+        "median": 114.30170607412296,
+        "min": 112.0607638285784,
+        "max": 115.0032980645819
+      },
+      "generation_tokens_per_second": {
+        "trial_medians": [
+          50.45813526990984,
+          49.72239304281293,
+          50.153326241318645
+        ],
+        "median": 50.153326241318645,
+        "min": 49.72239304281293,
+        "max": 50.45813526990984
+      },
+      "decode_tokens_per_second": {
+        "trial_medians": [
+          85.18350728042141,
+          84.0809602112921,
+          85.75449477182
+        ],
+        "median": 85.18350728042141,
+        "min": 84.0809602112921,
+        "max": 85.75449477182
+      },
+      "observation_overhead_ns": {
+        "median": 52780958,
+        "min": 51365910,
+        "max": 54665381
+      },
+      "observation_overhead_share": {
+        "median": 0.5904413413566575,
+        "min": 0.5819724127190257,
+        "max": 0.5967081022877071
+      }
+    },
+    "threads2-full": {
+      "architecture": "gptneox",
+      "threads_requested": 2,
+      "threads_effective": 2,
+      "observation_profile": "full",
+      "token_ids": [
+        253,
+        5347,
+        273,
+        253
+      ],
+      "text": " the capital of the",
+      "prompt_tokenization_ns": {
+        "trial_medians": [
+          49580,
+          50520,
+          47142
+        ],
+        "median": 49580,
+        "min": 47142,
+        "max": 50520
+      },
+      "total_request_ns": {
+        "trial_medians": [
+          115368545,
+          117705525,
+          117049648
+        ],
+        "median": 117049648,
+        "min": 115368545,
+        "max": 117705525
+      },
+      "total_generation_ns": {
+        "trial_medians": [
+          105797336,
+          108036176,
+          107581093
+        ],
+        "median": 107581093,
+        "min": 105797336,
+        "max": 108036176
+      },
+      "prompt_processing_ns": {
+        "trial_medians": [
+          61920547,
+          63930546,
+          63047346
+        ],
+        "median": 63047346,
+        "min": 61920547,
+        "max": 63930546
+      },
+      "decode_ns": {
+        "trial_medians": [
+          40523642,
+          40984234,
+          41005214
+        ],
+        "median": 40984234,
+        "min": 40523642,
+        "max": 41005214
+      },
+      "prompt_decode_ns": {
+        "trial_medians": [
+          10004183,
+          10143469,
+          9890035
+        ],
+        "median": 10004183,
+        "min": 9890035,
+        "max": 10143469
+      },
+      "continuation_decode_ns": {
+        "trial_medians": [
+          6250280,
+          6073644,
+          6183647
+        ],
+        "median": 6183647,
+        "min": 6073644,
+        "max": 6250280
+      },
+      "sampling_ns": {
+        "trial_medians": [
+          3204630,
+          3186248,
+          3211105
+        ],
+        "median": 3204630,
+        "min": 3186248,
+        "max": 3211105
+      },
+      "tokenizer_decode_ns": {
+        "trial_medians": [
+          51067,
+          48989,
+          48643
+        ],
+        "median": 48989,
+        "min": 48643,
+        "max": 51067
+      },
+      "sink_ns": {
+        "trial_medians": [
+          995,
+          894,
+          954
+        ],
+        "median": 954,
+        "min": 894,
+        "max": 995
+      },
+      "checkpoint_observation_ns": {
+        "trial_medians": [
+          39771749,
+          40189751,
+          40165727
+        ],
+        "median": 40165727,
+        "min": 39771749,
+        "max": 40189751
+      },
+      "decode_observation_ns": {
+        "trial_medians": [
+          47995019,
+          50051945,
+          49412613
+        ],
+        "median": 49412613,
+        "min": 47995019,
+        "max": 50051945
+      },
+      "decode_resource_observation_ns": {
+        "trial_medians": [
+          26964345,
+          28937563,
+          28076770
+        ],
+        "median": 28076770,
+        "min": 26964345,
+        "max": 28937563
+      },
+      "token_io_observation_ns": {
+        "trial_medians": [
+          239665,
+          241030,
+          233973
+        ],
+        "median": 239665,
+        "min": 233973,
+        "max": 241030
+      },
+      "prompt_tokens_per_second": {
+        "trial_medians": [
+          80.74864067334548,
+          78.20987482259262,
+          79.30547940907775
+        ],
+        "median": 79.30547940907775,
+        "min": 78.20987482259262,
+        "max": 80.74864067334548
+      },
+      "generation_tokens_per_second": {
+        "trial_medians": [
+          37.80813535796402,
+          37.02463515554271,
+          37.1812545165348
+        ],
+        "median": 37.1812545165348,
+        "min": 37.02463515554271,
+        "max": 37.80813535796402
+      },
+      "decode_tokens_per_second": {
+        "trial_medians": [
+          74.03085833203245,
+          73.19887935443664,
+          73.1614277150218
+        ],
+        "median": 73.19887935443664,
+        "min": 73.1614277150218,
+        "max": 74.03085833203245
+      },
+      "observation_overhead_ns": {
+        "median": 89671652,
+        "min": 87638771,
+        "max": 92868990
+      },
+      "observation_overhead_share": {
+        "median": 0.7679104697931555,
+        "min": 0.7596418157132865,
+        "max": 0.7739902478168375
+      }
+    },
+    "threads2-performance": {
+      "architecture": "gptneox",
+      "threads_requested": 2,
+      "threads_effective": 2,
+      "observation_profile": "performance",
+      "token_ids": [
+        253,
+        5347,
+        273,
+        253
+      ],
+      "text": " the capital of the",
+      "prompt_tokenization_ns": {
+        "trial_medians": [
+          48784,
+          49816,
+          48145
+        ],
+        "median": 48784,
+        "min": 48145,
+        "max": 49816
+      },
+      "total_request_ns": {
+        "trial_medians": [
+          80653838,
+          85528831,
+          81925232
+        ],
+        "median": 81925232,
+        "min": 80653838,
+        "max": 85528831
+      },
+      "total_generation_ns": {
+        "trial_medians": [
+          71295140,
+          75728924,
+          72547301
+        ],
+        "median": 72547301,
+        "min": 71295140,
+        "max": 75728924
+      },
+      "prompt_processing_ns": {
+        "trial_medians": [
+          38267042,
+          40735984,
+          39108616
+        ],
+        "median": 39108616,
+        "min": 38267042,
+        "max": 40735984
+      },
+      "decode_ns": {
+        "trial_medians": [
+          32113991,
+          34112740,
+          32641082
+        ],
+        "median": 32641082,
+        "min": 32113991,
+        "max": 34112740
+      },
+      "prompt_decode_ns": {
+        "trial_medians": [
+          9967211,
+          10422826,
+          9845741
+        ],
+        "median": 9967211,
+        "min": 9845741,
+        "max": 10422826
+      },
+      "continuation_decode_ns": {
+        "trial_medians": [
+          5916394,
+          5971834,
+          5799611
+        ],
+        "median": 5916394,
+        "min": 5799611,
+        "max": 5971834
+      },
+      "sampling_ns": {
+        "trial_medians": [
+          3203339,
+          3277873,
+          3171344
+        ],
+        "median": 3203339,
+        "min": 3171344,
+        "max": 3277873
+      },
+      "tokenizer_decode_ns": {
+        "trial_medians": [
+          48546,
+          47838,
+          46864
+        ],
+        "median": 47838,
+        "min": 46864,
+        "max": 48546
+      },
+      "sink_ns": {
+        "trial_medians": [
+          734,
+          936,
+          982
+        ],
+        "median": 936,
+        "min": 734,
+        "max": 982
+      },
+      "checkpoint_observation_ns": {
+        "trial_medians": [
+          32908201,
+          36202729,
+          33860119
+        ],
+        "median": 33860119,
+        "min": 32908201,
+        "max": 36202729
+      },
+      "decode_observation_ns": {
+        "trial_medians": [
+          20771786,
+          21454285,
+          21048135
+        ],
+        "median": 21048135,
+        "min": 20771786,
+        "max": 21454285
+      },
+      "decode_resource_observation_ns": {
+        "trial_medians": [
+          0,
+          0,
+          0
+        ],
+        "median": 0,
+        "min": 0,
+        "max": 0
+      },
+      "token_io_observation_ns": {
+        "trial_medians": [
+          329314,
+          350149,
+          315900
+        ],
+        "median": 329314,
+        "min": 315900,
+        "max": 350149
+      },
+      "prompt_tokens_per_second": {
+        "trial_medians": [
+          130.66073933804446,
+          122.74160359057485,
+          127.84906528014184
+        ],
+        "median": 127.84906528014184,
+        "min": 122.74160359057485,
+        "max": 130.66073933804446
+      },
+      "generation_tokens_per_second": {
+        "trial_medians": [
+          56.10480602184104,
+          52.81997668420589,
+          55.136441257821566
+        ],
+        "median": 55.136441257821566,
+        "min": 52.81997668420589,
+        "max": 56.10480602184104
+      },
+      "decode_tokens_per_second": {
+        "trial_medians": [
+          93.41722740097921,
+          87.94368321043692,
+          91.90871797693471
+        ],
+        "median": 91.90871797693471,
+        "min": 87.94368321043692,
+        "max": 93.41722740097921
+      },
+      "observation_overhead_ns": {
+        "median": 55571113,
+        "min": 53612186,
+        "max": 63123733
+      },
+      "observation_overhead_share": {
+        "median": 0.6748861544429913,
+        "min": 0.6665912611646064,
+        "max": 0.6846843705464385
+      }
+    },
+    "threads4-full": {
+      "architecture": "gptneox",
+      "threads_requested": 4,
+      "threads_effective": 4,
+      "observation_profile": "full",
+      "token_ids": [
+        253,
+        5347,
+        273,
+        253
+      ],
+      "text": " the capital of the",
+      "prompt_tokenization_ns": {
+        "trial_medians": [
+          55145,
+          50736,
+          49062
+        ],
+        "median": 50736,
+        "min": 49062,
+        "max": 55145
+      },
+      "total_request_ns": {
+        "trial_medians": [
+          117976540,
+          119474283,
+          118621456
+        ],
+        "median": 118621456,
+        "min": 117976540,
+        "max": 119474283
+      },
+      "total_generation_ns": {
+        "trial_medians": [
+          107740505,
+          109723875,
+          108901758
+        ],
+        "median": 108901758,
+        "min": 107740505,
+        "max": 109723875
+      },
+      "prompt_processing_ns": {
+        "trial_medians": [
+          63162437,
+          64984441,
+          64309822
+        ],
+        "median": 64309822,
+        "min": 63162437,
+        "max": 64984441
+      },
+      "decode_ns": {
+        "trial_medians": [
+          41207955,
+          41508609,
+          41226000
+        ],
+        "median": 41226000,
+        "min": 41207955,
+        "max": 41508609
+      },
+      "prompt_decode_ns": {
+        "trial_medians": [
+          7756688,
+          7814465,
+          7702078
+        ],
+        "median": 7756688,
+        "min": 7702078,
+        "max": 7814465
+      },
+      "continuation_decode_ns": {
+        "trial_medians": [
+          4871634,
+          4645436,
+          4650392
+        ],
+        "median": 4650392,
+        "min": 4645436,
+        "max": 4871634
+      },
+      "sampling_ns": {
+        "trial_medians": [
+          3329284,
+          3247025,
+          3277347
+        ],
+        "median": 3277347,
+        "min": 3247025,
+        "max": 3329284
+      },
+      "tokenizer_decode_ns": {
+        "trial_medians": [
+          61460,
+          53391,
+          49213
+        ],
+        "median": 53391,
+        "min": 49213,
+        "max": 61460
+      },
+      "sink_ns": {
+        "trial_medians": [
+          950,
+          984,
+          971
+        ],
+        "median": 971,
+        "min": 950,
+        "max": 984
+      },
+      "checkpoint_observation_ns": {
+        "trial_medians": [
+          42356751,
+          42342091,
+          42186463
+        ],
+        "median": 42342091,
+        "min": 42186463,
+        "max": 42356751
+      },
+      "decode_observation_ns": {
+        "trial_medians": [
+          51300059,
+          52763943,
+          52684040
+        ],
+        "median": 52684040,
+        "min": 51300059,
+        "max": 52763943
+      },
+      "decode_resource_observation_ns": {
+        "trial_medians": [
+          29489386,
+          31241512,
+          30858072
+        ],
+        "median": 30858072,
+        "min": 29489386,
+        "max": 31241512
+      },
+      "token_io_observation_ns": {
+        "trial_medians": [
+          255822,
+          253222,
+          258878
+        ],
+        "median": 255822,
+        "min": 253222,
+        "max": 258878
+      },
+      "prompt_tokens_per_second": {
+        "trial_medians": [
+          79.1609734754218,
+          76.94149434939358,
+          77.7486213536713
+        ],
+        "median": 77.7486213536713,
+        "min": 76.94149434939358,
+        "max": 79.1609734754218
+      },
+      "generation_tokens_per_second": {
+        "trial_medians": [
+          37.12624142610061,
+          36.45514706803784,
+          36.73035287456057
+        ],
+        "median": 36.73035287456057,
+        "min": 36.45514706803784,
+        "max": 37.12624142610061
+      },
+      "decode_tokens_per_second": {
+        "trial_medians": [
+          72.80147728757711,
+          72.27416365602615,
+          72.76961141027508
+        ],
+        "median": 72.76961141027508,
+        "min": 72.27416365602615,
+        "max": 72.80147728757711
+      },
+      "observation_overhead_ns": {
+        "median": 95133670,
+        "min": 92300241,
+        "max": 96671267
+      },
+      "observation_overhead_share": {
+        "median": 0.7999618302094764,
+        "min": 0.7592218456586727,
+        "max": 0.8030930639692561
+      }
+    },
+    "threads4-performance": {
+      "architecture": "gptneox",
+      "threads_requested": 4,
+      "threads_effective": 4,
+      "observation_profile": "performance",
+      "token_ids": [
+        253,
+        5347,
+        273,
+        253
+      ],
+      "text": " the capital of the",
+      "prompt_tokenization_ns": {
+        "trial_medians": [
+          48639,
+          49116,
+          48902
+        ],
+        "median": 48902,
+        "min": 48639,
+        "max": 49116
+      },
+      "total_request_ns": {
+        "trial_medians": [
+          79255783,
+          81804560,
+          81421285
+        ],
+        "median": 81421285,
+        "min": 79255783,
+        "max": 81804560
+      },
+      "total_generation_ns": {
+        "trial_medians": [
+          69541428,
+          71268152,
+          71667256
+        ],
+        "median": 71268152,
+        "min": 69541428,
+        "max": 71667256
+      },
+      "prompt_processing_ns": {
+        "trial_medians": [
+          36684404,
+          37955235,
+          37718414
+        ],
+        "median": 37718414,
+        "min": 36684404,
+        "max": 37955235
+      },
+      "decode_ns": {
+        "trial_medians": [
+          31594168,
+          32277348,
+          33110168
+        ],
+        "median": 32277348,
+        "min": 31594168,
+        "max": 33110168
+      },
+      "prompt_decode_ns": {
+        "trial_medians": [
+          7308196,
+          7422988,
+          7220804
+        ],
+        "median": 7308196,
+        "min": 7220804,
+        "max": 7422988
+      },
+      "continuation_decode_ns": {
+        "trial_medians": [
+          4309857,
+          4367776,
+          4395038
+        ],
+        "median": 4367776,
+        "min": 4309857,
+        "max": 4395038
+      },
+      "sampling_ns": {
+        "trial_medians": [
+          3319128,
+          3288200,
+          3328873
+        ],
+        "median": 3319128,
+        "min": 3288200,
+        "max": 3328873
+      },
+      "tokenizer_decode_ns": {
+        "trial_medians": [
+          46533,
+          50045,
+          47472
+        ],
+        "median": 47472,
+        "min": 46533,
+        "max": 50045
+      },
+      "sink_ns": {
+        "trial_medians": [
+          920,
+          926,
+          969
+        ],
+        "median": 926,
+        "min": 920,
+        "max": 969
+      },
+      "checkpoint_observation_ns": {
+        "trial_medians": [
+          34013176,
+          36852787,
+          36298542
+        ],
+        "median": 36298542,
+        "min": 34013176,
+        "max": 36852787
+      },
+      "decode_observation_ns": {
+        "trial_medians": [
+          21857898,
+          21280179,
+          21923536
+        ],
+        "median": 21857898,
+        "min": 21280179,
+        "max": 21923536
+      },
+      "decode_resource_observation_ns": {
+        "trial_medians": [
+          0,
+          0,
+          0
+        ],
+        "median": 0,
+        "min": 0,
+        "max": 0
+      },
+      "token_io_observation_ns": {
+        "trial_medians": [
+          357590,
+          346843,
+          342416
+        ],
+        "median": 346843,
+        "min": 342416,
+        "max": 357590
+      },
+      "prompt_tokens_per_second": {
+        "trial_medians": [
+          136.29770296935996,
+          131.73413364454206,
+          132.56124714045507
+        ],
+        "median": 132.56124714045507,
+        "min": 131.73413364454206,
+        "max": 136.29770296935996
+      },
+      "generation_tokens_per_second": {
+        "trial_medians": [
+          57.5196701453988,
+          56.12605192849676,
+          55.813494519728785
+        ],
+        "median": 56.12605192849676,
+        "min": 55.813494519728785,
+        "max": 57.5196701453988
+      },
+      "decode_tokens_per_second": {
+        "trial_medians": [
+          94.9542333255935,
+          92.94443892974107,
+          90.60660761370949
+        ],
+        "median": 92.94443892974107,
+        "min": 90.60660761370949,
+        "max": 94.9542333255935
+      },
+      "observation_overhead_ns": {
+        "median": 57700913,
+        "min": 55389939,
+        "max": 60154801
+      },
+      "observation_overhead_share": {
+        "median": 0.7137187046560718,
+        "min": 0.7090439384381174,
+        "max": 0.7197957179893151
+      }
+    }
+  },
+  "comparison": {
+    "threads1": {
+      "full_total_request_ms": 121.27959,
+      "performance_total_request_ms": 89.222349,
+      "total_request_reduction_percent": 26.43251102679355,
+      "full_generation_tps": 35.71300482910358,
+      "performance_generation_tps": 50.153326241318645,
+      "generation_tps_increase_percent": 40.43435012348,
+      "full_decode_tps": 70.95005553615597,
+      "performance_decode_tps": 85.18350728042141,
+      "full_observation_overhead_ms": 84.16199,
+      "performance_observation_overhead_ms": 52.780958,
+      "observation_overhead_reduction_percent": 37.286466253946706,
+      "full_decode_observation_ms": 45.791299,
+      "performance_decode_observation_ms": 20.240103,
+      "full_decode_resource_ms": 25.297921,
+      "performance_decode_resource_ms": 0.0
+    },
+    "threads2": {
+      "full_total_request_ms": 117.049648,
+      "performance_total_request_ms": 81.925232,
+      "total_request_reduction_percent": 30.008134667777895,
+      "full_generation_tps": 37.1812545165348,
+      "performance_generation_tps": 55.136441257821566,
+      "generation_tps_increase_percent": 48.29096536616846,
+      "full_decode_tps": 73.19887935443664,
+      "performance_decode_tps": 91.90871797693471,
+      "full_observation_overhead_ms": 89.671652,
+      "performance_observation_overhead_ms": 55.571113,
+      "observation_overhead_reduction_percent": 38.02822657934305,
+      "full_decode_observation_ms": 49.412613,
+      "performance_decode_observation_ms": 21.048135,
+      "full_decode_resource_ms": 28.07677,
+      "performance_decode_resource_ms": 0.0
+    },
+    "threads4": {
+      "full_total_request_ms": 118.621456,
+      "performance_total_request_ms": 81.421285,
+      "total_request_reduction_percent": 31.360406670442487,
+      "full_generation_tps": 36.73035287456057,
+      "performance_generation_tps": 56.12605192849676,
+      "generation_tps_increase_percent": 52.80564311531468,
+      "full_decode_tps": 72.76961141027508,
+      "performance_decode_tps": 92.94443892974107,
+      "full_observation_overhead_ms": 95.13367,
+      "performance_observation_overhead_ms": 57.700913,
+      "observation_overhead_reduction_percent": 39.34753804830614,
+      "full_decode_observation_ms": 52.68404,
+      "performance_decode_observation_ms": 21.857898,
+      "full_decode_resource_ms": 30.858072,
+      "performance_decode_resource_ms": 0.0
+    }
+  }
+}
