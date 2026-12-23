@@ -33,6 +33,7 @@ use crate::budget_coordination::{
     BudgetCoordinationError, BudgetCoordinator, HostDeviceBudgetSnapshot,
 };
 use crate::context_config::{FlashAttentionMode, KvCacheType};
+use crate::cuda_dynamic_expert::CudaDynamicExpertResidualState;
 use crate::cuda_dynamic_expert::{
     verify_cuda_dynamic_bridge_model, CudaDynamicExpertBridge, CudaDynamicExpertEvidenceSnapshot,
     CudaDynamicExpertStats, ProviderExpertTransferPolicy, CUDA_DYNAMIC_EXPERT_SCHEMA_VERSION,
@@ -56,8 +57,8 @@ use crate::expert_boundary::{
 };
 use crate::expert_cache::{ExpertCacheConfig, PrefetchConfig};
 use crate::forgecore::{
-    ForgeCoreContextOptions, ForgeCoreContinuousStep, ForgeCoreModel, ForgeCoreModelOptions,
-    ForgeCoreSession,
+    provider_process_safety_observation, ForgeCoreContextOptions, ForgeCoreContinuousStep,
+    ForgeCoreModel, ForgeCoreModelOptions, ForgeCoreSession, ProviderSafetyObservation,
 };
 use crate::gpu_admission::{
     evaluate_gpu_paged_kv_admission, reject_admission_without_runtime, GpuAdmissionContext,
@@ -449,6 +450,12 @@ pub struct ServiceUnloadReport {
     pub notes: Vec<String>,
     #[serde(default)]
     pub gpu_execution_residency_before_unload: Option<GpuExecutionResidencyReport>,
+    #[serde(default)]
+    pub provider_safety_before_unload: Option<ProviderSafetyObservation>,
+    #[serde(default)]
+    pub provider_safety_after_unload: Option<ProviderSafetyObservation>,
+    #[serde(default)]
+    pub cuda_dynamic_expert_residual_state: Option<CudaDynamicExpertResidualState>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -626,6 +633,10 @@ pub struct ServiceStatus {
     pub rss_bytes: Option<u64>,
     #[serde(default)]
     pub n3_experiment_authorization: Option<N3ExperimentAuthorization>,
+    /// Provider-owned safety/quarantine observation (context/model/process).
+    /// Read-only provider facts; never inferred from plan configuration.
+    #[serde(default)]
+    pub provider_safety: ProviderSafetyObservation,
     pub errors: Vec<String>,
 }
 
@@ -1775,6 +1786,30 @@ fn update_bounded_peaks(report: &mut BoundedGenerationReport) {
     );
 }
 
+/// RAMforge-owned handling for a provider decode error on a legacy (non-
+/// bounded) generation path. If the provider's R15 safety observation reports
+/// quarantine/recovery requirements, the service transitions to `Failed` and
+/// leaves the unsafe context for explicit recovery/unload; otherwise the KV
+/// cache is cleared and the context remains reusable.
+fn legacy_provider_decode_failure(
+    session: &mut ForgeCoreSession,
+    error: String,
+) -> (ServiceState, String) {
+    let safety = session.provider_safety_observation();
+    if safety.requires_recovery() {
+        (
+            ServiceState::Failed,
+            format!(
+                "{error}; provider safety requires context recovery/unload: {}",
+                safety.summary()
+            ),
+        )
+    } else {
+        session.clear_kv();
+        (ServiceState::Ready, error)
+    }
+}
+
 fn bounded_stop_for_service_error(error: &ServiceError) -> GenerationStopReason {
     match error {
         ServiceError::UnsupportedExecution(_) => GenerationStopReason::Unsupported,
@@ -2049,7 +2084,7 @@ impl InferenceService {
         let gpu_policy = self.gpu_execution_policy.as_ref();
         let gpu_admission = self.gpu_execution_admission();
         let gpu_residency = self.current_gpu_execution_residency();
-        ExecutionConfigurationSummary {
+        let mut summary = ExecutionConfigurationSummary {
             schema_version: PERFORMANCE_SCHEMA_VERSION,
             model_path: plan.model_path.clone(),
             model_fingerprint: plan.model_fingerprint.clone(),
@@ -2103,8 +2138,106 @@ impl InferenceService {
             host_resident_routed_expert_bytes: gpu_residency
                 .as_ref()
                 .map(|residency| residency.host_resident_routed_expert_bytes),
+            requested_layer_selection_mode: gpu_policy
+                .map(|policy| policy.layer_selection_mode.label().to_string()),
+            gpu_policy_safety_headroom_bytes: gpu_policy.map(|policy| policy.safety_headroom_bytes),
+            gpu_policy_expert_device_budget_bytes: gpu_policy
+                .map(|policy| policy.expert_device_budget_bytes),
+            gpu_policy_expert_host_cache_bytes: gpu_policy
+                .map(|policy| policy.expert_host_cache_bytes),
+            gpu_policy_expert_host_staging_bytes: gpu_policy
+                .map(|policy| policy.expert_host_staging_bytes),
+            gpu_policy_host_runtime_allowance_bytes: gpu_policy
+                .map(|policy| policy.host_runtime_allowance_bytes),
+            gpu_policy_context_compute_allowance_bytes: gpu_policy
+                .map(|policy| policy.context_compute_allowance_bytes),
+            gpu_policy_max_pending_expert_transfers: gpu_policy
+                .map(|policy| policy.max_pending_expert_transfers),
+            gpu_policy_moe_cache_cpu_share: gpu_policy.map(|policy| policy.moe_cache_cpu_share),
+            gpu_admitted_model_bytes: gpu_admission.map(|decision| decision.projected_model_bytes),
+            gpu_admitted_model_bytes_before_host_residency: gpu_admission
+                .map(|decision| decision.projected_model_bytes_before_host_residency),
+            gpu_admitted_context_state_bytes: gpu_admission
+                .map(|decision| decision.projected_context_state_bytes),
+            gpu_admitted_device_context_state_bytes: gpu_admission
+                .map(|decision| decision.projected_device_context_state_bytes),
+            gpu_admitted_host_context_state_bytes: gpu_admission
+                .map(|decision| decision.projected_host_context_state_bytes),
+            gpu_admitted_compute_bytes: gpu_admission
+                .map(|decision| decision.projected_compute_bytes),
+            gpu_admitted_total_device_bytes: gpu_admission
+                .map(|decision| decision.projected_total_device_bytes),
+            gpu_admitted_moe_cache_bytes: gpu_admission
+                .map(|decision| decision.projected_moe_cache_bytes),
+            gpu_admitted_moe_cache_required_bytes: gpu_admission
+                .map(|decision| decision.moe_cache_required_bytes),
+            gpu_admitted_max_prefill_ubatch_tokens: gpu_admission
+                .and_then(|decision| decision.max_prefill_ubatch_tokens),
+            gpu_admitted_context_state_placement: gpu_admission
+                .map(|decision| decision.context_state_placement.label().to_string()),
+            gpu_admitted_device_free_bytes: gpu_admission
+                .and_then(|decision| decision.device_free_bytes),
+            gpu_admitted_device_remaining_bytes: gpu_admission
+                .and_then(|decision| decision.device_remaining_after_admission_bytes),
+            gpu_admitted_host_required_bytes: gpu_admission
+                .map(|decision| decision.host_required_bytes),
+            gpu_admitted_host_available_bytes: gpu_admission
+                .and_then(|decision| decision.host_available_bytes),
+            gpu_admitted_host_remaining_bytes: gpu_admission
+                .and_then(|decision| decision.host_remaining_after_admission_bytes),
+            gpu_admitted_safety_headroom_bytes: gpu_admission
+                .map(|decision| decision.safety_headroom_bytes),
+            gpu_admitted_expert_device_budget_bytes: gpu_admission
+                .map(|decision| decision.expert_device_budget_bytes),
+            gpu_admitted_expert_host_cache_bytes: gpu_admission
+                .map(|decision| decision.host_expert_cache_bytes),
+            gpu_admitted_expert_host_staging_bytes: gpu_admission
+                .map(|decision| decision.host_expert_staging_bytes),
+            gpu_admitted_host_runtime_allowance_bytes: gpu_admission
+                .map(|decision| decision.host_runtime_allowance_bytes),
+            gpu_admitted_host_cache_workspace_bytes: gpu_admission
+                .map(|decision| decision.host_cache_workspace_bytes),
+            observed_gpu_model_bytes: gpu_residency
+                .as_ref()
+                .map(|residency| residency.observed_gpu_model_bytes),
+            observed_gpu_context_bytes: gpu_residency
+                .as_ref()
+                .map(|residency| residency.observed_gpu_context_bytes),
+            observed_gpu_compute_bytes: gpu_residency
+                .as_ref()
+                .map(|residency| residency.observed_gpu_compute_bytes),
+            observed_gpu_total_bytes: gpu_residency
+                .as_ref()
+                .map(|residency| residency.observed_gpu_total_bytes),
+            observed_gpu_host_context_bytes: gpu_residency
+                .as_ref()
+                .map(|residency| residency.observed_gpu_host_context_bytes),
+            observed_gpu_host_compute_bytes: gpu_residency
+                .as_ref()
+                .map(|residency| residency.observed_gpu_host_compute_bytes),
+            host_resident_routed_layer_count: gpu_admission
+                .map(|decision| decision.host_resident_routed_layer_count),
+            host_resident_routed_layers: gpu_residency
+                .as_ref()
+                .and_then(|residency| residency.host_resident_experts.as_ref())
+                .map(|report| report.offloaded_routed_layers.clone())
+                .unwrap_or_default(),
+            host_resident_experts_verified: gpu_residency
+                .as_ref()
+                .and_then(|residency| residency.host_resident_experts.as_ref())
+                .map(|report| report.verified),
+            dynamic_expert_stats_present: gpu_residency
+                .as_ref()
+                .map(|residency| residency.dynamic_expert_stats.is_some()),
+            layer_devices: status.layer_devices.clone(),
+            gpu_placement_verified: None,
+            gpu_strategy_native_verified: None,
+            gpu_residency_verified: None,
+            verification_issues: Vec::new(),
             notes,
-        }
+        };
+        crate::execution_policy::apply_execution_configuration_verification(self, &mut summary);
+        summary
     }
 
     /// Generic execution-strategy policy report: requested/admitted/effective
@@ -2606,7 +2739,7 @@ impl InferenceService {
         }
         if let Some(policy) = self.gpu_execution_policy.as_ref() {
             notes.push(format!(
-                "GPU policy: safety_headroom_bytes={} expert_device_budget_bytes={} expert_host_cache_bytes={} expert_host_staging_bytes={} host_runtime_allowance_bytes={} context_compute_allowance_bytes={} max_pending_expert_transfers={} require_expert_residency={} expert_residency_strategy={} moe_cache_bytes={} moe_cache_cpu_share={}",
+                "GPU policy: safety_headroom_bytes={} expert_device_budget_bytes={} expert_host_cache_bytes={} expert_host_staging_bytes={} host_runtime_allowance_bytes={} context_compute_allowance_bytes={} max_pending_expert_transfers={} require_expert_residency={} expert_residency_strategy={} moe_cache_bytes={} moe_cache_cpu_share={} layer_selection_mode={}",
                 policy.safety_headroom_bytes,
                 policy.expert_device_budget_bytes,
                 policy.expert_host_cache_bytes,
@@ -2617,7 +2750,8 @@ impl InferenceService {
                 policy.require_expert_residency,
                 policy.expert_residency_strategy.label(),
                 policy.moe_cache_bytes,
-                policy.moe_cache_cpu_share
+                policy.moe_cache_cpu_share,
+                policy.layer_selection_mode.label()
             ));
         }
         GpuExecutionContract {
@@ -2852,6 +2986,23 @@ impl InferenceService {
 
     pub fn gpu_execution_residency(&self) -> Option<&GpuExecutionResidencyReport> {
         self.gpu_execution_residency.as_ref()
+    }
+
+    /// Adapter-boundary native decode-batch call counters for the current
+    /// session (successes, failures). `None` when no context/session exists.
+    pub fn native_decode_statistics(&self) -> Option<(u64, u64)> {
+        self.session
+            .as_ref()
+            .map(ForgeCoreSession::decode_statistics)
+    }
+
+    /// Provider context lifetime identifiers `(context_id, execution_generation)`
+    /// for the current native context, when available.
+    pub fn session_lifetime_observation(&self) -> Option<(u64, u64)> {
+        self.session
+            .as_ref()
+            .and_then(|session| session.lifetime_state().ok())
+            .map(|state| (state.context_id, state.execution_generation))
     }
 
     pub fn native_kv_state_cache(&self) -> Option<&Arc<NativeKvStateCache>> {
@@ -5366,8 +5517,29 @@ impl InferenceService {
             context_id,
             rss_bytes: process_rss(),
             n3_experiment_authorization: self.n3_experiment_authorization.clone(),
+            provider_safety: self.provider_safety_observation(),
             errors: self.errors.clone(),
         }
+    }
+
+    /// Provider-owned safety observation for the current session/model plus
+    /// process-wide latch. Falls back to the process latch when no model is
+    /// loaded, so diagnostics always distinguish unavailable scope from healthy
+    /// scope via the optional fields.
+    pub fn provider_safety_observation(&self) -> ProviderSafetyObservation {
+        if let Some(session) = self.session.as_ref() {
+            return session.provider_safety_observation();
+        }
+        if let Some(model) = self.model.as_ref() {
+            return model.provider_safety_observation();
+        }
+        provider_process_safety_observation()
+    }
+
+    pub fn cuda_dynamic_expert_residual_state(&self) -> Option<CudaDynamicExpertResidualState> {
+        self.cuda_dynamic_expert_boundary
+            .as_ref()
+            .map(|bridge| bridge.residual_state())
     }
 
     /// Point-in-time device and native buffer observability. Device values are
@@ -6588,6 +6760,25 @@ impl InferenceService {
         }
         // New session/context means a new KV epoch.
         self.prefix_cache = None;
+        // Provider safety is a live observation: refuse a replacement context
+        // fail-closed before any previous context is dropped or native work is
+        // started. A previous context that cannot be destroyed cleanly or a
+        // quarantined model/process latch requires explicit unload/restart.
+        let safety_before = self.provider_safety_observation();
+        let previous_context_present = self.session.is_some();
+        if safety_before.requires_process_restart()
+            || safety_before.blocks_new_context()
+            || (previous_context_present
+                && (safety_before.context_can_destroy_cleanly != Some(true)
+                    || (safety_before.context_id.is_some()
+                        && !safety_before.context_observation_available())))
+        {
+            self.state = ServiceState::Failed;
+            return Err(ServiceError::Execution(format!(
+                "provider safety blocks new context: {}",
+                safety_before.summary()
+            )));
+        }
         // A pending double buffer owns device allocations and an in-flight
         // transfer; complete and discard it before dropping the context.
         let _ = self.abort_staged_pipeline();
@@ -6598,6 +6789,26 @@ impl InferenceService {
         // contexts are not held simultaneously during a benchmark reset.
         self.session = None;
         self.draft_session = None;
+        let bridge_residual = self
+            .cuda_dynamic_expert_boundary
+            .as_ref()
+            .and_then(|bridge| bridge.is_clean_for_new_context().err());
+        if let Some(residual) = bridge_residual {
+            let detail = format!(
+                "CUDA dynamic expert bridge retained residual state after previous context: {}",
+                residual.summary()
+            );
+            self.state = ServiceState::Failed;
+            if let Some(decision) = self.gpu_execution_admission.clone() {
+                let rejected = decision
+                    .with_rejection(GpuExecutionRejectionCode::DynamicExpertSetupFailed, detail);
+                self.gpu_execution_admission = Some(rejected.clone());
+                return Err(ServiceError::GpuExecutionAdmissionRejected(Box::new(
+                    rejected,
+                )));
+            }
+            return Err(ServiceError::Execution(detail));
+        }
         if self.bounded_cpu_policy.is_some() {
             let Some(decision) = self.evaluate_bounded_cpu_now() else {
                 return Err(ServiceError::InvalidState {
@@ -7126,13 +7337,45 @@ impl InferenceService {
                 actual: self.state,
             });
         }
+        let safety = self.provider_safety_observation();
+        let context_present = safety.context_id.is_some();
+        let context_observation_ok = !context_present
+            || (safety.context_observation_available()
+                && safety.context_can_destroy_cleanly == Some(true));
+        if safety.requires_process_restart()
+            || safety.blocks_new_context()
+            || !context_observation_ok
+        {
+            self.state = ServiceState::Failed;
+            return Err(ServiceError::Execution(format!(
+                "provider safety refuses in-place context recovery: {}; unload/reload or restart the process as required",
+                safety.summary()
+            )));
+        }
         self.prefix_cache = None;
         let _ = self.abort_staged_pipeline();
         let _ = self.cleanup_cuda_paged_kv_attachment()?;
         self.session = None;
         self.draft_session = None;
+        let bridge_residual = self
+            .cuda_dynamic_expert_boundary
+            .as_ref()
+            .and_then(|bridge| bridge.is_clean_for_new_context().err());
+        if let Some(residual) = bridge_residual {
+            self.state = ServiceState::Failed;
+            return Err(ServiceError::Execution(format!(
+                "CUDA dynamic expert bridge retained residual state; context recovery refused: {}",
+                residual.summary()
+            )));
+        }
         self.state = ServiceState::ModelLoaded;
-        self.create_session()
+        match self.create_session() {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                self.state = ServiceState::Failed;
+                Err(error)
+            }
+        }
     }
 
     /// Prepare a double-buffered pipeline replacement. Allocates the complete
@@ -8852,9 +9095,18 @@ impl InferenceService {
         macro_rules! fail_after_decode {
             ($stop:expr, $error:expr, $state:expr) => {{
                 let message: String = $error;
-                session.clear_kv();
+                let requested_state: ServiceState = $state;
+                let provider_safety = session.provider_safety_observation();
+                let provider_requires_recovery = provider_safety.requires_recovery();
+                if !provider_requires_recovery {
+                    session.clear_kv();
+                }
                 self.prefix_cache = None;
-                self.state = $state;
+                self.state = if provider_requires_recovery {
+                    ServiceState::Failed
+                } else {
+                    requested_state
+                };
                 report.stop_reason = $stop;
                 report.outcome = GenerationOutcome::Failed;
                 report.error = Some(message.clone());
@@ -8866,11 +9118,17 @@ impl InferenceService {
                 report.partial_token_ids = token_ids.clone();
                 report.partial_text = Some(text.clone());
                 report.state_after = self.state;
-                report.context_disposition = if $state == ServiceState::Failed {
+                report.context_disposition = if self.state == ServiceState::Failed {
                     GenerationContextDisposition::ServiceFailed
                 } else {
                     GenerationContextDisposition::ReusableAfterKvClear
                 };
+                if provider_requires_recovery {
+                    report.warnings.push(format!(
+                        "provider safety requires context replacement/process restart: {}",
+                        provider_safety.summary()
+                    ));
+                }
                 report
                     .resource_observations
                     .push(capture_generation_resource_observation(
@@ -9725,9 +9983,11 @@ impl InferenceService {
                     if let Err(error) =
                         session.decode_tokens(&prompt_tokens[reused..last_index], reused as u32)
                     {
-                        self.state = ServiceState::Ready;
+                        let (state, message) =
+                            legacy_provider_decode_failure(session, error.to_string());
+                        self.state = state;
                         self.prefix_cache = None;
-                        return Err(ServiceError::Execution(error.to_string()));
+                        return Err(ServiceError::Execution(message));
                     }
                     session.synchronize();
                 }
@@ -9740,18 +10000,28 @@ impl InferenceService {
                 match session.decode_tokens(&prompt_tokens[last_index..], last_index as u32) {
                     Ok(logits) => logits,
                     Err(error) => {
-                        self.state = ServiceState::Ready;
+                        let (state, message) =
+                            legacy_provider_decode_failure(session, error.to_string());
+
+                        self.state = state;
+
                         self.prefix_cache = None;
-                        return Err(ServiceError::Execution(error.to_string()));
+
+                        return Err(ServiceError::Execution(message));
                     }
                 }
             } else {
                 match session.decode_tokens(&prompt_tokens[reused..], reused as u32) {
                     Ok(logits) => logits,
                     Err(error) => {
-                        self.state = ServiceState::Ready;
+                        let (state, message) =
+                            legacy_provider_decode_failure(session, error.to_string());
+
+                        self.state = state;
+
                         self.prefix_cache = None;
-                        return Err(ServiceError::Execution(error.to_string()));
+
+                        return Err(ServiceError::Execution(message));
                     }
                 }
             }
@@ -9759,9 +10029,14 @@ impl InferenceService {
             match session.decode_tokens(&prompt_tokens[reused..], reused as u32) {
                 Ok(logits) => logits,
                 Err(error) => {
-                    self.state = ServiceState::Ready;
+                    let (state, message) =
+                        legacy_provider_decode_failure(session, error.to_string());
+
+                    self.state = state;
+
                     self.prefix_cache = None;
-                    return Err(ServiceError::Execution(error.to_string()));
+
+                    return Err(ServiceError::Execution(message));
                 }
             }
         };
@@ -9865,8 +10140,11 @@ impl InferenceService {
             logits = match session.decode_tokens(&[next], next_position) {
                 Ok(logits) => logits,
                 Err(error) => {
-                    self.state = ServiceState::Ready;
-                    return Err(ServiceError::Execution(error.to_string()));
+                    let (state, message) =
+                        legacy_provider_decode_failure(session, error.to_string());
+                    self.state = state;
+                    self.prefix_cache = None;
+                    return Err(ServiceError::Execution(message));
                 }
             };
             session.synchronize();
@@ -10032,9 +10310,23 @@ impl InferenceService {
         self.prefix_cache = None;
         session.clear_kv();
         let mut steps = Vec::with_capacity(continuation_tokens.len() + 1);
-        let logits = session
-            .decode_tokens(&prompt_tokens, 0)
-            .map_err(|error| ServiceError::Execution(error.to_string()))?;
+        let logits = match session.decode_tokens(&prompt_tokens, 0) {
+            Ok(logits) => logits,
+            Err(error) => {
+                let safety = session.provider_safety_observation();
+                let requires_recovery = safety.requires_recovery();
+                if requires_recovery {
+                    self.state = ServiceState::Failed;
+                    return Err(ServiceError::Execution(format!(
+                        "contiguous probe prompt decode failed: {error}; provider safety requires context recovery/unload: {}",
+                        safety.summary()
+                    )));
+                }
+                session.clear_kv();
+                self.state = ServiceState::Ready;
+                return Err(ServiceError::Execution(error.to_string()));
+            }
+        };
         session.synchronize();
         steps.push(LogitProbeStep {
             label: "prompt".to_string(),
@@ -10044,9 +10336,25 @@ impl InferenceService {
         });
         for (index, token) in continuation_tokens.iter().enumerate() {
             let position = (prompt_len + index) as u32;
-            let logits = session
-                .decode_tokens(&[*token], position)
-                .map_err(|error| ServiceError::Execution(error.to_string()))?;
+            let logits = match session.decode_tokens(&[*token], position) {
+                Ok(logits) => logits,
+                Err(error) => {
+                    let safety = session.provider_safety_observation();
+                    let requires_recovery = safety.requires_recovery();
+                    if requires_recovery {
+                        self.state = ServiceState::Failed;
+                        return Err(ServiceError::Execution(format!(
+                            "contiguous probe continuation decode at position {position} failed: {error}; provider safety requires context recovery/unload: {}",
+                            safety.summary()
+                        )));
+                    }
+                    session.clear_kv();
+                    self.state = ServiceState::Ready;
+                    return Err(ServiceError::Execution(format!(
+                        "contiguous probe continuation decode at position {position} failed: {error}"
+                    )));
+                }
+            };
             session.synchronize();
             steps.push(LogitProbeStep {
                 label: format!("next{}", index + 1),
@@ -10184,9 +10492,19 @@ impl InferenceService {
             Ok(logits) => logits,
             Err(error) => {
                 let suffix = cleanup_cuda_paged_kv_probe_error(session, attachment);
-                return Err(ServiceError::Execution(format!(
-                    "paged prompt decode failed: {error}; {suffix}"
-                )));
+                let safety = session.provider_safety_observation();
+                let requires_recovery = safety.requires_recovery();
+                if requires_recovery {
+                    self.state = ServiceState::Failed;
+                }
+                return Err(ServiceError::Execution(if requires_recovery {
+                    format!(
+                        "paged prompt decode failed: {error}; {suffix}; provider safety requires context recovery/unload: {}",
+                        safety.summary()
+                    )
+                } else {
+                    format!("paged prompt decode failed: {error}; {suffix}")
+                }));
             }
         };
         session.synchronize();
@@ -10242,9 +10560,19 @@ impl InferenceService {
                 Ok(logits) => logits,
                 Err(error) => {
                     let suffix = cleanup_cuda_paged_kv_probe_error(session, attachment);
-                    return Err(ServiceError::Execution(format!(
-                        "paged decode failed at position {committed}: {error}; {suffix}"
-                    )));
+                    let safety = session.provider_safety_observation();
+                    let requires_recovery = safety.requires_recovery();
+                    if requires_recovery {
+                        self.state = ServiceState::Failed;
+                    }
+                    return Err(ServiceError::Execution(if requires_recovery {
+                        format!(
+                            "paged decode failed at position {committed}: {error}; {suffix}; provider safety requires context recovery/unload: {}",
+                            safety.summary()
+                        )
+                    } else {
+                        format!("paged decode failed at position {committed}: {error}; {suffix}")
+                    }));
                 }
             };
             session.synchronize();
@@ -10437,6 +10765,18 @@ impl InferenceService {
                 );
                 if let Some(report) = report {
                     self.last_cuda_paged_kv_cleanup = Some(report);
+                }
+                let safety = session.provider_safety_observation();
+                if safety.requires_recovery() {
+                    self.state = ServiceState::Failed;
+                    self.prefix_cache = None;
+                    return Err(append_error_context(
+                        error,
+                        format!(
+                            "provider safety requires context recovery/unload: {}",
+                            safety.summary()
+                        ),
+                    ));
                 }
                 self.state = ServiceState::Ready;
                 return Err(error);
@@ -10641,6 +10981,18 @@ impl InferenceService {
                     );
                     if let Some(report) = report {
                         self.last_cuda_paged_kv_cleanup = Some(report);
+                    }
+                    let safety = session.provider_safety_observation();
+                    if safety.requires_recovery() {
+                        self.state = ServiceState::Failed;
+                        self.prefix_cache = None;
+                        return Err(append_error_context(
+                            error,
+                            format!(
+                                "provider safety requires context recovery/unload: {}",
+                                safety.summary()
+                            ),
+                        ));
                     }
                     self.state = ServiceState::Ready;
                     return Err(error);
@@ -10998,7 +11350,16 @@ impl InferenceService {
             }
         }
         let total_ns = started.elapsed().as_nanos() as u64;
-        self.state = ServiceState::Ready;
+        let target_safety = target.provider_safety_observation();
+        let draft_safety = draft.provider_safety_observation();
+        let provider_requires_recovery =
+            target_safety.requires_recovery() || draft_safety.requires_recovery();
+        let provider_safety_summary = target_safety.summary();
+        self.state = if provider_requires_recovery {
+            ServiceState::Failed
+        } else {
+            ServiceState::Ready
+        };
         let output = match result {
             Ok(output) => output,
             Err(error) => {
@@ -11010,6 +11371,12 @@ impl InferenceService {
                 }
                 if let Some(error) = sink_error {
                     return Err(ServiceError::Sink(error));
+                }
+                if provider_requires_recovery {
+                    self.prefix_cache = None;
+                    return Err(ServiceError::Execution(format!(
+                        "{error}; provider safety requires context recovery/unload: {provider_safety_summary}"
+                    )));
                 }
                 return Err(ServiceError::Execution(error.to_string()));
             }
@@ -11166,6 +11533,7 @@ impl InferenceService {
     pub fn unload_with_report(&mut self) -> ServiceUnloadReport {
         let previous_state = self.state;
         let errors_before = self.errors.len();
+        let provider_safety_before_unload = Some(self.provider_safety_observation());
         let mut gpu_residency_before_unload = self.current_gpu_execution_residency();
         let context_lifetime = self
             .session
@@ -11228,33 +11596,32 @@ impl InferenceService {
         self.bounded_cpu_residency = None;
         self.bounded_cpu_requirements = None;
         self.bounded_cpu_model_profile = None;
-        if self.gpu_execution_policy.is_some() {
-            if let Some(bridge) = self.cuda_dynamic_expert_boundary.take() {
-                let stats = bridge.stats();
-                if let Some(report) = gpu_residency_before_unload.as_mut() {
-                    report.dynamic_expert_stats = serde_json::to_value(&stats).ok();
-                }
-                if stats.active_windows != 0
-                    || stats.pending_releases != 0
-                    || stats.device_bytes_outstanding != 0
-                    || stats.host_staging_bytes_outstanding != 0
-                    || stats.provider_async_staging_bytes_outstanding != 0
-                {
-                    self.errors.push(format!(
-                        "GPU dynamic expert bridge retained residual state after unload: active_windows={} pending_releases={} device_bytes_outstanding={} host_staging_bytes_outstanding={} provider_staging_outstanding={}",
-                        stats.active_windows,
-                        stats.pending_releases,
-                        stats.device_bytes_outstanding,
-                        stats.host_staging_bytes_outstanding,
-                        stats.provider_async_staging_bytes_outstanding
-                    ));
-                }
-                if let Err(error) = bridge.close() {
-                    self.errors.push(format!(
-                        "close GPU dynamic expert bridge during unload: {error}"
-                    ));
-                }
+        let mut cuda_dynamic_expert_residual_state = None;
+        if let Some(bridge) = self.cuda_dynamic_expert_boundary.take() {
+            let stats = bridge.stats();
+            if let Some(report) = gpu_residency_before_unload.as_mut() {
+                report.dynamic_expert_stats = serde_json::to_value(&stats).ok();
             }
+            let residual = CudaDynamicExpertResidualState::from_stats(&stats);
+            if !residual.is_clean() {
+                self.errors.push(format!(
+                    "GPU dynamic expert bridge retained residual state after unload: {}",
+                    residual.summary()
+                ));
+            }
+            if let Err(error) = bridge.close() {
+                self.errors.push(format!(
+                    "close GPU dynamic expert bridge during unload: {error}"
+                ));
+            }
+            let after_close = CudaDynamicExpertResidualState::from_stats(&bridge.stats());
+            if !after_close.is_clean() {
+                self.errors.push(format!(
+                    "GPU dynamic expert bridge retained residual state after close: {}",
+                    after_close.summary()
+                ));
+            }
+            cuda_dynamic_expert_residual_state = Some(after_close);
         }
         self.gpu_execution_admission = None;
         self.gpu_execution_residency = None;
@@ -11305,6 +11672,9 @@ impl InferenceService {
                 "no RSS baseline forcing or allocator trimming is performed".to_string(),
             ],
             gpu_execution_residency_before_unload: gpu_residency_before_unload,
+            provider_safety_before_unload,
+            provider_safety_after_unload: Some(self.provider_safety_observation()),
+            cuda_dynamic_expert_residual_state,
         };
         self.last_unload_report = Some(report.clone());
         report
@@ -11323,6 +11693,13 @@ impl Drop for InferenceService {
         let _ = self.abort_staged_pipeline();
         if self.cuda_paged_kv.is_some() && self.cleanup_cuda_paged_kv_attachment().is_err() {
             self.force_finalize_cuda_paged_kv_unload();
+        }
+        // Drop native session/model ownership before closing the bridge so the
+        // provider demand handler is detached before resource teardown.
+        self.session = None;
+        self.draft_session = None;
+        if let Some(bridge) = self.cuda_dynamic_expert_boundary.take() {
+            let _ = bridge.close();
         }
     }
 }

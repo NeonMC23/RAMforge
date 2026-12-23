@@ -6968,6 +6968,9 @@ fn run_service_stdio(
                 .checked_mul(1024 * 1024)
                 .ok_or_else(|| anyhow::anyhow!("--gpu-moe-cache-mib value overflows bytes"))?;
         }
+        if gpu_auto_layers {
+            policy.layer_selection_mode = ramforge_runtime::GpuLayerSelectionMode::Auto;
+        }
         policy
             .validate()
             .map_err(|error| anyhow::anyhow!("invalid GPU/MoE policy: {error}"))?;

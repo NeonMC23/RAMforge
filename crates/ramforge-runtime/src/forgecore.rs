@@ -19,8 +19,8 @@ use forge_core::{
     FlashAttnType, GpuBuffer, GpuDeviceId, GpuError, GpuExpertBufferDescriptor,
     GpuExpertDemandHandler, GpuLayers, GpuPagedKvBlockDescriptor, GpuPagedKvBlockObservation,
     GpuPagedKvCopyOperation, GpuPagedKvCowDestination, GpuPagedKvCowReport, GpuPagedKvLayout,
-    GpuPagedKvSequenceObservation, GpuPagedKvState, GpuRuntime, GpuStream, Model,
-    ModelExpertInfo, ModelLifetimeState, ModelLoadMode, ModelOptions, NativeStreamingLease,
+    GpuPagedKvSequenceObservation, GpuPagedKvState, GpuRuntime, GpuStream, Model, ModelExpertInfo,
+    ModelLifetimeState, ModelLoadMode, ModelOptions, NativeStreamingLease,
     NativeStreamingObservation, NativeStreamingOperationLease, NativeStreamingReleaseCompletion,
     NativeStreamingReleaseOutcome, NativeStreamingResourceRef, NativeStreamingState,
     NodeDispatchEvent, NodeDispatchOptions, NodeDispatchSummary, PageReleaseResult, ResidencyError,
@@ -114,6 +114,189 @@ pub struct ForgeCoreTokenizerInfo {
     pub mask_id: Option<u32>,
 }
 
+/// RAMforge-owned serializable mirror of the pinned provider's R15 safety
+/// observations (context, model and process scopes). The provider owns the
+/// underlying health/quarantine state; this snapshot only translates it into
+/// generic diagnostics and fail-closed decisions without inventing recovery.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, Default)]
+pub struct ProviderSafetyObservation {
+    pub context_id: Option<u64>,
+    pub context_health: Option<String>,
+    pub context_recovery: Option<String>,
+    pub context_fault_epoch: Option<u64>,
+    pub context_failure: Option<String>,
+    pub quarantined_gpu_scopes: Option<u32>,
+    pub context_can_decode: Option<bool>,
+    pub context_can_destroy_cleanly: Option<bool>,
+    pub context_failures_observed: Option<u64>,
+    pub context_operations_retained: Option<u64>,
+    pub context_resources_quarantined: Option<u64>,
+    pub model_instance_id: Option<u64>,
+    pub model_health: Option<String>,
+    pub model_recovery: Option<String>,
+    pub model_fault_epoch: Option<u64>,
+    pub model_failure: Option<String>,
+    pub quarantined_contexts: Option<u32>,
+    pub model_can_open_context: Option<bool>,
+    pub model_can_mutate_mappings: Option<bool>,
+    pub model_can_destroy_cleanly: Option<bool>,
+    pub process_restart_required: bool,
+    pub process_fault_epoch: u64,
+    pub process_failure: Option<String>,
+    pub observations_unavailable: Vec<String>,
+    pub sampled_at_unix_ms: Option<u64>,
+}
+
+impl ProviderSafetyObservation {
+    /// True when the context/model scope observations needed for a safety
+    /// decision are present. Missing observations fail closed in the gates
+    /// below rather than being treated as healthy.
+    pub fn context_observation_available(&self) -> bool {
+        self.context_id.is_some()
+            && self.context_health.is_some()
+            && self.context_can_decode.is_some()
+            && self.context_can_destroy_cleanly.is_some()
+    }
+
+    pub fn model_observation_available(&self) -> bool {
+        self.model_health.is_some()
+            && self.model_can_open_context.is_some()
+            && self.model_can_destroy_cleanly.is_some()
+    }
+
+    /// True when the provider reports any scope that requires a fresh context
+    /// or process restart rather than in-place reuse. Incomplete context
+    /// observations for a live context also require recovery (fail closed).
+    pub fn requires_recovery(&self) -> bool {
+        self.process_restart_required
+            || self.requires_process_restart()
+            || (self.context_id.is_some()
+                && (!self.context_observation_available()
+                    || self.context_can_decode != Some(true)
+                    || self.context_can_destroy_cleanly != Some(true)
+                    || self.context_health.as_deref() != Some("healthy")))
+            || self.model_can_open_context == Some(false)
+            || matches!(
+                self.context_health.as_deref(),
+                Some("quarantined") | Some("shutdown")
+            )
+            || matches!(
+                self.model_health.as_deref(),
+                Some("quarantined") | Some("shutdown")
+            )
+    }
+
+    /// True when opening a new context must be refused before native work.
+    /// Unknown/incomplete model observations fail closed.
+    pub fn blocks_new_context(&self) -> bool {
+        self.process_restart_required
+            || !self.model_observation_available()
+            || self.model_can_open_context != Some(true)
+            || self.model_can_destroy_cleanly != Some(true)
+            || self.model_recovery.as_deref() == Some("process_restart")
+            || matches!(
+                self.model_health.as_deref(),
+                Some("quarantined") | Some("shutdown")
+            )
+    }
+
+    /// True when a fresh process/context is the only safe recovery path.
+    pub fn requires_process_restart(&self) -> bool {
+        self.process_restart_required
+            || self.context_recovery.as_deref() == Some("process_restart")
+            || self.model_recovery.as_deref() == Some("process_restart")
+    }
+
+    pub fn summary(&self) -> String {
+        let mut parts = Vec::new();
+        if let Some(health) = &self.context_health {
+            parts.push(format!(
+                "context_health={health} context_recovery={} can_decode={:?} can_destroy_cleanly={:?}",
+                self.context_recovery.as_deref().unwrap_or("unknown"),
+                self.context_can_decode,
+                self.context_can_destroy_cleanly
+            ));
+        }
+        if let Some(health) = &self.model_health {
+            parts.push(format!(
+                "model_health={health} model_recovery={} can_open_context={:?} can_destroy_cleanly={:?}",
+                self.model_recovery.as_deref().unwrap_or("unknown"),
+                self.model_can_open_context,
+                self.model_can_destroy_cleanly
+            ));
+        }
+        parts.push(format!(
+            "process_restart_required={} process_fault_epoch={}",
+            self.process_restart_required, self.process_fault_epoch
+        ));
+        if let Some(failure) = self
+            .process_failure
+            .as_ref()
+            .or(self.context_failure.as_ref())
+            .or(self.model_failure.as_ref())
+        {
+            parts.push(format!("failure={failure}"));
+        }
+        if !self.observations_unavailable.is_empty() {
+            parts.push(format!(
+                "observations_unavailable={}",
+                self.observations_unavailable.join(",")
+            ));
+        }
+        parts.join("; ")
+    }
+}
+
+fn safety_health_label(health: &impl std::fmt::Debug) -> String {
+    match format!("{health:?}").as_str() {
+        "Healthy" => "healthy".to_string(),
+        "Quarantined" => "quarantined".to_string(),
+        "Shutdown" => "shutdown".to_string(),
+        other => other.to_ascii_lowercase(),
+    }
+}
+
+fn safety_recovery_label(recovery: &impl std::fmt::Debug) -> String {
+    match format!("{recovery:?}").as_str() {
+        "None" => "none".to_string(),
+        "ProcessRestart" => "process_restart".to_string(),
+        other => other.to_ascii_lowercase(),
+    }
+}
+
+fn safety_failure_label(failure: Option<&forge_core::GpuFailure>) -> Option<String> {
+    failure.map(|failure| {
+        format!(
+            "cause={:?}; source={:?}; message={}; fault_epoch={}; observed_at_ns={}",
+            failure.cause,
+            failure.source,
+            failure.message,
+            failure.fault_epoch,
+            failure.observed_at_ns
+        )
+    })
+}
+
+fn apply_process_safety(
+    observation: &mut ProviderSafetyObservation,
+    process: forge_core::GpuProcessSafetyObservation,
+) {
+    observation.process_restart_required = process.restart_required;
+    observation.process_fault_epoch = process.fault_epoch;
+    observation.process_failure = safety_failure_label(process.failure.as_ref());
+}
+
+/// Read the provider's process-wide safety latch independently of a model or
+/// session.
+pub fn provider_process_safety_observation() -> ProviderSafetyObservation {
+    let mut observation = ProviderSafetyObservation {
+        sampled_at_unix_ms: crate::profiling::now_unix_ms(),
+        ..ProviderSafetyObservation::default()
+    };
+    apply_process_safety(&mut observation, forge_core::process_safety_observation());
+    observation
+}
+
 /// Model-loading options exposed by the RAMforge adapter.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ForgeCoreModelOptions {
@@ -194,10 +377,7 @@ impl ForgeCoreModelOptions {
     }
 
     /// Keep tensors matching these regex patterns in host (CPU) memory.
-    pub fn with_host_resident_tensor_patterns(
-        mut self,
-        patterns: Vec<String>,
-    ) -> Self {
+    pub fn with_host_resident_tensor_patterns(mut self, patterns: Vec<String>) -> Self {
         self.host_resident_tensor_patterns = patterns;
         self
     }
@@ -537,8 +717,7 @@ impl ForgeCoreModel {
         model_options.check_tensors = options.check_tensors;
         model_options.load_mode = options.load_mode;
         model_options.use_extra_bufts = Some(options.use_extra_bufts);
-        model_options.host_resident_tensor_patterns =
-            options.host_resident_tensor_patterns.clone();
+        model_options.host_resident_tensor_patterns = options.host_resident_tensor_patterns.clone();
         let model = Model::load_with_options(&path, &model_options)
             .map_err(|error| ForgeCoreAdapterError::Model(error.to_string()))?;
 
@@ -799,6 +978,30 @@ impl ForgeCoreModel {
             .map_err(|error| ForgeCoreAdapterError::Model(error.to_string()))
     }
 
+    /// Read-only provider safety snapshot for this loaded model plus process
+    /// latch. Never infers health from configuration; provider facts are
+    /// copied as reported.
+    pub fn provider_safety_observation(&self) -> ProviderSafetyObservation {
+        let model = self.model.safety_observation();
+        let process = forge_core::process_safety_observation();
+        let mut observation = ProviderSafetyObservation {
+            model_instance_id: Some(model.instance_id),
+            model_health: Some(safety_health_label(&model.health)),
+            model_recovery: Some(safety_recovery_label(&model.recovery)),
+            model_fault_epoch: Some(model.fault_epoch),
+            model_failure: safety_failure_label(model.failure.as_ref()),
+            quarantined_contexts: Some(model.quarantined_contexts),
+            model_can_open_context: Some(model.can_open_context),
+            model_can_mutate_mappings: Some(model.can_mutate_mappings),
+            model_can_destroy_cleanly: Some(model.can_destroy_cleanly),
+            observations_unavailable: Vec::new(),
+            sampled_at_unix_ms: crate::profiling::now_unix_ms(),
+            ..ProviderSafetyObservation::default()
+        };
+        apply_process_safety(&mut observation, process);
+        observation
+    }
+
     /// Open a context using the selected execution configuration.
     /// Open a context with the explicit context policy. Earlier revisions
     /// silently used `ForgeCoreContextOptions::default()` here, which discarded
@@ -892,6 +1095,8 @@ impl ForgeCoreModel {
             model: self.clone(),
             context,
             options,
+            decode_successes: 0,
+            decode_failures: 0,
         })
     }
 }
@@ -1041,8 +1246,7 @@ impl ForgeCoreContextOptions {
                 "trace_max_events must be greater than zero".to_string(),
             ));
         }
-        if !self.moe_cache_cpu_share.is_finite()
-            || !(0.0..=1.0).contains(&self.moe_cache_cpu_share)
+        if !self.moe_cache_cpu_share.is_finite() || !(0.0..=1.0).contains(&self.moe_cache_cpu_share)
         {
             return Err(ForgeCoreAdapterError::Configuration(
                 "moe_cache_cpu_share must be finite and in 0.0..=1.0".to_string(),
@@ -1125,6 +1329,8 @@ pub struct ForgeCoreSession {
     model: ForgeCoreModel,
     context: Context,
     options: ForgeCoreContextOptions,
+    decode_successes: u64,
+    decode_failures: u64,
 }
 
 /// One sequence contribution to a mixed continuous batch. A prefill step
@@ -1137,7 +1343,6 @@ pub struct ForgeCoreContinuousStep {
     pub start_position: u32,
     pub want_logits: bool,
 }
-
 
 impl ForgeCoreSession {
     pub fn model(&self) -> &ForgeCoreModel {
@@ -1167,6 +1372,48 @@ impl ForgeCoreSession {
             effective_threads: self.context.n_threads(),
             effective_threads_batch: self.context.n_threads_batch(),
             kv_types_native_readback: false,
+        }
+    }
+
+    /// Provider-owned safety observation for this live context, its model and
+    /// the process latch. Read-only; available after quarantine.
+    pub fn provider_safety_observation(&self) -> ProviderSafetyObservation {
+        let context = self.context.safety_observation();
+        let model = self.model.provider_safety_observation();
+        ProviderSafetyObservation {
+            context_id: Some(context.context_id),
+            context_health: Some(safety_health_label(&context.health)),
+            context_recovery: Some(safety_recovery_label(&context.recovery)),
+            context_fault_epoch: Some(context.fault_epoch),
+            context_failure: safety_failure_label(context.failure.as_ref()),
+            quarantined_gpu_scopes: Some(context.quarantined_gpu_scopes),
+            context_can_decode: Some(context.can_decode),
+            context_can_destroy_cleanly: Some(context.can_destroy_cleanly),
+            context_failures_observed: Some(context.counters.failures_observed),
+            context_operations_retained: Some(context.counters.operations_retained),
+            context_resources_quarantined: Some(context.counters.resources_quarantined),
+            sampled_at_unix_ms: crate::profiling::now_unix_ms(),
+            ..model
+        }
+    }
+
+    /// RAMforge adapter-boundary decode call accounting for this session.
+    /// Counts native decode-batch invocations only; wrapper/observation work is
+    /// measured separately by the service.
+    pub fn decode_statistics(&self) -> (u64, u64) {
+        (self.decode_successes, self.decode_failures)
+    }
+
+    fn decode_batch(&mut self, batch: &forge_core::Batch) -> Result<(), ForgeCoreAdapterError> {
+        match self.context.decode(batch) {
+            Ok(()) => {
+                self.decode_successes = self.decode_successes.saturating_add(1);
+                Ok(())
+            }
+            Err(error) => {
+                self.decode_failures = self.decode_failures.saturating_add(1);
+                Err(ForgeCoreAdapterError::Decode(error.to_string()))
+            }
         }
     }
 
@@ -2020,9 +2267,7 @@ impl ForgeCoreSession {
             .build()
             .map_err(|error| ForgeCoreAdapterError::Batch(error.to_string()))?;
 
-        self.context
-            .decode(&batch)
-            .map_err(|error| ForgeCoreAdapterError::Decode(error.to_string()))?;
+        self.decode_batch(&batch)?;
         self.logits(token_index)
     }
 
@@ -2060,20 +2305,13 @@ impl ForgeCoreSession {
                         ForgeCoreAdapterError::Batch("token position overflows u32".to_string())
                     })?;
                 builder
-                    .push_on_sequences(
-                        token,
-                        position,
-                        &[sequence],
-                        index + 1 == end - offset,
-                    )
+                    .push_on_sequences(token, position, &[sequence], index + 1 == end - offset)
                     .map_err(|error| ForgeCoreAdapterError::Batch(error.to_string()))?;
             }
             let batch = builder
                 .build()
                 .map_err(|error| ForgeCoreAdapterError::Batch(error.to_string()))?;
-            self.context
-                .decode(&batch)
-                .map_err(|error| ForgeCoreAdapterError::Decode(error.to_string()))?;
+            self.decode_batch(&batch)?;
             let token_index = u32::try_from(end - offset - 1).map_err(|_| {
                 ForgeCoreAdapterError::Batch("batch logits index exceeds u32".to_string())
             })?;
@@ -2122,12 +2360,7 @@ impl ForgeCoreSession {
                         ForgeCoreAdapterError::Batch("token position overflows u32".to_string())
                     })?;
                 builder
-                    .push_on_sequences(
-                        token,
-                        position,
-                        &[*sequence],
-                        index + 1 == tokens.len(),
-                    )
+                    .push_on_sequences(token, position, &[*sequence], index + 1 == tokens.len())
                     .map_err(|error| ForgeCoreAdapterError::Batch(error.to_string()))?;
                 batch_index += 1;
             }
@@ -2136,13 +2369,12 @@ impl ForgeCoreSession {
         let batch = builder
             .build()
             .map_err(|error| ForgeCoreAdapterError::Batch(error.to_string()))?;
-        self.context
-            .decode(&batch)
-            .map_err(|error| ForgeCoreAdapterError::Decode(error.to_string()))?;
+        self.decode_batch(&batch)?;
         let mut outputs = Vec::with_capacity(logits_indices.len());
         for index in logits_indices {
-            let index = u32::try_from(index)
-                .map_err(|_| ForgeCoreAdapterError::Batch("logits index exceeds u32".to_string()))?;
+            let index = u32::try_from(index).map_err(|_| {
+                ForgeCoreAdapterError::Batch("logits index exceeds u32".to_string())
+            })?;
             outputs.push(self.logits(index)?);
         }
         Ok(outputs)
@@ -2183,11 +2415,9 @@ impl ForgeCoreSession {
                     "each continuous step needs at least one token".to_string(),
                 ));
             }
-            total_tokens = total_tokens
-                .checked_add(step.tokens.len())
-                .ok_or_else(|| {
-                    ForgeCoreAdapterError::Batch("continuous batch token count overflow".to_string())
-                })?;
+            total_tokens = total_tokens.checked_add(step.tokens.len()).ok_or_else(|| {
+                ForgeCoreAdapterError::Batch("continuous batch token count overflow".to_string())
+            })?;
             if total_tokens > usize::try_from(batch_limit).unwrap_or(0) {
                 return Err(ForgeCoreAdapterError::Configuration(format!(
                     "continuous batch has {total_tokens} tokens, above n_batch {batch_limit}"
@@ -2216,9 +2446,7 @@ impl ForgeCoreSession {
         let batch = builder
             .build()
             .map_err(|error| ForgeCoreAdapterError::Batch(error.to_string()))?;
-        self.context
-            .decode(&batch)
-            .map_err(|error| ForgeCoreAdapterError::Decode(error.to_string()))?;
+        self.decode_batch(&batch)?;
         let mut outputs = Vec::with_capacity(logits_indices.len());
         for index in logits_indices {
             match index {
@@ -2272,9 +2500,7 @@ impl ForgeCoreSession {
         let batch = builder
             .build()
             .map_err(|error| ForgeCoreAdapterError::Batch(error.to_string()))?;
-        self.context
-            .decode(&batch)
-            .map_err(|error| ForgeCoreAdapterError::Decode(error.to_string()))?;
+        self.decode_batch(&batch)?;
         let mut logits = Vec::with_capacity(tokens.len());
         for index in 0..tokens.len() {
             let index = u32::try_from(index)
@@ -2395,33 +2621,36 @@ mod tests {
             .first()
             .cloned()
             .expect("built-in CPU device");
-        let registry = DeviceRegistry::from_devices(vec![cpu, DeviceInfo {
-            id: gpu_id.clone(),
-            backend_id: BackendId::new("test-gpu"),
-            kind: crate::execution::DeviceKind::Gpu,
-            registry_index: Some(0),
-            name: "test GPU".to_string(),
-            description: "selectable test GPU".to_string(),
-            vendor: None,
-            memory_total: ByteMeasurement::unknown("test"),
-            memory_free: ByteMeasurement::unknown("test"),
-            native_device_id: None,
-            capabilities: crate::execution::DeviceCapabilities {
-                native_async_compute: false,
-                native_events: false,
-                native_host_buffer: false,
-                native_buffer_from_host_ptr: false,
-                native_mmap: false,
-                backend_initialization: crate::execution::CapabilityState::Supported,
-                model_execution: crate::execution::CapabilityState::Supported,
-                static_model_offload: crate::execution::CapabilityState::Supported,
-                memory_reporting: crate::execution::CapabilityState::Unknown,
-                cpu_thread_configuration: crate::execution::CapabilityState::Unsupported,
+        let registry = DeviceRegistry::from_devices(vec![
+            cpu,
+            DeviceInfo {
+                id: gpu_id.clone(),
+                backend_id: BackendId::new("test-gpu"),
+                kind: crate::execution::DeviceKind::Gpu,
+                registry_index: Some(0),
+                name: "test GPU".to_string(),
+                description: "selectable test GPU".to_string(),
+                vendor: None,
+                memory_total: ByteMeasurement::unknown("test"),
+                memory_free: ByteMeasurement::unknown("test"),
+                native_device_id: None,
+                capabilities: crate::execution::DeviceCapabilities {
+                    native_async_compute: false,
+                    native_events: false,
+                    native_host_buffer: false,
+                    native_buffer_from_host_ptr: false,
+                    native_mmap: false,
+                    backend_initialization: crate::execution::CapabilityState::Supported,
+                    model_execution: crate::execution::CapabilityState::Supported,
+                    static_model_offload: crate::execution::CapabilityState::Supported,
+                    memory_reporting: crate::execution::CapabilityState::Unknown,
+                    cpu_thread_configuration: crate::execution::CapabilityState::Unsupported,
+                },
+                available: true,
+                selectable: true,
+                selection_unavailable_reason: None,
             },
-            available: true,
-            selectable: true,
-            selection_unavailable_reason: None,
-        }]);
+        ]);
         (registry, gpu_id)
     }
 
@@ -2441,8 +2670,8 @@ mod tests {
             "expected configuration mismatch, got {error}"
         );
 
-        let cpu_execution = ExecutionConfig::new(DeviceSelection::Cpu, 1, None, false)
-            .expect("cpu execution");
+        let cpu_execution =
+            ExecutionConfig::new(DeviceSelection::Cpu, 1, None, false).expect("cpu execution");
         let mut gpu_options = ForgeCoreModelOptions {
             gpu_layers: 2,
             gpu_device_index: Some(0),
@@ -2588,7 +2817,8 @@ mod tests {
         assert!(model_options.validate().is_err());
         model_options.host_resident_tensor_patterns = vec!["bad\0pattern".to_string()];
         assert!(model_options.validate().is_err());
-        model_options.host_resident_tensor_patterns = vec![r"^blk\.3\.ffn_.*_exps\.weight$".to_string()];
+        model_options.host_resident_tensor_patterns =
+            vec![r"^blk\.3\.ffn_.*_exps\.weight$".to_string()];
         assert!(model_options.validate().is_ok());
     }
 

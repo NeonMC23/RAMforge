@@ -425,6 +425,99 @@ pub struct ExecutionConfigurationSummary {
     pub native_moe_cache_configured_bytes: Option<u64>,
     #[serde(default)]
     pub host_resident_routed_expert_bytes: Option<u64>,
+    /// Explicit vs automatic layer-count selection policy (configuration only).
+    #[serde(default)]
+    pub requested_layer_selection_mode: Option<String>,
+    #[serde(default)]
+    pub gpu_policy_safety_headroom_bytes: Option<u64>,
+    #[serde(default)]
+    pub gpu_policy_expert_device_budget_bytes: Option<u64>,
+    #[serde(default)]
+    pub gpu_policy_expert_host_cache_bytes: Option<u64>,
+    #[serde(default)]
+    pub gpu_policy_expert_host_staging_bytes: Option<u64>,
+    #[serde(default)]
+    pub gpu_policy_host_runtime_allowance_bytes: Option<u64>,
+    #[serde(default)]
+    pub gpu_policy_context_compute_allowance_bytes: Option<u64>,
+    #[serde(default)]
+    pub gpu_policy_max_pending_expert_transfers: Option<u32>,
+    #[serde(default)]
+    pub gpu_policy_moe_cache_cpu_share: Option<f32>,
+    #[serde(default)]
+    pub gpu_admitted_model_bytes: Option<u64>,
+    #[serde(default)]
+    pub gpu_admitted_model_bytes_before_host_residency: Option<u64>,
+    #[serde(default)]
+    pub gpu_admitted_context_state_bytes: Option<u64>,
+    #[serde(default)]
+    pub gpu_admitted_device_context_state_bytes: Option<u64>,
+    #[serde(default)]
+    pub gpu_admitted_host_context_state_bytes: Option<u64>,
+    #[serde(default)]
+    pub gpu_admitted_compute_bytes: Option<u64>,
+    #[serde(default)]
+    pub gpu_admitted_total_device_bytes: Option<u64>,
+    #[serde(default)]
+    pub gpu_admitted_moe_cache_bytes: Option<u64>,
+    #[serde(default)]
+    pub gpu_admitted_moe_cache_required_bytes: Option<u64>,
+    #[serde(default)]
+    pub gpu_admitted_max_prefill_ubatch_tokens: Option<u32>,
+    #[serde(default)]
+    pub gpu_admitted_context_state_placement: Option<String>,
+    #[serde(default)]
+    pub gpu_admitted_device_free_bytes: Option<u64>,
+    #[serde(default)]
+    pub gpu_admitted_device_remaining_bytes: Option<u64>,
+    #[serde(default)]
+    pub gpu_admitted_host_required_bytes: Option<u64>,
+    #[serde(default)]
+    pub gpu_admitted_host_available_bytes: Option<u64>,
+    #[serde(default)]
+    pub gpu_admitted_host_remaining_bytes: Option<u64>,
+    #[serde(default)]
+    pub gpu_admitted_safety_headroom_bytes: Option<u64>,
+    #[serde(default)]
+    pub gpu_admitted_expert_device_budget_bytes: Option<u64>,
+    #[serde(default)]
+    pub gpu_admitted_expert_host_cache_bytes: Option<u64>,
+    #[serde(default)]
+    pub gpu_admitted_expert_host_staging_bytes: Option<u64>,
+    #[serde(default)]
+    pub gpu_admitted_host_runtime_allowance_bytes: Option<u64>,
+    #[serde(default)]
+    pub gpu_admitted_host_cache_workspace_bytes: Option<u64>,
+    #[serde(default)]
+    pub observed_gpu_model_bytes: Option<u64>,
+    #[serde(default)]
+    pub observed_gpu_context_bytes: Option<u64>,
+    #[serde(default)]
+    pub observed_gpu_compute_bytes: Option<u64>,
+    #[serde(default)]
+    pub observed_gpu_total_bytes: Option<u64>,
+    #[serde(default)]
+    pub observed_gpu_host_context_bytes: Option<u64>,
+    #[serde(default)]
+    pub observed_gpu_host_compute_bytes: Option<u64>,
+    #[serde(default)]
+    pub host_resident_routed_layer_count: Option<u32>,
+    #[serde(default)]
+    pub host_resident_routed_layers: Vec<u32>,
+    #[serde(default)]
+    pub host_resident_experts_verified: Option<bool>,
+    #[serde(default)]
+    pub dynamic_expert_stats_present: Option<bool>,
+    #[serde(default)]
+    pub layer_devices: Vec<String>,
+    #[serde(default)]
+    pub gpu_placement_verified: Option<bool>,
+    #[serde(default)]
+    pub gpu_strategy_native_verified: Option<bool>,
+    #[serde(default)]
+    pub gpu_residency_verified: Option<bool>,
+    #[serde(default)]
+    pub verification_issues: Vec<String>,
     pub notes: Vec<String>,
 }
 

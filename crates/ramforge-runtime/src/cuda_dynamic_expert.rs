@@ -245,6 +245,74 @@ pub struct CudaDynamicExpertStats {
     pub provider_async_max_staging_bytes_limit: u64,
 }
 
+/// Residual provider/bridge state that must be drained before a context can be
+/// replaced or recovered. Counters come from RAMforge bridge state; native
+/// provider resources are still owned by the provider safety/lifetime contract.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct CudaDynamicExpertResidualState {
+    pub active_windows: u64,
+    pub pending_releases: u64,
+    pub dropped_active_windows: u64,
+    pub device_bytes_outstanding: u64,
+    pub host_staging_bytes_outstanding: u64,
+    pub provider_async_staging_bytes_outstanding: u64,
+    pub provider_async_pending_jobs: u64,
+    pub provider_async_failed_jobs: u64,
+    pub provider_async_publication_failures: u64,
+    pub last_error: Option<String>,
+}
+
+impl CudaDynamicExpertResidualState {
+    pub fn from_stats(stats: &CudaDynamicExpertStats) -> Self {
+        let completed = stats
+            .provider_async_completed_jobs
+            .saturating_add(stats.provider_async_failed_jobs);
+        Self {
+            active_windows: stats.active_windows,
+            pending_releases: stats.pending_releases,
+            dropped_active_windows: stats.dropped_active_windows,
+            device_bytes_outstanding: stats.device_bytes_outstanding,
+            host_staging_bytes_outstanding: stats.host_staging_bytes_outstanding,
+            provider_async_staging_bytes_outstanding: stats
+                .provider_async_staging_bytes_outstanding,
+            provider_async_pending_jobs: stats
+                .provider_async_submitted_jobs
+                .saturating_sub(completed),
+            provider_async_failed_jobs: stats.provider_async_failed_jobs,
+            provider_async_publication_failures: stats.provider_async_publication_failures,
+            last_error: stats.last_error.clone(),
+        }
+    }
+
+    pub fn is_clean(&self) -> bool {
+        self.active_windows == 0
+            && self.pending_releases == 0
+            && self.device_bytes_outstanding == 0
+            && self.host_staging_bytes_outstanding == 0
+            && self.provider_async_staging_bytes_outstanding == 0
+            && self.provider_async_pending_jobs == 0
+    }
+
+    pub fn summary(&self) -> String {
+        format!(
+            "active_windows={} pending_releases={} dropped_active_windows={} device_bytes_outstanding={} host_staging_bytes_outstanding={} provider_async_staging_bytes_outstanding={} provider_async_pending_jobs={} provider_async_failed_jobs={} publication_failures={}{}",
+            self.active_windows,
+            self.pending_releases,
+            self.dropped_active_windows,
+            self.device_bytes_outstanding,
+            self.host_staging_bytes_outstanding,
+            self.provider_async_staging_bytes_outstanding,
+            self.provider_async_pending_jobs,
+            self.provider_async_failed_jobs,
+            self.provider_async_publication_failures,
+            self.last_error
+                .as_ref()
+                .map(|error| format!(" last_error={error}"))
+                .unwrap_or_default()
+        )
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CudaDynamicExpertResourceReport {
     pub resource_id: u64,
@@ -412,10 +480,8 @@ fn reserve_device_budget(
                 .stats
                 .device_bytes_reserved_total
                 .saturating_add(bytes);
-            state.stats.device_bytes_outstanding = state
-                .stats
-                .device_bytes_outstanding
-                .saturating_add(bytes);
+            state.stats.device_bytes_outstanding =
+                state.stats.device_bytes_outstanding.saturating_add(bytes);
             state.stats.device_bytes_peak = state
                 .stats
                 .device_bytes_peak
@@ -447,10 +513,8 @@ fn cancel_device_reservation(
         .stats
         .device_bytes_cancelled_total
         .saturating_add(bytes);
-    state.stats.device_bytes_outstanding = state
-        .stats
-        .device_bytes_outstanding
-        .saturating_sub(bytes);
+    state.stats.device_bytes_outstanding =
+        state.stats.device_bytes_outstanding.saturating_sub(bytes);
     Ok(())
 }
 
@@ -682,10 +746,14 @@ impl CudaDynamicExpertHandler {
                     .finalize_release(resource.reservation_id)
                     .map_err(|error| format!("finalize device reservation: {error}"))?;
                 if let Ok(mut state) = lock_shared(&self.shared) {
-                    state.stats.device_bytes_released_total =
-                        state.stats.device_bytes_released_total.saturating_add(resource.slice_bytes);
-                    state.stats.device_bytes_outstanding =
-                        state.stats.device_bytes_outstanding.saturating_sub(resource.slice_bytes);
+                    state.stats.device_bytes_released_total = state
+                        .stats
+                        .device_bytes_released_total
+                        .saturating_add(resource.slice_bytes);
+                    state.stats.device_bytes_outstanding = state
+                        .stats
+                        .device_bytes_outstanding
+                        .saturating_sub(resource.slice_bytes);
                     state.stats.releases_finalized_total =
                         state.stats.releases_finalized_total.saturating_add(1);
                 }
@@ -721,8 +789,7 @@ impl CudaDynamicExpertHandler {
             resource.bound = false;
             resource.binding_generation = outcome.binding_generation;
             if let Ok(mut state) = lock_shared(&self.shared) {
-                state.stats.unbind_operations =
-                    state.stats.unbind_operations.saturating_add(1);
+                state.stats.unbind_operations = state.stats.unbind_operations.saturating_add(1);
             }
         }
         let (outcome, completion) = execution
@@ -738,12 +805,7 @@ impl CudaDynamicExpertHandler {
             })?;
         self.binding_generation = outcome.binding_generation;
         if completion.is_destroyed() {
-            finalize_destroyed_resource(
-                &self.shared,
-                &self.device_budget,
-                resource,
-                &completion,
-            )?;
+            finalize_destroyed_resource(&self.shared, &self.device_budget, resource, &completion)?;
             resource.released = true;
         } else {
             let mark_result = if resource.committed {
@@ -778,8 +840,7 @@ impl CudaDynamicExpertHandler {
             });
             resource.released = true;
             if let Ok(mut state) = lock_shared(&self.shared) {
-                state.stats.releases_deferred =
-                    state.stats.releases_deferred.saturating_add(1);
+                state.stats.releases_deferred = state.stats.releases_deferred.saturating_add(1);
                 state.stats.pending_releases = self.pending_releases.len() as u64;
             }
             if let Err(error) = mark_result {
@@ -829,10 +890,12 @@ fn finalize_pending_release(
     device_budget: &DeviceMemoryBudget,
     entry: &mut PendingCudaRelease,
 ) -> Result<(), String> {
-    let info = entry
-        .owner
-        .info()
-        .map_err(|error| format!("query deferred resource owner {}: {error}", entry.resource_id))?;
+    let info = entry.owner.info().map_err(|error| {
+        format!(
+            "query deferred resource owner {}: {error}",
+            entry.resource_id
+        )
+    })?;
     if info.view_count != 0 {
         return Err(format!(
             "deferred resource {} owner still has {} view(s)",
@@ -866,10 +929,8 @@ fn finalize_pending_release(
             .stats
             .device_bytes_outstanding
             .saturating_sub(entry.slice_bytes);
-        state.stats.releases_finalized_total = state
-            .stats
-            .releases_finalized_total
-            .saturating_add(1);
+        state.stats.releases_finalized_total =
+            state.stats.releases_finalized_total.saturating_add(1);
     } else {
         cancel_device_reservation(
             shared,
@@ -984,7 +1045,15 @@ impl CudaDynamicExpertHandler {
         corrupt: bool,
         injected_after_bind: bool,
         injected_stale_binding: bool,
-    ) -> Result<(ExpertWindowToken, ExpertWindowReport, Vec<ActiveCudaResource>, BuildSummary), String> {
+    ) -> Result<
+        (
+            ExpertWindowToken,
+            ExpertWindowReport,
+            Vec<ActiveCudaResource>,
+            BuildSummary,
+        ),
+        String,
+    > {
         if let Some(policy) = self.provider_transfer_policy {
             return self.build_window_resources_provider_async(
                 execution,
@@ -1002,7 +1071,10 @@ impl CudaDynamicExpertHandler {
             .cloned()
             .ok_or_else(|| format!("no routed expert tensors for layer {}", request.layer))?;
         if request.unique_experts.is_empty() {
-            return Err(format!("demand for layer {} selected no unique experts", request.layer));
+            return Err(format!(
+                "demand for layer {} selected no unique experts",
+                request.layer
+            ));
         }
         let n_expert = tensors
             .first()
@@ -1206,11 +1278,8 @@ impl CudaDynamicExpertHandler {
                         &segment.data
                     };
                     let upload_result = execution.upload_host_bytes(&owner, 0, upload_bytes);
-                    let staging_release_result = release_host_staging(
-                        &self.shared,
-                        &self.host_budget,
-                        &staging_name,
-                    );
+                    let staging_release_result =
+                        release_host_staging(&self.shared, &self.host_budget, &staging_name);
                     let upload = match upload_result {
                         Ok(upload) => upload,
                         Err(error) => {
@@ -1265,9 +1334,7 @@ impl CudaDynamicExpertHandler {
                         ));
                     }
                     upload_reports.push(upload);
-                    let view = match owner
-                        .device_view(0, slice_bytes, GpuMemoryAccess::ReadOnly)
-                    {
+                    let view = match owner.device_view(0, slice_bytes, GpuMemoryAccess::ReadOnly) {
                         Ok(view) => view,
                         Err(error) => {
                             let _ = owner.release();
@@ -1360,8 +1427,10 @@ impl CudaDynamicExpertHandler {
                             state.stats.callback_resources_registered.saturating_add(1);
                         state.stats.callback_uploads =
                             state.stats.callback_uploads.saturating_add(1);
-                        state.stats.upload_bytes_total =
-                            state.stats.upload_bytes_total.saturating_add(upload.byte_length);
+                        state.stats.upload_bytes_total = state
+                            .stats
+                            .upload_bytes_total
+                            .saturating_add(upload.byte_length);
                         state.stats.upload_host_staging_bytes_total = state
                             .stats
                             .upload_host_staging_bytes_total
@@ -1386,8 +1455,7 @@ impl CudaDynamicExpertHandler {
                 }
                 let expected_tensors: BTreeSet<&str> =
                     tensors.iter().map(|tensor| tensor.name.as_str()).collect();
-                let seen_refs: BTreeSet<&str> =
-                    seen_tensors.iter().map(String::as_str).collect();
+                let seen_refs: BTreeSet<&str> = seen_tensors.iter().map(String::as_str).collect();
                 if expected_tensors != seen_refs {
                     return Err(format!(
                         "resident segments for layer {} expert {} cover {:?}, expected {:?}",
@@ -1463,10 +1531,7 @@ impl CudaDynamicExpertHandler {
         if let Err(error) = cleanup_result {
             let mut errors = vec![error];
             errors.extend(self.cleanup_resources(execution, &mut resources));
-            if let Err(cancel_error) = self
-                .manager
-                .cancel_expert_window(&self.host_budget, token)
-            {
+            if let Err(cancel_error) = self.manager.cancel_expert_window(&self.host_budget, token) {
                 errors.push(format!("rollback CUDA cache window: {cancel_error}"));
             }
             return Err(errors.join("; "));
@@ -1485,7 +1550,6 @@ impl CudaDynamicExpertHandler {
         Ok((token, cache_window, resources, summary))
     }
 }
-
 
 #[derive(Debug, Default)]
 struct ProviderWindowTotals {
@@ -1592,7 +1656,15 @@ impl CudaDynamicExpertHandler {
         injected_after_bind: bool,
         injected_stale_binding: bool,
         policy: ProviderExpertTransferPolicy,
-    ) -> Result<(ExpertWindowToken, ExpertWindowReport, Vec<ActiveCudaResource>, BuildSummary), String> {
+    ) -> Result<
+        (
+            ExpertWindowToken,
+            ExpertWindowReport,
+            Vec<ActiveCudaResource>,
+            BuildSummary,
+        ),
+        String,
+    > {
         policy.validate().map_err(|error| error.to_string())?;
         let tensors = self
             .tensors_by_layer
@@ -1600,7 +1672,10 @@ impl CudaDynamicExpertHandler {
             .cloned()
             .ok_or_else(|| format!("no routed expert tensors for layer {}", request.layer))?;
         if request.unique_experts.is_empty() {
-            return Err(format!("demand for layer {} selected no unique experts", request.layer));
+            return Err(format!(
+                "demand for layer {} selected no unique experts",
+                request.layer
+            ));
         }
         let n_expert = tensors
             .first()
@@ -1646,8 +1721,12 @@ impl CudaDynamicExpertHandler {
                 .begin_expert_window(&self.source, &self.host_budget, demand)
                 .map(|token| (token, None))
         };
-        let (token, _completions) = loaded
-            .map_err(|error| format!("RAMforge CUDA demand cache window failed for layer {}: {error}", request.layer))?;
+        let (token, _completions) = loaded.map_err(|error| {
+            format!(
+                "RAMforge CUDA demand cache window failed for layer {}: {error}",
+                request.layer
+            )
+        })?;
         let cache_window = token.report.clone();
 
         struct PreparedSegment {
@@ -1729,7 +1808,8 @@ impl CudaDynamicExpertHandler {
                     data,
                 });
             }
-            let expected_tensors: BTreeSet<&str> = tensors.iter().map(|tensor| tensor.name.as_str()).collect();
+            let expected_tensors: BTreeSet<&str> =
+                tensors.iter().map(|tensor| tensor.name.as_str()).collect();
             let seen_refs: BTreeSet<&str> = seen_tensors.iter().map(String::as_str).collect();
             if expected_tensors != seen_refs {
                 return Err(format!(
@@ -1758,8 +1838,10 @@ impl CudaDynamicExpertHandler {
 
         let prepare_result: Result<(), String> = (|| {
             for item in prepared {
-                while pending.iter().filter(|slot| slot.is_some()).count() >= policy.max_pending_jobs
-                    || staging_outstanding.saturating_add(item.meta.slice_bytes) > policy.max_staging_bytes
+                while pending.iter().filter(|slot| slot.is_some()).count()
+                    >= policy.max_pending_jobs
+                    || staging_outstanding.saturating_add(item.meta.slice_bytes)
+                        > policy.max_staging_bytes
                 {
                     let Some(index) = pending.iter().position(|slot| slot.is_some()) else {
                         break;
@@ -1775,8 +1857,7 @@ impl CudaDynamicExpertHandler {
                         &mut staging_outstanding,
                     )?;
                     if let Ok(mut state) = lock_shared(&self.shared) {
-                        state.stats.provider_async_staging_bytes_outstanding =
-                            staging_outstanding;
+                        state.stats.provider_async_staging_bytes_outstanding = staging_outstanding;
                     }
                 }
                 let slice_bytes = item.meta.slice_bytes;
@@ -1810,7 +1891,8 @@ impl CudaDynamicExpertHandler {
                 let mut owner = match execution.allocate_device_buffer(slice_bytes) {
                     Ok(owner) => owner,
                     Err(error) => {
-                        let _ = release_host_staging(&self.shared, &self.host_budget, &staging_name);
+                        let _ =
+                            release_host_staging(&self.shared, &self.host_budget, &staging_name);
                         let _ = cancel_device_reservation(
                             &self.shared,
                             &self.device_budget,
@@ -1828,7 +1910,8 @@ impl CudaDynamicExpertHandler {
                     Ok(upload) => upload,
                     Err(error) => {
                         let _ = owner.release();
-                        let _ = release_host_staging(&self.shared, &self.host_budget, &staging_name);
+                        let _ =
+                            release_host_staging(&self.shared, &self.host_budget, &staging_name);
                         let _ = cancel_device_reservation(
                             &self.shared,
                             &self.device_budget,
@@ -1877,8 +1960,9 @@ impl CudaDynamicExpertHandler {
                     stats.provider_async_transfers_enabled = true;
                     stats.provider_async_submitted_jobs =
                         stats.provider_async_submitted_jobs.saturating_add(1);
-                    stats.provider_async_submitted_bytes =
-                        stats.provider_async_submitted_bytes.saturating_add(slice_bytes);
+                    stats.provider_async_submitted_bytes = stats
+                        .provider_async_submitted_bytes
+                        .saturating_add(slice_bytes);
                     stats.provider_async_staging_bytes_outstanding = staging_outstanding;
                     stats.provider_async_staging_bytes_peak = stats
                         .provider_async_staging_bytes_peak
@@ -1930,10 +2014,12 @@ impl CudaDynamicExpertHandler {
                         resource.slice_bytes,
                     )
                 };
-                let owner = resources[index]
-                    .owner
-                    .as_ref()
-                    .ok_or_else(|| format!("provider resource {} has no owner", resources[index].resource_id))?;
+                let owner = resources[index].owner.as_ref().ok_or_else(|| {
+                    format!(
+                        "provider resource {} has no owner",
+                        resources[index].resource_id
+                    )
+                })?;
                 let view = match owner.device_view(0, slice_bytes, GpuMemoryAccess::ReadOnly) {
                     Ok(view) => view,
                     Err(error) => {
@@ -2065,10 +2151,7 @@ impl CudaDynamicExpertHandler {
                     if let Err(wait_error) = upload.wait() {
                         errors.push(format!(
                             "provider cleanup wait failed for resource {}: {wait_error}",
-                            resources
-                                .get(index)
-                                .map(|r| r.resource_id)
-                                .unwrap_or(0)
+                            resources.get(index).map(|r| r.resource_id).unwrap_or(0)
                         ));
                     }
                 }
@@ -2138,13 +2221,7 @@ impl GpuExpertDemandHandler for CudaDynamicExpertHandler {
     ) -> Result<u64, String> {
         self.drain_pending_releases();
         self.retry_pending_cleanup(execution);
-        let (
-            injected_failure,
-            injected_after_bind,
-            injected_stale_binding,
-            corrupt,
-            max_bound,
-        ) = {
+        let (injected_failure, injected_after_bind, injected_stale_binding, corrupt, max_bound) = {
             let state = lock_shared(&self.shared)?;
             (
                 state.injected_failure_layer == Some(request.layer),
@@ -2222,10 +2299,7 @@ impl GpuExpertDemandHandler for CudaDynamicExpertHandler {
             let mut resources = resources;
             errors.extend(self.cleanup_resources(execution, &mut resources));
             self.retain_unreleased_resources(&mut resources);
-            if let Err(error) = self
-                .manager
-                .cancel_expert_window(&self.host_budget, token)
-            {
+            if let Err(error) = self.manager.cancel_expert_window(&self.host_budget, token) {
                 errors.push(format!("rollback CUDA cache window: {error}"));
             }
             let message = errors.join("; ");
@@ -2237,10 +2311,7 @@ impl GpuExpertDemandHandler for CudaDynamicExpertHandler {
             let mut resources = resources;
             errors.extend(self.cleanup_resources(execution, &mut resources));
             self.retain_unreleased_resources(&mut resources);
-            if let Err(error) = self
-                .manager
-                .cancel_expert_window(&self.host_budget, token)
-            {
+            if let Err(error) = self.manager.cancel_expert_window(&self.host_budget, token) {
                 errors.push(format!("rollback CUDA cache window: {error}"));
             }
             return Err(errors.join("; "));
@@ -2318,8 +2389,7 @@ impl GpuExpertDemandHandler for CudaDynamicExpertHandler {
                         stats.release_cancelled = stats.release_cancelled.saturating_add(1);
                     }
                 }
-                stats.active_windows =
-                    (self.active.len() + self.skipped_cpu_windows.len()) as u64;
+                stats.active_windows = (self.active.len() + self.skipped_cpu_windows.len()) as u64;
                 stats.last_layer = Some(request.layer);
                 stats.last_window_id = Some(request.window_id);
             }
@@ -2451,7 +2521,9 @@ impl GpuExpertDemandHandler for CudaDynamicExpertHandler {
                 Some(snapshot)
             }
             Err(error) => {
-                errors.push(format!("query native CUDA expert fallback observation: {error}"));
+                errors.push(format!(
+                    "query native CUDA expert fallback observation: {error}"
+                ));
                 None
             }
         };
@@ -2553,8 +2625,9 @@ impl GpuExpertDemandHandler for CudaDynamicExpertHandler {
         };
         if let Ok(mut state) = lock_shared(&self.shared) {
             let stats = &mut state.stats;
-            stats.native_consume_total =
-                stats.native_consume_total.saturating_add(external_consume_total);
+            stats.native_consume_total = stats
+                .native_consume_total
+                .saturating_add(external_consume_total);
             stats.native_copied_bytes_total = stats
                 .native_copied_bytes_total
                 .saturating_add(native_copied_bytes_total);
@@ -2628,10 +2701,8 @@ impl Drop for CudaDynamicExpertHandler {
         let pending_releases = self.pending_releases.len() as u64;
         let resource_cleanup_failures = cancel_failures;
         if let Ok(mut state) = lock_shared(&self.shared) {
-            state.stats.dropped_active_windows = state
-                .stats
-                .dropped_active_windows
-                .saturating_add(dropped);
+            state.stats.dropped_active_windows =
+                state.stats.dropped_active_windows.saturating_add(dropped);
             state.stats.active_windows = 0;
             state.stats.pending_releases = pending_releases;
             if unreconciled_resources > 0
@@ -2673,13 +2744,7 @@ impl CudaDynamicExpertBridge {
         cache_config.validate()?;
         let source = Arc::new(GgufDataSource::open(model_path)?);
         let manager = Arc::new(ExpertCacheManager::new(source.model(), cache_config)?);
-        Self::from_parts(
-            manager,
-            source,
-            host_budget,
-            device_budget,
-            runtime,
-        )
+        Self::from_parts(manager, source, host_budget, device_budget, runtime)
     }
 
     pub fn new_async_with_budgets(
@@ -2866,8 +2931,7 @@ impl CudaDynamicExpertBridge {
         self.provider_transfer_policy = Some(policy);
         if let Ok(mut state) = lock_shared(&self.shared) {
             state.stats.provider_async_transfers_enabled = true;
-            state.stats.provider_async_max_pending_jobs_limit =
-                policy.max_pending_jobs as u64;
+            state.stats.provider_async_max_pending_jobs_limit = policy.max_pending_jobs as u64;
             state.stats.provider_async_max_staging_bytes_limit = policy.max_staging_bytes;
         }
         Ok(self)
@@ -2978,23 +3042,57 @@ impl CudaDynamicExpertBridge {
         })
     }
 
+    /// Residual bridge/provider state that prevents safe context replacement or
+    /// in-place recovery. Historical failed counters do not by themselves mark
+    /// the bridge dirty; outstanding windows, releases, bytes or jobs do.
+    pub fn residual_state(&self) -> CudaDynamicExpertResidualState {
+        match self.shared.lock() {
+            Ok(state) => CudaDynamicExpertResidualState::from_stats(&state.stats),
+            Err(_) => CudaDynamicExpertResidualState {
+                last_error: Some("CUDA dynamic expert state lock poisoned".to_string()),
+                ..CudaDynamicExpertResidualState::default()
+            },
+        }
+    }
+
+    pub fn is_clean_for_new_context(&self) -> Result<(), CudaDynamicExpertResidualState> {
+        let residual = self.residual_state();
+        if residual.is_clean() {
+            Ok(())
+        } else {
+            Err(residual)
+        }
+    }
+
     pub fn close(&self) -> Result<ExpertCacheCloseReport, CudaDynamicExpertError> {
         {
             let state = self
                 .shared
                 .lock()
                 .map_err(|_| CudaDynamicExpertError::StatePoisoned)?;
+            let provider_async_completed = state
+                .stats
+                .provider_async_completed_jobs
+                .saturating_add(state.stats.provider_async_failed_jobs);
+            let provider_async_pending = state
+                .stats
+                .provider_async_submitted_jobs
+                .saturating_sub(provider_async_completed);
             if state.stats.active_windows != 0
                 || state.stats.device_bytes_outstanding != 0
                 || state.stats.host_staging_bytes_outstanding != 0
                 || state.stats.pending_releases != 0
+                || state.stats.provider_async_staging_bytes_outstanding != 0
+                || provider_async_pending != 0
             {
                 return Err(CudaDynamicExpertError::InvalidState(format!(
-                    "cannot close CUDA dynamic expert bridge with active_windows={} device_outstanding={} host_staging_outstanding={} pending_releases={}",
+                    "cannot close CUDA dynamic expert bridge with active_windows={} device_outstanding={} host_staging_outstanding={} pending_releases={} provider_async_staging_outstanding={} provider_async_pending_jobs={}",
                     state.stats.active_windows,
                     state.stats.device_bytes_outstanding,
                     state.stats.host_staging_bytes_outstanding,
-                    state.stats.pending_releases
+                    state.stats.pending_releases,
+                    state.stats.provider_async_staging_bytes_outstanding,
+                    provider_async_pending
                 )));
             }
         }
@@ -3094,14 +3192,15 @@ fn build_tensor_metadata(
             let shape = [ne0, ne1];
             let slice_bytes = routed_slice_bytes(dtype, shape, tensor_name)?;
             if let Some(total) = descriptor.byte_length {
-                let expected_total = slice_bytes
-                    .checked_mul(u64::from(n_expert))
-                    .ok_or_else(|| {
-                        CudaDynamicExpertError::Unsupported(format!(
-                            "routed tensor '{}' total byte arithmetic overflow",
-                            tensor_name
-                        ))
-                    })?;
+                let expected_total =
+                    slice_bytes
+                        .checked_mul(u64::from(n_expert))
+                        .ok_or_else(|| {
+                            CudaDynamicExpertError::Unsupported(format!(
+                                "routed tensor '{}' total byte arithmetic overflow",
+                                tensor_name
+                            ))
+                        })?;
                 if total != expected_total {
                     return Err(CudaDynamicExpertError::Unsupported(format!(
                         "routed tensor '{}' byte length {} differs from routed slice {} * experts {}",
@@ -3163,14 +3262,12 @@ fn routed_slice_bytes(
                 tensor_name
             ))
         })?;
-    row_bytes
-        .checked_mul(shape[1] as u64)
-        .ok_or_else(|| {
-            CudaDynamicExpertError::Unsupported(format!(
-                "routed tensor '{}' slice byte arithmetic overflow",
-                tensor_name
-            ))
-        })
+    row_bytes.checked_mul(shape[1] as u64).ok_or_else(|| {
+        CudaDynamicExpertError::Unsupported(format!(
+            "routed tensor '{}' slice byte arithmetic overflow",
+            tensor_name
+        ))
+    })
 }
 
 /// Verify that a bridge's model identity matches the loaded native model.
@@ -3258,5 +3355,45 @@ mod tests {
             routed_slice_bytes(DType::Q4_K, [2047, 1408], "unaligned"),
             Err(CudaDynamicExpertError::Unsupported(_))
         ));
+    }
+}
+
+#[cfg(test)]
+mod residual_state_tests {
+    use super::*;
+
+    #[test]
+    fn residual_state_detects_outstanding_windows_bytes_and_jobs() {
+        let clean = CudaDynamicExpertStats::default();
+        let residual = CudaDynamicExpertResidualState::from_stats(&clean);
+        assert!(residual.is_clean(), "{}", residual.summary());
+
+        let mut dirty = clean.clone();
+        dirty.active_windows = 1;
+        dirty.device_bytes_outstanding = 64;
+        dirty.host_staging_bytes_outstanding = 32;
+        dirty.provider_async_submitted_jobs = 3;
+        dirty.provider_async_completed_jobs = 1;
+        dirty.provider_async_failed_jobs = 1;
+        dirty.provider_async_staging_bytes_outstanding = 128;
+        dirty.pending_releases = 2;
+        let residual = CudaDynamicExpertResidualState::from_stats(&dirty);
+        assert!(!residual.is_clean());
+        assert_eq!(residual.provider_async_pending_jobs, 1);
+        let summary = residual.summary();
+        assert!(summary.contains("active_windows=1"));
+        assert!(summary.contains("pending_releases=2"));
+        assert!(summary.contains("provider_async_pending_jobs=1"));
+
+        let mut finished = dirty.clone();
+        finished.active_windows = 0;
+        finished.pending_releases = 0;
+        finished.device_bytes_outstanding = 0;
+        finished.host_staging_bytes_outstanding = 0;
+        finished.provider_async_staging_bytes_outstanding = 0;
+        finished.provider_async_completed_jobs = 2;
+        let residual = CudaDynamicExpertResidualState::from_stats(&finished);
+        assert!(residual.is_clean(), "{}", residual.summary());
+        assert_eq!(residual.provider_async_failed_jobs, 1);
     }
 }

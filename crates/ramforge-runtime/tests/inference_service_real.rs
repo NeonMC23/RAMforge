@@ -1197,6 +1197,11 @@ fn execution_session_fixture_performance_profile_and_timing_breakdown() {
         ContextReusePolicy::FullKvReset,
     );
     performance_request.observation_profile = ObservationProfile::Performance;
+    // Keep an active file-backed limit so the Performance policy still exercises
+    // bounded mapping residency reuse at its required safety boundary.
+    performance_request
+        .resource_limits
+        .max_file_backed_resident_bytes = Some(1024 * 1024 * 1024);
     let mut performance_stream = String::new();
     let performance = session.execute_bounded(performance_request, &cancel, |piece| {
         performance_stream.push_str(piece);
@@ -1241,6 +1246,11 @@ fn execution_session_fixture_performance_profile_and_timing_breakdown() {
             .checkpoint_observation_policy
             .mapping_max_reuses_without_refresh
             > 0
+    );
+    assert!(
+        performance_bounded
+            .checkpoint_observation_policy
+            .skip_mapping_without_active_file_limit
     );
     assert!(
         performance_bounded
@@ -1378,6 +1388,11 @@ fn execution_session_fixture_performance_profile_and_timing_breakdown() {
     assert_eq!(configuration.threads_requested, 4);
     assert!(configuration.threads_effective.is_some());
     assert!(configuration.effective_configuration_verified);
+    assert!(configuration.verification_issues.is_empty());
+    assert_eq!(configuration.gpu_placement_verified, None);
+    assert_eq!(configuration.gpu_strategy_native_verified, None);
+    assert_eq!(configuration.gpu_residency_verified, None);
+    assert_eq!(configuration.requested_layer_selection_mode, None);
     assert!(!configuration.bounded_cpu_policy_attached);
     assert!(configuration.architecture.is_some());
     let performance_summary = snapshot.performance_summary;
@@ -1496,10 +1511,117 @@ fn execution_session_fixture_performance_profile_and_timing_breakdown() {
             .gpu_inference_supported
     );
     assert!(execution_policy.cpu_bounded_fallback_available);
+    assert_eq!(execution_policy.native_effective_strategy, None);
+    assert_eq!(execution_policy.effective_strategy, None);
+    assert!(execution_policy.native_execution.execution_observed);
+    assert!(execution_policy.native_execution.successful_decode_batches > 0);
+    assert_eq!(
+        execution_policy.native_execution.source,
+        "ramforge_adapter_decode_call_counter"
+    );
+    assert!(execution_policy.placement.provider_async_experts.is_none());
+    assert!(execution_policy
+        .placement
+        .observed_gpu_total_bytes
+        .is_none());
+    assert!(!execution_policy.provider_safety.process_restart_required);
+    assert_eq!(
+        execution_policy.provider_safety.context_health.as_deref(),
+        Some("healthy")
+    );
+    assert_eq!(
+        execution_policy.provider_safety.context_can_decode,
+        Some(true)
+    );
+    assert_eq!(
+        execution_policy.provider_safety.context_can_destroy_cleanly,
+        Some(true)
+    );
+    assert_eq!(
+        execution_policy.provider_safety.model_can_open_context,
+        Some(true)
+    );
+    assert!(snapshot
+        .execution_policy
+        .as_ref()
+        .unwrap()
+        .provider_safety
+        .context_failure
+        .is_none());
 
     let unload = session.unload();
     assert_eq!(unload.state_after, ServiceState::Terminated);
     assert!(unload.errors.is_empty());
+    let safety_before = unload
+        .provider_safety_before_unload
+        .as_ref()
+        .expect("provider safety before unload");
+    assert!(!safety_before.process_restart_required);
+    assert_eq!(safety_before.context_can_destroy_cleanly, Some(true));
+    let safety_after = unload
+        .provider_safety_after_unload
+        .as_ref()
+        .expect("provider safety after unload");
+    assert!(!safety_after.process_restart_required);
+    assert_eq!(safety_after.context_health, None);
+    assert_eq!(safety_after.model_health, None);
+    assert!(unload.cuda_dynamic_expert_residual_state.is_none());
+}
+
+#[test]
+#[ignore = "requires FORGE_TEST_MODEL and a native build"]
+fn execution_session_fixture_performance_skips_optional_mapping_without_file_limit() {
+    let Some(path) = fixture() else {
+        eprintln!("SKIP: FORGE_TEST_MODEL not set");
+        return;
+    };
+    let mut service = service_for(&path, 256, false);
+    let cancel = AtomicBool::new(false);
+    let mut baseline: Option<(Vec<u32>, String)> = None;
+    for _ in 0..2 {
+        let mut request = bounded_request(Some("The capital of France is"), None, 4);
+        request.observation_profile = ObservationProfile::Performance;
+        assert_eq!(request.resource_limits.max_file_backed_resident_bytes, None);
+        let report = service.generate_bounded(&request, &cancel, |_| Ok(()));
+        assert!(report.successful, "failure: {:?}", report.error);
+        let generation = report.generation.as_ref().expect("generation");
+        let pair = (generation.token_ids.clone(), generation.text.clone());
+        if let Some(expected) = baseline.as_ref() {
+            assert_eq!(&pair, expected);
+        } else {
+            baseline = Some(pair);
+        }
+        let stats = report.checkpoint_observation_stats;
+        assert_eq!(stats.mapping_observations_skipped_without_active_limit, 12);
+        assert_eq!(stats.mapping_fresh_samples, 0);
+        assert_eq!(stats.mapping_unavailable, 0);
+        assert_eq!(stats.guard_observation_unavailable_breaches, 0);
+        assert!(report
+            .resource_observations
+            .iter()
+            .filter(|observation| observation.guard_evaluated)
+            .all(|observation| observation.mapping_residency.is_none()
+                && observation.observation_kind
+                    == ramforge_runtime::ResourceObservationKind::SafetyGuardSample));
+        // Boundary observations remain full diagnostics (including optional
+        // mapping residency) even when in-request safety checkpoints skip it.
+        assert!(report
+            .resource_observations
+            .iter()
+            .filter(|observation| !observation.guard_evaluated)
+            .all(|observation| {
+                observation.observation_kind
+                    == ramforge_runtime::ResourceObservationKind::FullSample
+            }));
+    }
+    let status = service.status();
+    assert_eq!(
+        status.provider_safety.context_health.as_deref(),
+        Some("healthy")
+    );
+    assert_eq!(status.provider_safety.context_can_decode, Some(true));
+    assert!(!status.provider_safety.process_restart_required);
+    service.unload();
 }
 
 #[test]
@@ -1582,6 +1704,7 @@ fn execution_session_fixture_thread_and_observation_profile_matrix() {
                     "mapping_fresh_samples": bounded.checkpoint_observation_stats.mapping_fresh_samples,
                     "mapping_reused_samples": bounded.checkpoint_observation_stats.mapping_reused_samples,
                     "mapping_unavailable": bounded.checkpoint_observation_stats.mapping_unavailable,
+                    "mapping_observations_skipped_without_active_limit": bounded.checkpoint_observation_stats.mapping_observations_skipped_without_active_limit,
                     "guard_observation_unavailable_breaches": bounded.checkpoint_observation_stats.guard_observation_unavailable_breaches,
                     "inter_token_samples": bounded.performance_summary.inter_token_latency.samples,
                 }));

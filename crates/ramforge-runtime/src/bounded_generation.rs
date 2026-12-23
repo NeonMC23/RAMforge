@@ -336,6 +336,11 @@ pub struct CheckpointObservationPolicy {
     pub mapping_sample_max_age_ns: u64,
     #[serde(default)]
     pub mapping_max_reuses_without_refresh: u32,
+    /// Performance safety-only policy: skip mapping residency sampling when no
+    /// active file-backed limit requires it. `Full` keeps mapping diagnostics
+    /// even without a file-backed limit.
+    #[serde(default)]
+    pub skip_mapping_without_active_file_limit: bool,
 }
 
 impl Default for CheckpointObservationPolicy {
@@ -345,6 +350,7 @@ impl Default for CheckpointObservationPolicy {
             reuse_mapping_within_validity: false,
             mapping_sample_max_age_ns: 0,
             mapping_max_reuses_without_refresh: 0,
+            skip_mapping_without_active_file_limit: false,
         }
     }
 }
@@ -361,6 +367,7 @@ impl CheckpointObservationPolicy {
                 reuse_mapping_within_validity: true,
                 mapping_sample_max_age_ns: PERFORMANCE_MAPPING_SAMPLE_MAX_AGE_NS,
                 mapping_max_reuses_without_refresh: PERFORMANCE_MAPPING_MAX_REUSES_WITHOUT_REFRESH,
+                skip_mapping_without_active_file_limit: true,
             },
         }
     }
@@ -396,6 +403,8 @@ pub struct CheckpointObservationStats {
     pub mapping_reuse_rejected_age: u64,
     pub mapping_reuse_rejected_max_reuses: u64,
     pub mapping_unavailable: u64,
+    #[serde(default)]
+    pub mapping_observations_skipped_without_active_limit: u64,
     pub native_activity_invalidations: u64,
     pub guard_observation_unavailable_breaches: u64,
     pub max_mapping_reuse_age_ns: u64,
@@ -1016,7 +1025,19 @@ impl GenerationExecutionMonitor {
             self.stats.safety_guard_snapshots = self.stats.safety_guard_snapshots.saturating_add(1);
             capture_generation_guard_snapshot()
         };
-        let (mapping, mapping_reused, mapping_sample_age_ns) = self.observe_mapping();
+        let mapping_required = self.limits.max_file_backed_resident_bytes.is_some()
+            || self.limits.max_file_backed_growth_bytes.is_some()
+            || !self.policy.skip_mapping_without_active_file_limit;
+        let (mapping, mapping_reused, mapping_sample_age_ns) = if mapping_required {
+            self.observe_mapping()
+        } else {
+            self.stats.mapping_observations_skipped_without_active_limit = self
+                .stats
+                .mapping_observations_skipped_without_active_limit
+                .saturating_add(1);
+            self.cached_mapping = None;
+            (None, false, None)
+        };
         let observation = GenerationResourceObservation {
             stage: stage.to_string(),
             resource: resource.clone(),
@@ -1898,11 +1919,14 @@ mod tests {
             process_swap_bytes: Some(0),
             ..Default::default()
         };
-        let policy = CheckpointObservationPolicy::for_profile(ObservationProfile::Performance);
+        let mut policy = CheckpointObservationPolicy::for_profile(ObservationProfile::Performance);
         assert_eq!(
             policy.observation_kind,
             ResourceObservationKind::SafetyGuardSample
         );
+        // Exercise cache semantics without an active file limit (the default
+        // Performance policy skips optional mapping work in that case).
+        policy.skip_mapping_without_active_file_limit = false;
         let cached = MappingResidency {
             mapping_count: 1,
             mapped_bytes: 1_000,
@@ -1999,6 +2023,63 @@ mod tests {
             other => panic!("unexpected abort kind: {other:?}"),
         }
         assert_eq!(strict.stats().guard_observation_unavailable_breaches, 1);
+    }
+
+    #[test]
+    fn performance_monitor_skips_optional_mapping_without_active_file_limit() {
+        let baseline = GenerationResourceSnapshot {
+            host_mem_available_bytes: Some(1_000_000),
+            process_rss_anon_bytes: Some(100),
+            process_swap_bytes: Some(0),
+            ..Default::default()
+        };
+        let limits = GenerationResourceLimits {
+            min_host_available_bytes: Some(1),
+            max_anonymous_bytes: Some(1_000_000_000_000),
+            ..Default::default()
+        };
+        let policy = CheckpointObservationPolicy::for_profile(ObservationProfile::Performance);
+        assert!(policy.skip_mapping_without_active_file_limit);
+        let mut performance = GenerationExecutionMonitor::new_with_policy(
+            limits.clone(),
+            baseline.clone(),
+            None,
+            vec![PathBuf::from("/nonexistent/n3-5-model.gguf")],
+            Some(60_000),
+            policy,
+        );
+        let cancel = AtomicBool::new(false);
+        let observation = performance
+            .checkpoint("safety-without-file-limit", &cancel)
+            .expect("safety checkpoint without file-backed limit");
+        assert!(observation.guard_evaluated);
+        assert!(observation.mapping_residency.is_none());
+        assert!(!observation.mapping_reused);
+        let stats = performance.stats();
+        assert_eq!(stats.mapping_observations_skipped_without_active_limit, 1);
+        assert_eq!(stats.mapping_fresh_samples, 0);
+        assert_eq!(stats.mapping_unavailable, 0);
+        assert_eq!(stats.guard_observation_unavailable_breaches, 0);
+
+        // Full profile preserves diagnostic mapping sampling even when no
+        // file-backed limit requires it.
+        let full_policy = CheckpointObservationPolicy::for_profile(ObservationProfile::Full);
+        assert!(!full_policy.skip_mapping_without_active_file_limit);
+        let mut full = GenerationExecutionMonitor::new_with_policy(
+            limits,
+            baseline,
+            None,
+            vec![PathBuf::from("/nonexistent/n3-5-model.gguf")],
+            Some(60_000),
+            full_policy,
+        );
+        let observation = full
+            .checkpoint("full-diagnostic", &cancel)
+            .expect("full checkpoint keeps diagnostic behavior");
+        assert!(observation.mapping_residency.is_none());
+        let stats = full.stats();
+        assert_eq!(stats.mapping_observations_skipped_without_active_limit, 0);
+        assert_eq!(stats.mapping_unavailable, 1);
     }
 
     #[test]

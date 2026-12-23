@@ -154,6 +154,15 @@ pub fn serve_stdio(mut service: InferenceService) -> Result<(), ServiceServerErr
                     "execution_policy": service.execution_policy_report(),
                 }),
             )?,
+            "provider_safety" => write_event(
+                &mut output,
+                serde_json::json!({
+                    "id": id,
+                    "event": "result",
+                    "provider_safety": service.provider_safety_observation(),
+                    "cuda_dynamic_expert_residual_state": service.cuda_dynamic_expert_residual_state(),
+                }),
+            )?,
             "memory" => match service.memory_observability() {
                 Ok(observability) => write_event(
                     &mut output,

@@ -52,6 +52,15 @@ pub enum GpuContextStatePlacement {
     HybridLayerSplit,
 }
 
+impl GpuContextStatePlacement {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::FullModelConservative => "full_model_conservative",
+            Self::HybridLayerSplit => "hybrid_layer_split",
+        }
+    }
+}
+
 /// Generic routed-expert memory residency strategy for GPU-offloaded MoE
 /// layers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -86,6 +95,29 @@ impl GpuExpertResidencyStrategy {
         match self {
             Self::HostResidentMoeCache => "host-resident-moe-cache",
             Self::DeviceModelExternalResidency => "device-model-external-residency",
+        }
+    }
+}
+
+/// How the GPU layer count was selected. Keeps explicit layer-constrained
+/// placement distinct from automatic layer selection in policy/reporting even
+/// though both resolve to an admitted integer layer count in the plan.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum GpuLayerSelectionMode {
+    /// Caller explicitly supplied the planned GPU layer count.
+    #[default]
+    Explicit,
+    /// RAMforge selected the largest admitted count from actual device memory
+    /// and policy; the resolved count is still reported as requested/admitted.
+    Auto,
+}
+
+impl GpuLayerSelectionMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Explicit => "explicit",
+            Self::Auto => "auto",
         }
     }
 }
@@ -128,6 +160,11 @@ pub struct GpuExecutionPolicy {
     /// of uploaded to the device. `0.0` uploads every miss.
     #[serde(default)]
     pub moe_cache_cpu_share: f32,
+    /// Whether the resolved GPU layer count came from explicit caller input or
+    /// RAMforge automatic device-memory admission. Configuration only; never
+    /// used to infer effective native placement.
+    #[serde(default)]
+    pub layer_selection_mode: GpuLayerSelectionMode,
 }
 
 impl Default for GpuExecutionPolicy {
@@ -144,6 +181,7 @@ impl Default for GpuExecutionPolicy {
             expert_residency_strategy: GpuExpertResidencyStrategy::HostResidentMoeCache,
             moe_cache_bytes: GPU_EXECUTION_DEFAULT_MOE_CACHE_BYTES,
             moe_cache_cpu_share: GPU_EXECUTION_DEFAULT_MOE_CACHE_CPU_SHARE,
+            layer_selection_mode: GpuLayerSelectionMode::Explicit,
         }
     }
 }
@@ -934,7 +972,7 @@ fn rejected_decision(
     ];
     if let Some(policy) = policy {
         notes.push(format!(
-            "policy: safety_headroom_bytes={} expert_device_budget_bytes={} expert_host_cache_bytes={} expert_host_staging_bytes={} host_runtime_allowance_bytes={} context_compute_allowance_bytes={} max_pending_expert_transfers={} require_expert_residency={} expert_residency_strategy={} moe_cache_bytes={} moe_cache_cpu_share={}",
+            "policy: safety_headroom_bytes={} expert_device_budget_bytes={} expert_host_cache_bytes={} expert_host_staging_bytes={} host_runtime_allowance_bytes={} context_compute_allowance_bytes={} max_pending_expert_transfers={} require_expert_residency={} expert_residency_strategy={} moe_cache_bytes={} moe_cache_cpu_share={} layer_selection_mode={}",
             policy.safety_headroom_bytes,
             policy.expert_device_budget_bytes,
             policy.expert_host_cache_bytes,
@@ -945,7 +983,8 @@ fn rejected_decision(
             policy.require_expert_residency,
             policy.expert_residency_strategy.label(),
             policy.moe_cache_bytes,
-            policy.moe_cache_cpu_share
+            policy.moe_cache_cpu_share,
+            policy.layer_selection_mode.label()
         ));
     }
     GpuExecutionAdmissionDecision {
@@ -2121,6 +2160,7 @@ mod tests {
             expert_residency_strategy: GpuExpertResidencyStrategy::DeviceModelExternalResidency,
             moe_cache_bytes: 0,
             moe_cache_cpu_share: 0.0,
+            layer_selection_mode: GpuLayerSelectionMode::Explicit,
         };
         let mut plan = base_plan();
         plan.effective.gpu_layers = 2;
@@ -2292,6 +2332,7 @@ mod tests {
             expert_residency_strategy: GpuExpertResidencyStrategy::DeviceModelExternalResidency,
             moe_cache_bytes: 0,
             moe_cache_cpu_share: 0.0,
+            layer_selection_mode: GpuLayerSelectionMode::Explicit,
         };
         let geometry = gpu_model_geometry(&model).expect("geometry");
         let huge_device = GpuDeviceMemoryObservation {
@@ -2495,6 +2536,7 @@ mod tests {
             expert_residency_strategy: GpuExpertResidencyStrategy::HostResidentMoeCache,
             moe_cache_bytes: 1024,
             moe_cache_cpu_share: 0.0,
+            layer_selection_mode: GpuLayerSelectionMode::Explicit,
         };
         let device = GpuDeviceMemoryObservation {
             device_id: "cuda:0".to_string(),
@@ -2570,5 +2612,17 @@ mod tests {
         assert_eq!(external.expert_device_budget_bytes, 8192);
         assert!(external.projected_model_bytes > decision.projected_model_bytes);
         assert!(external.host_required_bytes > decision.host_required_bytes);
+    }
+
+    #[test]
+    fn layer_selection_mode_is_explicit_in_policy_serde_and_defaults_explicit() {
+        let policy = GpuExecutionPolicy::default();
+        assert_eq!(policy.layer_selection_mode, GpuLayerSelectionMode::Explicit);
+        let mut auto = policy.clone();
+        auto.layer_selection_mode = GpuLayerSelectionMode::Auto;
+        let value = serde_json::to_value(&auto).expect("serialize policy");
+        assert_eq!(value["layer_selection_mode"], "auto");
+        let back: GpuExecutionPolicy = serde_json::from_value(value).expect("deserialize policy");
+        assert_eq!(back.layer_selection_mode, GpuLayerSelectionMode::Auto);
     }
 }

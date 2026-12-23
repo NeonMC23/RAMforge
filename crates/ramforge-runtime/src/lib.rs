@@ -203,6 +203,7 @@ pub use gpu_execution::{
     verify_host_resident_expert_residency, GpuDeviceMemoryObservation,
     GpuExecutionAdmissionDecision, GpuExecutionPolicy, GpuExecutionRejection,
     GpuExecutionRejectionCode, GpuExecutionResidencyReport, GpuExpertResidencyStrategy,
+    GpuLayerSelectionMode,
     GpuHostResidentExpertResidencyReport, GpuLayerSelection, GpuModelGeometry,
     GPU_EXECUTION_DEFAULT_MOE_CACHE_BYTES, GPU_EXECUTION_DEFAULT_MOE_CACHE_CPU_SHARE,
     GPU_EXECUTION_SCHEMA_VERSION,
@@ -244,6 +245,7 @@ pub use crate::cuda_dynamic_expert::{
     CudaDynamicExpertEvidenceSnapshot, CudaDynamicExpertResourceReport, CudaDynamicExpertStats,
     CudaDynamicExpertWindowReport, CudaExpertFallbackObservationSnapshot,
     CudaExpertFallbackTensorSnapshot, CUDA_DYNAMIC_EXPERT_SCHEMA_VERSION,
+    CudaDynamicExpertResidualState,
 };
 pub use crate::cuda_external_experts::{
     CudaAsyncExpertCancellationReport, CudaAsyncExpertTransferCancellationDisposition,
@@ -409,7 +411,8 @@ pub use crate::weight_streaming::{
 pub use crate::forgecore::{
     ForgeCoreAdapterError, ForgeCoreContextConfiguration, ForgeCoreContextOptions,
     ForgeCoreContinuousStep, ForgeCoreLogits, ForgeCoreModel, ForgeCoreModelMetadata,
-    ForgeCoreModelOptions, ForgeCoreSession, ForgeCoreTokenizerInfo,
+    ForgeCoreModelOptions, ForgeCoreSession, ForgeCoreTokenizerInfo, ProviderSafetyObservation,
+    provider_process_safety_observation,
 };
 pub use forge_core::{
     ExpertBindOutcome, ExpertBindingInfo, ExpertBoundaryEvent, ExpertBoundaryEventKind,
