@@ -1,0 +1,64 @@
+{
+  "model": {
+    "architecture": "nemochonk",
+    "bounded_cpu_execution_supported": true,
+    "execution_supported": false,
+    "execution_supported_scope": "legacy-ramforge-executor",
+    "file_size": 53382844864,
+    "forgecore_execution_supported": false,
+    "path": "/mnt/ssd-2tb/models/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00001-of-00002.gguf",
+    "tensor_count": 1048,
+    "total_tensor_bytes": 53363567164,
+    "unsupported_tensor_formats": [
+      "MXFP4"
+    ],
+    "capability_stages": {
+      "architecture_recognition": true,
+      "bounded_cpu_inference_execution_supported": true,
+      "forgecore_context_construction_eligible": true,
+      "forgecore_inference_execution_supported": false,
+      "forgecore_model_load_eligible": true,
+      "legacy_inference_execution_supported": false,
+      "metadata_validation": true,
+      "metadata_validation_reasons": [],
+      "tokenizer_available": true,
+      "tokenizer_kind": "provider-native tekken-num3"
+    },
+    "limitations": [
+      "architecture 'nemochonk' is validated for metadata, model load, context construction and tokenizer availability, but general/GPU/unbounded inference/decode execution is not validated; load/context success does not imply inference support for general execution. Bounded CPU inference is separately gated by the attached BoundedCpuPolicy contract",
+      "architecture 'nemochonk' supports bounded CPU inference only through the attached BoundedCpuPolicy/serve --bounded-cpu contract (CPU-only, mmap-no-prefetch, repacking disabled, single sequence, greedy requests, measured host-memory admission); general/GPU/unbounded execution is not promoted by this capability",
+      "legacy-incompatible tensor format(s) reported: MXFP4; forgeCORE/libllama tensor-type support is not inferred from RAMforge's legacy format list"
+    ]
+  },
+  "ram_budget": {
+    "allocations": {},
+    "available": 8589934592,
+    "requested_bytes": 8589934592,
+    "requested_str": "8589934592 bytes",
+    "total": 8589934592,
+    "used": 0
+  },
+  "residency": {
+    "file_backed_needed": 44792910272,
+    "fits_in_ram": false
+  },
+  "execution_preflight": {
+    "available": false,
+    "reason": "unsupported execution architecture 'nemochonk': inspection=true planning=true metadata-validation=yes forgecore-model-load=yes forgecore-context=yes forgecore-tokenizer=yes legacy-execution=not-yet forgecore-execution=not-yet (NemoChonk hybrid attention/SSM/indexer MoE architecture; metadata validation, model load, context construction, provider-native tekken-num3 tokenizer and bounded CPU inference (under BoundedCpuPolicy: CPU-only, mmap-no-prefetch, no repack, single sequence, greedy) are validated; general/GPU/unbounded inference remains fail-closed); currently supported legacy execution architectures: [llama, qwen2]. GGUF inspection and planning remain available even when execution is unsupported; bounded CPU inference is available only through the bounded CPU service contract (for example `serve --bounded-cpu` with BoundedCpuPolicy), not the legacy executor"
+  },
+  "kv_capacity": {
+    "assumptions": [
+      "Hybrid state estimate uses f16 K / f16 V block accounting (source-derived native layout): 8 attention layers, 8 indexer layers (key dim 128), 32 recurrent SSM layers (F32 state), 64 context tokens, allocated cells 256 -> attention KV 2097152 B + indexer cache 524288 B + recurrent state 56819712 B = 59441152 B; batch traffic is not included; n_rs_seq=0 and default trunk context only; not a native measured allocation"
+    ],
+    "certainty": "estimated",
+    "context_tokens": 64,
+    "estimated_bytes": 59441152,
+    "scope": "metadata-derived estimate; not a native allocation or a reduction in weight bytes",
+    "unknown_requirements": []
+  },
+  "cache": {
+    "capacity": 6871947673,
+    "overhead_reserved": 0,
+    "policy": "LRU"
+  }
+}

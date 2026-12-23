@@ -1,0 +1,90 @@
+{
+  "path": "/mnt/ssd-2tb/models/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00001-of-00002.gguf",
+  "sharded": true,
+  "shard_count": 2,
+  "total_file_size": 53382844864,
+  "architecture": "nemochonk",
+  "tensor_count": 1048,
+  "expert_count": 512,
+  "expert_used_count": 10,
+  "vocab_size": 262144,
+  "tokenizer_model": "gpt2",
+  "type_summary": {
+    "F32": 598,
+    "MXFP4": 56,
+    "Q8_0": 394
+  },
+  "execution_supported": false,
+  "forgecore_execution_supported": false,
+  "bounded_cpu_execution_supported": true,
+  "capability_assessment": {
+    "architecture": "nemochonk",
+    "architecture_registered": true,
+    "forgecore": {
+      "implemented": false,
+      "model_preflight_available": false,
+      "model_preflight_reasons": [
+        "forgeCORE/libllama execution is not validated for architecture 'nemochonk': NemoChonk hybrid attention/SSM/indexer MoE architecture; metadata validation, model load, context construction, provider-native tekken-num3 tokenizer and bounded CPU inference (under BoundedCpuPolicy: CPU-only, mmap-no-prefetch, no repack, single sequence, greedy) are validated; general/GPU/unbounded inference remains fail-closed"
+      ],
+      "validated": false
+    },
+    "generic_planning_supported": true,
+    "legacy": {
+      "implemented": false,
+      "model_preflight_available": false,
+      "model_preflight_reasons": [
+        "unsupported execution architecture 'nemochonk': inspection=true planning=true metadata-validation=yes forgecore-model-load=yes forgecore-context=yes forgecore-tokenizer=yes legacy-execution=not-yet forgecore-execution=not-yet (NemoChonk hybrid attention/SSM/indexer MoE architecture; metadata validation, model load, context construction, provider-native tekken-num3 tokenizer and bounded CPU inference (under BoundedCpuPolicy: CPU-only, mmap-no-prefetch, no repack, single sequence, greedy) are validated; general/GPU/unbounded inference remains fail-closed); currently supported legacy execution architectures: [llama, qwen2]. GGUF inspection and planning remain available even when execution is unsupported; bounded CPU inference is available only through the bounded CPU service contract (for example `serve --bounded-cpu` with BoundedCpuPolicy), not the legacy executor",
+        "legacy executor does not support tensor format(s): MXFP4; supported formats: F32, F16, BF16, Q4_0, Q5_0, Q8_0, Q2_K, Q3_K, Q4_K, Q5_K, Q6_K, Q8_K"
+      ],
+      "validated": false
+    },
+    "limitations": [
+      "architecture 'nemochonk' is validated for metadata, model load, context construction and tokenizer availability, but general/GPU/unbounded inference/decode execution is not validated; load/context success does not imply inference support for general execution. Bounded CPU inference is separately gated by the attached BoundedCpuPolicy contract",
+      "architecture 'nemochonk' supports bounded CPU inference only through the attached BoundedCpuPolicy/serve --bounded-cpu contract (CPU-only, mmap-no-prefetch, repacking disabled, single sequence, greedy requests, measured host-memory admission); general/GPU/unbounded execution is not promoted by this capability",
+      "legacy-incompatible tensor format(s) reported: MXFP4; forgeCORE/libllama tensor-type support is not inferred from RAMforge's legacy format list"
+    ],
+    "metadata_recognized": true,
+    "planning_scope": "generic GGUF metadata planning only; execution preflight, implementation and validation are separate stages and estimates are not native allocations",
+    "schema_version": 1,
+    "stages": {
+      "architecture_recognition": true,
+      "bounded_cpu_inference_execution_supported": true,
+      "forgecore_context_construction_eligible": true,
+      "forgecore_inference_execution_supported": false,
+      "forgecore_model_load_eligible": true,
+      "legacy_inference_execution_supported": false,
+      "metadata_validation": true,
+      "metadata_validation_reasons": [],
+      "tokenizer_available": true,
+      "tokenizer_kind": "provider-native tekken-num3"
+    }
+  },
+  "tensor_storage": {
+    "consistent": true,
+    "exceeds_file_size": false,
+    "file_size": 53382844864,
+    "limitations": [],
+    "max_tensor_end_offset": 53363572640,
+    "overlapping_range_pairs": 0,
+    "tensor_count": 1048,
+    "tensors_with_known_byte_length": 1048,
+    "tensors_with_unknown_byte_length": 0,
+    "total_known_tensor_bytes": 53363567164
+  },
+  "shards": [
+    {
+      "data_start_offset": 19264416,
+      "file_size": 49524185280,
+      "path": "/mnt/ssd-2tb/models/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00001-of-00002.gguf",
+      "split_no": 0,
+      "tensor_count": 952
+    },
+    {
+      "data_start_offset": 7808,
+      "file_size": 3858659584,
+      "path": "/mnt/ssd-2tb/models/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00002-of-00002.gguf",
+      "split_no": 1,
+      "tensor_count": 96
+    }
+  ]
+}

@@ -1,0 +1,36 @@
+{
+  "admitted_anonymous_bytes": 864755712,
+  "anonymous_guard_bytes": 778280140,
+  "available_stop_bytes": 536870912,
+  "breach": null,
+  "command": [
+    "./target/debug/ramforge",
+    "serve",
+    "--bounded-cpu",
+    "--context",
+    "64",
+    "--threads",
+    "2",
+    "--ram",
+    "8G",
+    "--device",
+    "cpu",
+    "--gpu-layers",
+    "0",
+    "/home/neon/Documents/CODE LOCAL/forge/models/DeepSeek-Coder-V2-Lite-Instruct-Q4_K_M/DeepSeek-Coder-V2-Lite-Instruct-Q4_K_M.gguf"
+  ],
+  "elapsed_seconds": 7.838,
+  "exit_code": 0,
+  "min_host_available_bytes": 8337747968,
+  "note": "total RSS and file-backed peaks include read-only mapped model pages faulted by mmap-no-prefetch; anonymous footprint is RssAnon+VmSwap",
+  "peaks": {
+    "anon_footprint_bytes": 203296768,
+    "rss_anon_bytes": 203296768,
+    "rss_file_bytes": 5863452672,
+    "rss_shmem_bytes": 0,
+    "vm_hwm_bytes": 6034317312,
+    "vm_rss_bytes": 6034264064,
+    "vm_swap_bytes": 32485376
+  },
+  "timeout_seconds": 180.0
+}

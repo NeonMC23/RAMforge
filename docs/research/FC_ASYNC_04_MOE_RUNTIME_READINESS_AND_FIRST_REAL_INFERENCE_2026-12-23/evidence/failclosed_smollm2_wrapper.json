@@ -1,0 +1,36 @@
+{
+  "admitted_anonymous_bytes": 864755712,
+  "anonymous_guard_bytes": 778280140,
+  "available_stop_bytes": 536870912,
+  "breach": null,
+  "command": [
+    "./target/debug/ramforge",
+    "serve",
+    "--bounded-cpu",
+    "--context",
+    "64",
+    "--threads",
+    "2",
+    "--ram",
+    "4G",
+    "--device",
+    "cpu",
+    "--gpu-layers",
+    "0",
+    "/home/neon/Documents/CODE LOCAL/forge/models/SmolLM2-135M-Instruct-Q4_K_M/SmolLM2-135M-Instruct-Q4_K_M.gguf"
+  ],
+  "elapsed_seconds": 0.201,
+  "exit_code": 1,
+  "min_host_available_bytes": 8593186816,
+  "note": "total RSS and file-backed peaks include read-only mapped model pages faulted by mmap-no-prefetch; anonymous footprint is RssAnon+VmSwap",
+  "peaks": {
+    "anon_footprint_bytes": 29736960,
+    "rss_anon_bytes": 29736960,
+    "rss_file_bytes": 29741056,
+    "rss_shmem_bytes": 0,
+    "vm_hwm_bytes": 59478016,
+    "vm_rss_bytes": 59478016,
+    "vm_swap_bytes": 0
+  },
+  "timeout_seconds": 180.0
+}

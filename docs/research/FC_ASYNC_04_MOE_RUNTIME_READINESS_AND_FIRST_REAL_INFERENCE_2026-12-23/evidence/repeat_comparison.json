@@ -1,0 +1,50 @@
+{
+  "run_A": {
+    "4": {
+      "token_ids": [
+        1035,
+        1032
+      ],
+      "text": "# ",
+      "stop_reason": "max_tokens",
+      "prompt_tokens": 1,
+      "generated_tokens": 2
+    },
+    "5": {
+      "token_ids": [
+        1266,
+        1035
+      ],
+      "text": "\n\n#",
+      "stop_reason": "max_tokens",
+      "prompt_tokens": 7,
+      "generated_tokens": 2
+    }
+  },
+  "run_B": {
+    "4": {
+      "token_ids": [
+        1035,
+        1032
+      ],
+      "text": "# ",
+      "stop_reason": "max_tokens",
+      "prompt_tokens": 1,
+      "generated_tokens": 2
+    },
+    "5": {
+      "token_ids": [
+        1266,
+        1035
+      ],
+      "text": "\n\n#",
+      "stop_reason": "max_tokens",
+      "prompt_tokens": 7,
+      "generated_tokens": 2
+    }
+  },
+  "token_text_stop_equal": {
+    "4": true,
+    "5": true
+  }
+}
