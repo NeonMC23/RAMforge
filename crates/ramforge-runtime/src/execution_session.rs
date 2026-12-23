@@ -21,6 +21,10 @@ use crate::bounded_generation::{
 use crate::forgecore::ForgeCoreTokenizerInfo;
 use crate::inference_service::{InferenceService, ServiceError, ServiceState, ServiceUnloadReport};
 use crate::page_residency::MappingResidency;
+use crate::performance::{
+    ExecutionConfigurationSummary, GenerationPerformanceSummary, GenerationTimingBreakdown,
+    ObservationProfile, SessionPerformanceSummary,
+};
 
 pub const EXECUTION_SESSION_SCHEMA_VERSION: u32 = 1;
 
@@ -227,6 +231,18 @@ pub struct SessionRequestRecord {
     pub context_disposition: Option<GenerationContextDisposition>,
     pub state_after: ExecutionSessionState,
     pub health_after: ExecutionSessionHealth,
+    #[serde(default)]
+    pub observation_profile: ObservationProfile,
+    #[serde(default)]
+    pub timing_breakdown: GenerationTimingBreakdown,
+    #[serde(default)]
+    pub performance_summary: Option<GenerationPerformanceSummary>,
+    #[serde(default)]
+    pub storage_read_bytes: Option<u64>,
+    #[serde(default)]
+    pub major_faults: Option<u64>,
+    #[serde(default)]
+    pub minor_faults: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -308,6 +324,10 @@ pub struct ExecutionSessionSnapshot {
     pub last_context_reset: Option<SessionContextResetReport>,
     pub last_mapping_release: Option<SessionMappingReleaseReport>,
     pub last_unload_report: Option<ServiceUnloadReport>,
+    #[serde(default)]
+    pub execution_configuration: Option<ExecutionConfigurationSummary>,
+    #[serde(default)]
+    pub performance_summary: SessionPerformanceSummary,
 }
 
 pub struct ExecutionSession {
@@ -374,6 +394,74 @@ fn session_recovery_action(state: ExecutionSessionState) -> SessionRecoveryActio
         ExecutionSessionState::Exhausted => SessionRecoveryAction::UnloadModel,
         ExecutionSessionState::Ready | ExecutionSessionState::Busy => SessionRecoveryAction::None,
     }
+}
+
+/// Aggregate accepted-request timing, throughput, observation-profile and
+/// storage/fault counters into a reusable session performance summary.
+pub fn summarize_session_performance(
+    records: &[SessionRequestRecord],
+) -> SessionPerformanceSummary {
+    let mut summary = SessionPerformanceSummary::default();
+    for record in records {
+        summary.requests = summary.requests.saturating_add(1);
+        if !record.accepted {
+            continue;
+        }
+        summary.accepted_requests = summary.accepted_requests.saturating_add(1);
+        if record.outcome == Some(GenerationOutcome::Completed) {
+            summary.completed_requests = summary.completed_requests.saturating_add(1);
+        }
+        summary.prompt_tokens = summary.prompt_tokens.saturating_add(
+            record
+                .prompt_tokens
+                .as_ref()
+                .map_or(0, |tokens| tokens.len() as u64),
+        );
+        summary.generated_tokens = summary
+            .generated_tokens
+            .saturating_add(record.sampled_tokens);
+        summary.timing_totals.merge(&record.timing_breakdown);
+        if record.prompt_tokens_decoded > 0 || record.prompt_processing_ns > 0 {
+            summary
+                .prompt_processing
+                .observe(record.prompt_processing_ns);
+        }
+        if let Some(ttft_ns) = record.time_to_first_token_ns {
+            summary.time_to_first_token.observe(ttft_ns);
+        }
+        if let Some(decode_ns) = record.decode_ns {
+            summary.decode_phase.observe(decode_ns);
+        }
+        if record.total_generation_ns > 0 {
+            summary.total_generation.observe(record.total_generation_ns);
+        }
+        if let Some(performance) = record.performance_summary.as_ref() {
+            summary
+                .inter_token_latency
+                .merge(&performance.inter_token_latency);
+        }
+        summary.storage_read_bytes = summary
+            .storage_read_bytes
+            .saturating_add(record.storage_read_bytes.unwrap_or(0));
+        summary.major_faults = summary
+            .major_faults
+            .saturating_add(record.major_faults.unwrap_or(0));
+        summary.minor_faults = summary
+            .minor_faults
+            .saturating_add(record.minor_faults.unwrap_or(0));
+        match record.observation_profile {
+            ObservationProfile::Full => {
+                summary.full_observation_requests =
+                    summary.full_observation_requests.saturating_add(1);
+            }
+            ObservationProfile::Performance => {
+                summary.performance_observation_requests =
+                    summary.performance_observation_requests.saturating_add(1);
+            }
+        }
+    }
+    summary.finalize_rates();
+    summary
 }
 
 fn build_session_capabilities(service: &InferenceService) -> ExecutionSessionCapabilities {
@@ -734,6 +822,16 @@ impl ExecutionSession {
         &self.service
     }
 
+    /// Current requested-versus-effective execution configuration summary.
+    pub fn execution_configuration(&self) -> ExecutionConfigurationSummary {
+        self.service.execution_configuration()
+    }
+
+    /// Aggregated performance summary over recorded requests.
+    pub fn performance_summary(&self) -> SessionPerformanceSummary {
+        summarize_session_performance(&self.requests)
+    }
+
     #[allow(clippy::result_large_err)]
     pub fn encode_prompt_ids(&self, prompt: &str) -> Result<Vec<u32>, ServiceError> {
         self.service.encode_prompt_ids(prompt)
@@ -865,6 +963,12 @@ impl ExecutionSession {
             context_disposition: Some(GenerationContextDisposition::Unchanged),
             state_after: self.state,
             health_after: self.health,
+            observation_profile: request.observation_profile,
+            timing_breakdown: GenerationTimingBreakdown::default(),
+            performance_summary: None,
+            storage_read_bytes: None,
+            major_faults: None,
+            minor_faults: None,
         };
         self.requests.push(record.clone());
         SessionRequestOutcome {
@@ -1210,6 +1314,7 @@ impl ExecutionSession {
 
         let stop_reason = Some(bounded.stop_reason);
         let generation = bounded.generation.as_ref();
+        let generation_stats = generation.map(|generation| &generation.stats);
         let record = SessionRequestRecord {
             sequence,
             input_mode: bounded.input_mode.clone(),
@@ -1245,6 +1350,12 @@ impl ExecutionSession {
             context_disposition: Some(bounded.context_disposition),
             state_after: self.state,
             health_after: self.health,
+            observation_profile: bounded.observation_profile,
+            timing_breakdown: bounded.timing_breakdown.clone(),
+            performance_summary: Some(bounded.performance_summary.clone()),
+            storage_read_bytes: generation_stats.and_then(|stats| stats.storage_read_bytes),
+            major_faults: generation_stats.and_then(|stats| stats.major_faults),
+            minor_faults: generation_stats.and_then(|stats| stats.minor_faults),
         };
         self.requests.push(record.clone());
         SessionRequestOutcome {
@@ -1480,6 +1591,8 @@ impl ExecutionSession {
             last_context_reset: self.last_context_reset.clone(),
             last_mapping_release: self.last_mapping_release.clone(),
             last_unload_report: self.last_unload_report.clone(),
+            execution_configuration: Some(self.service.execution_configuration()),
+            performance_summary: summarize_session_performance(&self.requests),
         }
     }
 }

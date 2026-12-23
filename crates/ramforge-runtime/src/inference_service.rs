@@ -23,12 +23,15 @@ use crate::bounded_cpu::{
 };
 use crate::context_config::{FlashAttentionMode, KvCacheType};
 use crate::bounded_generation::{
-    capture_generation_resource_snapshot, summarize_generation_emissions,
+    analyze_logits, capture_generation_resource_snapshot, summarize_generation_emissions,
     validate_decode_observation, BoundedGenerationReport, BoundedGenerationRequest,
     ContextReusePolicy, GenerationCheckpointAbort, GenerationContextDisposition,
     GenerationDecodeObservation, GenerationEmissionEvent, GenerationEmissionSource,
     GenerationExecutionMonitor, GenerationObservationErrorKind, GenerationOutcome,
     GenerationPeakMetrics, GenerationResourceObservation, GenerationStopReason,
+};
+use crate::performance::{
+    ExecutionConfigurationSummary, ObservationProfile, PERFORMANCE_SCHEMA_VERSION,
 };
 use crate::n3_experiment::{
     N3DecodeObservation, N3ExperimentAuthorization, N3ExperimentInputMode,
@@ -1593,57 +1596,67 @@ fn build_generation_decode_observation(
     values: &[f32],
     step: u32,
     mapping_paths: &[PathBuf],
-) -> (GenerationDecodeObservation, Option<String>) {
-    let (finite_ok, finite_check) = crate::bounded_generation::finite_logits_summary(values);
-    let (argmax_token, min, max) = if finite_ok && !values.is_empty() {
-        let mut min = values[0];
-        let mut max = values[0];
-        for value in values.iter().skip(1) {
-            if *value < min {
-                min = *value;
-            }
-            if *value > max {
-                max = *value;
-            }
-        }
-        (Some(argmax(values)), Some(min), Some(max))
-    } else {
-        (None, None, None)
-    };
+    observation_profile: ObservationProfile,
+) -> (GenerationDecodeObservation, Option<String>, u64) {
+    let analysis = analyze_logits(values);
+    let full = observation_profile == ObservationProfile::Full;
     let mut observation_error = None;
-    let (native_model_bytes, native_context_bytes, native_compute_bytes) =
-        match session.memory_breakdown() {
-            Ok(entries) => {
-                let mut model = 0u64;
-                let mut context = 0u64;
-                let mut compute = 0u64;
-                for entry in entries {
-                    model = model.saturating_add(entry.model_bytes);
-                    context = context.saturating_add(entry.context_bytes);
-                    compute = compute.saturating_add(entry.compute_bytes);
+    let mut resource_sampling_ns = 0u64;
+    let (
+        native_model_bytes,
+        native_context_bytes,
+        native_compute_bytes,
+        snapshot,
+        mapping,
+        split,
+    ) = if full {
+        let resource_started = Instant::now();
+        let (native_model_bytes, native_context_bytes, native_compute_bytes) =
+            match session.memory_breakdown() {
+                Ok(entries) => {
+                    let mut model = 0u64;
+                    let mut context = 0u64;
+                    let mut compute = 0u64;
+                    for entry in entries {
+                        model = model.saturating_add(entry.model_bytes);
+                        context = context.saturating_add(entry.context_bytes);
+                        compute = compute.saturating_add(entry.compute_bytes);
+                    }
+                    (Some(model), Some(context), Some(compute))
                 }
-                (Some(model), Some(context), Some(compute))
-            }
-            Err(error) => {
-                observation_error = Some(format!(
-                    "native memory breakdown unavailable for decode observation: {error}"
-                ));
-                (None, None, None)
-            }
+                Err(error) => {
+                    observation_error = Some(format!(
+                        "native memory breakdown unavailable for decode observation: {error}"
+                    ));
+                    (None, None, None)
+                }
+            };
+        let snapshot = capture_generation_resource_snapshot();
+        let mapping = if mapping_paths.is_empty() {
+            None
+        } else {
+            crate::page_residency::model_mapping_residency_paths(
+                mapping_paths.iter().map(PathBuf::as_path),
+            )
         };
-    let snapshot = capture_generation_resource_snapshot();
-    let mapping = if mapping_paths.is_empty() {
-        None
-    } else {
-        crate::page_residency::model_mapping_residency_paths(
-            mapping_paths.iter().map(PathBuf::as_path),
+        if !mapping_paths.is_empty() && mapping.is_none() {
+            observation_error = Some(
+                "mapping residency observation unavailable for decode observation".to_string(),
+            );
+        }
+        let split = process_memory_split();
+        resource_sampling_ns = duration_ns(resource_started.elapsed());
+        (
+            native_model_bytes,
+            native_context_bytes,
+            native_compute_bytes,
+            Some(snapshot),
+            mapping,
+            split,
         )
+    } else {
+        (None, None, None, None, None, None)
     };
-    if !mapping_paths.is_empty() && mapping.is_none() {
-        observation_error =
-            Some("mapping residency observation unavailable for decode observation".to_string());
-    }
-    let split = process_memory_split();
     let observation = GenerationDecodeObservation {
         schema_version: crate::bounded_generation::BOUNDED_GENERATION_SCHEMA_VERSION,
         step,
@@ -1653,33 +1666,51 @@ fn build_generation_decode_observation(
         elapsed_ns,
         logits_len: values.len(),
         logits_copy_bytes: (values.len() as u64).saturating_mul(4),
-        finite_logits_ok: finite_ok,
-        finite_logits_check: finite_check.clone(),
-        argmax_token,
-        logits_checksum_fnv1a64: crate::bounded_generation::logits_checksum(values),
-        logits_min: min,
-        logits_max: max,
-        process_rss_bytes: snapshot
-            .process_vm_rss_bytes
-            .or_else(|| split.as_ref().map(|split| split.rss_bytes))
-            .or_else(process_rss),
-        process_pss_bytes: snapshot
-            .process_pss_bytes
-            .or_else(|| split.as_ref().map(|split| split.pss_bytes)),
-        process_anonymous_bytes: snapshot
-            .process_anonymous_bytes
-            .or_else(|| split.as_ref().map(|split| split.anonymous_bytes)),
+        finite_logits_ok: analysis.finite_ok,
+        finite_logits_check: analysis.finite_check,
+        argmax_token: analysis.argmax_token,
+        logits_checksum_fnv1a64: analysis.checksum_fnv1a64,
+        logits_min: analysis.logits_min,
+        logits_max: analysis.logits_max,
+        process_rss_bytes: if full {
+            snapshot
+                .as_ref()
+                .and_then(|snapshot| {
+                    snapshot
+                        .process_vm_rss_bytes
+                        .or_else(|| split.as_ref().map(|split| split.rss_bytes))
+                })
+                .or_else(process_rss)
+        } else {
+            None
+        },
+        process_pss_bytes: snapshot.as_ref().and_then(|snapshot| {
+            snapshot
+                .process_pss_bytes
+                .or_else(|| split.as_ref().map(|split| split.pss_bytes))
+        }),
+        process_anonymous_bytes: snapshot.as_ref().and_then(|snapshot| {
+            snapshot
+                .process_anonymous_bytes
+                .or_else(|| split.as_ref().map(|split| split.anonymous_bytes))
+        }),
         native_model_bytes,
         native_context_bytes,
         native_compute_bytes,
-        process_rss_file_bytes: snapshot.process_rss_file_bytes,
-        process_swap_bytes: snapshot.process_swap_bytes,
-        host_mem_available_bytes: snapshot.host_mem_available_bytes,
+        process_rss_file_bytes: snapshot
+            .as_ref()
+            .and_then(|snapshot| snapshot.process_rss_file_bytes),
+        process_swap_bytes: snapshot
+            .as_ref()
+            .and_then(|snapshot| snapshot.process_swap_bytes),
+        host_mem_available_bytes: snapshot
+            .as_ref()
+            .and_then(|snapshot| snapshot.host_mem_available_bytes),
         mapping_resident_bytes: mapping.as_ref().map(|mapping| mapping.rss_bytes),
         mapping_pss_bytes: mapping.as_ref().map(|mapping| mapping.pss_bytes),
         mapping_mapped_bytes: mapping.as_ref().map(|mapping| mapping.mapped_bytes),
     };
-    (observation, observation_error)
+    (observation, observation_error, resource_sampling_ns)
 }
 
 fn capture_generation_resource_observation(
@@ -1708,7 +1739,13 @@ fn bounded_checkpoint(
     stage: &str,
     cancel: &AtomicBool,
 ) -> Result<(), Box<GenerationCheckpointAbort>> {
-    match monitor.checkpoint(stage, cancel) {
+    let started = Instant::now();
+    let result = monitor.checkpoint(stage, cancel);
+    report.timing_breakdown.checkpoint_observation_ns = report
+        .timing_breakdown
+        .checkpoint_observation_ns
+        .saturating_add(duration_ns(started.elapsed()));
+    match result {
         Ok(observation) => {
             report.resource_observations.push(observation);
             Ok(())
@@ -1759,7 +1796,7 @@ fn observe_n3_decode(
     values: &[f32],
 ) -> Result<(), ServiceError> {
     let step = u32::try_from(observations.len() + 1).unwrap_or(u32::MAX);
-    let (observation, _) = build_generation_decode_observation(
+    let (observation, _, _) = build_generation_decode_observation(
         session,
         phase,
         tokens_decoded,
@@ -1768,6 +1805,7 @@ fn observe_n3_decode(
         values,
         step,
         &[],
+        ObservationProfile::Full,
     );
     let finite_ok = observation.finite_logits_ok;
     let finite_check = observation.finite_logits_check.clone();
@@ -1967,6 +2005,82 @@ impl InferenceService {
 
     pub fn prefix_reuse_enabled(&self) -> bool {
         self.prefix_reuse
+    }
+
+    /// Requested versus provider-read-back execution configuration. This is a
+    /// read-only summary for diagnostics, session reports and future scheduling
+    /// policy; it does not change the plan or issue automatic scheduling actions.
+    pub fn execution_configuration(&self) -> ExecutionConfigurationSummary {
+        let plan = self.plan();
+        let effective = &plan.effective;
+        let status = self.status();
+        let architecture = plan
+            .architecture
+            .as_ref()
+            .and_then(|metadata| metadata.architecture.clone());
+        let threads_match = status
+            .effective_threads
+            .map(|threads| threads == effective.threads);
+        let threads_batch_match = status
+            .effective_threads_batch
+            .map(|threads| threads == effective.threads_batch);
+        let effective_configuration_verified = status.effective_context_tokens.is_some()
+            && status.effective_batch_tokens.is_some()
+            && status.effective_ubatch_tokens.is_some()
+            && status.effective_sequence_max.is_some()
+            && status.effective_threads.is_some()
+            && status.effective_threads_batch.is_some();
+        let mut notes = vec![
+            "requested values come from the validated runtime plan; effective values are read back from the native provider status when a context exists".to_string(),
+        ];
+        if threads_match == Some(false) {
+            notes.push(format!(
+                "native effective threads {} differ from requested {}; inspect plan/validation",
+                status.effective_threads.unwrap_or_default(),
+                effective.threads
+            ));
+        }
+        if threads_batch_match == Some(false) {
+            notes.push(format!(
+                "native effective threads_batch {} differ from requested {}",
+                status.effective_threads_batch.unwrap_or_default(),
+                effective.threads_batch
+            ));
+        }
+        ExecutionConfigurationSummary {
+            schema_version: PERFORMANCE_SCHEMA_VERSION,
+            model_path: plan.model_path.clone(),
+            model_fingerprint: plan.model_fingerprint.clone(),
+            architecture,
+            execution_mode: format!("{:?}", effective.execution_mode).to_lowercase(),
+            backend: effective.backend.clone(),
+            device_id: effective.device_id.clone(),
+            context_tokens_requested: effective.context_tokens,
+            context_tokens_effective: status.effective_context_tokens,
+            batch_tokens_requested: effective.batch_tokens,
+            batch_tokens_effective: status.effective_batch_tokens,
+            ubatch_tokens_requested: effective.ubatch_tokens,
+            ubatch_tokens_effective: status.effective_ubatch_tokens,
+            sequence_max_requested: effective.sequence_max,
+            sequence_max_effective: status.effective_sequence_max,
+            threads_requested: effective.threads,
+            threads_effective: status.effective_threads,
+            threads_batch_requested: effective.threads_batch,
+            threads_batch_effective: status.effective_threads_batch,
+            kv_type_k: effective.kv_type_k.clone(),
+            kv_type_v: effective.kv_type_v.clone(),
+            flash_attn: effective.flash_attn.clone(),
+            kv_types_native_readback: status.kv_types_native_readback,
+            load_mode: effective.load_mode.clone(),
+            weight_repacking: effective.weight_repacking,
+            prefix_reuse_enabled: self.prefix_reuse,
+            bounded_cpu_policy_attached: self.bounded_cpu_policy.is_some(),
+            gpu_execution_policy_attached: self.gpu_execution_policy.is_some(),
+            effective_threads_match_requested: threads_match,
+            effective_threads_batch_match_requested: threads_batch_match,
+            effective_configuration_verified,
+            notes,
+        }
     }
 
     /// Ask the provider to release resident clean file-backed mapping pages for
@@ -8322,6 +8436,22 @@ impl InferenceService {
     where
         F: FnMut(&str) -> Result<(), String>,
     {
+        let started = Instant::now();
+        let mut report = self.generate_bounded_inner(request, cancel, &mut sink);
+        report.timing_breakdown.total_request_ns = duration_ns(started.elapsed());
+        report.refresh_performance_summary();
+        report
+    }
+
+    fn generate_bounded_inner<F>(
+        &mut self,
+        request: &BoundedGenerationRequest,
+        cancel: &AtomicBool,
+        mut sink: F,
+    ) -> BoundedGenerationReport
+    where
+        F: FnMut(&str) -> Result<(), String>,
+    {
         let mut effective_limits = request.resource_limits.clone();
         if self.bounded_cpu_policy.is_some() {
             if let Some(admitted) = self
@@ -8414,6 +8544,7 @@ impl InferenceService {
         if let Err(error) = self.generation_gate(mode, None, &sampling) {
             fail_predecode!(bounded_stop_for_service_error(&error), error.to_string());
         }
+        let tokenization_started = Instant::now();
         let prompt_tokens = if let Some(text) = request.prompt.as_ref() {
             let tokens = match self.encode_prompt_text(text) {
                 Ok(tokens) => tokens,
@@ -8475,6 +8606,7 @@ impl InferenceService {
             }
             tokens
         };
+        report.timing_breakdown.prompt_tokenization_ns = duration_ns(tokenization_started.elapsed());
         report.prompt_tokens = Some(prompt_tokens.clone());
         let expected_vocab_len = self
             .model
@@ -8764,13 +8896,15 @@ impl InferenceService {
                     }
                 }
             }
-            if let Err(abort) = bounded_checkpoint(
-                &mut monitor,
-                &mut report,
-                &format!("before_prompt_token_{next_prompt_position}"),
-                cancel,
-            ) {
-                abort_after_decode!(abort);
+            if request.observation_profile == ObservationProfile::Full {
+                if let Err(abort) = bounded_checkpoint(
+                    &mut monitor,
+                    &mut report,
+                    &format!("before_prompt_token_{next_prompt_position}"),
+                    cancel,
+                ) {
+                    abort_after_decode!(abort);
+                }
             }
             let token_io_before = process_io();
             let token_faults_before = process_faults();
@@ -8788,22 +8922,38 @@ impl InferenceService {
             };
             session.synchronize();
             let elapsed_ns = duration_ns(decode_started.elapsed());
+            report.timing_breakdown.prompt_decode_ns = report
+                .timing_breakdown
+                .prompt_decode_ns
+                .saturating_add(elapsed_ns);
             prompt_decoded_count = prompt_decoded_count.saturating_add(1);
             let step = u32::try_from(report.observations.len() + 1).unwrap_or(u32::MAX);
-            let (observation, observation_error) = build_generation_decode_observation(
-                session,
-                "prompt",
-                1,
-                next_prompt_position as u32,
-                elapsed_ns,
-                decoded.values(),
-                step,
-                &mapping_paths,
-            );
+            let observation_started = Instant::now();
+            let (observation, observation_error, resource_sampling_ns) =
+                build_generation_decode_observation(
+                    session,
+                    "prompt",
+                    1,
+                    next_prompt_position as u32,
+                    elapsed_ns,
+                    decoded.values(),
+                    step,
+                    &mapping_paths,
+                    request.observation_profile,
+                );
             report.observations.push(observation);
             if let Some(message) = observation_error {
                 report.observation_errors.push(message);
             }
+            report.timing_breakdown.decode_observation_ns = report
+                .timing_breakdown
+                .decode_observation_ns
+                .saturating_add(duration_ns(observation_started.elapsed()));
+            report.timing_breakdown.decode_resource_observation_ns = report
+                .timing_breakdown
+                .decode_resource_observation_ns
+                .saturating_add(resource_sampling_ns);
+            let io_started = Instant::now();
             token_io.push(token_io_sample(
                 TokenPhase::Prompt,
                 next_prompt_position as u32,
@@ -8813,14 +8963,24 @@ impl InferenceService {
                 token_faults_before,
                 process_faults(),
             ));
-            if let Err(error) = validate_decode_observation(
+            report.timing_breakdown.token_io_observation_ns = report
+                .timing_breakdown
+                .token_io_observation_ns
+                .saturating_add(duration_ns(io_started.elapsed()));
+            let validation_started = Instant::now();
+            let validation_result = validate_decode_observation(
                 report
                     .observations
                     .last()
                     .expect("decode observation was just pushed"),
                 expected_vocab_len,
                 Some(step),
-            ) {
+            );
+            report.timing_breakdown.decode_observation_ns = report
+                .timing_breakdown
+                .decode_observation_ns
+                .saturating_add(duration_ns(validation_started.elapsed()));
+            if let Err(error) = validation_result {
                 match error.kind {
                     GenerationObservationErrorKind::NonFiniteLogits => fail_after_decode!(
                         GenerationStopReason::ObservationError,
@@ -8848,8 +9008,12 @@ impl InferenceService {
             next_prompt_position += 1;
         }
         let prompt_ns = duration_ns(prompt_started.elapsed());
-        if let Err(abort) = bounded_checkpoint(&mut monitor, &mut report, "after_prompt", cancel) {
-            abort_after_decode!(abort);
+        if request.observation_profile == ObservationProfile::Full {
+            if let Err(abort) =
+                bounded_checkpoint(&mut monitor, &mut report, "after_prompt", cancel)
+            {
+                abort_after_decode!(abort);
+            }
         }
         let mut logits = match prompt_logits {
             Some(logits) => logits,
@@ -8879,6 +9043,7 @@ impl InferenceService {
                 stop_reason = GenerationStopReason::ContextLength;
                 break;
             }
+            let sampling_started = Instant::now();
             let next = match sample_generation_token(&sampler, logits.values()) {
                 Ok(token) => token,
                 Err(error) => fail_after_decode!(
@@ -8887,6 +9052,10 @@ impl InferenceService {
                     ServiceState::Ready
                 ),
             };
+            report.timing_breakdown.sampling_ns = report
+                .timing_breakdown
+                .sampling_ns
+                .saturating_add(duration_ns(sampling_started.elapsed()));
             if Some(next) == eos {
                 stop_reason = GenerationStopReason::Eos;
                 break;
@@ -8904,6 +9073,7 @@ impl InferenceService {
                 first_token = Some(prompt_started.elapsed());
                 decode_started = Some(Instant::now());
             }
+            let tokenizer_started = Instant::now();
             let piece = match decoder.push(next) {
                 Ok(piece) => piece,
                 Err(error) => fail_after_decode!(
@@ -8912,10 +9082,19 @@ impl InferenceService {
                     ServiceState::Ready
                 ),
             };
+            report.timing_breakdown.tokenizer_decode_ns = report
+                .timing_breakdown
+                .tokenizer_decode_ns
+                .saturating_add(duration_ns(tokenizer_started.elapsed()));
             let emission_sequence = emissions.len() as u32 + 1;
             if !piece.is_empty() {
                 text.push_str(&piece);
+                let sink_started = Instant::now();
                 let sink_result = sink(&piece);
+                report.timing_breakdown.sink_ns = report
+                    .timing_breakdown
+                    .sink_ns
+                    .saturating_add(duration_ns(sink_started.elapsed()));
                 let accepted = sink_result.is_ok();
                 emissions.push(GenerationEmissionEvent {
                     sequence: emission_sequence,
@@ -8997,22 +9176,38 @@ impl InferenceService {
             };
             session.synchronize();
             let elapsed_ns = duration_ns(decode_token_started.elapsed());
+            report.timing_breakdown.continuation_decode_ns = report
+                .timing_breakdown
+                .continuation_decode_ns
+                .saturating_add(elapsed_ns);
             continuation_decodes = continuation_decodes.saturating_add(1);
             let step = u32::try_from(report.observations.len() + 1).unwrap_or(u32::MAX);
-            let (observation, observation_error) = build_generation_decode_observation(
-                session,
-                "continuation",
-                1,
-                next_position,
-                elapsed_ns,
-                next_logits.values(),
-                step,
-                &mapping_paths,
-            );
+            let observation_started = Instant::now();
+            let (observation, observation_error, resource_sampling_ns) =
+                build_generation_decode_observation(
+                    session,
+                    "continuation",
+                    1,
+                    next_position,
+                    elapsed_ns,
+                    next_logits.values(),
+                    step,
+                    &mapping_paths,
+                    request.observation_profile,
+                );
             report.observations.push(observation);
             if let Some(message) = observation_error {
                 report.observation_errors.push(message);
             }
+            report.timing_breakdown.decode_observation_ns = report
+                .timing_breakdown
+                .decode_observation_ns
+                .saturating_add(duration_ns(observation_started.elapsed()));
+            report.timing_breakdown.decode_resource_observation_ns = report
+                .timing_breakdown
+                .decode_resource_observation_ns
+                .saturating_add(resource_sampling_ns);
+            let io_started = Instant::now();
             token_io.push(token_io_sample(
                 TokenPhase::Decode,
                 token_ids.len() as u32,
@@ -9022,14 +9217,24 @@ impl InferenceService {
                 decode_faults_before,
                 process_faults(),
             ));
-            if let Err(error) = validate_decode_observation(
+            report.timing_breakdown.token_io_observation_ns = report
+                .timing_breakdown
+                .token_io_observation_ns
+                .saturating_add(duration_ns(io_started.elapsed()));
+            let validation_started = Instant::now();
+            let validation_result = validate_decode_observation(
                 report
                     .observations
                     .last()
                     .expect("decode observation was just pushed"),
                 expected_vocab_len,
                 Some(step),
-            ) {
+            );
+            report.timing_breakdown.decode_observation_ns = report
+                .timing_breakdown
+                .decode_observation_ns
+                .saturating_add(duration_ns(validation_started.elapsed()));
+            if let Err(error) = validation_result {
                 match error.kind {
                     GenerationObservationErrorKind::NonFiniteLogits => fail_after_decode!(
                         GenerationStopReason::ObservationError,
@@ -9053,6 +9258,7 @@ impl InferenceService {
                 abort_after_decode!(abort);
             }
         }
+        let finish_started = Instant::now();
         let trailing = match decoder.finish() {
             Ok(trailing) => trailing,
             Err(error) => fail_after_decode!(
@@ -9061,10 +9267,19 @@ impl InferenceService {
                 ServiceState::Ready
             ),
         };
+        report.timing_breakdown.tokenizer_decode_ns = report
+            .timing_breakdown
+            .tokenizer_decode_ns
+            .saturating_add(duration_ns(finish_started.elapsed()));
         let finish_sequence = emissions.len() as u32 + 1;
         if !trailing.is_empty() {
             text.push_str(&trailing);
+            let sink_started = Instant::now();
             let sink_result = sink(&trailing);
+            report.timing_breakdown.sink_ns = report
+                .timing_breakdown
+                .sink_ns
+                .saturating_add(duration_ns(sink_started.elapsed()));
             let accepted = sink_result.is_ok();
             emissions.push(GenerationEmissionEvent {
                 sequence: finish_sequence,
@@ -12554,6 +12769,7 @@ mod tests {
                 max_file_backed_growth_bytes: None,
             },
             context_reuse: crate::bounded_generation::ContextReusePolicy::ServiceDefault,
+            observation_profile: crate::performance::ObservationProfile::Full,
         };
         let report = service.generate_bounded(&request, &cancel, |_| Ok(()));
         assert_eq!(report.outcome, GenerationOutcome::Failed);

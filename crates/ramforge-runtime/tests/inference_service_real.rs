@@ -8,8 +8,8 @@ use ramforge_runtime::{
     CustomRuntimeRequest, ExecutionSession, ExecutionSessionHealth, ExecutionSessionPolicy,
     ExecutionSessionState, GenerationContextDisposition, GenerationOptions, GenerationOutcome,
     GenerationResourceLimits, GenerationStopReason, InferenceService, MachineProfileConfig,
-    ModelRequirementConfig, RuntimePlan, RuntimeProfileKind, ServiceError, ServiceState,
-    SessionContextReusePolicy, TokenGenerationOptions,
+    ModelRequirementConfig, ObservationProfile, RuntimePlan, RuntimeProfileKind, ServiceError,
+    ServiceState, SessionContextReusePolicy, TokenGenerationOptions,
 };
 
 fn fixture() -> Option<PathBuf> {
@@ -18,6 +18,15 @@ fn fixture() -> Option<PathBuf> {
 }
 
 fn service_for(path: &std::path::Path, context: u32, prefix_reuse: bool) -> InferenceService {
+    service_for_threads(path, context, prefix_reuse, 4)
+}
+
+fn service_for_threads(
+    path: &std::path::Path,
+    context: u32,
+    prefix_reuse: bool,
+    threads: u32,
+) -> InferenceService {
     let model_set = ramforge_core::discover_model_set(path).expect("model set");
     let gguf = model_set.merged_model();
     let requirements = model_requirements(
@@ -41,7 +50,7 @@ fn service_for(path: &std::path::Path, context: u32, prefix_reuse: bool) -> Infe
         &CustomRuntimeRequest {
             context_tokens: Some(context),
             batch_tokens: Some(1),
-            threads: Some(4),
+            threads: Some(threads),
             load_mode: Some("mmap".to_string()),
             no_repack: Some(true),
             device: Some("cpu".to_string()),
@@ -198,6 +207,7 @@ fn bounded_request(
             max_file_backed_growth_bytes: None,
         },
         context_reuse: ramforge_runtime::ContextReusePolicy::ServiceDefault,
+        observation_profile: ObservationProfile::Full,
     }
 }
 
@@ -449,6 +459,7 @@ fn bounded_generation_fixture_contract() {
             max_file_backed_growth_bytes: None,
         },
         context_reuse: ramforge_runtime::ContextReusePolicy::ServiceDefault,
+        observation_profile: ObservationProfile::Full,
     };
     let timed_out = service.generate_bounded(&timeout_request, &cancel, |_| Ok(()));
     assert_eq!(timed_out.outcome, GenerationOutcome::TimedOut);
@@ -512,6 +523,7 @@ fn bounded_generation_fixture_context_length_stop() {
             max_file_backed_growth_bytes: None,
         },
         context_reuse: ramforge_runtime::ContextReusePolicy::ServiceDefault,
+        observation_profile: ObservationProfile::Full,
     };
     let report = service.generate_bounded(&request, &cancel, |_| Ok(()));
     assert!(report.successful, "failure: {:?}", report.error);
@@ -551,6 +563,7 @@ fn bounded_generation_fixture_mid_decode_resource_guard_and_invalid_input() {
             max_file_backed_growth_bytes: None,
         },
         context_reuse: ramforge_runtime::ContextReusePolicy::ServiceDefault,
+        observation_profile: ObservationProfile::Full,
     };
     let rejected = service.generate_bounded(&invalid, &cancel, |_| Ok(()));
     assert_eq!(rejected.outcome, GenerationOutcome::Failed);
@@ -600,6 +613,7 @@ fn bounded_generation_fixture_mid_decode_resource_guard_and_invalid_input() {
                 max_file_backed_growth_bytes: None,
             },
             context_reuse: ramforge_runtime::ContextReusePolicy::ServiceDefault,
+            observation_profile: ObservationProfile::Full,
         },
         &cancel,
         |_| Ok(()),
@@ -651,6 +665,7 @@ fn session_text_request(
             max_file_backed_growth_bytes: None,
         },
         context_reuse: reuse,
+        observation_profile: ObservationProfile::Full,
     }
 }
 
@@ -1024,6 +1039,268 @@ fn execution_session_fixture_budgets_reuse_rejection_and_open_failures() {
         .contains("resource policy"));
     let unload = failed.unload();
     assert_eq!(unload.state_after, ServiceState::Terminated);
+}
+
+#[test]
+#[ignore = "requires FORGE_TEST_MODEL and a native build"]
+fn execution_session_fixture_performance_profile_and_timing_breakdown() {
+    let Some(path) = fixture() else {
+        eprintln!("SKIP: FORGE_TEST_MODEL not set");
+        return;
+    };
+    let service = service_for(&path, 256, false);
+    let mut session = ExecutionSession::open(
+        service,
+        session_policy(4, None, SessionContextReusePolicy::FullKvResetPerRequest),
+    );
+    assert_eq!(session.state(), ExecutionSessionState::Ready);
+    let cancel = AtomicBool::new(false);
+
+    let mut full_request = session_text_request(
+        "The capital of France is",
+        4,
+        ContextReusePolicy::FullKvReset,
+    );
+    full_request.observation_profile = ObservationProfile::Full;
+    let mut full_stream = String::new();
+    let full = session.execute_bounded(full_request, &cancel, |piece| {
+        full_stream.push_str(piece);
+        Ok(())
+    });
+    assert!(
+        full.accepted && full.record.successful,
+        "{:?}",
+        full.record.error
+    );
+    let full_bounded = full.bounded.as_ref().expect("full bounded report");
+    assert_eq!(full_bounded.observation_profile, ObservationProfile::Full);
+    assert!(full_bounded.timing_breakdown.total_request_ns > 0);
+    assert!(full_bounded.timing_breakdown.prompt_tokenization_ns > 0);
+    assert!(full_bounded.timing_breakdown.prompt_decode_ns > 0);
+    assert!(full_bounded.timing_breakdown.continuation_decode_ns > 0);
+    assert!(full_bounded.timing_breakdown.decode_observation_ns > 0);
+    assert!(full_bounded.timing_breakdown.checkpoint_observation_ns > 0);
+    assert!(full_bounded.timing_breakdown.decode_resource_observation_ns > 0);
+    assert_eq!(
+        full_bounded.performance_summary.inter_token_latency.samples,
+        3
+    );
+    assert!(full_bounded
+        .observations
+        .iter()
+        .any(|observation| observation.process_rss_bytes.is_some()));
+    let full_generation = full_bounded.generation.as_ref().expect("full generation");
+    assert_eq!(full_stream, full_generation.text);
+    let full_tokens = full_generation.token_ids.clone();
+    let full_text = full_generation.text.clone();
+    let full_checksums: Vec<String> = full_bounded
+        .observations
+        .iter()
+        .map(|observation| observation.logits_checksum_fnv1a64.clone())
+        .collect();
+
+    let mut performance_request = session_text_request(
+        "The capital of France is",
+        4,
+        ContextReusePolicy::FullKvReset,
+    );
+    performance_request.observation_profile = ObservationProfile::Performance;
+    let mut performance_stream = String::new();
+    let performance = session.execute_bounded(performance_request, &cancel, |piece| {
+        performance_stream.push_str(piece);
+        Ok(())
+    });
+    assert!(
+        performance.accepted && performance.record.successful,
+        "{:?}",
+        performance.record.error
+    );
+    let performance_bounded = performance
+        .bounded
+        .as_ref()
+        .expect("performance bounded report");
+    assert_eq!(
+        performance_bounded.observation_profile,
+        ObservationProfile::Performance
+    );
+    assert_eq!(
+        performance_bounded.performance_summary.observation_profile,
+        ObservationProfile::Performance
+    );
+    assert_eq!(
+        performance_bounded
+            .timing_breakdown
+            .decode_resource_observation_ns,
+        0
+    );
+    assert!(
+        performance_bounded
+            .timing_breakdown
+            .decode_resource_observation_ns
+            <= full_bounded.timing_breakdown.decode_resource_observation_ns
+    );
+    assert!(performance_bounded.timing_breakdown.total_request_ns > 0);
+    assert!(performance_bounded.timing_breakdown.decode_observation_ns > 0);
+    assert!(
+        performance_bounded
+            .timing_breakdown
+            .checkpoint_observation_ns
+            > 0
+    );
+    assert_eq!(
+        performance_bounded.observations.len(),
+        full_bounded.observations.len()
+    );
+    assert!(performance_bounded.observations.iter().all(|observation| {
+        observation.process_rss_bytes.is_none()
+            && observation.process_pss_bytes.is_none()
+            && observation.process_anonymous_bytes.is_none()
+            && observation.native_model_bytes.is_none()
+            && observation.host_mem_available_bytes.is_none()
+            && observation.mapping_resident_bytes.is_none()
+            && observation.mapping_mapped_bytes.is_none()
+            && observation.finite_logits_ok
+    }));
+    assert_eq!(
+        performance_bounded
+            .observations
+            .iter()
+            .map(|observation| observation.logits_checksum_fnv1a64.clone())
+            .collect::<Vec<_>>(),
+        full_checksums
+    );
+    let performance_generation = performance_bounded
+        .generation
+        .as_ref()
+        .expect("performance generation");
+    assert_eq!(performance_generation.token_ids, full_tokens);
+    assert_eq!(performance_generation.text, full_text);
+    assert_eq!(performance_stream, full_text);
+    assert_eq!(
+        performance_bounded
+            .performance_summary
+            .inter_token_latency
+            .samples,
+        3
+    );
+    assert_eq!(session.state(), ExecutionSessionState::Ready);
+
+    let snapshot = session.snapshot();
+    let configuration = snapshot
+        .execution_configuration
+        .as_ref()
+        .expect("execution configuration");
+    assert_eq!(configuration.threads_requested, 4);
+    assert!(configuration.threads_effective.is_some());
+    assert!(configuration.effective_configuration_verified);
+    assert!(!configuration.bounded_cpu_policy_attached);
+    assert!(configuration.architecture.is_some());
+    let performance_summary = snapshot.performance_summary;
+    assert_eq!(performance_summary.accepted_requests, 2);
+    assert_eq!(performance_summary.completed_requests, 2);
+    assert_eq!(performance_summary.generated_tokens, 8);
+    assert_eq!(performance_summary.full_observation_requests, 1);
+    assert_eq!(performance_summary.performance_observation_requests, 1);
+    assert!(performance_summary.timing_totals.total_request_ns > 0);
+    assert_eq!(performance_summary.requests, 2);
+    assert_eq!(performance_summary.inter_token_latency.samples, 6);
+    assert!(performance_summary.generation_tokens_per_second.is_some());
+
+    let unload = session.unload();
+    assert_eq!(unload.state_after, ServiceState::Terminated);
+    assert!(unload.errors.is_empty());
+}
+
+#[test]
+#[ignore = "requires FORGE_TEST_MODEL and a native build"]
+fn execution_session_fixture_thread_and_observation_profile_matrix() {
+    let Some(path) = fixture() else {
+        eprintln!("SKIP: FORGE_TEST_MODEL not set");
+        return;
+    };
+    let prompt = "The capital of France is";
+    for threads in [1u32, 2, 4] {
+        for profile in [ObservationProfile::Full, ObservationProfile::Performance] {
+            let service = service_for_threads(&path, 256, false, threads);
+            let mut session = ExecutionSession::open(
+                service,
+                session_policy(6, None, SessionContextReusePolicy::FullKvResetPerRequest),
+            );
+            assert_eq!(session.state(), ExecutionSessionState::Ready);
+            let cancel = AtomicBool::new(false);
+            let mut baseline: Option<(Vec<u32>, String, Vec<String>)> = None;
+            let mut samples: Vec<serde_json::Value> = Vec::new();
+            for index in 0..6 {
+                let mut request = session_text_request(prompt, 4, ContextReusePolicy::FullKvReset);
+                request.observation_profile = profile;
+                let outcome = session.execute_bounded(request, &cancel, |_| Ok(()));
+                assert!(outcome.accepted && outcome.record.successful);
+                let bounded = outcome.bounded.as_ref().expect("bounded report");
+                let generation = bounded.generation.as_ref().expect("generation");
+                let checksums: Vec<String> = bounded
+                    .observations
+                    .iter()
+                    .map(|observation| observation.logits_checksum_fnv1a64.clone())
+                    .collect();
+                if let Some((tokens, text, expected_checksums)) = baseline.as_ref() {
+                    assert_eq!(generation.token_ids, *tokens);
+                    assert_eq!(generation.text, *text);
+                    assert_eq!(checksums, *expected_checksums);
+                } else {
+                    baseline = Some((
+                        generation.token_ids.clone(),
+                        generation.text.clone(),
+                        checksums,
+                    ));
+                }
+                let timing = &bounded.timing_breakdown;
+                let stats = &generation.stats;
+                samples.push(serde_json::json!({
+                    "index": index,
+                    "prompt_tokenization_ns": timing.prompt_tokenization_ns,
+                    "prompt_decode_ns": timing.prompt_decode_ns,
+                    "continuation_decode_ns": timing.continuation_decode_ns,
+                    "sampling_ns": timing.sampling_ns,
+                    "tokenizer_decode_ns": timing.tokenizer_decode_ns,
+                    "sink_ns": timing.sink_ns,
+                    "checkpoint_observation_ns": timing.checkpoint_observation_ns,
+                    "decode_observation_ns": timing.decode_observation_ns,
+                    "decode_resource_observation_ns": timing.decode_resource_observation_ns,
+                    "token_io_observation_ns": timing.token_io_observation_ns,
+                    "total_request_ns": timing.total_request_ns,
+                    "prompt_processing_ns": stats.prompt_processing_ns,
+                    "time_to_first_token_ns": stats.time_to_first_token_ns,
+                    "decode_ns": stats.decode_ns,
+                    "total_generation_ns": stats.total_generation_ns,
+                    "prompt_tokens_per_second": stats.prompt_tokens_per_second,
+                    "generation_tokens_per_second": stats.generation_tokens_per_second,
+                    "decode_tokens_per_second": stats.decode_tokens_per_second,
+                    "observation_overhead_ns": timing.observation_overhead_ns(),
+                    "inter_token_samples": bounded.performance_summary.inter_token_latency.samples,
+                }));
+            }
+            let configuration = session
+                .snapshot()
+                .execution_configuration
+                .expect("configuration");
+            println!(
+                "PERF_MATRIX {}",
+                serde_json::json!({
+                    "architecture": configuration.architecture,
+                    "threads_requested": threads,
+                    "threads_effective": configuration.threads_effective,
+                    "threads_batch_effective": configuration.threads_batch_effective,
+                    "observation_profile": profile,
+                    "token_ids": baseline.as_ref().map(|value| value.0.clone()),
+                    "text": baseline.as_ref().map(|value| value.1.clone()),
+                    "samples": samples,
+                })
+            );
+            let unload = session.unload();
+            assert_eq!(unload.state_after, ServiceState::Terminated);
+            assert!(unload.errors.is_empty());
+        }
+    }
 }
 
 #[test]

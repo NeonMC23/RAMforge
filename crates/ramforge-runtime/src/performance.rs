@@ -1,0 +1,415 @@
+//! Generic inference performance observations and execution-configuration facts.
+//!
+//! These types are provider- and model-neutral. They separate native decode
+//! time from RAMforge orchestration/observation overhead, retain inter-token
+//! and request latency distributions, and record requested versus effective
+//! execution configuration so performance experiments and sessions can be
+//! compared under equivalent conditions.
+
+use serde::{Deserialize, Serialize};
+
+pub const PERFORMANCE_SCHEMA_VERSION: u32 = 1;
+
+/// Per-request observation profile.
+///
+/// `Full` preserves the complete N3.1/N3.2 per-decode memory, mapping and
+/// native-memory observation surface. `Performance` keeps all logits
+/// correctness observations (length, finiteness check, min/max/argmax and
+/// checksum) and resource guards (a guard checkpoint always runs before the
+/// first prompt decode and after every prompt/continuation decode), while
+/// omitting the redundant per-decode process/mapping/native memory snapshots
+/// and structurally duplicate adjacent prompt checkpoints that have no native
+/// work between them. It never weakens cancellation, timeout or
+/// resource-limit enforcement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ObservationProfile {
+    #[default]
+    Full,
+    Performance,
+}
+
+/// Measured time attributed to individual stages of one bounded generation.
+///
+/// All values are monotonic elapsed nanoseconds. `total_request_ns` is the
+/// wrapper boundary around the complete request (including validation and
+/// pre-decode setup); the remaining fields are stage accumulations inside the
+/// bounded path and are not assumed to sum exactly to the total.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GenerationTimingBreakdown {
+    #[serde(default)]
+    pub prompt_tokenization_ns: u64,
+    #[serde(default)]
+    pub prompt_decode_ns: u64,
+    #[serde(default)]
+    pub continuation_decode_ns: u64,
+    #[serde(default)]
+    pub sampling_ns: u64,
+    #[serde(default)]
+    pub tokenizer_decode_ns: u64,
+    #[serde(default)]
+    pub sink_ns: u64,
+    /// Time spent inside bounded checkpoints (resource snapshot, mapping
+    /// residency observation, cancellation/timeout/resource guard checks).
+    #[serde(default)]
+    pub checkpoint_observation_ns: u64,
+    /// Time spent building and validating per-decode observations (logits
+    /// correctness analysis plus, under `Full`, memory/mapping sampling).
+    #[serde(default)]
+    pub decode_observation_ns: u64,
+    /// Subset of `decode_observation_ns` spent on optional process/mapping/
+    /// native-memory sampling rather than logits correctness analysis.
+    #[serde(default)]
+    pub decode_resource_observation_ns: u64,
+    /// Time spent sampling per-token process I/O and fault counters.
+    #[serde(default)]
+    pub token_io_observation_ns: u64,
+    #[serde(default)]
+    pub total_request_ns: u64,
+}
+
+impl GenerationTimingBreakdown {
+    /// Total observation/guard bookkeeping time (not native decode time).
+    pub fn observation_overhead_ns(&self) -> u64 {
+        self.checkpoint_observation_ns
+            .saturating_add(self.decode_observation_ns)
+            .saturating_add(self.token_io_observation_ns)
+    }
+
+    pub fn observation_overhead_share(&self) -> Option<f64> {
+        (self.total_request_ns > 0).then(|| {
+            (self.observation_overhead_ns() as f64 / self.total_request_ns as f64).clamp(0.0, 1.0)
+        })
+    }
+
+    pub fn decode_resource_observation_share(&self) -> Option<f64> {
+        (self.total_request_ns > 0).then(|| {
+            (self.decode_resource_observation_ns as f64 / self.total_request_ns as f64)
+                .clamp(0.0, 1.0)
+        })
+    }
+
+    pub fn total_native_decode_ns(&self) -> u64 {
+        self.prompt_decode_ns
+            .saturating_add(self.continuation_decode_ns)
+    }
+
+    /// Add timing samples from another request/summary.
+    pub fn merge(&mut self, other: &Self) {
+        self.prompt_tokenization_ns = self
+            .prompt_tokenization_ns
+            .saturating_add(other.prompt_tokenization_ns);
+        self.prompt_decode_ns = self.prompt_decode_ns.saturating_add(other.prompt_decode_ns);
+        self.continuation_decode_ns = self
+            .continuation_decode_ns
+            .saturating_add(other.continuation_decode_ns);
+        self.sampling_ns = self.sampling_ns.saturating_add(other.sampling_ns);
+        self.tokenizer_decode_ns = self
+            .tokenizer_decode_ns
+            .saturating_add(other.tokenizer_decode_ns);
+        self.sink_ns = self.sink_ns.saturating_add(other.sink_ns);
+        self.checkpoint_observation_ns = self
+            .checkpoint_observation_ns
+            .saturating_add(other.checkpoint_observation_ns);
+        self.decode_observation_ns = self
+            .decode_observation_ns
+            .saturating_add(other.decode_observation_ns);
+        self.decode_resource_observation_ns = self
+            .decode_resource_observation_ns
+            .saturating_add(other.decode_resource_observation_ns);
+        self.token_io_observation_ns = self
+            .token_io_observation_ns
+            .saturating_add(other.token_io_observation_ns);
+        self.total_request_ns = self.total_request_ns.saturating_add(other.total_request_ns);
+    }
+}
+
+/// Running distribution summary for a duration in nanoseconds.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LatencySummary {
+    pub samples: u64,
+    pub total_ns: u64,
+    pub min_ns: Option<u64>,
+    pub max_ns: Option<u64>,
+    pub last_ns: Option<u64>,
+}
+
+impl LatencySummary {
+    pub fn observe(&mut self, sample_ns: u64) {
+        self.samples = self.samples.saturating_add(1);
+        self.total_ns = self.total_ns.saturating_add(sample_ns);
+        self.min_ns = Some(self.min_ns.map_or(sample_ns, |min| min.min(sample_ns)));
+        self.max_ns = Some(self.max_ns.map_or(sample_ns, |max| max.max(sample_ns)));
+        self.last_ns = Some(sample_ns);
+    }
+
+    pub fn mean_ns(&self) -> Option<f64> {
+        (self.samples > 0).then(|| self.total_ns as f64 / self.samples as f64)
+    }
+
+    pub fn merge(&mut self, other: &Self) {
+        if other.samples == 0 {
+            return;
+        }
+        self.samples = self.samples.saturating_add(other.samples);
+        self.total_ns = self.total_ns.saturating_add(other.total_ns);
+        self.min_ns = Some(match (self.min_ns, other.min_ns) {
+            (Some(left), Some(right)) => left.min(right),
+            (Some(left), None) => left,
+            (None, Some(right)) => right,
+            (None, None) => 0,
+        });
+        self.max_ns = Some(match (self.max_ns, other.max_ns) {
+            (Some(left), Some(right)) => left.max(right),
+            (Some(left), None) => left,
+            (None, Some(right)) => right,
+            (None, None) => 0,
+        });
+        if other.last_ns.is_some() {
+            self.last_ns = other.last_ns;
+        }
+    }
+}
+
+/// Correctness-preserving performance summary attached to a bounded report.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GenerationPerformanceSummary {
+    pub schema_version: u32,
+    pub observation_profile: ObservationProfile,
+    pub timing: GenerationTimingBreakdown,
+    pub inter_token_latency: LatencySummary,
+    pub prompt_tokens_per_second: f64,
+    pub generation_tokens_per_second: f64,
+    pub decode_tokens_per_second: Option<f64>,
+    pub observation_overhead_share: Option<f64>,
+    pub decode_resource_observation_share: Option<f64>,
+}
+
+impl Default for GenerationPerformanceSummary {
+    fn default() -> Self {
+        Self {
+            schema_version: PERFORMANCE_SCHEMA_VERSION,
+            observation_profile: ObservationProfile::Full,
+            timing: GenerationTimingBreakdown::default(),
+            inter_token_latency: LatencySummary::default(),
+            prompt_tokens_per_second: 0.0,
+            generation_tokens_per_second: 0.0,
+            decode_tokens_per_second: None,
+            observation_overhead_share: None,
+            decode_resource_observation_share: None,
+        }
+    }
+}
+
+/// Session-wide performance aggregate computed from request records.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SessionPerformanceSummary {
+    pub schema_version: u32,
+    pub requests: u64,
+    pub accepted_requests: u64,
+    pub completed_requests: u64,
+    pub prompt_tokens: u64,
+    pub generated_tokens: u64,
+    pub prompt_processing: LatencySummary,
+    pub time_to_first_token: LatencySummary,
+    pub decode_phase: LatencySummary,
+    pub total_generation: LatencySummary,
+    pub inter_token_latency: LatencySummary,
+    pub timing_totals: GenerationTimingBreakdown,
+    pub storage_read_bytes: u64,
+    pub major_faults: u64,
+    pub minor_faults: u64,
+    pub full_observation_requests: u64,
+    pub performance_observation_requests: u64,
+    pub generation_tokens_per_second: Option<f64>,
+}
+
+impl Default for SessionPerformanceSummary {
+    fn default() -> Self {
+        Self {
+            schema_version: PERFORMANCE_SCHEMA_VERSION,
+            requests: 0,
+            accepted_requests: 0,
+            completed_requests: 0,
+            prompt_tokens: 0,
+            generated_tokens: 0,
+            prompt_processing: LatencySummary::default(),
+            time_to_first_token: LatencySummary::default(),
+            decode_phase: LatencySummary::default(),
+            total_generation: LatencySummary::default(),
+            inter_token_latency: LatencySummary::default(),
+            timing_totals: GenerationTimingBreakdown::default(),
+            storage_read_bytes: 0,
+            major_faults: 0,
+            minor_faults: 0,
+            full_observation_requests: 0,
+            performance_observation_requests: 0,
+            generation_tokens_per_second: None,
+        }
+    }
+}
+
+impl SessionPerformanceSummary {
+    pub fn finalize_rates(&mut self) {
+        let total_ns = self.timing_totals.total_request_ns;
+        if total_ns > 0 && self.generated_tokens > 0 {
+            self.generation_tokens_per_second =
+                Some(self.generated_tokens as f64 / (total_ns as f64 / 1e9));
+        }
+    }
+}
+
+/// Requested versus provider-read-back execution configuration for one service
+/// and context. Fields mirror the validated runtime plan and native status
+/// readback; values are observation only and never mutate scheduling.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ExecutionConfigurationSummary {
+    pub schema_version: u32,
+    pub model_path: String,
+    pub model_fingerprint: Option<String>,
+    pub architecture: Option<String>,
+    pub execution_mode: String,
+    pub backend: String,
+    pub device_id: String,
+    pub context_tokens_requested: u32,
+    pub context_tokens_effective: Option<u32>,
+    pub batch_tokens_requested: u32,
+    pub batch_tokens_effective: Option<u32>,
+    pub ubatch_tokens_requested: u32,
+    pub ubatch_tokens_effective: Option<u32>,
+    pub sequence_max_requested: u32,
+    pub sequence_max_effective: Option<u32>,
+    pub threads_requested: u32,
+    pub threads_effective: Option<u32>,
+    pub threads_batch_requested: u32,
+    pub threads_batch_effective: Option<u32>,
+    pub kv_type_k: String,
+    pub kv_type_v: String,
+    pub flash_attn: String,
+    pub kv_types_native_readback: Option<bool>,
+    pub load_mode: String,
+    pub weight_repacking: bool,
+    pub prefix_reuse_enabled: bool,
+    pub bounded_cpu_policy_attached: bool,
+    pub gpu_execution_policy_attached: bool,
+    pub effective_threads_match_requested: Option<bool>,
+    pub effective_threads_batch_match_requested: Option<bool>,
+    pub effective_configuration_verified: bool,
+    pub notes: Vec<String>,
+}
+
+/// Build a bounded generation performance summary from measured values.
+pub fn summarize_generation_performance(
+    observation_profile: ObservationProfile,
+    timing: GenerationTimingBreakdown,
+    inter_token_latency: LatencySummary,
+    prompt_tokens_per_second: f64,
+    generation_tokens_per_second: f64,
+    decode_tokens_per_second: Option<f64>,
+) -> GenerationPerformanceSummary {
+    GenerationPerformanceSummary {
+        schema_version: PERFORMANCE_SCHEMA_VERSION,
+        observation_profile,
+        observation_overhead_share: timing.observation_overhead_share(),
+        decode_resource_observation_share: timing.decode_resource_observation_share(),
+        timing,
+        inter_token_latency,
+        prompt_tokens_per_second,
+        generation_tokens_per_second,
+        decode_tokens_per_second,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn latency_summary_tracks_mean_extremes_and_merge() {
+        let mut summary = LatencySummary::default();
+        assert_eq!(summary.mean_ns(), None);
+        summary.observe(10);
+        summary.observe(30);
+        summary.observe(20);
+        assert_eq!(summary.samples, 3);
+        assert_eq!(summary.total_ns, 60);
+        assert_eq!(summary.min_ns, Some(10));
+        assert_eq!(summary.max_ns, Some(30));
+        assert_eq!(summary.last_ns, Some(20));
+        assert_eq!(summary.mean_ns(), Some(20.0));
+        let mut other = LatencySummary::default();
+        other.observe(5);
+        other.observe(40);
+        summary.merge(&other);
+        assert_eq!(summary.samples, 5);
+        assert_eq!(summary.total_ns, 105);
+        assert_eq!(summary.min_ns, Some(5));
+        assert_eq!(summary.max_ns, Some(40));
+        assert_eq!(summary.last_ns, Some(40));
+    }
+
+    #[test]
+    fn timing_breakdown_reports_observation_share_and_merges() {
+        let mut timing = GenerationTimingBreakdown {
+            prompt_tokenization_ns: 100,
+            prompt_decode_ns: 10_000,
+            continuation_decode_ns: 20_000,
+            sampling_ns: 200,
+            tokenizer_decode_ns: 300,
+            sink_ns: 400,
+            checkpoint_observation_ns: 1_000,
+            decode_observation_ns: 2_000,
+            decode_resource_observation_ns: 1_500,
+            token_io_observation_ns: 500,
+            total_request_ns: 35_000,
+        };
+        assert_eq!(timing.observation_overhead_ns(), 3_500);
+        assert_eq!(timing.total_native_decode_ns(), 30_000);
+        assert_eq!(timing.observation_overhead_share(), Some(0.1));
+        assert_eq!(
+            timing.decode_resource_observation_share(),
+            Some(1_500.0 / 35_000.0)
+        );
+        let mut merged = timing.clone();
+        merged.merge(&timing);
+        assert_eq!(merged.total_request_ns, 70_000);
+        assert_eq!(merged.observation_overhead_ns(), 7_000);
+        timing.sampling_ns = 0;
+        assert!(timing.observation_overhead_share().is_some());
+        let zero = GenerationTimingBreakdown::default();
+        assert_eq!(zero.observation_overhead_share(), None);
+    }
+
+    #[test]
+    fn observation_profile_and_summaries_round_trip_serde() {
+        let summary = summarize_generation_performance(
+            ObservationProfile::Performance,
+            GenerationTimingBreakdown {
+                total_request_ns: 1_000,
+                decode_observation_ns: 100,
+                ..GenerationTimingBreakdown::default()
+            },
+            LatencySummary::default(),
+            10.0,
+            20.0,
+            Some(30.0),
+        );
+        assert_eq!(summary.schema_version, PERFORMANCE_SCHEMA_VERSION);
+        assert_eq!(summary.observation_profile, ObservationProfile::Performance);
+        assert_eq!(summary.observation_overhead_share, Some(0.1));
+        let json = serde_json::to_string(&summary).expect("serialize");
+        let back: GenerationPerformanceSummary = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(back, summary);
+        let mut session = SessionPerformanceSummary {
+            generated_tokens: 10,
+            ..SessionPerformanceSummary::default()
+        };
+        session.timing_totals.total_request_ns = 2_000_000_000;
+        session.finalize_rates();
+        assert_eq!(session.generation_tokens_per_second, Some(5.0));
+        let session_json = serde_json::to_string(&session).expect("serialize session");
+        let session_back: SessionPerformanceSummary =
+            serde_json::from_str(&session_json).expect("deserialize session");
+        assert_eq!(session_back, session);
+    }
+}

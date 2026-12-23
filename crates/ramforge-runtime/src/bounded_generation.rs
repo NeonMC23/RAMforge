@@ -14,6 +14,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::memory_intel::RuntimeMemoryObservation;
 use crate::page_residency::{model_mapping_residency_paths, MappingResidency};
+use crate::performance::{
+    summarize_generation_performance, GenerationPerformanceSummary, GenerationTimingBreakdown,
+    LatencySummary, ObservationProfile, PERFORMANCE_SCHEMA_VERSION,
+};
 
 pub const BOUNDED_GENERATION_SCHEMA_VERSION: u32 = 1;
 
@@ -182,6 +186,76 @@ pub fn finite_logits_summary(values: &[f32]) -> (bool, String) {
     }
 }
 
+/// Aggregated single-pass logits analysis used by per-decode observations.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LogitsAnalysis {
+    pub finite_ok: bool,
+    pub finite_check: String,
+    pub argmax_token: Option<u32>,
+    pub logits_min: Option<f32>,
+    pub logits_max: Option<f32>,
+    pub checksum_fnv1a64: String,
+}
+
+/// Analyze logits in one traversal: finiteness, min/max, argmax and FNV-1a
+/// checksum over the f32 little-endian bytes. The checksum and error text are
+/// identical to the original separate passes; non-finite inputs still use the
+/// shared validator for its exact typed message.
+pub fn analyze_logits(values: &[f32]) -> LogitsAnalysis {
+    let mut hash = 0xcbf29ce484222325u64;
+    let mut finite_ok = true;
+    let mut min = f32::INFINITY;
+    let mut max = f32::NEG_INFINITY;
+    let mut argmax_index = 0usize;
+    let mut first = true;
+    for (index, value) in values.iter().enumerate() {
+        if !value.is_finite() {
+            finite_ok = false;
+        }
+        if first {
+            min = *value;
+            max = *value;
+            first = false;
+        } else {
+            if *value < min {
+                min = *value;
+            }
+            if *value > max {
+                max = *value;
+            }
+        }
+        if *value > values[argmax_index] {
+            argmax_index = index;
+        }
+        for byte in value.to_le_bytes() {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x100000001b3);
+        }
+    }
+    let (finite_ok, finite_check) = if finite_ok {
+        (true, "passed".to_string())
+    } else {
+        finite_logits_summary(values)
+    };
+    let (argmax_token, logits_min, logits_max) = if finite_ok && !values.is_empty() {
+        (
+            Some(u32::try_from(argmax_index).unwrap_or(u32::MAX)),
+            Some(min),
+            Some(max),
+        )
+    } else {
+        (None, None, None)
+    };
+    LogitsAnalysis {
+        finite_ok,
+        finite_check,
+        argmax_token,
+        logits_min,
+        logits_max,
+        checksum_fnv1a64: format!("{hash:016x}"),
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GenerationResourceObservation {
     pub stage: String,
@@ -265,6 +339,8 @@ pub struct BoundedGenerationRequest {
     pub resource_limits: GenerationResourceLimits,
     #[serde(default)]
     pub context_reuse: ContextReusePolicy,
+    #[serde(default)]
+    pub observation_profile: ObservationProfile,
 }
 
 impl BoundedGenerationRequest {
@@ -1066,6 +1142,12 @@ pub struct BoundedGenerationReport {
     pub emissions: Vec<GenerationEmissionEvent>,
     #[serde(default)]
     pub emission_summary: GenerationEmissionSummary,
+    #[serde(default)]
+    pub observation_profile: ObservationProfile,
+    #[serde(default)]
+    pub timing_breakdown: GenerationTimingBreakdown,
+    #[serde(default)]
+    pub performance_summary: GenerationPerformanceSummary,
     pub resource_observations: Vec<GenerationResourceObservation>,
     pub observation_errors: Vec<String>,
     /// Non-fatal execution fallbacks (for example prefix KV trim refusal
@@ -1116,6 +1198,13 @@ impl BoundedGenerationReport {
             observations: Vec::new(),
             emissions: Vec::new(),
             emission_summary: GenerationEmissionSummary::default(),
+            observation_profile: request.observation_profile,
+            timing_breakdown: GenerationTimingBreakdown::default(),
+            performance_summary: GenerationPerformanceSummary {
+                schema_version: PERFORMANCE_SCHEMA_VERSION,
+                observation_profile: request.observation_profile,
+                ..GenerationPerformanceSummary::default()
+            },
             resource_observations: Vec::new(),
             observation_errors: Vec::new(),
             warnings: Vec::new(),
@@ -1132,6 +1221,38 @@ impl BoundedGenerationReport {
     pub fn failed_observations_are_accepted(&self) -> bool {
         self.observation_errors.is_empty()
     }
+
+    /// Recompute the derived performance summary from timing, emissions and
+    /// generation stats. Safe to call after every terminal path.
+    pub fn refresh_performance_summary(&mut self) {
+        let inter_token_latency = inter_token_latency_from_emissions(&self.emissions);
+        let stats = self.generation.as_ref().map(|generation| &generation.stats);
+        self.performance_summary = summarize_generation_performance(
+            self.observation_profile,
+            self.timing_breakdown.clone(),
+            inter_token_latency,
+            stats.map_or(0.0, |stats| stats.prompt_tokens_per_second),
+            stats.map_or(0.0, |stats| stats.generation_tokens_per_second),
+            stats.and_then(|stats| stats.decode_tokens_per_second),
+        );
+    }
+}
+
+/// Inter-token latency distribution from consecutive sampled-token emission
+/// timestamps. The first token interval is TTFT and is intentionally excluded.
+pub fn inter_token_latency_from_emissions(emissions: &[GenerationEmissionEvent]) -> LatencySummary {
+    let mut summary = LatencySummary::default();
+    let mut previous: Option<u64> = None;
+    for event in emissions {
+        if event.source != GenerationEmissionSource::Token {
+            continue;
+        }
+        if let Some(previous_ns) = previous {
+            summary.observe(event.elapsed_ns.saturating_sub(previous_ns));
+        }
+        previous = Some(event.elapsed_ns);
+    }
+    summary
 }
 
 #[cfg(test)]
@@ -1189,6 +1310,7 @@ mod tests {
                 max_file_backed_growth_bytes: Some(5),
             },
             context_reuse: ContextReusePolicy::ServiceDefault,
+            observation_profile: ObservationProfile::Full,
         };
         assert!(valid.validate().is_ok());
         let mut bad = valid.clone();
@@ -1491,6 +1613,102 @@ mod tests {
     }
 
     #[test]
+    fn analyze_logits_matches_legacy_passes_and_preserves_checksum() {
+        let values = vec![-1.5f32, 3.25, 3.25, 0.0, -4.0];
+        let old_checksum = logits_checksum(&values);
+        let (old_finite, old_check) = finite_logits_summary(&values);
+        let analysis = analyze_logits(&values);
+        assert_eq!(analysis.finite_ok, old_finite);
+        assert_eq!(analysis.finite_check, old_check);
+        assert_eq!(analysis.checksum_fnv1a64, old_checksum);
+        assert_eq!(analysis.argmax_token, Some(1));
+        assert_eq!(analysis.logits_min, Some(-4.0));
+        assert_eq!(analysis.logits_max, Some(3.25));
+
+        let nonfinite = vec![1.0f32, f32::NAN, 2.0];
+        let legacy = finite_logits_summary(&nonfinite);
+        let bad = analyze_logits(&nonfinite);
+        assert!(!bad.finite_ok);
+        assert_eq!(bad.finite_check, legacy.1);
+        assert_eq!(bad.checksum_fnv1a64, logits_checksum(&nonfinite));
+        assert_eq!(bad.argmax_token, None);
+        assert_eq!(bad.logits_min, None);
+        assert_eq!(bad.logits_max, None);
+    }
+
+    #[test]
+    fn inter_token_latency_excludes_ttft_and_finish_events() {
+        let emissions = vec![
+            GenerationEmissionEvent {
+                sequence: 1,
+                source: GenerationEmissionSource::Token,
+                token_index: Some(0),
+                token_id: Some(1),
+                elapsed_ns: 500,
+                piece: "a".to_string(),
+                piece_bytes: 1,
+                piece_chars: 1,
+                empty_piece: false,
+                sink_called: true,
+                sink_accepted: true,
+                cumulative_text_bytes: 1,
+                cumulative_text_chars: 1,
+            },
+            GenerationEmissionEvent {
+                sequence: 2,
+                source: GenerationEmissionSource::Token,
+                token_index: Some(1),
+                token_id: Some(2),
+                elapsed_ns: 800,
+                piece: "b".to_string(),
+                piece_bytes: 1,
+                piece_chars: 1,
+                empty_piece: false,
+                sink_called: true,
+                sink_accepted: true,
+                cumulative_text_bytes: 2,
+                cumulative_text_chars: 2,
+            },
+            GenerationEmissionEvent {
+                sequence: 3,
+                source: GenerationEmissionSource::Token,
+                token_index: Some(2),
+                token_id: Some(3),
+                elapsed_ns: 1500,
+                piece: String::new(),
+                piece_bytes: 0,
+                piece_chars: 0,
+                empty_piece: true,
+                sink_called: false,
+                sink_accepted: true,
+                cumulative_text_bytes: 2,
+                cumulative_text_chars: 2,
+            },
+            GenerationEmissionEvent {
+                sequence: 4,
+                source: GenerationEmissionSource::Finish,
+                token_index: None,
+                token_id: None,
+                elapsed_ns: 1600,
+                piece: String::new(),
+                piece_bytes: 0,
+                piece_chars: 0,
+                empty_piece: true,
+                sink_called: false,
+                sink_accepted: true,
+                cumulative_text_bytes: 2,
+                cumulative_text_chars: 2,
+            },
+        ];
+        let summary = inter_token_latency_from_emissions(&emissions);
+        assert_eq!(summary.samples, 2);
+        assert_eq!(summary.total_ns, 1_000);
+        assert_eq!(summary.min_ns, Some(300));
+        assert_eq!(summary.max_ns, Some(700));
+        assert_eq!(summary.mean_ns(), Some(500.0));
+    }
+
+    #[test]
     fn peak_metrics_preserve_anonymous_and_file_backed_separation() {
         let baseline = GenerationResourceSnapshot {
             process_rss_anon_bytes: Some(100),
@@ -1538,5 +1756,91 @@ mod tests {
         assert_eq!(metrics.peak_file_backed_rss_bytes, Some(9_000));
         assert_eq!(metrics.peak_mapping_resident_bytes, Some(8_000));
         assert_eq!(metrics.min_host_available_bytes, Some(4_000));
+    }
+    #[test]
+    fn logits_single_pass_microbenchmark() {
+        let vocab = 262_144usize;
+        let mut values = Vec::with_capacity(vocab);
+        let mut state = 0x1234_5678_9abc_def0u64;
+        for index in 0..vocab {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1);
+            let unit = ((state >> 40) as f32 / 16_777_216.0) * 2.0 - 1.0;
+            values.push(unit + (index as f32) * 1e-6);
+        }
+        let legacy_once = || {
+            let (finite_ok, finite_check) = finite_logits_summary(&values);
+            let (argmax_token, min, max) = if finite_ok && !values.is_empty() {
+                let mut min = values[0];
+                let mut max = values[0];
+                for value in values.iter().skip(1) {
+                    if *value < min {
+                        min = *value;
+                    }
+                    if *value > max {
+                        max = *value;
+                    }
+                }
+                let mut best = 0usize;
+                for (index, value) in values.iter().enumerate() {
+                    if *value > values[best] {
+                        best = index;
+                    }
+                }
+                (
+                    Some(u32::try_from(best).unwrap_or(u32::MAX)),
+                    Some(min),
+                    Some(max),
+                )
+            } else {
+                (None, None, None)
+            };
+            (
+                finite_ok,
+                finite_check,
+                argmax_token,
+                min,
+                max,
+                logits_checksum(&values),
+            )
+        };
+        let legacy = legacy_once();
+        let single = analyze_logits(&values);
+        assert_eq!(legacy.0, single.finite_ok);
+        assert_eq!(legacy.1, single.finite_check);
+        assert_eq!(legacy.2, single.argmax_token);
+        assert_eq!(legacy.3, single.logits_min);
+        assert_eq!(legacy.4, single.logits_max);
+        assert_eq!(legacy.5, single.checksum_fnv1a64);
+        for _ in 0..3 {
+            let _ = legacy_once();
+            let _ = analyze_logits(&values);
+        }
+        let iterations = 25usize;
+        let duration_ns =
+            |duration: Duration| u64::try_from(duration.as_nanos()).unwrap_or(u64::MAX);
+        let mut legacy_samples = Vec::with_capacity(iterations);
+        let mut single_samples = Vec::with_capacity(iterations);
+        for _ in 0..iterations {
+            let started = Instant::now();
+            let _ = legacy_once();
+            legacy_samples.push(duration_ns(started.elapsed()));
+            let started = Instant::now();
+            let _ = analyze_logits(&values);
+            single_samples.push(duration_ns(started.elapsed()));
+        }
+        legacy_samples.sort_unstable();
+        single_samples.sort_unstable();
+        let legacy_median = legacy_samples[iterations / 2];
+        let single_median = single_samples[iterations / 2];
+        if std::env::var_os("FORGE_LOGITS_BENCH_PRINT").is_some() {
+            println!(
+                "LOGITS_BENCH vocab={vocab} legacy_median_ns={legacy_median} single_pass_median_ns={single_median} speedup={:.3} checksum={}",
+                legacy_median as f64 / single_median.max(1) as f64,
+                single.checksum_fnv1a64
+            );
+        }
+        assert!(single_median > 0);
     }
 }

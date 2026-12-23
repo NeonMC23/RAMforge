@@ -21,6 +21,7 @@ use crate::execution_session::{
     SessionRequestRejectionCode,
 };
 use crate::inference_service::{InferenceService, ServiceState, ServiceUnloadReport};
+use crate::performance::ObservationProfile;
 
 pub const SESSION_CAMPAIGN_SCHEMA_VERSION: u32 = 1;
 pub const SESSION_CAMPAIGN_MAX_REQUESTS: usize = 128;
@@ -89,6 +90,11 @@ pub struct SessionCampaignRequestSpec {
     pub max_file_backed_growth_bytes: Option<u64>,
     #[serde(default)]
     pub context_reuse: ContextReusePolicy,
+    /// Per-decode observation profile (`full` preserves complete per-decode
+    /// memory observations; `performance` omits redundant per-decode memory
+    /// sampling while keeping logits correctness and resource guards).
+    #[serde(default)]
+    pub observation_profile: ObservationProfile,
     #[serde(default)]
     pub fresh_context_before: bool,
     #[serde(default)]
@@ -265,6 +271,7 @@ impl SessionCampaignRequestSpec {
             timeout_ms: Some(self.timeout_ms),
             resource_limits: self.resource_limits(),
             context_reuse: self.context_reuse,
+            observation_profile: self.observation_profile,
         }
     }
 }
@@ -1088,6 +1095,7 @@ mod tests {
                 max_file_backed_resident_bytes: 3,
                 max_file_backed_growth_bytes: None,
                 context_reuse: ContextReusePolicy::FullKvReset,
+                observation_profile: ObservationProfile::Full,
                 fresh_context_before: false,
                 release_mapping_pages_before: false,
                 pre_cancel: false,
@@ -1102,6 +1110,29 @@ mod tests {
                 require_partial_prompt_decode: false,
             }],
         }
+    }
+
+    #[test]
+    fn session_campaign_plan_round_trips_observation_profile() {
+        let mut value = serde_json::to_value(base_plan()).expect("serialize plan");
+        value["requests"][0]["observation_profile"] = serde_json::json!("performance");
+        let plan: SessionCampaignPlan = serde_json::from_value(value).expect("parse plan");
+        assert_eq!(
+            plan.requests[0].observation_profile,
+            ObservationProfile::Performance
+        );
+        assert_eq!(
+            plan.requests[0].bounded_request().observation_profile,
+            ObservationProfile::Performance
+        );
+        assert!(plan.validate().is_ok());
+        let defaulted: SessionCampaignPlan =
+            serde_json::from_str(&serde_json::to_string(&base_plan()).expect("serialize"))
+                .expect("parse without explicit profile");
+        assert_eq!(
+            defaulted.requests[0].observation_profile,
+            ObservationProfile::Full
+        );
     }
 
     #[test]

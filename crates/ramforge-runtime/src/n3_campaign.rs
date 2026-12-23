@@ -287,6 +287,7 @@ impl N3CampaignRequestSpec {
             timeout_ms: Some(self.timeout_ms),
             resource_limits: self.resource_limits(),
             context_reuse: crate::bounded_generation::ContextReusePolicy::ServiceDefault,
+            observation_profile: crate::performance::ObservationProfile::Full,
         }
     }
 }
