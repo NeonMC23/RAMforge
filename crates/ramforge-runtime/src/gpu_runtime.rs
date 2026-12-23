@@ -32,7 +32,7 @@ pub const R12_4_NATIVE_UPSTREAM_PIN: &str = "517de4be6d22b2a9d6612a384d8d4520ba5
 /// emit this current pin; historical campaign evidence records the pin that
 /// each campaign actually executed (for example earlier R12.4 M1 evidence at
 /// `c7d80731e0aabf830e402f87699c1d6dacb0509f`).
-pub const R12_4_FORGECORE_REV: &str = "692d6003f1ef6461106a968399090fa7bff758fb";
+pub const R12_4_FORGECORE_REV: &str = "666ffa94cb2043abd0a2c8a6b218227559b83c01";
 
 /// Required native procedure symbols for R12.2, R12.3 and R12.4.
 pub const R12_NATIVE_REQUIRED_PROCS: &[&str] = &[

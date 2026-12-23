@@ -1615,3 +1615,996 @@ fn cuda_async_expert_transfer_admission_and_budget_rejections() {
         .expect("serialize admission evidence")
     );
 }
+
+#[test]
+#[ignore = "requires FORGE_TINY_QWEN2MOE=<tiny-qwen2moe GGUF>, CUDA R12.3 native build and RTX 3050"]
+fn cuda_async_expert_transfer_group_lifecycle_publication_parity_and_discard() {
+    let Some(path) = std::env::var_os("FORGE_TINY_QWEN2MOE").map(PathBuf::from) else {
+        eprintln!("SKIP: FORGE_TINY_QWEN2MOE not set");
+        return;
+    };
+    if !path.is_file() {
+        eprintln!("SKIP: FORGE_TINY_QWEN2MOE fixture missing");
+        return;
+    }
+    forge_core::model::set_log_quiet(true);
+    let started = Instant::now();
+    let runtime = R12GpuRuntime::open(Some("cuda:0")).expect("R12 GPU runtime");
+    let (gpu_model, _selection) = load_gpu_model(&path, &runtime);
+    let mut normal_context = gpu_model
+        .open_context(context_options())
+        .expect("normal GPU context");
+    let normal_logits = decode(&mut normal_context);
+    let normal_argmax = argmax(&normal_logits);
+    drop(normal_context);
+
+    let mut session = gpu_model
+        .open_context(context_options())
+        .expect("streaming GPU context");
+    let routed: Vec<_> = gpu_model
+        .expert_tensors()
+        .expect("expert tensors")
+        .into_iter()
+        .filter(|tensor| {
+            tensor.kind == forge_core::ExpertTensorKind::Routed
+                && tensor.layer.is_some()
+                && tensor.n_expert > 1
+        })
+        .collect();
+    assert!(
+        routed.len() >= 2,
+        "tiny fixture needs at least two routed tensors"
+    );
+    let tensor = &routed[0];
+    let other_tensor = routed
+        .iter()
+        .find(|candidate| candidate.name != tensor.name)
+        .expect("second routed tensor");
+    let layer = tensor.layer.expect("routed layer");
+    let dtype = forge_core::DType::from_ggml(tensor.tensor_type).expect("dtype");
+    assert_eq!(dtype, forge_core::DType::F32);
+    assert_eq!(tensor.n_expert, 4);
+    let shape = [tensor.ne[0] as usize, tensor.ne[1] as usize];
+    let slice_bytes_usize = tensor.slice_bytes as usize;
+    let slice_bytes = slice_bytes_usize as u64;
+    let mut slices = Vec::new();
+    for expert in 0..tensor.n_expert {
+        let mut slice = vec![0u8; slice_bytes_usize];
+        gpu_model
+            .read_tensor_bytes(&tensor.name, expert as u64 * slice_bytes, &mut slice)
+            .expect("read routed expert slice");
+        slices.push(slice);
+    }
+    let other_layer = other_tensor.layer.expect("second routed layer");
+    let other_dtype = forge_core::DType::from_ggml(other_tensor.tensor_type).expect("dtype");
+    assert_eq!(other_dtype, forge_core::DType::F32);
+    let other_shape = [other_tensor.ne[0] as usize, other_tensor.ne[1] as usize];
+    let other_slice_bytes_usize = other_tensor.slice_bytes as usize;
+    assert_eq!(other_slice_bytes_usize, slice_bytes_usize);
+    let mut other_slice = vec![0u8; other_slice_bytes_usize];
+    gpu_model
+        .read_tensor_bytes(&other_tensor.name, 0, &mut other_slice)
+        .expect("read second tensor expert slice");
+
+    let observed = runtime.device_memory().expect("device memory snapshot");
+    let budget = Arc::new(
+        DeviceMemoryBudget::new(
+            format!(
+                "cuda:{} {}",
+                runtime.device().ordinal,
+                runtime.device().name
+            ),
+            observed.free_bytes.min(slice_bytes.saturating_mul(16)),
+            0,
+        )
+        .expect("device budget"),
+    );
+    let mut manager = CudaExternalExpertManager::from_r12_runtime(&runtime, Arc::clone(&budget));
+    manager
+        .configure_async_expert_transfer_limits(2, slice_bytes.saturating_mul(4))
+        .expect("configure async limits");
+    manager
+        .configure_async_expert_transfer_group_limit(1)
+        .expect("configure group limit");
+    manager
+        .open_on_session(&mut session)
+        .expect("open R12.3 model GPU expert streaming");
+    let baseline_accounting = manager
+        .async_transfer_snapshot()
+        .expect("baseline async snapshot")
+        .provider_accounting;
+
+    let expected_experts = [0u32, 1, 2, 3];
+    let group = manager
+        .begin_async_expert_transfer_group(ramforge_runtime::CudaAsyncExpertTransferGroupSpec {
+            tensor_name: &tensor.name,
+            layer,
+            n_expert: tensor.n_expert,
+            dtype,
+            shape,
+            expected_experts: &expected_experts,
+        })
+        .expect("create async publication group");
+    let group_id = group.group_id;
+    assert_eq!(group_id, 1);
+    assert_eq!(
+        group.state,
+        ramforge_runtime::CudaAsyncExpertTransferGroupState::Pending
+    );
+    assert_eq!(group.members.len(), 4);
+    assert_eq!(group.submitted_jobs, 0);
+    assert_eq!(group.registered_unpublished_jobs, 0);
+    assert_eq!(group.byte_size, slice_bytes);
+    assert!(group.members.iter().all(|member| member.state
+        == ramforge_runtime::CudaAsyncExpertTransferGroupMemberState::NotSubmitted));
+
+    let group_limit = manager.begin_async_expert_transfer_group(
+        ramforge_runtime::CudaAsyncExpertTransferGroupSpec {
+            tensor_name: &other_tensor.name,
+            layer: other_layer,
+            n_expert: other_tensor.n_expert,
+            dtype: other_dtype,
+            shape: other_shape,
+            expected_experts: &[0, 1],
+        },
+    );
+    assert!(matches!(group_limit, Err(CudaExternalExpertError::Busy(_))));
+    assert_eq!(
+        manager
+            .async_expert_transfer_group_report(group_id)
+            .expect("group report after cap reject")
+            .submitted_jobs,
+        0
+    );
+
+    // Admit two members, then prove the bounded pending limit rejects the third
+    // before any budget/provider mutation while leaving the group retryable.
+    let submit0 = manager
+        .begin_async_register_expert_slice_in_group(
+            group_id,
+            CudaExternalExpertSlice {
+                tensor_name: &tensor.name,
+                layer,
+                expert: 0,
+                n_expert: tensor.n_expert,
+                dtype,
+                shape,
+                bytes: &slices[0],
+            },
+        )
+        .expect("submit group member 0");
+    let submit1 = manager
+        .begin_async_register_expert_slice_in_group(
+            group_id,
+            CudaExternalExpertSlice {
+                tensor_name: &tensor.name,
+                layer,
+                expert: 1,
+                n_expert: tensor.n_expert,
+                dtype,
+                shape,
+                bytes: &slices[1],
+            },
+        )
+        .expect("submit group member 1");
+    assert_eq!(submit0.pending_jobs, 1);
+    assert_eq!(submit1.pending_jobs, 2);
+    assert_ne!(submit0.report.resource_id, submit1.report.resource_id);
+    let after_two = manager
+        .async_expert_transfer_group_report(group_id)
+        .expect("group after two submits");
+    assert_eq!(after_two.submitted_jobs, 2);
+    assert_eq!(after_two.pending_jobs, 2);
+    assert_eq!(after_two.registered_unpublished_jobs, 0);
+    assert_eq!(
+        after_two.state,
+        ramforge_runtime::CudaAsyncExpertTransferGroupState::Pending
+    );
+    let lifecycle_pending = manager
+        .async_expert_transfer_lifecycle(submit0.policy_job_id)
+        .expect("pending lifecycle");
+    assert_eq!(
+        lifecycle_pending.stage,
+        ramforge_runtime::CudaAsyncExpertTransferLifecycleStage::PendingProvider
+    );
+    assert!(!lifecycle_pending.publication_visible);
+    assert!(!lifecycle_pending.cancellation_supported);
+    assert_eq!(
+        lifecycle_pending.cancellation_disposition,
+        ramforge_runtime::CudaAsyncExpertTransferCancellationDisposition::UnsupportedPendingProviderWork
+    );
+    let budget_before_reject = budget.snapshot().expect("budget before reject");
+    let pending_limit = manager.begin_async_register_expert_slice_in_group(
+        group_id,
+        CudaExternalExpertSlice {
+            tensor_name: &tensor.name,
+            layer,
+            expert: 2,
+            n_expert: tensor.n_expert,
+            dtype,
+            shape,
+            bytes: &slices[2],
+        },
+    );
+    assert!(matches!(
+        pending_limit,
+        Err(CudaExternalExpertError::Busy(_))
+    ));
+    let after_reject = manager
+        .async_expert_transfer_group_report(group_id)
+        .expect("group after pending-limit reject");
+    assert_eq!(after_reject.submitted_jobs, 2);
+    assert_eq!(
+        after_reject.members[2].state,
+        ramforge_runtime::CudaAsyncExpertTransferGroupMemberState::NotSubmitted
+    );
+    assert_eq!(
+        budget.snapshot().expect("budget after reject").used_bytes,
+        budget_before_reject.used_bytes
+    );
+    let duplicate_submit = manager.begin_async_register_expert_slice_in_group(
+        group_id,
+        CudaExternalExpertSlice {
+            tensor_name: &tensor.name,
+            layer,
+            expert: 0,
+            n_expert: tensor.n_expert,
+            dtype,
+            shape,
+            bytes: &slices[0],
+        },
+    );
+    assert!(matches!(
+        duplicate_submit,
+        Err(CudaExternalExpertError::Duplicate(_))
+    ));
+    let premature = manager.publish_async_expert_group(&mut session, group_id, None);
+    assert!(matches!(
+        premature,
+        Err(CudaExternalExpertError::InvalidState(_))
+    ));
+
+    let drain_first = manager
+        .wait_async_expert_transfers(&mut session, Duration::from_secs(10))
+        .expect("wait first two group jobs");
+    assert_eq!(drain_first.pending_jobs, 0);
+    assert_eq!(drain_first.completed_now, 2);
+    assert_eq!(drain_first.failed_now, 0);
+    assert!(!drain_first.timed_out);
+    assert!(!drain_first.failed_closed);
+    assert_eq!(drain_first.staging_bytes_outstanding, 0);
+    assert_eq!(drain_first.device_budget_used_bytes, slice_bytes * 2);
+    let partial_group = manager
+        .async_expert_transfer_group_report(group_id)
+        .expect("partial group report");
+    assert_eq!(
+        partial_group.state,
+        ramforge_runtime::CudaAsyncExpertTransferGroupState::Pending
+    );
+    assert_eq!(partial_group.submitted_jobs, 2);
+    assert_eq!(partial_group.pending_jobs, 0);
+    assert_eq!(partial_group.registered_unpublished_jobs, 2);
+    assert_eq!(partial_group.failed_jobs, 0);
+    assert_eq!(
+        partial_group.members[0].state,
+        ramforge_runtime::CudaAsyncExpertTransferGroupMemberState::RegisteredUnpublished
+    );
+    assert_eq!(
+        partial_group.members[1].state,
+        ramforge_runtime::CudaAsyncExpertTransferGroupMemberState::RegisteredUnpublished
+    );
+    assert_eq!(
+        partial_group.members[2].state,
+        ramforge_runtime::CudaAsyncExpertTransferGroupMemberState::NotSubmitted
+    );
+    let lifecycle_unpublished = manager
+        .async_expert_transfer_lifecycle(submit0.policy_job_id)
+        .expect("unpublished lifecycle");
+    assert_eq!(
+        lifecycle_unpublished.stage,
+        ramforge_runtime::CudaAsyncExpertTransferLifecycleStage::RegisteredUnpublished
+    );
+    assert!(!lifecycle_unpublished.publication_visible);
+    assert_eq!(
+        lifecycle_unpublished.cancellation_disposition,
+        ramforge_runtime::CudaAsyncExpertTransferCancellationDisposition::DiscardUnpublishedOnly
+    );
+    // Registered group members are not visible/publishable through the generic
+    // binding API, and cleanup refuses while the group is unresolved.
+    let generic_bind = manager.bind_expert_group(&mut session, &tensor.name, &[0], None);
+    assert!(matches!(
+        generic_bind,
+        Err(CudaExternalExpertError::InvalidState(_))
+    ));
+    assert_eq!(
+        manager
+            .snapshot(Some(&session))
+            .expect("snapshot partial")
+            .stats
+            .resources_bound,
+        0
+    );
+    let blocked_cleanup = manager
+        .cleanup(&mut session)
+        .expect("cleanup barrier report");
+    assert!(!blocked_cleanup.complete);
+    assert!(blocked_cleanup
+        .errors
+        .iter()
+        .any(|error| error.contains("async expert transfer group")));
+    assert_eq!(blocked_cleanup.resources_remaining, 2);
+    assert_eq!(blocked_cleanup.budget_after.used_bytes, slice_bytes * 2);
+    assert!(matches!(
+        manager.publish_async_expert_group(&mut session, group_id, None),
+        Err(CudaExternalExpertError::InvalidState(_))
+    ));
+
+    // Submit remaining members after capacity becomes available again.
+    let _submit2 = manager
+        .begin_async_register_expert_slice_in_group(
+            group_id,
+            CudaExternalExpertSlice {
+                tensor_name: &tensor.name,
+                layer,
+                expert: 2,
+                n_expert: tensor.n_expert,
+                dtype,
+                shape,
+                bytes: &slices[2],
+            },
+        )
+        .expect("submit group member 2");
+    let _submit3 = manager
+        .begin_async_register_expert_slice_in_group(
+            group_id,
+            CudaExternalExpertSlice {
+                tensor_name: &tensor.name,
+                layer,
+                expert: 3,
+                n_expert: tensor.n_expert,
+                dtype,
+                shape,
+                bytes: &slices[3],
+            },
+        )
+        .expect("submit group member 3");
+    let drain_second = manager
+        .wait_async_expert_transfers(&mut session, Duration::from_secs(10))
+        .expect("wait remaining group jobs");
+    assert_eq!(drain_second.pending_jobs, 0);
+    assert_eq!(drain_second.completed_now, 2);
+    assert_eq!(drain_second.failed_now, 0);
+    assert!(!drain_second.failed_closed);
+    assert_eq!(drain_second.staging_bytes_outstanding, 0);
+    assert_eq!(drain_second.device_budget_used_bytes, slice_bytes * 4);
+    let ready_group = manager
+        .async_expert_transfer_group_report(group_id)
+        .expect("ready group report");
+    assert_eq!(
+        ready_group.state,
+        ramforge_runtime::CudaAsyncExpertTransferGroupState::ReadyForPublication
+    );
+    assert_eq!(ready_group.submitted_jobs, 4);
+    assert_eq!(ready_group.registered_unpublished_jobs, 4);
+    assert_eq!(ready_group.pending_jobs, 0);
+    assert_eq!(ready_group.failed_jobs, 0);
+
+    let publication = manager
+        .publish_async_expert_group(&mut session, group_id, None)
+        .expect("publish complete group");
+    assert!(!publication.already_published);
+    assert_eq!(publication.group_id, group_id);
+    assert_eq!(publication.bound_experts, expected_experts);
+    assert_eq!(publication.bound_count, 4);
+    assert_eq!(publication.copied_bytes, 0);
+    let binding_generation = publication.binding_generation;
+    let published_group = manager
+        .async_expert_transfer_group_report(group_id)
+        .expect("published group report");
+    assert_eq!(
+        published_group.state,
+        ramforge_runtime::CudaAsyncExpertTransferGroupState::Published
+    );
+    assert_eq!(published_group.published_jobs, 4);
+    assert_eq!(published_group.binding_generation, Some(binding_generation));
+    assert_eq!(
+        publication.group.state,
+        ramforge_runtime::CudaAsyncExpertTransferGroupState::Published
+    );
+    let repeat_publish = manager
+        .publish_async_expert_group(&mut session, group_id, Some(binding_generation))
+        .expect("idempotent group publication");
+    assert!(repeat_publish.already_published);
+    assert_eq!(repeat_publish.binding_generation, binding_generation);
+    assert_eq!(repeat_publish.bound_experts, expected_experts);
+    let stale_publish =
+        manager.publish_async_expert_group(&mut session, group_id, Some(binding_generation + 99));
+    assert!(matches!(
+        stale_publish,
+        Err(CudaExternalExpertError::StaleGeneration(_))
+    ));
+    let lifecycle_published = manager
+        .async_expert_transfer_lifecycle(submit0.policy_job_id)
+        .expect("published lifecycle");
+    assert_eq!(
+        lifecycle_published.stage,
+        ramforge_runtime::CudaAsyncExpertTransferLifecycleStage::PublishedBound
+    );
+    assert!(lifecycle_published.publication_visible);
+    assert_eq!(
+        lifecycle_published.cancellation_disposition,
+        ramforge_runtime::CudaAsyncExpertTransferCancellationDisposition::UnbindThenRelease
+    );
+    let groups_after_publish = manager
+        .async_expert_transfer_groups_snapshot()
+        .expect("groups snapshot after publish");
+    assert_eq!(groups_after_publish.active.len(), 0);
+    assert_eq!(groups_after_publish.history.len(), 1);
+    assert_eq!(groups_after_publish.stats.published_groups, 1);
+    assert_eq!(groups_after_publish.stats.active_groups, 0);
+    assert_eq!(groups_after_publish.stats.group_admission_rejections, 1);
+
+    let streamed_logits = decode(&mut session);
+    let parity_diff = max_abs_diff(&streamed_logits, &normal_logits);
+    assert!(
+        parity_diff <= LOGIT_PARITY_GPU_TOLERANCE,
+        "published async group logits differ from normal GPU baseline: {parity_diff}"
+    );
+    assert_eq!(argmax(&streamed_logits), normal_argmax);
+    session.synchronize();
+
+    // A second single-expert group demonstrates explicit discard (no automatic
+    // publication) and the cleanup barrier before discard.
+    let discard_group = manager
+        .begin_async_expert_transfer_group(ramforge_runtime::CudaAsyncExpertTransferGroupSpec {
+            tensor_name: &other_tensor.name,
+            layer: other_layer,
+            n_expert: other_tensor.n_expert,
+            dtype: other_dtype,
+            shape: other_shape,
+            expected_experts: &[0],
+        })
+        .expect("create discard group");
+    let discard_group_id = discard_group.group_id;
+    let discard_submission = manager
+        .begin_async_register_expert_slice_in_group(
+            discard_group_id,
+            CudaExternalExpertSlice {
+                tensor_name: &other_tensor.name,
+                layer: other_layer,
+                expert: 0,
+                n_expert: other_tensor.n_expert,
+                dtype: other_dtype,
+                shape: other_shape,
+                bytes: &other_slice,
+            },
+        )
+        .expect("submit discard group member");
+    let discard_job_id = discard_submission.policy_job_id;
+    let drain_discard = manager
+        .wait_async_expert_transfers(&mut session, Duration::from_secs(10))
+        .expect("wait discard group job");
+    assert_eq!(drain_discard.pending_jobs, 0);
+    assert_eq!(drain_discard.completed_now, 1);
+    assert_eq!(drain_discard.failed_now, 0);
+    assert_eq!(
+        manager
+            .async_expert_transfer_group_report(discard_group_id)
+            .expect("discard group ready report")
+            .state,
+        ramforge_runtime::CudaAsyncExpertTransferGroupState::ReadyForPublication
+    );
+    let cleanup_before_discard = manager
+        .cleanup(&mut session)
+        .expect("cleanup refused for unpublished ready group");
+    assert!(!cleanup_before_discard.complete);
+    assert!(cleanup_before_discard
+        .errors
+        .iter()
+        .any(|error| error.contains("async expert transfer group")));
+    // Cleanup safely releases the previously published/bound group, but must
+    // leave the active unpublished group's resource untouched pending decision.
+    assert_eq!(cleanup_before_discard.resources_remaining, 1);
+    assert_eq!(cleanup_before_discard.bound_tensors_remaining, 0);
+    assert_eq!(cleanup_before_discard.budget_after.used_bytes, slice_bytes);
+    let discarded = manager
+        .discard_async_expert_group(&mut session, discard_group_id)
+        .expect("discard ready group");
+    assert_eq!(
+        discarded.state,
+        ramforge_runtime::CudaAsyncExpertTransferGroupState::Discarded
+    );
+    assert_eq!(discarded.discarded_jobs, 1);
+    assert_eq!(discarded.published_jobs, 0);
+    let repeat_discard = manager
+        .discard_async_expert_group(&mut session, discard_group_id)
+        .expect("idempotent discard");
+    assert_eq!(repeat_discard.state, discarded.state);
+    let lifecycle_discarded = manager
+        .async_expert_transfer_lifecycle(discard_job_id)
+        .expect("discarded lifecycle");
+    assert_eq!(
+        lifecycle_discarded.stage,
+        ramforge_runtime::CudaAsyncExpertTransferLifecycleStage::ReleasedOrDiscarded
+    );
+    assert!(!lifecycle_discarded.publication_visible);
+    assert_eq!(
+        lifecycle_discarded.cancellation_disposition,
+        ramforge_runtime::CudaAsyncExpertTransferCancellationDisposition::NoActionAlreadyReleased
+    );
+    assert!(matches!(
+        manager.publish_async_expert_group(&mut session, discard_group_id, None),
+        Err(CudaExternalExpertError::InvalidState(_))
+    ));
+    let pending_drain = manager
+        .wait_pending_releases(Duration::from_secs(5))
+        .expect("drain discarded release");
+    assert_eq!(pending_drain.pending, 0);
+    assert_eq!(
+        budget.snapshot().expect("budget after discard").used_bytes,
+        0
+    );
+
+    let cleanup = manager
+        .cleanup(&mut session)
+        .expect("cleanup after group publication/discard");
+    assert!(cleanup.complete, "cleanup incomplete: {:?}", cleanup.errors);
+    assert_eq!(cleanup.resources_remaining, 0);
+    assert_eq!(cleanup.bound_tensors_remaining, 0);
+    assert_eq!(cleanup.pending_releases_remaining, 0);
+    assert_eq!(cleanup.budget_after.used_bytes, 0);
+    assert_eq!(cleanup.budget_after.reservation_count, 0);
+    assert!(
+        budget
+            .verify_accounting()
+            .expect("final budget accounting")
+            .ok
+    );
+    let final_groups = manager
+        .async_expert_transfer_groups_snapshot()
+        .expect("final groups snapshot");
+    assert_eq!(final_groups.active.len(), 0);
+    assert_eq!(final_groups.history.len(), 2);
+    assert_eq!(final_groups.stats.published_groups, 1);
+    assert_eq!(final_groups.stats.discarded_groups, 1);
+    assert_eq!(final_groups.stats.failed_groups, 0);
+    let final_provider_accounting = manager
+        .async_transfer_snapshot()
+        .expect("final async snapshot")
+        .provider_accounting;
+    assert_eq!(
+        final_provider_accounting.submitted_operations - baseline_accounting.submitted_operations,
+        5
+    );
+    assert_eq!(
+        final_provider_accounting.submitted_bytes - baseline_accounting.submitted_bytes,
+        slice_bytes * 5
+    );
+    assert_eq!(
+        final_provider_accounting.completed_operations - baseline_accounting.completed_operations,
+        5
+    );
+    assert_eq!(
+        final_provider_accounting.completed_bytes - baseline_accounting.completed_bytes,
+        slice_bytes * 5
+    );
+    assert_eq!(
+        final_provider_accounting.failed_operations,
+        baseline_accounting.failed_operations
+    );
+    let final_snapshot = manager
+        .snapshot(Some(&session))
+        .expect("final native snapshot");
+    assert!(final_snapshot.resources.is_empty());
+    assert_eq!(final_snapshot.budget.used_bytes, 0);
+    assert_eq!(
+        final_snapshot.native_state.expect("native").live_resources,
+        0
+    );
+    drop(session);
+    drop(runtime);
+
+    eprintln!(
+        "{}",
+        serde_json::to_string(&serde_json::json!({
+            "schema": "ramforge.fc_async_03.rtx3050.group_lifecycle.v1",
+            "model_architecture": gpu_model.metadata().description,
+            "tensor": tensor.name,
+            "group_id": group_id,
+            "expected_experts": expected_experts,
+            "members": 4,
+            "slice_bytes": slice_bytes,
+            "binding_generation": binding_generation,
+            "parity_gpu_max_logit_diff": parity_diff,
+            "token_argmax": normal_argmax,
+            "published_groups": final_groups.stats.published_groups,
+            "discarded_groups": final_groups.stats.discarded_groups,
+            "failed_groups": final_groups.stats.failed_groups,
+            "cleanup_complete": cleanup.complete,
+            "elapsed_ms": started.elapsed().as_millis() as u64,
+            "notes": [
+                "FC-ASYNC-03 bounded multi-transfer publication group on RTX 3050 tiny-qwen2moe F32 fixture",
+                "four provider jobs coexist; pending limit retryable; completion -> registration -> explicit group publication separated",
+                "partial/unpublished group rejected by generic binding and cleanup barrier; explicit discard releases unpublished resources",
+                "not overlap/prefetch/scheduler/performance work; manual validation NOT TESTED"
+            ]
+        }))
+        .expect("serialize group evidence")
+    );
+}
+
+#[test]
+#[ignore = "requires FORGE_TINY_QWEN2MOE=<tiny-qwen2moe GGUF>, CUDA R12.3 native build and RTX 3050"]
+fn cuda_async_expert_group_post_submit_registration_failure_retains_and_blocks_publication_in_child(
+) {
+    if std::env::var_os("FORGE_ASYNC_RAMFORGE_REG_FAILURE_CHILD").is_none() {
+        let exe = std::env::current_exe().expect("test exe");
+        let status = std::process::Command::new(exe)
+            .args([
+                "--exact",
+                "cuda_async_expert_group_post_submit_registration_failure_retains_and_blocks_publication_in_child",
+                "--ignored",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env("FORGE_ASYNC_RAMFORGE_REG_FAILURE_CHILD", "1")
+            .status()
+            .expect("spawn failure-injection child");
+        assert!(
+            status.success(),
+            "child post-submit registration failure test failed: {status}"
+        );
+        return;
+    }
+    let Some(path) = std::env::var_os("FORGE_TINY_QWEN2MOE").map(PathBuf::from) else {
+        panic!("child requires FORGE_TINY_QWEN2MOE");
+    };
+    if !path.is_file() {
+        panic!("child fixture missing");
+    }
+    forge_core::model::set_log_quiet(true);
+    let started = Instant::now();
+    let runtime = R12GpuRuntime::open(Some("cuda:0")).expect("R12 GPU runtime");
+    let (gpu_model, _selection) = load_gpu_model(&path, &runtime);
+    let mut session = gpu_model
+        .open_context(context_options())
+        .expect("streaming GPU context");
+    let tensor = gpu_model
+        .expert_tensors()
+        .expect("expert tensors")
+        .into_iter()
+        .find(|tensor| {
+            tensor.kind == forge_core::ExpertTensorKind::Routed
+                && tensor.layer.is_some()
+                && tensor.n_expert > 1
+        })
+        .expect("routed expert tensor");
+    let layer = tensor.layer.expect("routed tensor layer");
+    let dtype = forge_core::DType::from_ggml(tensor.tensor_type).expect("dtype");
+    assert_eq!(dtype, forge_core::DType::F32);
+    let shape = [tensor.ne[0] as usize, tensor.ne[1] as usize];
+    let slice_bytes_usize = tensor.slice_bytes as usize;
+    let slice_bytes = slice_bytes_usize as u64;
+    let mut slice0 = vec![0u8; slice_bytes_usize];
+    let mut slice1 = vec![0u8; slice_bytes_usize];
+    gpu_model
+        .read_tensor_bytes(&tensor.name, 0, &mut slice0)
+        .expect("read expert 0 slice");
+    gpu_model
+        .read_tensor_bytes(&tensor.name, slice_bytes, &mut slice1)
+        .expect("read expert 1 slice");
+
+    let observed = runtime.device_memory().expect("device memory snapshot");
+    let budget = Arc::new(
+        DeviceMemoryBudget::new(
+            format!(
+                "cuda:{} {}",
+                runtime.device().ordinal,
+                runtime.device().name
+            ),
+            observed.free_bytes.min(slice_bytes.saturating_mul(4)),
+            0,
+        )
+        .expect("device budget"),
+    );
+    let mut manager = CudaExternalExpertManager::from_r12_runtime(&runtime, Arc::clone(&budget));
+    manager
+        .configure_async_expert_transfer_limits(4, slice_bytes.saturating_mul(4))
+        .expect("configure async limits");
+    manager
+        .open_on_session(&mut session)
+        .expect("open R12.3 model GPU expert streaming");
+
+    let group = manager
+        .begin_async_expert_transfer_group(ramforge_runtime::CudaAsyncExpertTransferGroupSpec {
+            tensor_name: &tensor.name,
+            layer,
+            n_expert: tensor.n_expert,
+            dtype,
+            shape,
+            expected_experts: &[0, 1],
+        })
+        .expect("create failure-test group");
+    let group_id = group.group_id;
+    let submit0 = manager
+        .begin_async_register_expert_slice_in_group(
+            group_id,
+            CudaExternalExpertSlice {
+                tensor_name: &tensor.name,
+                layer,
+                expert: 0,
+                n_expert: tensor.n_expert,
+                dtype,
+                shape,
+                bytes: &slice0,
+            },
+        )
+        .expect("submit job 0");
+    let submit1 = manager
+        .begin_async_register_expert_slice_in_group(
+            group_id,
+            CudaExternalExpertSlice {
+                tensor_name: &tensor.name,
+                layer,
+                expert: 1,
+                n_expert: tensor.n_expert,
+                dtype,
+                shape,
+                bytes: &slice1,
+            },
+        )
+        .expect("submit job 1");
+    assert_eq!(submit0.policy_job_id, 1);
+    assert_eq!(submit1.policy_job_id, 2);
+    assert_eq!(submit0.report.resource_id, 1);
+    assert_eq!(submit1.report.resource_id, 2);
+
+    // Real RAMforge-side post-submit failure injection: occupy native resource
+    // id 2 with an independent registered external device buffer after both
+    // provider jobs were accepted. Job 0 registers resource 1; job 1's native
+    // registration fails duplicate id after provider completion.
+    let dummy_owner = runtime
+        .runtime()
+        .allocate_device(runtime.device_id(), slice_bytes)
+        .expect("dummy device buffer for id conflict");
+    let dummy_view = dummy_owner
+        .device_view(0, slice_bytes, forge_core::GpuMemoryAccess::ReadOnly)
+        .expect("dummy readonly view");
+    let dummy_descriptor = forge_core::GpuExpertBufferDescriptor::new(
+        2,
+        1,
+        &tensor.name,
+        layer,
+        1,
+        tensor.n_expert,
+        dtype,
+        shape,
+    );
+    let dummy_observation = session
+        .gpu_expert_register_buffer(dummy_view, dummy_descriptor)
+        .expect("register conflicting dummy native resource id 2");
+    assert!(dummy_observation.direct_pointer_binding_verified);
+    std::mem::forget(dummy_owner);
+
+    let drain = manager
+        .wait_async_expert_transfers(&mut session, Duration::from_secs(10))
+        .expect("drain jobs with injected registration failure");
+    assert_eq!(drain.pending_jobs, 0);
+    assert_eq!(drain.completed_now, 1);
+    assert_eq!(drain.failed_now, 1);
+    assert!(!drain.timed_out);
+    assert!(drain.failed_closed);
+    assert_eq!(drain.staging_bytes_outstanding, 0);
+    assert_eq!(drain.device_budget_used_bytes, slice_bytes * 2);
+    assert_eq!(drain.history_entries, 2);
+    assert!(drain.last_error.is_some());
+
+    let failed_group = manager
+        .async_expert_transfer_group_report(group_id)
+        .expect("failed group report");
+    assert_eq!(
+        failed_group.state,
+        ramforge_runtime::CudaAsyncExpertTransferGroupState::FailedRetained
+    );
+    assert_eq!(failed_group.submitted_jobs, 2);
+    assert_eq!(failed_group.pending_jobs, 0);
+    assert_eq!(failed_group.registered_unpublished_jobs, 1);
+    assert_eq!(failed_group.failed_jobs, 1);
+    assert_eq!(
+        failed_group.members[0].state,
+        ramforge_runtime::CudaAsyncExpertTransferGroupMemberState::RegisteredUnpublished
+    );
+    assert_eq!(
+        failed_group.members[1].state,
+        ramforge_runtime::CudaAsyncExpertTransferGroupMemberState::FailedRetained
+    );
+    assert!(failed_group.failure.is_some());
+    let job0_lifecycle = manager
+        .async_expert_transfer_lifecycle(1)
+        .expect("job 0 lifecycle");
+    assert_eq!(
+        job0_lifecycle.stage,
+        ramforge_runtime::CudaAsyncExpertTransferLifecycleStage::RegisteredUnpublished
+    );
+    assert!(!job0_lifecycle.publication_visible);
+    let job1_lifecycle = manager
+        .async_expert_transfer_lifecycle(2)
+        .expect("job 1 lifecycle");
+    assert_eq!(
+        job1_lifecycle.stage,
+        ramforge_runtime::CudaAsyncExpertTransferLifecycleStage::FailedRetained
+    );
+    assert!(!job1_lifecycle.publication_visible);
+    assert_eq!(
+        job1_lifecycle.cancellation_disposition,
+        ramforge_runtime::CudaAsyncExpertTransferCancellationDisposition::RestartRequired
+    );
+    let groups_failure = manager
+        .async_expert_transfer_groups_snapshot()
+        .expect("groups snapshot failure");
+    assert_eq!(groups_failure.stats.failed_groups, 1);
+    assert_eq!(groups_failure.stats.published_groups, 0);
+    assert_eq!(groups_failure.active.len(), 1);
+    let failed_closed_snapshot = manager
+        .async_transfer_snapshot()
+        .expect("async snapshot failure");
+    assert!(failed_closed_snapshot.failed_closed_reason.is_some());
+    assert_eq!(failed_closed_snapshot.stats.completed_jobs, 1);
+    assert_eq!(failed_closed_snapshot.stats.failed_jobs, 1);
+    assert_eq!(failed_closed_snapshot.stats.retained_failed_jobs, 1);
+    assert_eq!(
+        failed_closed_snapshot
+            .stats
+            .completed_resource_registrations,
+        1
+    );
+
+    // Failure closes admission/publication/synchronous registration; the
+    // successful member stays unpublished and cannot be bound generically.
+    let publish_failed = manager.publish_async_expert_group(&mut session, group_id, None);
+    assert!(matches!(
+        publish_failed,
+        Err(CudaExternalExpertError::InvalidState(_))
+    ));
+    let bind_failed = manager.bind_expert_group(&mut session, &tensor.name, &[0], None);
+    assert!(matches!(
+        bind_failed,
+        Err(CudaExternalExpertError::InvalidState(_))
+    ));
+    let sync_reg_failed = manager.register_expert_slice(
+        &mut session,
+        CudaExternalExpertSlice {
+            tensor_name: &tensor.name,
+            layer,
+            expert: 2,
+            n_expert: tensor.n_expert,
+            dtype,
+            shape,
+            bytes: &slice0,
+        },
+    );
+    assert!(matches!(
+        sync_reg_failed,
+        Err(CudaExternalExpertError::InvalidState(_))
+    ));
+    let async_reg_failed = manager.begin_async_register_expert_slice(CudaExternalExpertSlice {
+        tensor_name: &tensor.name,
+        layer,
+        expert: 2,
+        n_expert: tensor.n_expert,
+        dtype,
+        shape,
+        bytes: &slice0,
+    });
+    assert!(matches!(
+        async_reg_failed,
+        Err(CudaExternalExpertError::InvalidState(_))
+    ));
+    let group_reg_failed = manager.begin_async_expert_transfer_group(
+        ramforge_runtime::CudaAsyncExpertTransferGroupSpec {
+            tensor_name: &tensor.name,
+            layer,
+            n_expert: tensor.n_expert,
+            dtype,
+            shape,
+            expected_experts: &[2],
+        },
+    );
+    assert!(matches!(
+        group_reg_failed,
+        Err(CudaExternalExpertError::InvalidState(_))
+    ));
+
+    // Discard releases only the safe unpublished member; the failed-retained
+    // member's reservation/ownership remains charged and fail-closed.
+    let discarded = manager
+        .discard_async_expert_group(&mut session, group_id)
+        .expect("discard safe partial group members");
+    assert_eq!(
+        discarded.state,
+        ramforge_runtime::CudaAsyncExpertTransferGroupState::FailedRetained
+    );
+    assert_eq!(discarded.discarded_jobs, 1);
+    assert_eq!(discarded.failed_jobs, 1);
+    assert_eq!(
+        discarded.members[0].state,
+        ramforge_runtime::CudaAsyncExpertTransferGroupMemberState::Discarded
+    );
+    assert_eq!(
+        discarded.members[1].state,
+        ramforge_runtime::CudaAsyncExpertTransferGroupMemberState::FailedRetained
+    );
+    let pending_drain = manager
+        .wait_pending_releases(Duration::from_secs(5))
+        .expect("drain discarded member release");
+    assert_eq!(pending_drain.pending, 0);
+    assert_eq!(
+        budget
+            .snapshot()
+            .expect("budget after partial discard")
+            .used_bytes,
+        slice_bytes
+    );
+    assert!(
+        budget
+            .verify_accounting()
+            .expect("budget accounting after partial discard")
+            .ok
+    );
+    let job0_after_discard = manager
+        .async_expert_transfer_lifecycle(1)
+        .expect("job 0 after discard");
+    assert_eq!(
+        job0_after_discard.stage,
+        ramforge_runtime::CudaAsyncExpertTransferLifecycleStage::ReleasedOrDiscarded
+    );
+    assert_eq!(
+        job0_after_discard.cancellation_disposition,
+        ramforge_runtime::CudaAsyncExpertTransferCancellationDisposition::NoActionAlreadyReleased
+    );
+    let cleanup = manager
+        .cleanup(&mut session)
+        .expect("failed-closed cleanup report");
+    assert!(!cleanup.complete);
+    assert_eq!(cleanup.resources_remaining, 0);
+    assert_eq!(cleanup.bound_tensors_remaining, 0);
+    assert_eq!(cleanup.budget_after.used_bytes, slice_bytes);
+    assert_eq!(cleanup.budget_after.reservation_count, 1);
+    assert!(cleanup
+        .errors
+        .iter()
+        .any(|error| error.contains("failed closed")));
+    assert!(cleanup
+        .errors
+        .iter()
+        .any(|error| error.contains("async expert transfer group")));
+    drop(session);
+    drop(runtime);
+
+    eprintln!(
+        "{}",
+        serde_json::to_string(&serde_json::json!({
+            "schema": "ramforge.fc_async_03.rtx3050.post_submit_registration_failure.v1",
+            "model_architecture": gpu_model.metadata().description,
+            "tensor": tensor.name,
+            "group_id": group_id,
+            "slice_bytes": slice_bytes,
+            "completed_jobs": 1,
+            "failed_jobs": 1,
+            "registered_unpublished_jobs": 1,
+            "failed_retained_jobs": 1,
+            "discarded_safe_jobs": 1,
+            "budget_after_failure": slice_bytes * 2,
+            "budget_after_partial_discard": slice_bytes,
+            "cleanup_complete": cleanup.complete,
+            "elapsed_ms": started.elapsed().as_millis() as u64,
+            "notes": [
+                "FC-ASYNC-03 real RAMforge-side post-submit registration failure injection (conflicting native resource id 2)",
+                "completed sibling stays unpublished and unbindable; failed member retains owner/budget; admission/publication/registration fail closed",
+                "discard releases only safe unpublished member; failed reservation remains charged and cleanup reports incomplete; child exits for OS cleanup",
+                "manual validation NOT TESTED"
+            ]
+        }))
+        .expect("serialize failure evidence")
+    );
+}

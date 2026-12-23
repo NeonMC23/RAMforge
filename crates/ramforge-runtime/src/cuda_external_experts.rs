@@ -52,6 +52,10 @@ pub const DEFAULT_MAX_ASYNC_EXPERT_TRANSFERS: usize = 16;
 pub const DEFAULT_MAX_ASYNC_EXPERT_STAGING_BYTES: u64 = 64 * 1024 * 1024;
 /// Bounded RAMforge terminal async upload metadata history.
 pub const MAX_ASYNC_EXPERT_TRANSFER_HISTORY: usize = 64;
+/// Default bounded number of active async expert-transfer publication groups.
+pub const DEFAULT_MAX_ASYNC_EXPERT_GROUPS: usize = 16;
+/// Bounded RAMforge terminal async group metadata history.
+pub const MAX_ASYNC_EXPERT_GROUP_HISTORY: usize = 64;
 
 #[derive(Debug, Error)]
 pub enum CudaExternalExpertError {
@@ -450,6 +454,224 @@ pub struct CudaAsyncExpertTransferSnapshot {
     pub device_budget: DeviceBudgetSnapshot,
 }
 
+/// Specification for one all-or-nothing async expert-tensor publication group.
+/// The group fixes the tensor/expert set that must be provider-completed,
+/// registered and explicitly published together; partial groups stay
+/// unpublished and cannot be bound through the generic tensor-group API.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CudaAsyncExpertTransferGroupSpec<'a> {
+    pub tensor_name: &'a str,
+    pub layer: u32,
+    pub n_expert: u32,
+    pub dtype: DType,
+    pub shape: [usize; 2],
+    pub expected_experts: &'a [u32],
+}
+
+/// State of one member expert inside an async publication group.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CudaAsyncExpertTransferGroupMemberState {
+    NotSubmitted,
+    Pending,
+    RegisteredUnpublished,
+    Published,
+    FailedRetained,
+    Discarded,
+}
+
+impl CudaAsyncExpertTransferGroupMemberState {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::NotSubmitted => "not_submitted",
+            Self::Pending => "pending",
+            Self::RegisteredUnpublished => "registered_unpublished",
+            Self::Published => "published",
+            Self::FailedRetained => "failed_retained",
+            Self::Discarded => "discarded",
+        }
+    }
+}
+
+/// Lifecycle state of one bounded async publication group.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CudaAsyncExpertTransferGroupState {
+    /// Not all expected experts are submitted/registered yet.
+    Pending,
+    /// All expected experts are provider-completed and registered unpublished;
+    /// explicit publication is required before inference visibility.
+    ReadyForPublication,
+    /// The complete expected expert set was explicitly published/bound.
+    Published,
+    /// A member failed or its registration failed; no publication is allowed.
+    FailedRetained,
+    /// The group was explicitly discarded before publication (or all safe
+    /// unpublished members of a failed group were discarded; failed-retained
+    /// members remain reported separately).
+    Discarded,
+}
+
+impl CudaAsyncExpertTransferGroupState {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::ReadyForPublication => "ready_for_publication",
+            Self::Published => "published",
+            Self::FailedRetained => "failed_retained",
+            Self::Discarded => "discarded",
+        }
+    }
+}
+
+/// Per-expert progress within one async publication group.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CudaAsyncExpertTransferGroupMemberReport {
+    pub expert: u32,
+    pub policy_job_id: Option<u64>,
+    pub resource_id: Option<u64>,
+    pub resource_generation: Option<u64>,
+    pub state: CudaAsyncExpertTransferGroupMemberState,
+    pub failure: Option<String>,
+}
+
+/// Stable RAMforge snapshot of one async publication group and its members.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CudaAsyncExpertTransferGroupReport {
+    pub schema_version: u32,
+    pub group_id: u64,
+    pub tensor_name: String,
+    pub layer: u32,
+    pub n_expert: u32,
+    pub dtype: String,
+    pub shape: [usize; 2],
+    pub byte_size: u64,
+    pub state: CudaAsyncExpertTransferGroupState,
+    pub expected_experts: Vec<u32>,
+    pub members: Vec<CudaAsyncExpertTransferGroupMemberReport>,
+    pub submitted_jobs: u32,
+    pub pending_jobs: u32,
+    pub registered_unpublished_jobs: u32,
+    pub published_jobs: u32,
+    pub failed_jobs: u32,
+    pub discarded_jobs: u32,
+    pub binding_generation: Option<u64>,
+    pub failure: Option<String>,
+}
+
+/// Bounded RAMforge async group policy/accounting counters.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CudaAsyncExpertTransferGroupStats {
+    pub schema_version: u32,
+    pub groups_created: u64,
+    pub active_groups: usize,
+    pub published_groups: u64,
+    pub discarded_groups: u64,
+    pub failed_groups: u64,
+    pub max_active_groups: usize,
+    pub group_admission_rejections: u64,
+    pub history_entries: usize,
+    pub history_capacity: usize,
+    pub history_evictions: u64,
+    pub last_error: Option<String>,
+}
+
+/// Snapshot of active and bounded terminal async publication groups.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CudaAsyncExpertTransferGroupsSnapshot {
+    pub schema_version: u32,
+    pub stats: CudaAsyncExpertTransferGroupStats,
+    pub active: Vec<CudaAsyncExpertTransferGroupReport>,
+    pub history: Vec<CudaAsyncExpertTransferGroupReport>,
+}
+
+/// Explicit publication result for one async expert publication group.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CudaAsyncExpertTransferGroupPublishReport {
+    pub schema_version: u32,
+    pub group_id: u64,
+    pub tensor_name: String,
+    pub bound_experts: Vec<u32>,
+    pub binding_generation: u64,
+    pub bound_count: u64,
+    pub replaced_count: u64,
+    pub removed_count: u64,
+    pub copied_bytes: u64,
+    pub already_published: bool,
+    pub group: CudaAsyncExpertTransferGroupReport,
+}
+
+/// Coarse lifecycle stage of one RAMforge async policy job.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CudaAsyncExpertTransferLifecycleStage {
+    /// Provider work is pending; cancellation is unsupported and changes nothing.
+    PendingProvider,
+    /// Provider completion proof observed and native resource registered, but
+    /// not visible/bound for inference.
+    RegisteredUnpublished,
+    /// Explicitly bound/published and visible to inference.
+    PublishedBound,
+    /// Provider or consumer failure retained ownership; restart required or
+    /// manager fail-closed.
+    FailedRetained,
+    /// Unpublished resource discarded/released or bound resource unbound and released.
+    ReleasedOrDiscarded,
+}
+
+impl CudaAsyncExpertTransferLifecycleStage {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::PendingProvider => "pending_provider",
+            Self::RegisteredUnpublished => "registered_unpublished",
+            Self::PublishedBound => "published_bound",
+            Self::FailedRetained => "failed_retained",
+            Self::ReleasedOrDiscarded => "released_or_discarded",
+        }
+    }
+}
+
+/// Honest cancellation disposition for the observed lifecycle stage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CudaAsyncExpertTransferCancellationDisposition {
+    /// No provider job exists yet (validation/admission failure or group member
+    /// never submitted); no side effect to cancel.
+    NotSubmittedNoSideEffects,
+    /// Provider cannot cancel an in-flight CUDA copy; the job remains pending
+    /// and retained until completion/failure proof.
+    UnsupportedPendingProviderWork,
+    /// Provider completion is already proven; discard the unpublished
+    /// registration (group discard or release) instead of cancelling provider work.
+    DiscardUnpublishedOnly,
+    /// Published/bound resource must be unbound and released through explicit
+    /// cleanup; no cancellation state exists.
+    UnbindThenRelease,
+    /// Failed-retained ownership cannot be reclaimed in-process; restart required.
+    RestartRequired,
+    /// Resource already released/discarded; no action remains.
+    NoActionAlreadyReleased,
+}
+
+/// Queryable lifecycle/cancellation-stage report for one policy job.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CudaAsyncExpertTransferLifecycleReport {
+    pub schema_version: u32,
+    pub policy_job_id: u64,
+    pub stage: CudaAsyncExpertTransferLifecycleStage,
+    pub state: CudaAsyncExpertTransferState,
+    pub publication_visible: bool,
+    pub group_id: Option<u64>,
+    pub resource_id: Option<u64>,
+    pub provider_runtime_epoch: Option<u64>,
+    pub provider_job_id: Option<u64>,
+    pub provider_job_generation: Option<u64>,
+    pub in_flight_cancellation_supported: bool,
+    pub cancellation_supported: bool,
+    pub cancellation_disposition: CudaAsyncExpertTransferCancellationDisposition,
+    pub failure: Option<String>,
+}
+
 struct PendingAsyncExpertUpload {
     policy_job_id: u64,
     provider_job: GpuExpertTransferJob,
@@ -465,6 +687,31 @@ struct PendingAsyncExpertUpload {
     dtype: DType,
     shape: [usize; 2],
     byte_size: u64,
+    group_id: Option<u64>,
+}
+
+struct AsyncExpertGroupMember {
+    expert: u32,
+    policy_job_id: Option<u64>,
+    resource_id: Option<u64>,
+    resource_generation: Option<u64>,
+    state: CudaAsyncExpertTransferGroupMemberState,
+    failure: Option<String>,
+}
+
+struct AsyncExpertGroup {
+    group_id: u64,
+    tensor_name: String,
+    layer: u32,
+    n_expert: u32,
+    dtype: DType,
+    shape: [usize; 2],
+    byte_size: u64,
+    expected_experts: Vec<u32>,
+    members: BTreeMap<u32, AsyncExpertGroupMember>,
+    state: CudaAsyncExpertTransferGroupState,
+    binding_generation: Option<u64>,
+    failure: Option<String>,
 }
 
 struct AsyncReportFields<'a> {
@@ -538,6 +785,9 @@ struct RegisteredCudaExpert {
     binding_generation: u64,
     owner: Option<GpuBuffer>,
     completion: Option<NativeStreamingReleaseCompletion>,
+    async_policy_job_id: Option<u64>,
+    async_group_id: Option<u64>,
+    publication_barrier_passed: bool,
 }
 
 struct TensorBinding {
@@ -568,12 +818,81 @@ pub struct CudaExternalExpertManager {
     max_async_staging_bytes: u64,
     async_failed_closed: Option<String>,
     async_stats: CudaAsyncExpertTransferStats,
+    async_groups: BTreeMap<u64, AsyncExpertGroup>,
+    async_group_history: VecDeque<CudaAsyncExpertTransferGroupReport>,
+    async_group_history_evicted: u64,
+    next_async_group_id: u64,
+    max_async_groups: usize,
+    async_group_stats: CudaAsyncExpertTransferGroupStats,
 }
 
 fn expected_f32_slice_bytes(shape: [usize; 2]) -> Option<u64> {
     let elements = shape[0].checked_mul(shape[1])?;
     let elements = u64::try_from(elements).ok()?;
     elements.checked_mul(4)
+}
+
+fn validate_async_expert_group_spec(
+    spec: CudaAsyncExpertTransferGroupSpec<'_>,
+) -> Result<(u64, Vec<u32>), CudaExternalExpertError> {
+    if spec.dtype != DType::F32 {
+        return Err(CudaExternalExpertError::Unsupported(format!(
+            "async expert transfer groups currently support only F32 routed experts; got {}",
+            spec.dtype.name()
+        )));
+    }
+    if spec.tensor_name.is_empty() || !spec.tensor_name.ends_with("_exps.weight") {
+        return Err(CudaExternalExpertError::InvalidConfiguration(format!(
+            "async expert transfer group tensor name must be a *_exps.weight tensor, got '{}'",
+            spec.tensor_name
+        )));
+    }
+    let expected_prefix = format!("blk.{}.", spec.layer);
+    if !spec.tensor_name.starts_with(&expected_prefix) {
+        return Err(CudaExternalExpertError::InvalidConfiguration(format!(
+            "async expert transfer group tensor '{}' does not match routed layer {} prefix '{}'",
+            spec.tensor_name, spec.layer, expected_prefix
+        )));
+    }
+    if spec.n_expert <= 1 {
+        return Err(CudaExternalExpertError::InvalidConfiguration(format!(
+            "async expert transfer group requires n_expert > 1, got {}",
+            spec.n_expert
+        )));
+    }
+    if spec.shape[0] == 0 || spec.shape[1] == 0 {
+        return Err(CudaExternalExpertError::InvalidConfiguration(format!(
+            "async expert transfer group shape must have non-zero F32 dimensions, got {:?}",
+            spec.shape
+        )));
+    }
+    let Some(byte_size) = expected_f32_slice_bytes(spec.shape) else {
+        return Err(CudaExternalExpertError::InvalidConfiguration(
+            "async expert transfer group shape element count overflow".to_string(),
+        ));
+    };
+    if spec.expected_experts.is_empty() {
+        return Err(CudaExternalExpertError::InvalidConfiguration(
+            "async expert transfer group requires at least one expected expert".to_string(),
+        ));
+    }
+    let mut seen = BTreeSet::new();
+    let mut experts = Vec::with_capacity(spec.expected_experts.len());
+    for &expert in spec.expected_experts {
+        if expert >= spec.n_expert {
+            return Err(CudaExternalExpertError::InvalidConfiguration(format!(
+                "async expert transfer group expert {} is outside 0..{} for {}",
+                expert, spec.n_expert, spec.tensor_name
+            )));
+        }
+        if !seen.insert(expert) {
+            return Err(CudaExternalExpertError::Duplicate(format!(
+                "async expert transfer group lists expert {expert} more than once"
+            )));
+        }
+        experts.push(expert);
+    }
+    Ok((byte_size, experts))
 }
 
 fn owner_quiescent(owner: &GpuBuffer) -> bool {
@@ -673,6 +992,25 @@ impl CudaExternalExpertManager {
                 completed_resource_registrations: 0,
                 history_entries: 0,
                 history_capacity: MAX_ASYNC_EXPERT_TRANSFER_HISTORY,
+                history_evictions: 0,
+                last_error: None,
+            },
+            async_groups: BTreeMap::new(),
+            async_group_history: VecDeque::with_capacity(MAX_ASYNC_EXPERT_GROUP_HISTORY),
+            async_group_history_evicted: 0,
+            next_async_group_id: 1,
+            max_async_groups: DEFAULT_MAX_ASYNC_EXPERT_GROUPS,
+            async_group_stats: CudaAsyncExpertTransferGroupStats {
+                schema_version: CUDA_ASYNC_EXPERT_TRANSFER_SCHEMA_VERSION,
+                groups_created: 0,
+                active_groups: 0,
+                published_groups: 0,
+                discarded_groups: 0,
+                failed_groups: 0,
+                max_active_groups: DEFAULT_MAX_ASYNC_EXPERT_GROUPS,
+                group_admission_rejections: 0,
+                history_entries: 0,
+                history_capacity: MAX_ASYNC_EXPERT_GROUP_HISTORY,
                 history_evictions: 0,
                 last_error: None,
             },
@@ -831,6 +1169,11 @@ impl CudaExternalExpertManager {
         session: &mut ForgeCoreSession,
         request: CudaExternalExpertSlice<'_>,
     ) -> Result<CudaExternalExpertRegistrationReport, CudaExternalExpertError> {
+        if let Some(reason) = &self.async_failed_closed {
+            return Err(CudaExternalExpertError::InvalidState(format!(
+                "async expert transfer manager is failed closed; refusing new synchronous expert registration: {reason}"
+            )));
+        }
         let expected_bytes = self.validate_slice_request(request)?;
         let resource_id = self.next_resource_id;
         self.next_resource_id = self.next_resource_id.checked_add(1).ok_or_else(|| {
@@ -952,6 +1295,9 @@ impl CudaExternalExpertManager {
                 binding_generation: 0,
                 owner: Some(owner),
                 completion: None,
+                async_policy_job_id: None,
+                async_group_id: None,
+                publication_barrier_passed: true,
             },
         );
         self.stats.resources_registered_total =
@@ -1046,6 +1392,14 @@ impl CudaExternalExpertManager {
     pub fn begin_async_register_expert_slice(
         &mut self,
         request: CudaExternalExpertSlice<'_>,
+    ) -> Result<CudaAsyncExpertTransferSubmission, CudaExternalExpertError> {
+        self.submit_async_slice(request, None)
+    }
+
+    fn submit_async_slice(
+        &mut self,
+        request: CudaExternalExpertSlice<'_>,
+        group_id: Option<u64>,
     ) -> Result<CudaAsyncExpertTransferSubmission, CudaExternalExpertError> {
         let expected_bytes = self.validate_slice_request(request)?;
         if let Some(reason) = &self.async_failed_closed {
@@ -1240,6 +1594,7 @@ impl CudaExternalExpertManager {
             dtype: request.dtype,
             shape: request.shape,
             byte_size: expected_bytes,
+            group_id,
         });
         let budget_used_bytes = self.budget.snapshot()?.used_bytes;
         Ok(CudaAsyncExpertTransferSubmission {
@@ -1249,6 +1604,720 @@ impl CudaExternalExpertManager {
             pending_jobs: self.async_jobs.len() as u32,
             staging_bytes_outstanding: self.async_stats.staging_bytes_outstanding,
             device_budget_used_bytes: budget_used_bytes,
+        })
+    }
+
+    fn refresh_async_group_state(group: &mut AsyncExpertGroup) {
+        if group
+            .members
+            .values()
+            .any(|member| member.state == CudaAsyncExpertTransferGroupMemberState::FailedRetained)
+        {
+            group.state = CudaAsyncExpertTransferGroupState::FailedRetained;
+            return;
+        }
+        let all_registered = group.expected_experts.iter().all(|expert| {
+            group.members.get(expert).is_some_and(|member| {
+                member.state == CudaAsyncExpertTransferGroupMemberState::RegisteredUnpublished
+            })
+        });
+        group.state = if all_registered {
+            CudaAsyncExpertTransferGroupState::ReadyForPublication
+        } else {
+            CudaAsyncExpertTransferGroupState::Pending
+        };
+    }
+
+    fn build_async_group_report(group: &AsyncExpertGroup) -> CudaAsyncExpertTransferGroupReport {
+        let mut members = Vec::with_capacity(group.expected_experts.len());
+        let mut submitted_jobs = 0u32;
+        let mut pending_jobs = 0u32;
+        let mut registered_unpublished_jobs = 0u32;
+        let mut published_jobs = 0u32;
+        let mut failed_jobs = 0u32;
+        let mut discarded_jobs = 0u32;
+        for expert in &group.expected_experts {
+            let member = group.members.get(expert);
+            let state = member
+                .map(|member| member.state)
+                .unwrap_or(CudaAsyncExpertTransferGroupMemberState::NotSubmitted);
+            if member.is_some_and(|member| member.policy_job_id.is_some()) {
+                submitted_jobs = submitted_jobs.saturating_add(1);
+            }
+            match state {
+                CudaAsyncExpertTransferGroupMemberState::Pending => {
+                    pending_jobs = pending_jobs.saturating_add(1)
+                }
+                CudaAsyncExpertTransferGroupMemberState::RegisteredUnpublished => {
+                    registered_unpublished_jobs = registered_unpublished_jobs.saturating_add(1)
+                }
+                CudaAsyncExpertTransferGroupMemberState::Published => {
+                    published_jobs = published_jobs.saturating_add(1)
+                }
+                CudaAsyncExpertTransferGroupMemberState::FailedRetained => {
+                    failed_jobs = failed_jobs.saturating_add(1)
+                }
+                CudaAsyncExpertTransferGroupMemberState::Discarded => {
+                    discarded_jobs = discarded_jobs.saturating_add(1)
+                }
+                CudaAsyncExpertTransferGroupMemberState::NotSubmitted => {}
+            }
+            let member = member.expect("group member initialized for every expected expert");
+            members.push(CudaAsyncExpertTransferGroupMemberReport {
+                expert: *expert,
+                policy_job_id: member.policy_job_id,
+                resource_id: member.resource_id,
+                resource_generation: member.resource_generation,
+                state,
+                failure: member.failure.clone(),
+            });
+        }
+        CudaAsyncExpertTransferGroupReport {
+            schema_version: CUDA_ASYNC_EXPERT_TRANSFER_SCHEMA_VERSION,
+            group_id: group.group_id,
+            tensor_name: group.tensor_name.clone(),
+            layer: group.layer,
+            n_expert: group.n_expert,
+            dtype: group.dtype.name().to_string(),
+            shape: group.shape,
+            byte_size: group.byte_size,
+            state: group.state,
+            expected_experts: group.expected_experts.clone(),
+            members,
+            submitted_jobs,
+            pending_jobs,
+            registered_unpublished_jobs,
+            published_jobs,
+            failed_jobs,
+            discarded_jobs,
+            binding_generation: group.binding_generation,
+            failure: group.failure.clone(),
+        }
+    }
+
+    fn push_async_group_history(&mut self, report: CudaAsyncExpertTransferGroupReport) {
+        if self.async_group_history.len() >= MAX_ASYNC_EXPERT_GROUP_HISTORY {
+            self.async_group_history.pop_front();
+            self.async_group_history_evicted = self.async_group_history_evicted.saturating_add(1);
+        }
+        self.async_group_history.push_back(report);
+        self.async_group_stats.history_entries = self.async_group_history.len();
+        self.async_group_stats.history_evictions = self.async_group_history_evicted;
+    }
+
+    pub fn async_expert_transfer_group_stats(&self) -> CudaAsyncExpertTransferGroupStats {
+        let mut stats = self.async_group_stats.clone();
+        stats.active_groups = self.async_groups.len();
+        stats.history_entries = self.async_group_history.len();
+        stats.history_capacity = MAX_ASYNC_EXPERT_GROUP_HISTORY;
+        stats.history_evictions = self.async_group_history_evicted;
+        stats
+    }
+
+    pub fn configure_async_expert_transfer_group_limit(
+        &mut self,
+        max_active_groups: usize,
+    ) -> Result<(), CudaExternalExpertError> {
+        if max_active_groups == 0 || max_active_groups > 1024 {
+            return Err(CudaExternalExpertError::InvalidConfiguration(
+                "async expert transfer max_active_groups must be in 1..=1024".to_string(),
+            ));
+        }
+        self.max_async_groups = max_active_groups;
+        self.async_group_stats.max_active_groups = max_active_groups;
+        Ok(())
+    }
+
+    pub fn async_expert_transfer_groups_snapshot(
+        &self,
+    ) -> Result<CudaAsyncExpertTransferGroupsSnapshot, CudaExternalExpertError> {
+        self.runtime.transfer_accounting()?;
+        let active = self
+            .async_groups
+            .values()
+            .map(Self::build_async_group_report)
+            .collect();
+        Ok(CudaAsyncExpertTransferGroupsSnapshot {
+            schema_version: CUDA_ASYNC_EXPERT_TRANSFER_SCHEMA_VERSION,
+            stats: self.async_expert_transfer_group_stats(),
+            active,
+            history: self.async_group_history.iter().cloned().collect(),
+        })
+    }
+
+    pub fn async_expert_transfer_group_report(
+        &self,
+        group_id: u64,
+    ) -> Result<CudaAsyncExpertTransferGroupReport, CudaExternalExpertError> {
+        if let Some(group) = self.async_groups.get(&group_id) {
+            return Ok(Self::build_async_group_report(group));
+        }
+        if let Some(report) = self
+            .async_group_history
+            .iter()
+            .find(|report| report.group_id == group_id)
+        {
+            return Ok(report.clone());
+        }
+        Err(CudaExternalExpertError::NotFound(format!(
+            "async expert transfer group {group_id}"
+        )))
+    }
+
+    /// Create one bounded all-or-nothing publication group for a fixed tensor
+    /// and expected expert set. Members are submitted through
+    /// `begin_async_register_expert_slice_in_group`; the group becomes ready
+    /// only after every expected member is provider-completed and registered,
+    /// and becomes visible only through `publish_async_expert_group`.
+    pub fn begin_async_expert_transfer_group(
+        &mut self,
+        spec: CudaAsyncExpertTransferGroupSpec<'_>,
+    ) -> Result<CudaAsyncExpertTransferGroupReport, CudaExternalExpertError> {
+        if let Some(reason) = &self.async_failed_closed {
+            return Err(CudaExternalExpertError::InvalidState(format!(
+                "async expert transfer manager is failed closed: {reason}"
+            )));
+        }
+        if self.async_groups.len() >= self.max_async_groups {
+            self.async_group_stats.group_admission_rejections = self
+                .async_group_stats
+                .group_admission_rejections
+                .saturating_add(1);
+            self.async_group_stats.last_error = Some(format!(
+                "async expert transfer group limit reached ({} active groups)",
+                self.max_async_groups
+            ));
+            return Err(CudaExternalExpertError::Busy(format!(
+                "async expert transfer group limit reached ({} active groups)",
+                self.max_async_groups
+            )));
+        }
+        let (byte_size, expected_experts) = validate_async_expert_group_spec(spec)?;
+        let group_id = self.next_async_group_id;
+        self.next_async_group_id = group_id.checked_add(1).ok_or_else(|| {
+            CudaExternalExpertError::InvalidState(
+                "async expert transfer group id overflow".to_string(),
+            )
+        })?;
+        let mut members = BTreeMap::new();
+        for &expert in &expected_experts {
+            members.insert(
+                expert,
+                AsyncExpertGroupMember {
+                    expert,
+                    policy_job_id: None,
+                    resource_id: None,
+                    resource_generation: None,
+                    state: CudaAsyncExpertTransferGroupMemberState::NotSubmitted,
+                    failure: None,
+                },
+            );
+        }
+        let group = AsyncExpertGroup {
+            group_id,
+            tensor_name: spec.tensor_name.to_string(),
+            layer: spec.layer,
+            n_expert: spec.n_expert,
+            dtype: spec.dtype,
+            shape: spec.shape,
+            byte_size,
+            expected_experts,
+            members,
+            state: CudaAsyncExpertTransferGroupState::Pending,
+            binding_generation: None,
+            failure: None,
+        };
+        let report = Self::build_async_group_report(&group);
+        self.async_groups.insert(group_id, group);
+        self.async_group_stats.groups_created =
+            self.async_group_stats.groups_created.saturating_add(1);
+        self.async_group_stats.last_error = None;
+        Ok(report)
+    }
+
+    /// Submit one member of an active async publication group. Clean
+    /// pre-submit admission failures leave the group unchanged so the member can
+    /// be retried; fatal post-submit uncertainty latches the group failed.
+    pub fn begin_async_register_expert_slice_in_group(
+        &mut self,
+        group_id: u64,
+        request: CudaExternalExpertSlice<'_>,
+    ) -> Result<CudaAsyncExpertTransferSubmission, CudaExternalExpertError> {
+        if let Some(reason) = &self.async_failed_closed {
+            return Err(CudaExternalExpertError::InvalidState(format!(
+                "async expert transfer manager is failed closed: {reason}"
+            )));
+        }
+        {
+            let Some(group) = self.async_groups.get(&group_id) else {
+                return Err(CudaExternalExpertError::NotFound(format!(
+                    "async expert transfer group {group_id}"
+                )));
+            };
+            if group.state != CudaAsyncExpertTransferGroupState::Pending {
+                return Err(CudaExternalExpertError::InvalidState(format!(
+                    "async expert transfer group {group_id} is {} and does not accept submissions",
+                    group.state.label()
+                )));
+            }
+            if request.tensor_name != group.tensor_name
+                || request.layer != group.layer
+                || request.n_expert != group.n_expert
+                || request.dtype != group.dtype
+                || request.shape != group.shape
+            {
+                return Err(CudaExternalExpertError::InvalidConfiguration(format!(
+                    "async expert transfer group {group_id} metadata does not match submitted slice"
+                )));
+            }
+            let Some(member) = group.members.get(&request.expert) else {
+                return Err(CudaExternalExpertError::InvalidConfiguration(format!(
+                    "expert {} is not in async expert transfer group {group_id} expected set",
+                    request.expert
+                )));
+            };
+            if member.policy_job_id.is_some()
+                || member.state != CudaAsyncExpertTransferGroupMemberState::NotSubmitted
+            {
+                return Err(CudaExternalExpertError::Duplicate(format!(
+                    "expert {} already submitted for async expert transfer group {group_id}",
+                    request.expert
+                )));
+            }
+        }
+        match self.submit_async_slice(request, Some(group_id)) {
+            Ok(submission) => {
+                if let Some(group) = self.async_groups.get_mut(&group_id) {
+                    if let Some(member) = group.members.get_mut(&request.expert) {
+                        member.policy_job_id = Some(submission.policy_job_id);
+                        member.resource_id = Some(submission.report.resource_id);
+                        member.resource_generation = Some(submission.report.resource_generation);
+                        member.state = CudaAsyncExpertTransferGroupMemberState::Pending;
+                        member.failure = None;
+                    }
+                    Self::refresh_async_group_state(group);
+                }
+                Ok(submission)
+            }
+            Err(error) => {
+                if self.async_failed_closed.is_some() {
+                    self.mark_async_group_member_failed(
+                        Some(group_id),
+                        None,
+                        Some(request.expert),
+                        error.to_string(),
+                    );
+                }
+                Err(error)
+            }
+        }
+    }
+
+    fn mark_async_group_member_registered(
+        &mut self,
+        group_id: Option<u64>,
+        policy_job_id: u64,
+        resource_id: u64,
+        resource_generation: u64,
+    ) {
+        let Some(group_id) = group_id else {
+            return;
+        };
+        let Some(group) = self.async_groups.get_mut(&group_id) else {
+            return;
+        };
+        if let Some(member) = group
+            .members
+            .values_mut()
+            .find(|member| member.policy_job_id == Some(policy_job_id))
+        {
+            member.resource_id = Some(resource_id);
+            member.resource_generation = Some(resource_generation);
+            member.state = CudaAsyncExpertTransferGroupMemberState::RegisteredUnpublished;
+            member.failure = None;
+        }
+        Self::refresh_async_group_state(group);
+    }
+
+    fn mark_async_group_member_failed(
+        &mut self,
+        group_id: Option<u64>,
+        policy_job_id: Option<u64>,
+        expert: Option<u32>,
+        error: String,
+    ) {
+        let Some(group_id) = group_id else {
+            return;
+        };
+        let mut newly_failed = false;
+        if let Some(group) = self.async_groups.get_mut(&group_id) {
+            if let Some(member) = group.members.values_mut().find(|member| {
+                (policy_job_id.is_some() && member.policy_job_id == policy_job_id)
+                    || (policy_job_id.is_none() && expert == Some(member.expert))
+            }) {
+                member.state = CudaAsyncExpertTransferGroupMemberState::FailedRetained;
+                member.failure = Some(error.clone());
+            }
+            if group.failure.is_none() {
+                group.failure = Some(error.clone());
+            }
+            if group.state != CudaAsyncExpertTransferGroupState::FailedRetained {
+                newly_failed = true;
+            }
+            Self::refresh_async_group_state(group);
+        }
+        if newly_failed {
+            self.async_group_stats.failed_groups =
+                self.async_group_stats.failed_groups.saturating_add(1);
+        }
+        self.async_group_stats.last_error = Some(error);
+    }
+
+    /// Explicitly publish a complete group by binding its full expected expert
+    /// set at a quiescent boundary. Incomplete, failed, discarded or
+    /// failed-closed groups are refused; repeat publication is idempotent.
+    pub fn publish_async_expert_group(
+        &mut self,
+        session: &mut ForgeCoreSession,
+        group_id: u64,
+        expected_binding_generation: Option<u64>,
+    ) -> Result<CudaAsyncExpertTransferGroupPublishReport, CudaExternalExpertError> {
+        if let Some(report) = self
+            .async_group_history
+            .iter()
+            .find(|report| report.group_id == group_id)
+            .cloned()
+        {
+            return match report.state {
+                CudaAsyncExpertTransferGroupState::Published => {
+                    let binding_generation = report.binding_generation.ok_or_else(|| {
+                        CudaExternalExpertError::InvalidState(format!(
+                            "published async expert transfer group {group_id} has no binding generation"
+                        ))
+                    })?;
+                    if let Some(expected) = expected_binding_generation {
+                        if expected != binding_generation {
+                            return Err(CudaExternalExpertError::StaleGeneration(format!(
+                                "async expert transfer group {group_id} binding generation {binding_generation} does not match expected {expected}"
+                            )));
+                        }
+                    }
+                    Ok(CudaAsyncExpertTransferGroupPublishReport {
+                        schema_version: CUDA_ASYNC_EXPERT_TRANSFER_SCHEMA_VERSION,
+                        group_id,
+                        tensor_name: report.tensor_name.clone(),
+                        bound_experts: report.expected_experts.clone(),
+                        binding_generation,
+                        bound_count: report.expected_experts.len() as u64,
+                        replaced_count: 0,
+                        removed_count: 0,
+                        copied_bytes: 0,
+                        already_published: true,
+                        group: report,
+                    })
+                }
+                CudaAsyncExpertTransferGroupState::Discarded => {
+                    Err(CudaExternalExpertError::InvalidState(format!(
+                        "async expert transfer group {group_id} was discarded and cannot be published"
+                    )))
+                }
+                _ => Err(CudaExternalExpertError::InvalidState(format!(
+                    "async expert transfer group {group_id} is not publishable in history state {}",
+                    report.state.label()
+                ))),
+            };
+        }
+        if let Some(reason) = &self.async_failed_closed {
+            return Err(CudaExternalExpertError::InvalidState(format!(
+                "async expert transfer manager is failed closed; refusing group publication: {reason}"
+            )));
+        }
+        let group = self.async_groups.get(&group_id).ok_or_else(|| {
+            CudaExternalExpertError::NotFound(format!("async expert transfer group {group_id}"))
+        })?;
+        if group.state != CudaAsyncExpertTransferGroupState::ReadyForPublication {
+            return Err(CudaExternalExpertError::InvalidState(format!(
+                "async expert transfer group {group_id} is {} and cannot be published (submitted={}, pending={}, registered_unpublished={}, failed={})",
+                group.state.label(),
+                group.members.values().filter(|m| m.policy_job_id.is_some()).count(),
+                group.members.values().filter(|m| m.state == CudaAsyncExpertTransferGroupMemberState::Pending).count(),
+                group.members.values().filter(|m| m.state == CudaAsyncExpertTransferGroupMemberState::RegisteredUnpublished).count(),
+                group.members.values().filter(|m| m.state == CudaAsyncExpertTransferGroupMemberState::FailedRetained).count(),
+            )));
+        }
+        let tensor_name = group.tensor_name.clone();
+        let expected_experts = group.expected_experts.clone();
+        for expert in &expected_experts {
+            let member = group.members.get(expert).ok_or_else(|| {
+                CudaExternalExpertError::InvalidState(format!(
+                    "async expert transfer group {group_id} missing member expert {expert}"
+                ))
+            })?;
+            let resource_id = member.resource_id.ok_or_else(|| {
+                CudaExternalExpertError::InvalidState(format!(
+                    "async expert transfer group {group_id} expert {expert} has no registered resource"
+                ))
+            })?;
+            let resource = self.resources.get(&resource_id).ok_or_else(|| {
+                CudaExternalExpertError::InvalidState(format!(
+                    "async expert transfer group {group_id} resource {resource_id} is missing"
+                ))
+            })?;
+            if resource.state != CudaExternalExpertResourceState::Registered
+                || resource.bound
+                || resource.async_group_id != Some(group_id)
+                || resource.async_policy_job_id != member.policy_job_id
+                || resource.publication_barrier_passed
+            {
+                return Err(CudaExternalExpertError::InvalidState(format!(
+                    "async expert transfer group {group_id} resource {resource_id} is not in expected unpublished registered state"
+                )));
+            }
+        }
+        let bind = self.bind_expert_group_internal(
+            session,
+            &tensor_name,
+            &expected_experts,
+            expected_binding_generation,
+            Some(group_id),
+        )?;
+        for resource in self.resources.values_mut() {
+            if resource.async_group_id == Some(group_id) {
+                resource.publication_barrier_passed = true;
+            }
+        }
+        let report = {
+            let group = self.async_groups.get_mut(&group_id).ok_or_else(|| {
+                CudaExternalExpertError::NotFound(format!("async expert transfer group {group_id}"))
+            })?;
+            group.state = CudaAsyncExpertTransferGroupState::Published;
+            group.binding_generation = Some(bind.binding_generation);
+            for member in group.members.values_mut() {
+                if member.state == CudaAsyncExpertTransferGroupMemberState::RegisteredUnpublished {
+                    member.state = CudaAsyncExpertTransferGroupMemberState::Published;
+                }
+            }
+            Self::build_async_group_report(group)
+        };
+        self.async_groups.remove(&group_id);
+        self.push_async_group_history(report.clone());
+        self.async_group_stats.published_groups =
+            self.async_group_stats.published_groups.saturating_add(1);
+        self.async_group_stats.last_error = None;
+        Ok(CudaAsyncExpertTransferGroupPublishReport {
+            schema_version: CUDA_ASYNC_EXPERT_TRANSFER_SCHEMA_VERSION,
+            group_id,
+            tensor_name,
+            bound_experts: bind.bound_experts,
+            binding_generation: bind.binding_generation,
+            bound_count: bind.bound_count,
+            replaced_count: bind.replaced_count,
+            removed_count: bind.removed_count,
+            copied_bytes: bind.copied_bytes,
+            already_published: false,
+            group: report,
+        })
+    }
+
+    /// Discard unpublished registered members of a group that has no pending
+    /// provider jobs. Safe members are released; a FailedRetained member is
+    /// never freed and keeps the group failed for restart diagnostics.
+    pub fn discard_async_expert_group(
+        &mut self,
+        session: &mut ForgeCoreSession,
+        group_id: u64,
+    ) -> Result<CudaAsyncExpertTransferGroupReport, CudaExternalExpertError> {
+        if let Some(report) = self
+            .async_group_history
+            .iter()
+            .find(|report| report.group_id == group_id)
+            .cloned()
+        {
+            return match report.state {
+                CudaAsyncExpertTransferGroupState::Discarded => Ok(report),
+                CudaAsyncExpertTransferGroupState::Published => {
+                    Err(CudaExternalExpertError::InvalidState(format!(
+                        "async expert transfer group {group_id} is already published; unbind and release resources explicitly"
+                    )))
+                }
+                _ => Err(CudaExternalExpertError::InvalidState(format!(
+                    "async expert transfer group {group_id} is not active"
+                ))),
+            };
+        }
+        let Some(group) = self.async_groups.get(&group_id) else {
+            return Err(CudaExternalExpertError::NotFound(format!(
+                "async expert transfer group {group_id}"
+            )));
+        };
+        if group
+            .members
+            .values()
+            .any(|member| member.state == CudaAsyncExpertTransferGroupMemberState::Pending)
+        {
+            return Err(CudaExternalExpertError::Busy(format!(
+                "async expert transfer group {group_id} still has pending provider jobs; poll/wait until terminal before discard"
+            )));
+        }
+        let to_release: Vec<(u32, u64)> = group
+            .members
+            .values()
+            .filter(|member| {
+                member.state == CudaAsyncExpertTransferGroupMemberState::RegisteredUnpublished
+            })
+            .filter_map(|member| {
+                member
+                    .resource_id
+                    .map(|resource_id| (member.expert, resource_id))
+            })
+            .collect();
+        for (expert, resource_id) in to_release {
+            if self.resources.contains_key(&resource_id) {
+                self.release_expert_resource_internal(session, resource_id, Some(group_id))?;
+            }
+            if let Some(group) = self.async_groups.get_mut(&group_id) {
+                if let Some(member) = group.members.get_mut(&expert) {
+                    member.state = CudaAsyncExpertTransferGroupMemberState::Discarded;
+                    member.failure = None;
+                }
+                Self::refresh_async_group_state(group);
+            }
+        }
+        let report = {
+            let group = self.async_groups.get_mut(&group_id).ok_or_else(|| {
+                CudaExternalExpertError::NotFound(format!("async expert transfer group {group_id}"))
+            })?;
+            for member in group.members.values_mut() {
+                if member.state == CudaAsyncExpertTransferGroupMemberState::NotSubmitted {
+                    member.state = CudaAsyncExpertTransferGroupMemberState::Discarded;
+                }
+            }
+            let has_failed = group.members.values().any(|member| {
+                member.state == CudaAsyncExpertTransferGroupMemberState::FailedRetained
+            });
+            if has_failed {
+                group.state = CudaAsyncExpertTransferGroupState::FailedRetained;
+                let report = Self::build_async_group_report(group);
+                self.async_group_stats.last_error = group.failure.clone();
+                return Ok(report);
+            }
+            group.state = CudaAsyncExpertTransferGroupState::Discarded;
+            group.failure = None;
+            Self::build_async_group_report(group)
+        };
+        self.async_groups.remove(&group_id);
+        self.push_async_group_history(report.clone());
+        self.async_group_stats.discarded_groups =
+            self.async_group_stats.discarded_groups.saturating_add(1);
+        self.async_group_stats.last_error = None;
+        Ok(report)
+    }
+
+    /// Query the lifecycle stage and honest cancellation disposition of one
+    /// async policy job. No cancellation state is fabricated for pending
+    /// provider work or completed/published resources.
+    pub fn async_expert_transfer_lifecycle(
+        &self,
+        policy_job_id: u64,
+    ) -> Result<CudaAsyncExpertTransferLifecycleReport, CudaExternalExpertError> {
+        if let Some(job) = self
+            .async_jobs
+            .iter()
+            .find(|job| job.policy_job_id == policy_job_id)
+        {
+            return Ok(CudaAsyncExpertTransferLifecycleReport {
+                schema_version: CUDA_ASYNC_EXPERT_TRANSFER_SCHEMA_VERSION,
+                policy_job_id,
+                stage: CudaAsyncExpertTransferLifecycleStage::PendingProvider,
+                state: CudaAsyncExpertTransferState::Pending,
+                publication_visible: false,
+                group_id: job.group_id,
+                resource_id: Some(job.resource_id),
+                provider_runtime_epoch: Some(job.provider_job.job_id().runtime_epoch),
+                provider_job_id: Some(job.provider_job.job_id().job_id),
+                provider_job_generation: Some(job.provider_job.job_id().job_generation),
+                in_flight_cancellation_supported: false,
+                cancellation_supported: false,
+                cancellation_disposition:
+                    CudaAsyncExpertTransferCancellationDisposition::UnsupportedPendingProviderWork,
+                failure: None,
+            });
+        }
+        let history = self
+            .async_history
+            .iter()
+            .find(|report| report.policy_job_id == policy_job_id)
+            .cloned()
+            .ok_or_else(|| {
+                CudaExternalExpertError::NotFound(format!(
+                    "async expert transfer job {policy_job_id}"
+                ))
+            })?;
+        let resource = self
+            .resources
+            .values()
+            .find(|resource| resource.async_policy_job_id == Some(policy_job_id));
+        if let Some(resource) = resource {
+            let (stage, disposition, visible) = if resource.bound {
+                (
+                    CudaAsyncExpertTransferLifecycleStage::PublishedBound,
+                    CudaAsyncExpertTransferCancellationDisposition::UnbindThenRelease,
+                    true,
+                )
+            } else {
+                (
+                    CudaAsyncExpertTransferLifecycleStage::RegisteredUnpublished,
+                    CudaAsyncExpertTransferCancellationDisposition::DiscardUnpublishedOnly,
+                    false,
+                )
+            };
+            let state = history.state;
+            return Ok(CudaAsyncExpertTransferLifecycleReport {
+                schema_version: CUDA_ASYNC_EXPERT_TRANSFER_SCHEMA_VERSION,
+                policy_job_id,
+                stage,
+                state,
+                publication_visible: visible,
+                group_id: resource.async_group_id,
+                resource_id: Some(resource.resource_id),
+                provider_runtime_epoch: Some(history.provider_runtime_epoch),
+                provider_job_id: Some(history.provider_job_id),
+                provider_job_generation: Some(history.provider_job_generation),
+                in_flight_cancellation_supported: false,
+                cancellation_supported: false,
+                cancellation_disposition: disposition,
+                failure: history.failure.clone(),
+            });
+        }
+        let (stage, state, disposition) =
+            if history.state == CudaAsyncExpertTransferState::FailedRetained {
+                (
+                    CudaAsyncExpertTransferLifecycleStage::FailedRetained,
+                    CudaAsyncExpertTransferState::FailedRetained,
+                    CudaAsyncExpertTransferCancellationDisposition::RestartRequired,
+                )
+            } else {
+                (
+                    CudaAsyncExpertTransferLifecycleStage::ReleasedOrDiscarded,
+                    history.state,
+                    CudaAsyncExpertTransferCancellationDisposition::NoActionAlreadyReleased,
+                )
+            };
+        Ok(CudaAsyncExpertTransferLifecycleReport {
+            schema_version: CUDA_ASYNC_EXPERT_TRANSFER_SCHEMA_VERSION,
+            policy_job_id,
+            stage,
+            state,
+            publication_visible: false,
+            group_id: None,
+            resource_id: None,
+            provider_runtime_epoch: Some(history.provider_runtime_epoch),
+            provider_job_id: Some(history.provider_job_id),
+            provider_job_generation: Some(history.provider_job_generation),
+            in_flight_cancellation_supported: false,
+            cancellation_supported: false,
+            cancellation_disposition: disposition,
+            failure: history.failure.clone(),
         })
     }
 
@@ -1340,6 +2409,9 @@ impl CudaExternalExpertManager {
                 binding_generation: 0,
                 owner: Some(owner),
                 completion: None,
+                async_policy_job_id: Some(job.policy_job_id),
+                async_group_id: job.group_id,
+                publication_barrier_passed: job.group_id.is_none(),
             },
         );
         self.stats.resources_registered_total =
@@ -1388,12 +2460,22 @@ impl CudaExternalExpertManager {
                 Ok(GpuExpertTransferState::Completed) => {
                     match self.finish_completed_async_upload(session, &mut job) {
                         Ok(report) => {
+                            let group_id = job.group_id;
+                            let policy_job_id = job.policy_job_id;
+                            let resource_id = job.resource_id;
+                            let resource_generation = job.resource_generation;
                             self.async_stats.completed_jobs =
                                 self.async_stats.completed_jobs.saturating_add(1);
                             self.async_stats.completed_bytes = self
                                 .async_stats
                                 .completed_bytes
                                 .saturating_add(report.completed_bytes);
+                            self.mark_async_group_member_registered(
+                                group_id,
+                                policy_job_id,
+                                resource_id,
+                                resource_generation,
+                            );
                             self.push_async_history(report);
                             completed_now = completed_now.saturating_add(1);
                         }
@@ -1425,6 +2507,12 @@ impl CudaExternalExpertManager {
                                 std::mem::forget(owner);
                             }
                             self.async_failed_closed = Some(message.clone());
+                            self.mark_async_group_member_failed(
+                                job.group_id,
+                                Some(job.policy_job_id),
+                                None,
+                                message.clone(),
+                            );
                             self.record_async_failed(report, message.clone());
                             last_error = Some(message);
                             failed_now = failed_now.saturating_add(1);
@@ -1458,6 +2546,12 @@ impl CudaExternalExpertManager {
                     }
                     std::mem::forget(job.provider_job);
                     self.async_failed_closed = Some(message.clone());
+                    self.mark_async_group_member_failed(
+                        job.group_id,
+                        Some(job.policy_job_id),
+                        None,
+                        message.clone(),
+                    );
                     self.record_async_failed(report, message.clone());
                     last_error = Some(message);
                     failed_now = failed_now.saturating_add(1);
@@ -1490,6 +2584,12 @@ impl CudaExternalExpertManager {
                     );
                     std::mem::forget(job.provider_job);
                     self.async_failed_closed = Some(message.clone());
+                    self.mark_async_group_member_failed(
+                        job.group_id,
+                        Some(job.policy_job_id),
+                        None,
+                        message.clone(),
+                    );
                     self.record_async_failed(report, message.clone());
                     last_error = Some(message);
                     failed_now = failed_now.saturating_add(1);
@@ -1524,7 +2624,11 @@ impl CudaExternalExpertManager {
         session: &mut ForgeCoreSession,
         timeout: Duration,
     ) -> Result<CudaAsyncExpertTransferDrainReport, CudaExternalExpertError> {
-        let deadline = Instant::now() + timeout;
+        let Some(deadline) = Instant::now().checked_add(timeout) else {
+            return Err(CudaExternalExpertError::InvalidConfiguration(
+                "async expert transfer wait timeout is too large".to_string(),
+            ));
+        };
         loop {
             let mut report = self.poll_async_expert_transfers(session)?;
             if report.pending_jobs == 0 {
@@ -1656,6 +2760,28 @@ impl CudaExternalExpertManager {
         experts: &[u32],
         expected_binding_generation: Option<u64>,
     ) -> Result<CudaExternalExpertBindReport, CudaExternalExpertError> {
+        self.bind_expert_group_internal(
+            session,
+            tensor_name,
+            experts,
+            expected_binding_generation,
+            None,
+        )
+    }
+
+    fn bind_expert_group_internal(
+        &mut self,
+        session: &mut ForgeCoreSession,
+        tensor_name: &str,
+        experts: &[u32],
+        expected_binding_generation: Option<u64>,
+        allow_unpublished_group: Option<u64>,
+    ) -> Result<CudaExternalExpertBindReport, CudaExternalExpertError> {
+        if let Some(reason) = &self.async_failed_closed {
+            return Err(CudaExternalExpertError::InvalidState(format!(
+                "async expert transfer manager is failed closed; refusing new expert publication/binding: {reason}"
+            )));
+        }
         if !self.opened {
             return Err(CudaExternalExpertError::InvalidState(
                 "CUDA external expert manager is not open on a session".to_string(),
@@ -1680,6 +2806,15 @@ impl CudaExternalExpertManager {
                     "no registered external resource for tensor '{tensor_name}' expert {expert}"
                 )));
             };
+            if let Some(group_id) = resource.async_group_id {
+                if !resource.publication_barrier_passed && allow_unpublished_group != Some(group_id)
+                {
+                    return Err(CudaExternalExpertError::InvalidState(format!(
+                        "external expert resource {} for tensor '{tensor_name}' expert {expert} belongs to unpublished async group {group_id}; use publish_async_expert_group or discard_async_expert_group",
+                        resource.resource_id
+                    )));
+                }
+            }
             refs.push(NativeStreamingResourceRef::new(
                 resource.resource_id,
                 resource.resource_generation,
@@ -1769,6 +2904,11 @@ impl CudaExternalExpertManager {
         resource_id: u64,
         bytes: &[u8],
     ) -> Result<CudaExternalExpertRegistrationReport, CudaExternalExpertError> {
+        if let Some(reason) = &self.async_failed_closed {
+            return Err(CudaExternalExpertError::InvalidState(format!(
+                "async expert transfer manager is failed closed; refusing in-place resource overwrite: {reason}"
+            )));
+        }
         // Explicit write is allowed only for a live registered resource, not
         // pending release; callers must be at a quiescent boundary and clear
         // or re-sync native outputs appropriately.
@@ -1871,9 +3011,25 @@ impl CudaExternalExpertManager {
         session: &mut ForgeCoreSession,
         resource_id: u64,
     ) -> Result<CudaExternalExpertReleaseReport, CudaExternalExpertError> {
+        self.release_expert_resource_internal(session, resource_id, None)
+    }
+
+    fn release_expert_resource_internal(
+        &mut self,
+        session: &mut ForgeCoreSession,
+        resource_id: u64,
+        allow_unpublished_group: Option<u64>,
+    ) -> Result<CudaExternalExpertReleaseReport, CudaExternalExpertError> {
         let Some(resource) = self.resources.get(&resource_id) else {
             return Err(CudaExternalExpertError::NotFound(resource_id.to_string()));
         };
+        if let Some(group_id) = resource.async_group_id {
+            if !resource.publication_barrier_passed && allow_unpublished_group != Some(group_id) {
+                return Err(CudaExternalExpertError::InvalidState(format!(
+                    "resource {resource_id} belongs to unpublished async group {group_id}; use discard_async_expert_group or publish the group first"
+                )));
+            }
+        }
         if resource.state == CudaExternalExpertResourceState::PendingRelease {
             return Err(CudaExternalExpertError::InvalidState(format!(
                 "resource {resource_id} release is already pending"
@@ -1941,31 +3097,22 @@ impl CudaExternalExpertManager {
                 budget_used_bytes,
             });
         }
-        // Immediate destruction: mark pending transition through the ledger,
-        // release the owner allocation, finalize accounting and drop metadata.
+        // Keep the resource and budget entry in pending-release state until
+        // owner release and budget finalization both succeed; a failure leaves
+        // coherent metadata that a later drain can retry rather than dropping
+        // the only record while the reservation remains charged.
         self.budget.mark_pending_release(reservation_id)?;
-        let mut resource = self
-            .resources
-            .remove(&resource_id)
-            .ok_or_else(|| CudaExternalExpertError::NotFound(resource_id.to_string()))?;
-        if let Some(mut owner) = resource.owner.take() {
-            owner.release()?;
+        {
+            let resource = self
+                .resources
+                .get_mut(&resource_id)
+                .ok_or_else(|| CudaExternalExpertError::NotFound(resource_id.to_string()))?;
+            resource.state = CudaExternalExpertResourceState::PendingRelease;
+            resource.completion = Some(completion);
+            resource.binding_generation = outcome.binding_generation;
         }
-        resource.completion = None;
-        self.budget.finalize_release(reservation_id)?;
-        self.stats.releases_finalized = self.stats.releases_finalized.saturating_add(1);
-        self.stats.bytes_released_total = self
-            .stats
-            .bytes_released_total
-            .saturating_add(resource.byte_size);
-        self.stats.resources_live = self.resources.len() as u32;
-        self.stats.pending_releases = self
-            .resources
-            .values()
-            .filter(|resource| resource.state == CudaExternalExpertResourceState::PendingRelease)
-            .count() as u32;
+        self.finalize_pending_release(resource_id)?;
         let budget_used_bytes = self.budget.snapshot()?.used_bytes;
-        self.stats.last_error = None;
         Ok(CudaExternalExpertReleaseReport {
             schema_version: CUDA_EXTERNAL_EXPERT_SCHEMA_VERSION,
             resource_id,
@@ -1978,6 +3125,53 @@ impl CudaExternalExpertManager {
             pending_releases: self.stats.pending_releases,
             budget_used_bytes,
         })
+    }
+
+    fn finalize_pending_release(
+        &mut self,
+        resource_id: u64,
+    ) -> Result<(), CudaExternalExpertError> {
+        let (reservation_id, byte_size) = {
+            let resource = self
+                .resources
+                .get_mut(&resource_id)
+                .ok_or_else(|| CudaExternalExpertError::NotFound(resource_id.to_string()))?;
+            if resource.state != CudaExternalExpertResourceState::PendingRelease {
+                return Err(CudaExternalExpertError::InvalidState(format!(
+                    "resource {resource_id} is not pending release"
+                )));
+            }
+            if let Some(mut owner) = resource.owner.take() {
+                if let Err(error) = owner.release() {
+                    resource.owner = Some(owner);
+                    self.stats.last_error = Some(error.to_string());
+                    return Err(error.into());
+                }
+            }
+            (resource.reservation_id, resource.byte_size)
+        };
+        if let Err(error) = self.budget.finalize_release(reservation_id) {
+            self.stats.last_error = Some(error.to_string());
+            return Err(error.into());
+        }
+        let mut resource = self
+            .resources
+            .remove(&resource_id)
+            .ok_or_else(|| CudaExternalExpertError::NotFound(resource_id.to_string()))?;
+        resource.completion = None;
+        self.stats.releases_finalized = self.stats.releases_finalized.saturating_add(1);
+        self.stats.bytes_released_total = self.stats.bytes_released_total.saturating_add(byte_size);
+        let pending = self
+            .resources
+            .values()
+            .filter(|resource| resource.state == CudaExternalExpertResourceState::PendingRelease)
+            .count() as u32;
+        self.stats.pending_releases = pending;
+        self.stats.resources_live = self.resources.len() as u32;
+        self.stats.resources_bound = self.resources.values().filter(|r| r.bound).count() as u32;
+        self.stats.bound_tensors = self.tensor_bindings.len() as u32;
+        self.stats.last_error = None;
+        Ok(())
     }
 
     pub fn drain_pending_releases(
@@ -2005,33 +3199,15 @@ impl CudaExternalExpertManager {
                         "pending release for resource {resource_id} failed: {message}"
                     )));
                 }
-                let owner_ok = resource.owner.as_ref().is_some_and(owner_quiescent);
-                if observation.destroyed && owner_ok {
-                    Some((
-                        resource.reservation_id,
-                        resource.byte_size,
-                        resource.owner.is_some(),
-                    ))
-                } else {
-                    None
-                }
+                let owner_ok = resource.owner.is_none()
+                    || resource.owner.as_ref().is_some_and(owner_quiescent);
+                observation.destroyed && owner_ok
             };
-            let Some((reservation_id, byte_size, _)) = ready else {
+            if !ready {
                 continue;
-            };
-            let mut resource = self
-                .resources
-                .remove(&resource_id)
-                .ok_or_else(|| CudaExternalExpertError::NotFound(resource_id.to_string()))?;
-            resource.completion = None;
-            if let Some(mut owner) = resource.owner.take() {
-                owner.release()?;
             }
-            self.budget.finalize_release(reservation_id)?;
+            self.finalize_pending_release(resource_id)?;
             finalized = finalized.saturating_add(1);
-            self.stats.releases_finalized = self.stats.releases_finalized.saturating_add(1);
-            self.stats.bytes_released_total =
-                self.stats.bytes_released_total.saturating_add(byte_size);
         }
         let pending = self
             .resources
@@ -2056,7 +3232,11 @@ impl CudaExternalExpertManager {
         &mut self,
         timeout: Duration,
     ) -> Result<CudaExternalExpertDrainReport, CudaExternalExpertError> {
-        let deadline = Instant::now() + timeout;
+        let Some(deadline) = Instant::now().checked_add(timeout) else {
+            return Err(CudaExternalExpertError::InvalidConfiguration(
+                "external expert release wait timeout is too large".to_string(),
+            ));
+        };
         loop {
             let mut report = self.drain_pending_releases()?;
             if report.pending == 0 {
@@ -2086,6 +3266,19 @@ impl CudaExternalExpertManager {
                 "asynchronous expert transfer state is failed closed and retained: {reason}"
             ));
         }
+        let mut active_group_resource_ids = BTreeSet::new();
+        for group in self.async_groups.values() {
+            errors.push(format!(
+                "async expert transfer group {} is {}; publish or discard it before cleanup",
+                group.group_id,
+                group.state.label()
+            ));
+            for member in group.members.values() {
+                if let Some(resource_id) = member.resource_id {
+                    active_group_resource_ids.insert(resource_id);
+                }
+            }
+        }
         let tensor_names: Vec<String> = self.tensor_bindings.keys().cloned().collect();
         for tensor_name in tensor_names.into_iter().rev() {
             if let Err(error) = self.unbind_expert_group(session, &tensor_name, None) {
@@ -2096,7 +3289,9 @@ impl CudaExternalExpertManager {
             .resources
             .values()
             .filter(|resource| {
-                resource.state == CudaExternalExpertResourceState::Registered && !resource.bound
+                resource.state == CudaExternalExpertResourceState::Registered
+                    && !resource.bound
+                    && !active_group_resource_ids.contains(&resource.resource_id)
             })
             .map(|resource| resource.resource_id)
             .collect();
@@ -2247,5 +3442,163 @@ impl Clone for TensorBinding {
             refs: self.refs.clone(),
             binding_generation: self.binding_generation,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn valid_group_spec<'a>(experts: &'a [u32]) -> CudaAsyncExpertTransferGroupSpec<'a> {
+        CudaAsyncExpertTransferGroupSpec {
+            tensor_name: "blk.0.ffn_gate_exps.weight",
+            layer: 0,
+            n_expert: 4,
+            dtype: DType::F32,
+            shape: [2, 2],
+            expected_experts: experts,
+        }
+    }
+
+    #[test]
+    fn async_group_spec_validation_accepts_bounded_f32_subset_and_rejects_invalid() {
+        let (bytes, experts) =
+            validate_async_expert_group_spec(valid_group_spec(&[3, 0])).expect("valid spec");
+        assert_eq!(bytes, 16);
+        assert_eq!(experts, vec![3, 0]);
+
+        assert!(matches!(
+            validate_async_expert_group_spec(CudaAsyncExpertTransferGroupSpec {
+                dtype: DType::F16,
+                ..valid_group_spec(&[0])
+            }),
+            Err(CudaExternalExpertError::Unsupported(_))
+        ));
+        assert!(matches!(
+            validate_async_expert_group_spec(CudaAsyncExpertTransferGroupSpec {
+                tensor_name: "blk.0.ffn_gate.weight",
+                ..valid_group_spec(&[0])
+            }),
+            Err(CudaExternalExpertError::InvalidConfiguration(_))
+        ));
+        assert!(matches!(
+            validate_async_expert_group_spec(CudaAsyncExpertTransferGroupSpec {
+                layer: 1,
+                ..valid_group_spec(&[0])
+            }),
+            Err(CudaExternalExpertError::InvalidConfiguration(_))
+        ));
+        assert!(matches!(
+            validate_async_expert_group_spec(CudaAsyncExpertTransferGroupSpec {
+                n_expert: 1,
+                expected_experts: &[0],
+                ..valid_group_spec(&[0])
+            }),
+            Err(CudaExternalExpertError::InvalidConfiguration(_))
+        ));
+        assert!(matches!(
+            validate_async_expert_group_spec(CudaAsyncExpertTransferGroupSpec {
+                shape: [0, 2],
+                ..valid_group_spec(&[0])
+            }),
+            Err(CudaExternalExpertError::InvalidConfiguration(_))
+        ));
+        assert!(matches!(
+            validate_async_expert_group_spec(CudaAsyncExpertTransferGroupSpec {
+                shape: [usize::MAX, 2],
+                ..valid_group_spec(&[0])
+            }),
+            Err(CudaExternalExpertError::InvalidConfiguration(_))
+        ));
+        assert!(matches!(
+            validate_async_expert_group_spec(valid_group_spec(&[])),
+            Err(CudaExternalExpertError::InvalidConfiguration(_))
+        ));
+        assert!(matches!(
+            validate_async_expert_group_spec(valid_group_spec(&[0, 0])),
+            Err(CudaExternalExpertError::Duplicate(_))
+        ));
+        assert!(matches!(
+            validate_async_expert_group_spec(valid_group_spec(&[4])),
+            Err(CudaExternalExpertError::InvalidConfiguration(_))
+        ));
+    }
+
+    #[test]
+    fn async_group_report_tracks_partial_progress_and_failure_without_publication() {
+        let mut members = BTreeMap::new();
+        for expert in [0u32, 1] {
+            members.insert(
+                expert,
+                AsyncExpertGroupMember {
+                    expert,
+                    policy_job_id: None,
+                    resource_id: None,
+                    resource_generation: None,
+                    state: CudaAsyncExpertTransferGroupMemberState::NotSubmitted,
+                    failure: None,
+                },
+            );
+        }
+        let mut group = AsyncExpertGroup {
+            group_id: 7,
+            tensor_name: "blk.0.ffn_gate_exps.weight".to_string(),
+            layer: 0,
+            n_expert: 4,
+            dtype: DType::F32,
+            shape: [2, 2],
+            byte_size: 16,
+            expected_experts: vec![0, 1],
+            members,
+            state: CudaAsyncExpertTransferGroupState::Pending,
+            binding_generation: None,
+            failure: None,
+        };
+        let initial = CudaExternalExpertManager::build_async_group_report(&group);
+        assert_eq!(initial.submitted_jobs, 0);
+        assert_eq!(initial.members.len(), 2);
+        assert!(initial
+            .members
+            .iter()
+            .all(|m| m.state == CudaAsyncExpertTransferGroupMemberState::NotSubmitted));
+
+        group.members.get_mut(&0).expect("member 0").policy_job_id = Some(1);
+        group.members.get_mut(&0).expect("member 0").resource_id = Some(11);
+        group.members.get_mut(&0).expect("member 0").state =
+            CudaAsyncExpertTransferGroupMemberState::RegisteredUnpublished;
+        CudaExternalExpertManager::refresh_async_group_state(&mut group);
+        let partial = CudaExternalExpertManager::build_async_group_report(&group);
+        assert_eq!(partial.state, CudaAsyncExpertTransferGroupState::Pending);
+        assert_eq!(partial.submitted_jobs, 1);
+        assert_eq!(partial.registered_unpublished_jobs, 1);
+        assert_eq!(partial.pending_jobs, 0);
+
+        group.members.get_mut(&1).expect("member 1").policy_job_id = Some(2);
+        group.members.get_mut(&1).expect("member 1").resource_id = Some(12);
+        group.members.get_mut(&1).expect("member 1").state =
+            CudaAsyncExpertTransferGroupMemberState::RegisteredUnpublished;
+        CudaExternalExpertManager::refresh_async_group_state(&mut group);
+        let ready = CudaExternalExpertManager::build_async_group_report(&group);
+        assert_eq!(
+            ready.state,
+            CudaAsyncExpertTransferGroupState::ReadyForPublication
+        );
+        assert_eq!(ready.registered_unpublished_jobs, 2);
+        assert_eq!(ready.published_jobs, 0);
+
+        group.members.get_mut(&1).expect("member 1").state =
+            CudaAsyncExpertTransferGroupMemberState::FailedRetained;
+        group.members.get_mut(&1).expect("member 1").failure =
+            Some("injected registration failure".to_string());
+        CudaExternalExpertManager::refresh_async_group_state(&mut group);
+        let failed = CudaExternalExpertManager::build_async_group_report(&group);
+        assert_eq!(
+            failed.state,
+            CudaAsyncExpertTransferGroupState::FailedRetained
+        );
+        assert_eq!(failed.registered_unpublished_jobs, 1);
+        assert_eq!(failed.failed_jobs, 1);
+        assert_eq!(failed.published_jobs, 0);
+        assert!(failed.binding_generation.is_none());
     }
 }

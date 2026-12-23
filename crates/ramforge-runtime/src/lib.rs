@@ -181,9 +181,14 @@ pub use crate::cuda_dynamic_expert::{
     CudaExpertFallbackTensorSnapshot, CUDA_DYNAMIC_EXPERT_SCHEMA_VERSION,
 };
 pub use crate::cuda_external_experts::{
-    CudaAsyncExpertCancellationReport, CudaAsyncExpertTransferDrainReport,
-    CudaAsyncExpertTransferReport, CudaAsyncExpertTransferSnapshot,
-    CudaAsyncExpertTransferState, CudaAsyncExpertTransferStats,
+    CudaAsyncExpertCancellationReport, CudaAsyncExpertTransferCancellationDisposition,
+    CudaAsyncExpertTransferDrainReport, CudaAsyncExpertTransferGroupMemberReport,
+    CudaAsyncExpertTransferGroupMemberState, CudaAsyncExpertTransferGroupPublishReport,
+    CudaAsyncExpertTransferGroupReport, CudaAsyncExpertTransferGroupSpec,
+    CudaAsyncExpertTransferGroupState, CudaAsyncExpertTransferGroupStats,
+    CudaAsyncExpertTransferGroupsSnapshot, CudaAsyncExpertTransferLifecycleReport,
+    CudaAsyncExpertTransferLifecycleStage, CudaAsyncExpertTransferReport,
+    CudaAsyncExpertTransferSnapshot, CudaAsyncExpertTransferState, CudaAsyncExpertTransferStats,
     CudaAsyncExpertTransferSubmission, CudaAsyncProviderAccountingSnapshot,
     CudaExternalExpertBindReport, CudaExternalExpertCleanupReport, CudaExternalExpertDrainReport,
     CudaExternalExpertError, CudaExternalExpertManager, CudaExternalExpertNativeStateSnapshot,
@@ -191,8 +196,9 @@ pub use crate::cuda_external_experts::{
     CudaExternalExpertResourceSnapshot, CudaExternalExpertResourceState, CudaExternalExpertSlice,
     CudaExternalExpertSnapshot, CudaExternalExpertStats, CudaExternalExpertTensorBindingSnapshot,
     CudaExternalExpertUnbindReport, CUDA_ASYNC_EXPERT_TRANSFER_SCHEMA_VERSION,
-    CUDA_EXTERNAL_EXPERT_SCHEMA_VERSION, DEFAULT_MAX_ASYNC_EXPERT_STAGING_BYTES,
-    DEFAULT_MAX_ASYNC_EXPERT_TRANSFERS, MAX_ASYNC_EXPERT_TRANSFER_HISTORY,
+    CUDA_EXTERNAL_EXPERT_SCHEMA_VERSION, DEFAULT_MAX_ASYNC_EXPERT_GROUPS,
+    DEFAULT_MAX_ASYNC_EXPERT_STAGING_BYTES, DEFAULT_MAX_ASYNC_EXPERT_TRANSFERS,
+    MAX_ASYNC_EXPERT_GROUP_HISTORY, MAX_ASYNC_EXPERT_TRANSFER_HISTORY,
 };
 pub use crate::expert_boundary::{
     open_expert_boundary, verify_bridge_model, ExpertBoundaryBridge, ExpertBoundaryError,
