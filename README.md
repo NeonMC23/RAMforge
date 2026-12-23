@@ -7,7 +7,7 @@ RAMforge is the main local inference runtime product and central source of truth
 Dependency direction: `RAMforge Studio → RAMforge → forgeCORE → llama.cpp/ggml → hardware`.
 
 - **RAMforge** (this repository) owns inference orchestration and supervision, memory/resource/device management, model execution and lifecycle, the official `ramforge` CLI and `ramforge-tui`, runtime benchmarks/reliability/operational tooling, and stable integration interfaces.
-- **forgeCORE** (<https://github.com/NeonMC23/forgeCORE>) is the independent foundational native abstraction over llama.cpp/ggml. RAMforge consumes `forge-core` through a pinned immutable Git revision (`8fe14e3df04bad9f980c8dba09a14942056d211e`) and does not call llama.cpp/ggml FFI directly. The consumption contract, fresh-checkout steps and deliberate upgrade procedure are in [docs/FORGECORE_INTEGRATION.md](docs/FORGECORE_INTEGRATION.md).
+- **forgeCORE** (<https://github.com/NeonMC23/forgeCORE>) is the independent foundational native abstraction over llama.cpp/ggml. RAMforge consumes `forge-core` through a pinned immutable Git revision (`692d6003f1ef6461106a968399090fa7bff758fb`) and does not call llama.cpp/ggml FFI directly. The consumption contract, fresh-checkout steps and deliberate upgrade procedure are in [docs/FORGECORE_INTEGRATION.md](docs/FORGECORE_INTEGRATION.md).
 - **RAMforge Studio** (<https://github.com/NeonMC23/RAMforge-Studio>, renamed from `NeonMC23/forge`) is the future model-engineering environment. Studio consumes RAMforge through stable interfaces; RAMforge does not depend on Studio.
 
 Integration surfaces available today are the official CLI (`--json` outputs), the local JSON-lines service (`ramforge serve --stdio`), and the Rust library crates. See the Studio foundation documentation for the ecosystem map and staged integration strategy: <https://github.com/NeonMC23/RAMforge-Studio/blob/main/docs/studio/INTEGRATION_CONTRACT.md>.
@@ -85,7 +85,7 @@ Use `ramforge run ... --backend forgecore` to select it. The default
 `--backend legacy` path remains available as the comparison/reference
 `InferenceEngine`; ForgeCore failures never fall back to it implicitly. The
 adapter is pinned to verified forgeCORE commit
-`8fe14e3df04bad9f980c8dba09a14942056d211e` through a Git dependency in the
+`692d6003f1ef6461106a968399090fa7bff758fb` through a Git dependency in the
 workspace manifest (no sibling checkout, no local `[patch]` override) and keeps
 direct `forge-sys` and llama.cpp/ggml FFI out of RAMforge. That forgeCORE
 revision exposes `ModelOptions::use_extra_bufts`, which RAMforge uses to
@@ -999,17 +999,17 @@ A Mistral 7B Q4_K_M GGUF (about 4.37 GB of weights, represented as llama-compati
 ## Build & Test
 
 Cargo resolves `forge-core` from its pinned forgeCORE Git revision
-`8fe14e3df04bad9f980c8dba09a14942056d211e` and its lockfile; no sibling
+`692d6003f1ef6461106a968399090fa7bff758fb` and its lockfile; no sibling
 forgeCORE source checkout is required. The native shared libraries are
 supplied separately through `FORGE_LLAMA_DIR`, pointing at the pinned
 llama.cpp/ggml b13531 tree (`517de4be6d22b2a9d6612a384d8d4520ba519cd5`)
-with forgeCORE's N2.3 14-patch / 30-file native series applied (patches
-0001–0014; manifest SHA-256 `65a4b14b9f19a8d78c9ff7626b78e3a2b7c46a3951ef2dd62157585f11f0c02c`; see forgeCORE `docs/NATIVE.md`).
+with forgeCORE's 14-patch / 30-file native series applied (patches 0001–0014;
+manifest SHA-256 `c6a3ac772b6828d941c0095bb9c30700a15397338966987d911af40b3866aa9c`; see forgeCORE `docs/NATIVE.md`).
 Before CUDA validation run
 `scripts/verify-native-r124.sh --root "$FORGE_LLAMA_DIR"` (optionally
 `--expected-sha256 HEX` for an independently rebuilt artifact) to verify the
-applied source hashes, CPU libs, CUDA artifact SHA-256 (current production
-reference `a4f1e49c8ae743b3af4858adf26ac6c91f3bce512615b5d19cd57e6e9777ed9a`) and required R12.2–R12.4 procedure symbols. R12.4 model-level CUDA paged-KV is
+applied source hashes, CPU libs, CUDA artifact SHA-256 (current candidate
+reference `a64c20eb71d93dd57a819c28012ffc70cf1105bf2b6dbcda8703fa705a07676f`) and required R12.2–R12.4 procedure symbols. R12.4 model-level CUDA paged-KV is
 opt-in via `ramforge kv cuda-paged-bench` (M1), `ramforge kv cuda-paged-m2`
 (M2 multi-sequence/reuse/eviction/budget evidence), read-only
 `ramforge kv cuda-paged-status` (R15 readiness/operational status without GPU
