@@ -12253,8 +12253,8 @@ mod tests {
             .expect("policy");
         assert!(!repacked.capabilities().gpu_inference_supported);
         let mut wide = plan;
-        wide.effective.batch_tokens = 2;
-        wide.effective.ubatch_tokens = 2;
+        wide.effective.batch_tokens = 9;
+        wide.effective.ubatch_tokens = 9;
         let wide = InferenceService::new(wide)
             .expect("service")
             .with_gpu_execution(crate::gpu_execution::GpuExecutionPolicy::default())

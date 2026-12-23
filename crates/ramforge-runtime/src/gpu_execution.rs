@@ -26,8 +26,31 @@ pub const GPU_EXECUTION_DEFAULT_CONTEXT_COMPUTE_ALLOWANCE_BYTES: u64 = 64 * 1024
 pub const GPU_EXECUTION_DEFAULT_MAX_PENDING_EXPERT_TRANSFERS: u32 = 4;
 pub const GPU_EXECUTION_DEFAULT_MOE_CACHE_BYTES: u64 = 256 * 1024 * 1024;
 pub const GPU_EXECUTION_DEFAULT_MOE_CACHE_CPU_SHARE: f32 = 0.0;
+/// Adopted native b13531 `llama_moe_cache` performs its slot lookup inside the
+/// graph only for ubatches up to this many tokens. Larger ubatches use the
+/// host-side path, which is outside the bounded in-graph prompt-prefill
+/// contract admitted here.
+pub const HOST_RESIDENT_MOE_CACHE_MAX_IN_GRAPH_UBATCH_TOKENS: u32 = 8;
+/// Native allocates one additional bank slot beyond the advertised slot count
+/// (`n_slots + n_zero + 1`) and pads each bank tensor to backend alignment.
+/// Keep two slot units of margin when deriving a lower bound on native slots.
+const HOST_RESIDENT_MOE_CACHE_SLOT_MARGIN: u64 = 2;
 const GPU_LAYER_ALIGNMENT_BYTES: u64 = 128;
 const GPU_LAYER_OVERHEAD_BYTES: u64 = 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum GpuContextStatePlacement {
+    /// Existing conservative behavior: the full model metadata-derived state
+    /// estimate is charged to the device and none is charged separately to the
+    /// host. Used for non-hybrid layouts and for rejected admissions.
+    #[default]
+    FullModelConservative,
+    /// Validated hybrid layout split by actual offloaded transformer layers:
+    /// device-resident layers are charged to the device, CPU-resident layers
+    /// are charged to the host.
+    HybridLayerSplit,
+}
 
 /// Generic routed-expert memory residency strategy for GPU-offloaded MoE
 /// layers.
@@ -266,6 +289,7 @@ pub enum GpuExecutionRejectionCode {
     ExpertLayoutUnsupported,
     ExpertDeviceBudgetTooSmall,
     MoeCacheBudgetTooSmall,
+    PrefillBatchAboveMoeCacheLimit,
     NativePlacementMismatch,
     HostResidentExpertMismatch,
     NativeMemoryExceedsAdmission,
@@ -291,8 +315,25 @@ pub struct GpuExecutionAdmissionDecision {
     pub device_free_bytes: Option<u64>,
     pub device_memory_source: Option<String>,
     pub projected_model_bytes: u64,
+    /// Full model metadata-derived context/state estimate (both placements).
     pub projected_context_state_bytes: u64,
+    /// Portion of the state estimate charged to device admission.
+    #[serde(default)]
+    pub projected_device_context_state_bytes: u64,
+    /// Portion of the state estimate charged to host admission.
+    #[serde(default)]
+    pub projected_host_context_state_bytes: u64,
+    /// How `projected_context_state_bytes` was placed.
+    #[serde(default)]
+    pub context_state_placement: GpuContextStatePlacement,
+    /// Effective device compute-scratch allowance. For hybrid layer-split
+    /// accounting this is raised to at least the device-resident context
+    /// state so context-scaled scratch is not under-billed.
     pub projected_compute_bytes: u64,
+    /// Conservative in-graph prompt-prefill ubatch bound derived from the
+    /// native MoE cache policy and expert geometry. `None` when not applicable.
+    #[serde(default)]
+    pub max_prefill_ubatch_tokens: Option<u32>,
     pub expert_device_budget_bytes: u64,
     pub safety_headroom_bytes: u64,
     pub projected_total_device_bytes: u64,
@@ -925,9 +966,13 @@ fn rejected_decision(
         device_memory_source: device_memory.map(|memory| memory.source.clone()),
         projected_model_bytes: 0,
         projected_context_state_bytes: 0,
+        projected_device_context_state_bytes: 0,
+        projected_host_context_state_bytes: 0,
+        context_state_placement: GpuContextStatePlacement::FullModelConservative,
         projected_compute_bytes: policy
             .map(|policy| policy.context_compute_allowance_bytes)
             .unwrap_or(0),
+        max_prefill_ubatch_tokens: None,
         expert_device_budget_bytes: policy
             .map(|policy| policy.expert_device_budget_bytes)
             .unwrap_or(0),
@@ -982,6 +1027,85 @@ fn rejected_decision(
         rejection: Some(GpuExecutionRejection { code, detail }),
         notes,
     }
+}
+
+/// Derive a conservative in-graph ubatch bound for the native host-resident
+/// MoE cache from the admitted cache budget and metadata-derived expert
+/// geometry. The native cache shares its slot bank across the offloaded
+/// host-resident routed layers, requires at least one extra bank slot, and
+/// accepts an ubatch inside the graph only when each layer's selected experts
+/// fit its slots. Unknown geometry returns zero rather than a guess.
+pub fn host_resident_moe_cache_safe_ubatch_tokens(
+    policy: &GpuExecutionPolicy,
+    geometry: &GpuModelGeometry,
+    host_resident_routed_layer_count: u32,
+) -> u32 {
+    if host_resident_routed_layer_count == 0 {
+        return 0;
+    }
+    let Some(experts_used) = geometry.expert_used_count.filter(|value| *value > 0) else {
+        return 0;
+    };
+    let slot_bytes = geometry.max_layer_per_expert_bytes;
+    if slot_bytes == 0 {
+        return 0;
+    }
+    let slot_units = policy.moe_cache_bytes / slot_bytes;
+    let slots_lower_bound = slot_units.saturating_sub(HOST_RESIDENT_MOE_CACHE_SLOT_MARGIN);
+    if slots_lower_bound == 0 {
+        return 0;
+    }
+    let tokens = if geometry
+        .expert_count
+        .is_some_and(|count| count > 0 && slots_lower_bound >= u64::from(count))
+    {
+        u64::from(HOST_RESIDENT_MOE_CACHE_MAX_IN_GRAPH_UBATCH_TOKENS)
+    } else {
+        (slots_lower_bound / u64::from(experts_used)).min(u64::from(
+            HOST_RESIDENT_MOE_CACHE_MAX_IN_GRAPH_UBATCH_TOKENS,
+        ))
+    };
+    u32::try_from(tokens).unwrap_or(0)
+}
+
+/// Structural batch/ubatch ceiling before model geometry is known. Geometry
+/// admission narrows this further via `host_resident_moe_cache_safe_ubatch_tokens`.
+fn structural_gpu_batch_limit(plan: &RuntimePlan, policy: &GpuExecutionPolicy) -> u32 {
+    let host_resident_moe = policy.expert_residency_strategy
+        == GpuExpertResidencyStrategy::HostResidentMoeCache
+        && plan.architecture.as_ref().is_some_and(|architecture| {
+            architecture.expert_count.unwrap_or(0) > 1
+                && architecture.expert_used_count.unwrap_or(0) > 0
+        });
+    if host_resident_moe {
+        HOST_RESIDENT_MOE_CACHE_MAX_IN_GRAPH_UBATCH_TOKENS
+    } else {
+        1
+    }
+}
+
+fn hybrid_state_placement_split(
+    requirements: &crate::model_requirements::ModelRequirements,
+    plan: &RuntimePlan,
+    projection: &GpuOffloadProjection,
+    kv_type_k: crate::context_config::KvCacheType,
+    kv_type_v: crate::context_config::KvCacheType,
+) -> Result<Option<crate::kv_intel::architecture::HybridStatePlacementSplit>, String> {
+    let Some(architecture_info) = requirements.architecture_info.as_ref() else {
+        return Ok(None);
+    };
+    let layout = crate::kv_intel::architecture::KvArchitecture::from_architecture(
+        architecture_info,
+        requirements.model_fingerprint.clone(),
+    )?;
+    layout.estimate_hybrid_state_placement(
+        kv_type_k,
+        kv_type_v,
+        u64::from(plan.effective.context_tokens),
+        1,
+        crate::kv_intel::architecture::KvSequenceMode::PerSequence,
+        &projection.offloaded_transformer_layers,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1311,6 +1435,86 @@ pub fn evaluate_gpu_execution_admission(
             "available host memory is unavailable; nominal capacity is not assumed".to_string(),
         );
     };
+    let mut context_state_placement = GpuContextStatePlacement::FullModelConservative;
+    let mut device_context_state_bytes = context_state_bytes;
+    let mut host_context_state_bytes = 0u64;
+    let mut hybrid_split = None;
+    match hybrid_state_placement_split(&requirements, plan, &projection, kv_type_k, kv_type_v) {
+        Ok(Some(split)) => {
+            if split.total_state_bytes != context_state_bytes {
+                return rejected_decision(
+                    plan,
+                    Some(&geometry),
+                    Some(policy),
+                    Some(device_memory),
+                    host_available_bytes,
+                    GpuExecutionRejectionCode::InvalidModelGeometry,
+                    format!(
+                        "layer-aware hybrid state split total {} bytes does not match context state estimate {} bytes",
+                        split.total_state_bytes, context_state_bytes
+                    ),
+                );
+            }
+            context_state_placement = GpuContextStatePlacement::HybridLayerSplit;
+            device_context_state_bytes = split.device_state_bytes;
+            host_context_state_bytes = split.host_state_bytes;
+            hybrid_split = Some(split);
+        }
+        Ok(None) => {}
+        Err(error) => {
+            return rejected_decision(
+                plan,
+                Some(&geometry),
+                Some(policy),
+                Some(device_memory),
+                host_available_bytes,
+                GpuExecutionRejectionCode::InvalidModelGeometry,
+                format!("layer-aware hybrid state accounting failed: {error}"),
+            );
+        }
+    }
+    let device_compute_allowance = match context_state_placement {
+        GpuContextStatePlacement::HybridLayerSplit => policy
+            .context_compute_allowance_bytes
+            .max(device_context_state_bytes),
+        GpuContextStatePlacement::FullModelConservative => policy.context_compute_allowance_bytes,
+    };
+    let max_prefill_ubatch_tokens =
+        if host_resident && is_moe && host_resident_routed_layer_count > 0 {
+            Some(host_resident_moe_cache_safe_ubatch_tokens(
+                policy,
+                &geometry,
+                host_resident_routed_layer_count,
+            ))
+        } else {
+            None
+        };
+    if let Some(max_tokens) = max_prefill_ubatch_tokens {
+        if max_tokens == 0
+            || plan.effective.batch_tokens > max_tokens
+            || plan.effective.ubatch_tokens > max_tokens
+        {
+            return rejected_decision(
+                plan,
+                Some(&geometry),
+                Some(policy),
+                Some(device_memory),
+                host_available_bytes,
+                GpuExecutionRejectionCode::PrefillBatchAboveMoeCacheLimit,
+                format!(
+                    "requested batch={} ubatch={} exceeds the conservative host-resident MoE cache prompt-prefill bound of {} token(s) (moe_cache_bytes={} slot_bytes={} expert_used={} expert_count={} routed_layers={})",
+                    plan.effective.batch_tokens,
+                    plan.effective.ubatch_tokens,
+                    max_tokens,
+                    policy.moe_cache_bytes,
+                    geometry.max_layer_per_expert_bytes,
+                    geometry.expert_used_count.unwrap_or(0),
+                    geometry.expert_count.unwrap_or(0),
+                    host_resident_routed_layer_count
+                ),
+            );
+        }
+    }
     let host_expert_cache = if !host_resident && is_moe && policy.require_expert_residency {
         policy.expert_host_cache_bytes
     } else {
@@ -1342,6 +1546,7 @@ pub fn evaluate_gpu_execution_admission(
         .saturating_add(host_cache_workspace)
         .saturating_add(host_staging)
         .saturating_add(host_runtime_allowance)
+        .saturating_add(host_context_state_bytes)
         .saturating_add(policy.safety_headroom_bytes);
     let device_expert_allowance = if host_resident {
         projected_moe_cache_bytes
@@ -1349,8 +1554,8 @@ pub fn evaluate_gpu_execution_admission(
         expert_device_budget
     };
     let projected_total_device = projected_model_bytes
-        .saturating_add(context_state_bytes)
-        .saturating_add(policy.context_compute_allowance_bytes)
+        .saturating_add(device_context_state_bytes)
+        .saturating_add(device_compute_allowance)
         .saturating_add(device_expert_allowance)
         .saturating_add(policy.safety_headroom_bytes);
     let device_remaining = device_memory
@@ -1362,14 +1567,16 @@ pub fn evaluate_gpu_execution_admission(
         rejection = Some(GpuExecutionRejection {
             code: GpuExecutionRejectionCode::InsufficientDeviceMemory,
             detail: format!(
-                "projected GPU requirement {} bytes exceeds observed free device memory {} bytes (model={} model_before_host_residency={} host_resident_routed_experts={} context_state={} compute={} moe_cache={} expert_device_budget={} headroom={})",
+                "projected GPU requirement {} bytes exceeds observed free device memory {} bytes (model={} model_before_host_residency={} host_resident_routed_experts={} context_state_total={} context_state_device={} context_state_host={} compute={} moe_cache={} expert_device_budget={} headroom={})",
                 projected_total_device,
                 device_memory.free_bytes,
                 projected_model_bytes,
                 projected_model_before_host_residency,
                 host_resident_routed_expert_bytes,
                 context_state_bytes,
-                policy.context_compute_allowance_bytes,
+                device_context_state_bytes,
+                host_context_state_bytes,
+                device_compute_allowance,
                 projected_moe_cache_bytes,
                 expert_device_budget,
                 policy.safety_headroom_bytes
@@ -1379,24 +1586,55 @@ pub fn evaluate_gpu_execution_admission(
         rejection = Some(GpuExecutionRejection {
             code: GpuExecutionRejectionCode::InsufficientHostMemory,
             detail: format!(
-                "projected non-reclaimable host requirement {} bytes exceeds observed available host memory {} bytes (expert_cache={} cache_workspace={} staging={} runtime_allowance={} headroom={})",
-                host_required, host_available, host_expert_cache, host_cache_workspace, host_staging, host_runtime_allowance, policy.safety_headroom_bytes
+                "projected non-reclaimable host requirement {} bytes exceeds observed available host memory {} bytes (expert_cache={} cache_workspace={} staging={} runtime_allowance={} context_state_host={} headroom={})",
+                host_required, host_available, host_expert_cache, host_cache_workspace, host_staging, host_runtime_allowance, host_context_state_bytes, policy.safety_headroom_bytes
             ),
         });
     }
     let mut notes = vec![
         "device admission uses actual observed free device memory; nominal VRAM capacity is not assumed".to_string(),
-        "context/state bytes are the full model metadata-derived estimate (conservative upper bound for partial offload)".to_string(),
         "file-backed CPU-resident model weights are reclaimable and excluded from non-reclaimable host requirement; process/allocator overhead remains a separate observed fact".to_string(),
         "native placement readback and post-context memory breakdown are verified after load; admission alone is not a native allocation proof".to_string(),
     ];
+    if let Some(split) = hybrid_split.as_ref() {
+        notes.push(format!(
+            "context/state placement hybrid-layer-split: full metadata-derived estimate {} bytes split by offloaded transformer layers {:?} into device {} bytes (attention_layers={} recurrent_layers={}) and host {} bytes (attention_layers={} recurrent_layers={}); device compute allowance = max(policy={}, device_state={}) = {} bytes; host requirement includes the host context/state bytes",
+            context_state_bytes,
+            projection.offloaded_transformer_layers,
+            split.device_state_bytes,
+            split.device_attention_layers,
+            split.device_recurrent_layers,
+            split.host_state_bytes,
+            split.host_attention_layers,
+            split.host_recurrent_layers,
+            policy.context_compute_allowance_bytes,
+            split.device_state_bytes,
+            device_compute_allowance
+        ));
+    } else {
+        notes.push(
+            "context/state bytes are the full model metadata-derived estimate charged conservatively to device admission (no layer-aware split available for this layout)".to_string(),
+        );
+    }
     if host_resident {
         notes.push(format!(
-            "expert residency strategy host-resident-moe-cache: offloaded routed expert tensors for layers {:?} remain host file-backed ({} aligned bytes removed from GPU model projection); native MoE cache budget {} bytes is admitted as device context memory; host requirement = native reader staging allowance + host_runtime_allowance_bytes + safety_headroom_bytes",
+            "expert residency strategy host-resident-moe-cache: offloaded routed expert tensors for layers {:?} remain host file-backed ({} aligned bytes removed from GPU model projection); native MoE cache budget {} bytes is admitted as device context memory; host requirement = native reader staging allowance + host_runtime_allowance_bytes + safety_headroom_bytes + host_resident_context_state_bytes",
             offloaded_routed_layers,
             host_resident_routed_expert_bytes,
             projected_moe_cache_bytes
         ));
+        if let Some(max_tokens) = max_prefill_ubatch_tokens {
+            notes.push(format!(
+                "host-resident MoE cache prompt-prefill bound = {} token(s): derived from cache budget {} bytes, slot bytes {}, expert_used {}, expert_count {}, routed layers {}, inside the adopted native in-graph lookup window of {} tokens",
+                max_tokens,
+                policy.moe_cache_bytes,
+                geometry.max_layer_per_expert_bytes,
+                geometry.expert_used_count.unwrap_or(0),
+                geometry.expert_count.unwrap_or(0),
+                host_resident_routed_layer_count,
+                HOST_RESIDENT_MOE_CACHE_MAX_IN_GRAPH_UBATCH_TOKENS
+            ));
+        }
     } else {
         notes.push(format!(
             "expert residency strategy device-model-external-residency: full offloaded routed expert tensors remain in device model memory ({} bytes) and callback-scoped provider async external residency is admitted with device budget {} bytes; host requirement = expert_host_cache_bytes {} + cache workspace {} + provider pinned staging {} + host_runtime_allowance_bytes {} + safety_headroom_bytes {}",
@@ -1433,7 +1671,11 @@ pub fn evaluate_gpu_execution_admission(
         device_memory_source: Some(device_memory.source.clone()),
         projected_model_bytes,
         projected_context_state_bytes: context_state_bytes,
-        projected_compute_bytes: policy.context_compute_allowance_bytes,
+        projected_device_context_state_bytes: device_context_state_bytes,
+        projected_host_context_state_bytes: host_context_state_bytes,
+        context_state_placement,
+        projected_compute_bytes: device_compute_allowance,
+        max_prefill_ubatch_tokens,
         expert_device_budget_bytes: expert_device_budget,
         safety_headroom_bytes: policy.safety_headroom_bytes,
         projected_total_device_bytes: projected_total_device,
@@ -1571,12 +1813,20 @@ pub fn validate_gpu_execution_plan(
                 .to_string(),
         );
     }
-    if plan.effective.sequence_max != 1
-        || plan.effective.batch_tokens != 1
-        || plan.effective.ubatch_tokens != 1
+    if plan.effective.sequence_max != 1 {
+        return Err(format!(
+            "GPU MoE execution requires a single sequence (sequence_max=1); got {}",
+            plan.effective.sequence_max
+        ));
+    }
+    let batch_limit = structural_gpu_batch_limit(plan, policy);
+    if plan.effective.batch_tokens == 0
+        || plan.effective.ubatch_tokens == 0
+        || plan.effective.batch_tokens > batch_limit
+        || plan.effective.ubatch_tokens > batch_limit
     {
         return Err(format!(
-            "GPU MoE execution currently requires single-sequence batch=1/ubatch=1; got sequence_max={} batch={} ubatch={}",
+            "GPU MoE execution requires sequence_max=1 with batch/ubatch in 1..={batch_limit} for this strategy/geometry; got sequence_max={} batch={} ubatch={}",
             plan.effective.sequence_max, plan.effective.batch_tokens, plan.effective.ubatch_tokens
         ));
     }
@@ -1894,8 +2144,17 @@ mod tests {
         );
         assert!(probe.is_admitted(), "{:?}", probe.rejection);
         let state = probe.projected_context_state_bytes;
-        let total = model_bytes + state + 1024 + 4096 + 1024;
-        assert!(total > model_bytes + state);
+        let device_state = probe.projected_device_context_state_bytes;
+        let host_state = probe.projected_host_context_state_bytes;
+        assert_eq!(
+            probe.context_state_placement,
+            GpuContextStatePlacement::HybridLayerSplit
+        );
+        assert_eq!(device_state + host_state, state);
+        assert!(device_state > 0 && host_state > 0);
+        assert_eq!(probe.projected_compute_bytes, 1024.max(device_state));
+        let total = model_bytes + device_state + probe.projected_compute_bytes + 4096 + 1024;
+        assert!(total > model_bytes + device_state);
         assert_eq!(probe.projected_total_device_bytes, total);
         let device = GpuDeviceMemoryObservation {
             device_id: "cuda:0".to_string(),
@@ -1903,8 +2162,13 @@ mod tests {
             free_bytes: total + 100,
             source: "test".to_string(),
         };
-        let decision =
-            evaluate_gpu_execution_admission(&model, &plan, &policy, Some(&device), Some(100_000));
+        let decision = evaluate_gpu_execution_admission(
+            &model,
+            &plan,
+            &policy,
+            Some(&device),
+            Some(100_000_000),
+        );
         assert!(decision.is_admitted(), "{:?}", decision.rejection);
         assert_eq!(decision.offloaded_transformer_layers, vec![3]);
         assert_eq!(decision.projected_total_device_bytes, total);
@@ -1918,8 +2182,13 @@ mod tests {
             free_bytes: total - 1,
             ..device.clone()
         };
-        let rejected =
-            evaluate_gpu_execution_admission(&model, &plan, &policy, Some(&tight), Some(100_000));
+        let rejected = evaluate_gpu_execution_admission(
+            &model,
+            &plan,
+            &policy,
+            Some(&tight),
+            Some(100_000_000),
+        );
         assert!(!rejected.is_admitted());
         assert_eq!(
             rejected.rejection.unwrap().code,
@@ -2059,8 +2328,8 @@ mod tests {
             project_gpu_offload(&geometry, 2)
                 .unwrap()
                 .offloaded_model_bytes
-                + probe_two.projected_context_state_bytes
-                + 1024
+                + probe_two.projected_device_context_state_bytes
+                + probe_two.projected_compute_bytes
                 + 8192
                 + 1024
         );
@@ -2133,6 +2402,82 @@ mod tests {
     }
 
     #[test]
+    fn host_resident_prefill_batch_bound_derives_from_cache_geometry_and_fails_closed() {
+        let model = synthetic_moe_model(4);
+        let geometry = gpu_model_geometry(&model).expect("geometry");
+        let mut policy = GpuExecutionPolicy {
+            safety_headroom_bytes: 1024,
+            context_compute_allowance_bytes: 1024,
+            require_expert_residency: true,
+            expert_residency_strategy: GpuExpertResidencyStrategy::HostResidentMoeCache,
+            moe_cache_bytes: 1024,
+            ..GpuExecutionPolicy::default()
+        };
+        // 1024 / 136 = 7 slot units, minus 2 margin = 5 slots, / 2 experts = 2 tokens.
+        assert_eq!(
+            host_resident_moe_cache_safe_ubatch_tokens(&policy, &geometry, 3),
+            2
+        );
+        // Once the slot lower bound reaches expert_count, the native in-graph
+        // ceiling of 8 tokens is the bound instead of dividing by experts.
+        policy.moe_cache_bytes = 136 * 10;
+        assert_eq!(
+            host_resident_moe_cache_safe_ubatch_tokens(&policy, &geometry, 3),
+            8
+        );
+        policy.moe_cache_bytes = 136;
+        assert_eq!(
+            host_resident_moe_cache_safe_ubatch_tokens(&policy, &geometry, 3),
+            0
+        );
+        assert_eq!(
+            host_resident_moe_cache_safe_ubatch_tokens(&policy, &geometry, 0),
+            0
+        );
+
+        policy.moe_cache_bytes = 1024;
+        let architecture = crate::model_architecture::inspect_architecture(&model);
+        let mut plan = base_plan();
+        plan.architecture = Some(architecture);
+        plan.effective.gpu_layers = 4;
+        plan.effective.execution_mode = ExecutionMode::Hybrid;
+        plan.effective.batch_tokens = 2;
+        plan.effective.ubatch_tokens = 2;
+        validate_gpu_execution_plan(&plan, Some(&policy)).expect("batch 2 within derived bound");
+        let device = GpuDeviceMemoryObservation {
+            device_id: "cuda:0".to_string(),
+            total_bytes: 1 << 40,
+            free_bytes: 1 << 40,
+            source: "test".to_string(),
+        };
+        let admitted =
+            evaluate_gpu_execution_admission(&model, &plan, &policy, Some(&device), Some(1 << 30));
+        assert!(admitted.is_admitted(), "{:?}", admitted.rejection);
+        assert_eq!(admitted.max_prefill_ubatch_tokens, Some(2));
+
+        plan.effective.batch_tokens = 3;
+        plan.effective.ubatch_tokens = 3;
+        validate_gpu_execution_plan(&plan, Some(&policy)).expect("structural bound allows 3");
+        let rejected =
+            evaluate_gpu_execution_admission(&model, &plan, &policy, Some(&device), Some(1 << 30));
+        assert!(!rejected.is_admitted());
+        assert_eq!(
+            rejected.rejection.unwrap().code,
+            GpuExecutionRejectionCode::PrefillBatchAboveMoeCacheLimit
+        );
+
+        let mut plan_nine = plan.clone();
+        plan_nine.effective.batch_tokens = 9;
+        plan_nine.effective.ubatch_tokens = 9;
+        assert!(validate_gpu_execution_plan(&plan_nine, Some(&policy)).is_err());
+
+        let mut external_policy = policy.clone();
+        external_policy.expert_residency_strategy =
+            GpuExpertResidencyStrategy::DeviceModelExternalResidency;
+        assert!(validate_gpu_execution_plan(&plan, Some(&external_policy)).is_err());
+    }
+
+    #[test]
     fn host_resident_admission_removes_routed_experts_and_accounts_moe_cache() {
         let model = synthetic_moe_model(4);
         let mut plan = base_plan();
@@ -2177,14 +2522,34 @@ mod tests {
         assert_eq!(decision.host_expert_cache_bytes, 0);
         assert_eq!(decision.host_cache_workspace_bytes, 0);
         assert_eq!(decision.host_expert_staging_bytes, 512);
-        assert_eq!(decision.host_required_bytes, 512 + 2048 + 1024);
+        assert_eq!(
+            decision.context_state_placement,
+            GpuContextStatePlacement::HybridLayerSplit
+        );
+        assert_eq!(
+            decision.projected_device_context_state_bytes
+                + decision.projected_host_context_state_bytes,
+            decision.projected_context_state_bytes
+        );
+        assert_eq!(
+            decision.host_required_bytes,
+            512 + 2048 + 1024 + decision.projected_host_context_state_bytes
+        );
         assert_eq!(
             decision.projected_total_device_bytes,
             decision.projected_model_bytes
-                + decision.projected_context_state_bytes
+                + decision.projected_device_context_state_bytes
+                + decision.projected_compute_bytes
                 + 1024
                 + 1024
-                + 1024
+        );
+        assert_eq!(
+            decision.max_prefill_ubatch_tokens,
+            Some(host_resident_moe_cache_safe_ubatch_tokens(
+                &policy,
+                &gpu_model_geometry(&model).unwrap(),
+                decision.host_resident_routed_layer_count,
+            ))
         );
 
         let mut external_policy = policy.clone();

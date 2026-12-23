@@ -53,6 +53,31 @@ pub struct KvStateBreakdown {
     pub total_state_bytes: u64,
 }
 
+/// Layer-aware placement split for a validated hybrid context state.
+///
+/// The total always equals the full architecture-derived estimate. Device
+/// bytes cover the transformer layers offloaded to the GPU; host bytes cover
+/// the layers left on the CPU. This lets admission charge each side for the
+/// state that actually lives there instead of inventing a split from a model
+/// name or fingerprint.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HybridStatePlacementSplit {
+    pub allocated_context_tokens: u64,
+    pub total_state_bytes: u64,
+    pub device_state_bytes: u64,
+    pub host_state_bytes: u64,
+    pub device_attention_kv_bytes: u64,
+    pub device_indexer_cache_bytes: u64,
+    pub device_recurrent_state_bytes: u64,
+    pub host_attention_kv_bytes: u64,
+    pub host_indexer_cache_bytes: u64,
+    pub host_recurrent_state_bytes: u64,
+    pub device_attention_layers: u64,
+    pub device_recurrent_layers: u64,
+    pub host_attention_layers: u64,
+    pub host_recurrent_layers: u64,
+}
+
 fn required_metadata_param(
     params: &BTreeMap<String, u64>,
     kind: &str,
@@ -972,6 +997,195 @@ impl KvArchitecture {
         })
     }
 
+    /// Split a validated hybrid state estimate between offloaded transformer
+    /// layers (device) and the remaining layers (host).
+    ///
+    /// Returns `Ok(None)` for non-hybrid layouts so callers keep their
+    /// existing conservative full-model billing. For a hybrid layout every
+    /// per-layer contribution is summed and checked against the whole-model
+    /// estimate; any mismatch is an error rather than a guessed split.
+    pub fn estimate_hybrid_state_placement(
+        &self,
+        format_k: KvCacheType,
+        format_v: KvCacheType,
+        context_tokens: u64,
+        sequences: u64,
+        sequence_mode: KvSequenceMode,
+        offloaded_layers: &[u32],
+    ) -> Result<Option<HybridStatePlacementSplit>, String> {
+        let Some(hybrid) = self.hybrid_state.as_ref() else {
+            return Ok(None);
+        };
+        let estimate =
+            self.estimate_with_mode(format_k, format_v, context_tokens, sequences, sequence_mode)?;
+        let layers_meta = self.kv_heads_per_layer.as_ref().ok_or_else(|| {
+            "hybrid state placement requires per-layer attention.head_count_kv metadata".to_string()
+        })?;
+        if layers_meta.len() as u64 != self.layers {
+            return Err(
+                "hybrid state placement layer metadata does not match layer count".to_string(),
+            );
+        }
+        let mut offloaded = vec![false; self.layers as usize];
+        for layer in offloaded_layers {
+            let slot = offloaded.get_mut(*layer as usize).ok_or_else(|| {
+                format!("offloaded layer {layer} is outside the model layer count")
+            })?;
+            *slot = true;
+        }
+        let allocated_total = estimate.allocated_context_tokens;
+        let align = |bytes: u64| {
+            align_tensor_bytes(bytes)
+                .ok_or_else(|| "hybrid state placement alignment overflowed".to_string())
+        };
+        let attention_k_per_layer = align(
+            format_k
+                .cache_side_bytes(1, 1, self.head_dim_k, allocated_total)
+                .ok_or_else(|| "K cache byte arithmetic overflowed".to_string())?,
+        )?
+        .checked_add(
+            rotation_matrix_bytes(format_k, self.head_dim_k, 1, false)
+                .ok_or_else(|| "K cache rotation byte arithmetic overflowed".to_string())?,
+        )
+        .ok_or_else(|| "K cache per-layer arithmetic overflowed".to_string())?;
+        let attention_v_per_layer = align(
+            format_v
+                .cache_side_bytes(1, 1, self.head_dim_v, allocated_total)
+                .ok_or_else(|| "V cache byte arithmetic overflowed".to_string())?,
+        )?
+        .checked_add(
+            rotation_matrix_bytes(format_v, self.head_dim_v, 1, true)
+                .ok_or_else(|| "V cache rotation byte arithmetic overflowed".to_string())?,
+        )
+        .ok_or_else(|| "V cache per-layer arithmetic overflowed".to_string())?;
+        let indexer_per_layer = align(
+            format_k
+                .cache_side_bytes(1, 1, hybrid.indexer_head_dim, allocated_total)
+                .ok_or_else(|| "indexer cache byte arithmetic overflowed".to_string())?,
+        )?
+        .checked_add(
+            rotation_matrix_bytes(format_k, hybrid.indexer_head_dim, 1, false)
+                .ok_or_else(|| "indexer rotation byte arithmetic overflowed".to_string())?,
+        )
+        .ok_or_else(|| "indexer per-layer arithmetic overflowed".to_string())?;
+        let rows = sequences.max(1);
+        let conv_tensor = hybrid
+            .ssm_conv_state_elements
+            .checked_mul(rows)
+            .and_then(|elements| elements.checked_mul(hybrid.ssm_bytes_per_element))
+            .ok_or_else(|| "SSM conv-state byte arithmetic overflowed".to_string())?;
+        let state_tensor = hybrid
+            .ssm_recurrent_state_elements
+            .checked_mul(rows)
+            .and_then(|elements| elements.checked_mul(hybrid.ssm_bytes_per_element))
+            .ok_or_else(|| "SSM recurrent-state byte arithmetic overflowed".to_string())?;
+        let recurrent_per_layer = align(conv_tensor)?
+            .checked_add(align(state_tensor)?)
+            .ok_or_else(|| "SSM state per-layer arithmetic overflowed".to_string())?;
+
+        let mut split = HybridStatePlacementSplit {
+            allocated_context_tokens: allocated_total,
+            total_state_bytes: estimate.total_bytes,
+            device_state_bytes: 0,
+            host_state_bytes: 0,
+            device_attention_kv_bytes: 0,
+            device_indexer_cache_bytes: 0,
+            device_recurrent_state_bytes: 0,
+            host_attention_kv_bytes: 0,
+            host_indexer_cache_bytes: 0,
+            host_recurrent_state_bytes: 0,
+            device_attention_layers: 0,
+            device_recurrent_layers: 0,
+            host_attention_layers: 0,
+            host_recurrent_layers: 0,
+        };
+        for (layer, heads) in layers_meta.iter().enumerate() {
+            let on_device = offloaded[layer];
+            if *heads > 0 {
+                let attention = attention_k_per_layer
+                    .checked_add(attention_v_per_layer)
+                    .ok_or_else(|| "attention cache per-layer arithmetic overflowed".to_string())?;
+                if on_device {
+                    split.device_attention_kv_bytes = split
+                        .device_attention_kv_bytes
+                        .checked_add(attention)
+                        .ok_or_else(|| "device attention cache sum overflowed".to_string())?;
+                    split.device_indexer_cache_bytes = split
+                        .device_indexer_cache_bytes
+                        .checked_add(indexer_per_layer)
+                        .ok_or_else(|| "device indexer cache sum overflowed".to_string())?;
+                    split.device_attention_layers += 1;
+                } else {
+                    split.host_attention_kv_bytes = split
+                        .host_attention_kv_bytes
+                        .checked_add(attention)
+                        .ok_or_else(|| "host attention cache sum overflowed".to_string())?;
+                    split.host_indexer_cache_bytes = split
+                        .host_indexer_cache_bytes
+                        .checked_add(indexer_per_layer)
+                        .ok_or_else(|| "host indexer cache sum overflowed".to_string())?;
+                    split.host_attention_layers += 1;
+                }
+            } else {
+                if on_device {
+                    split.device_recurrent_state_bytes = split
+                        .device_recurrent_state_bytes
+                        .checked_add(recurrent_per_layer)
+                        .ok_or_else(|| "device recurrent state sum overflowed".to_string())?;
+                    split.device_recurrent_layers += 1;
+                } else {
+                    split.host_recurrent_state_bytes = split
+                        .host_recurrent_state_bytes
+                        .checked_add(recurrent_per_layer)
+                        .ok_or_else(|| "host recurrent state sum overflowed".to_string())?;
+                    split.host_recurrent_layers += 1;
+                }
+            }
+        }
+        split.device_state_bytes = split
+            .device_attention_kv_bytes
+            .checked_add(split.device_indexer_cache_bytes)
+            .and_then(|bytes| bytes.checked_add(split.device_recurrent_state_bytes))
+            .ok_or_else(|| "device hybrid state sum overflowed".to_string())?;
+        split.host_state_bytes = split
+            .host_attention_kv_bytes
+            .checked_add(split.host_indexer_cache_bytes)
+            .and_then(|bytes| bytes.checked_add(split.host_recurrent_state_bytes))
+            .ok_or_else(|| "host hybrid state sum overflowed".to_string())?;
+        let attention_total = split
+            .device_attention_kv_bytes
+            .checked_add(split.host_attention_kv_bytes)
+            .ok_or_else(|| "attention cache total overflowed".to_string())?;
+        let indexer_total = split
+            .device_indexer_cache_bytes
+            .checked_add(split.host_indexer_cache_bytes)
+            .ok_or_else(|| "indexer cache total overflowed".to_string())?;
+        let recurrent_total = split
+            .device_recurrent_state_bytes
+            .checked_add(split.host_recurrent_state_bytes)
+            .ok_or_else(|| "recurrent state total overflowed".to_string())?;
+        let total = split
+            .device_state_bytes
+            .checked_add(split.host_state_bytes)
+            .ok_or_else(|| "hybrid state placement total overflowed".to_string())?;
+        let expected_attention = estimate.k_bytes.saturating_add(estimate.v_bytes);
+        if total != estimate.total_bytes
+            || attention_total != expected_attention
+            || indexer_total != estimate.indexer_cache_bytes
+            || recurrent_total != estimate.recurrent_state_bytes
+            || split.device_attention_layers + split.host_attention_layers
+                != hybrid.attention_layers
+            || split.device_recurrent_layers + split.host_recurrent_layers
+                != hybrid.recurrent_layers
+        {
+            return Err(
+                "layer-aware hybrid state split does not reconcile with the whole-model estimate"
+                    .to_string(),
+            );
+        }
+        Ok(Some(split))
+    }
+
     /// Largest requested context that fits `budget_bytes` after native
     /// 256-token padding and sequence partitioning. Returns `None` when even
     /// one token does not fit. `cap` defaults to 1,048,576 tokens to keep the
@@ -1516,6 +1730,111 @@ mod tests {
         assert_eq!(q8.indexer_cache_bytes, 802_816);
         assert_eq!(q8.recurrent_state_bytes, 56_819_712);
         assert_eq!(q8.total_bytes, 60_964_864);
+    }
+
+    #[test]
+    fn nemochonk_hybrid_state_placement_splits_by_offloaded_layers() {
+        let arch =
+            KvArchitecture::from_architecture(&nemochonk_hybrid(), Some("m".to_string())).unwrap();
+        let offloaded: Vec<u32> = (28..40).collect();
+        let split = arch
+            .estimate_hybrid_state_placement(
+                KvCacheType::F16,
+                KvCacheType::F16,
+                32768,
+                1,
+                KvSequenceMode::PerSequence,
+                &offloaded,
+            )
+            .unwrap()
+            .expect("hybrid split");
+        assert_eq!(split.allocated_context_tokens, 32768);
+        assert_eq!(split.total_state_bytes, 392_364_032);
+        assert_eq!(split.device_attention_layers, 2);
+        assert_eq!(split.device_recurrent_layers, 10);
+        assert_eq!(split.host_attention_layers, 6);
+        assert_eq!(split.host_recurrent_layers, 22);
+        // 2 attention layers * (16 MiB K + 16 MiB V + 8 MiB indexer) +
+        // 10 recurrent layers * (202,752 conv + 1,572,864 state).
+        assert_eq!(split.device_state_bytes, 83_886_080 + 17_756_160);
+        assert_eq!(
+            split.host_state_bytes,
+            split.total_state_bytes - split.device_state_bytes
+        );
+        assert_eq!(
+            split.device_state_bytes + split.host_state_bytes,
+            split.total_state_bytes
+        );
+
+        let all = arch
+            .estimate_hybrid_state_placement(
+                KvCacheType::F16,
+                KvCacheType::F16,
+                4096,
+                1,
+                KvSequenceMode::PerSequence,
+                &(0..40).collect::<Vec<_>>(),
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(all.device_state_bytes, 98_762_752);
+        assert_eq!(all.host_state_bytes, 0);
+        let none = arch
+            .estimate_hybrid_state_placement(
+                KvCacheType::F16,
+                KvCacheType::F16,
+                4096,
+                1,
+                KvSequenceMode::PerSequence,
+                &[],
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(none.device_state_bytes, 0);
+        assert_eq!(none.host_state_bytes, 98_762_752);
+        let q8 = arch
+            .estimate_hybrid_state_placement(
+                KvCacheType::Q8_0,
+                KvCacheType::Q8_0,
+                256,
+                1,
+                KvSequenceMode::PerSequence,
+                &offloaded,
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(q8.total_state_bytes, 60_964_864);
+        assert_eq!(
+            q8.device_state_bytes + q8.host_state_bytes,
+            q8.total_state_bytes
+        );
+        assert!(arch
+            .estimate_hybrid_state_placement(
+                KvCacheType::F16,
+                KvCacheType::F16,
+                4096,
+                1,
+                KvSequenceMode::PerSequence,
+                &[40],
+            )
+            .is_err());
+        // Non-hybrid layouts return None so existing conservative billing stays.
+        let non_hybrid = KvArchitecture::from_architecture(
+            &architecture(4, Some(2), None, Some(64), Some(64)),
+            None,
+        )
+        .unwrap();
+        assert!(non_hybrid
+            .estimate_hybrid_state_placement(
+                KvCacheType::F16,
+                KvCacheType::F16,
+                256,
+                1,
+                KvSequenceMode::PerSequence,
+                &[3],
+            )
+            .unwrap()
+            .is_none());
     }
 
     #[test]

@@ -6,7 +6,8 @@ pub mod registry;
 
 pub use architecture::{
     allocated_context_tokens, allocated_context_tokens_checked, AttentionKind, HybridStateLayout,
-    KvArchitecture, KvEstimate, KvSequenceMode, KvStateBreakdown, KV_ARCH_SCHEMA_VERSION,
+    HybridStatePlacementSplit, KvArchitecture, KvEstimate, KvSequenceMode, KvStateBreakdown,
+    KV_ARCH_SCHEMA_VERSION,
 };
 pub use formats::{
     format_matrix, format_supported, format_supported_for_side, KvFormatCapability, KvSide,
