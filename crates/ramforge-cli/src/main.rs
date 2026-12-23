@@ -3865,6 +3865,17 @@ enum Commands {
         /// admission with explicit rejection. Incompatible with GPU/staging flags.
         #[arg(long)]
         bounded_cpu: bool,
+
+        /// Enforce the fail-closed GPU/MoE execution contract: partial CUDA
+        /// layer offload, actual-device-memory admission, callback-scoped
+        /// expert residency with bounded provider async H2D transfers.
+        #[arg(long)]
+        gpu_expert_residency: bool,
+
+        /// Select the largest GPU layer count that fits observed free device
+        /// memory and the default GPU/MoE policy, then execute with it.
+        #[arg(long)]
+        gpu_auto_layers: bool,
     },
     /// Run bounded repeated generation and report measured tokens per second
     Benchmark {
@@ -5155,6 +5166,8 @@ fn main() {
             no_repack,
             no_prefetch,
             bounded_cpu,
+            gpu_expert_residency,
+            gpu_auto_layers,
         } => {
             if let Err(error) = run_service_stdio(
                 model,
@@ -5171,6 +5184,8 @@ fn main() {
                 no_repack,
                 no_prefetch,
                 bounded_cpu,
+                gpu_expert_residency,
+                gpu_auto_layers,
             ) {
                 eprintln!("Error: {error}");
                 std::process::exit(1);
@@ -6728,6 +6743,8 @@ fn run_service_stdio(
     no_repack: bool,
     no_prefetch: bool,
     bounded_cpu: bool,
+    gpu_expert_residency: bool,
+    gpu_auto_layers: bool,
 ) -> anyhow::Result<()> {
     let ram_bytes = ram
         .as_deref()
@@ -6749,6 +6766,23 @@ fn run_service_stdio(
         if context_config.sequence_max.unwrap_or(1) > 1 {
             return Err(anyhow::anyhow!(
                 "--bounded-cpu allows at most one sequence (remove --sequence-max or use 1)"
+            ));
+        }
+    }
+    if gpu_expert_residency || gpu_auto_layers {
+        if bounded_cpu {
+            return Err(anyhow::anyhow!(
+                "--gpu-expert-residency/--gpu-auto-layers cannot be combined with --bounded-cpu"
+            ));
+        }
+        if device.eq_ignore_ascii_case("cpu") || (gpu_layers == 0 && !gpu_auto_layers) {
+            return Err(anyhow::anyhow!(
+                "GPU/MoE execution requires a non-CPU --device with --gpu-layers > 0 or --gpu-auto-layers"
+            ));
+        }
+        if !no_repack {
+            return Err(anyhow::anyhow!(
+                "GPU/MoE execution requires --no-repack (CPU weight repacking disabled)"
             ));
         }
     }
@@ -6778,6 +6812,70 @@ fn run_service_stdio(
         },
         ..MachineProfileConfig::default()
     });
+    let gpu_policy = gpu_expert_residency.then(ramforge_runtime::GpuExecutionPolicy::default);
+    let mut resolved_gpu_layers = gpu_layers;
+    if gpu_auto_layers {
+        let policy = gpu_policy
+            .clone()
+            .unwrap_or_else(ramforge_runtime::GpuExecutionPolicy::default);
+        let device_id = if device.eq_ignore_ascii_case("auto")
+            || device.eq_ignore_ascii_case("gpu")
+            || device.eq_ignore_ascii_case("cuda")
+        {
+            machine
+                .devices
+                .iter()
+                .find(|device| device.kind != "cpu")
+                .map(|device| device.id.clone())
+                .ok_or_else(|| anyhow::anyhow!("no GPU device enumerated for auto layers"))?
+        } else {
+            device.clone()
+        };
+        let device_memory = ramforge_runtime::observe_gpu_device_memory(&device_id)
+            .map_err(|error| anyhow::anyhow!(error))?;
+        let host_available = machine.memory.os_available_bytes.as_ref().copied();
+        let base_plan = RuntimePlan::resolve_with_context(
+            &machine,
+            &requirements,
+            model_path.to_string_lossy().as_ref(),
+            parse_runtime_profile(&profile)?,
+            &ramforge_runtime::CustomRuntimeRequest {
+                context_tokens: Some(context),
+                batch_tokens: context_config.batch_tokens,
+                threads: Some(threads),
+                load_mode: Some("mmap-no-prefetch".to_string()),
+                no_repack: Some(true),
+                device: Some(device_id.clone()),
+                gpu_layers: Some(1),
+            },
+            &context_config,
+        )
+        .map_err(|error| anyhow::anyhow!(error))?;
+        let selection = ramforge_runtime::select_gpu_layers(
+            &gguf,
+            &base_plan,
+            &policy,
+            &device_memory,
+            host_available,
+        )
+        .map_err(|decision| {
+            let detail = decision
+                .rejection
+                .as_ref()
+                .map(|rejection| format!("{:?}: {}", rejection.code, rejection.detail))
+                .unwrap_or_else(|| "no GPU layers fit policy".to_string());
+            anyhow::anyhow!("GPU auto layer selection rejected: {detail}")
+        })?;
+        resolved_gpu_layers = selection.gpu_layers;
+        eprintln!(
+            "GPU auto placement: selected gpu_layers={} (model_bytes={} projected_total_device_bytes={} free_device_bytes={} admitted={})",
+            selection.gpu_layers,
+            selection.admission.projected_model_bytes,
+            selection.admission.projected_total_device_bytes,
+            selection.admission.device_free_bytes.unwrap_or(0),
+            selection.admission.is_admitted()
+        );
+    }
     let plan = if bounded_cpu {
         RuntimePlan::resolve_bounded_cpu(
             &machine,
@@ -6813,7 +6911,7 @@ fn run_service_stdio(
                 ),
                 no_repack: Some(no_repack),
                 device: Some(device),
-                gpu_layers: Some(gpu_layers),
+                gpu_layers: Some(resolved_gpu_layers),
             },
             &context_config,
         )
@@ -6835,6 +6933,10 @@ fn run_service_stdio(
     if bounded_cpu {
         service = service
             .with_bounded_cpu(ramforge_runtime::BoundedCpuPolicy::default())
+            .map_err(|error| anyhow::anyhow!(error))?;
+    } else if let Some(policy) = gpu_policy {
+        service = service
+            .with_gpu_execution(policy)
             .map_err(|error| anyhow::anyhow!(error))?;
     } else {
         service = service.with_staging_request(ramforge_runtime::StagingRequest {
@@ -12562,13 +12664,14 @@ fn print_sim_comparison(
 fn output_support() {
     use ramforge_runtime::support::{
         bounded_cpu_execution_architectures, execution_architectures,
-        forgecore_execution_architectures, ARCHITECTURES, QUANTIZATIONS,
+        forgecore_execution_architectures, gpu_execution_architectures, ARCHITECTURES,
+        QUANTIZATIONS,
     };
 
     println!("RAMforge capability registry");
     println!("Architecture support:");
     println!(
-        "  {:<10} {:<7} {:<7} {:<7} {:<7} {:<7} {:<9} {:<8} {:<14} {:<11} Tokenizer",
+        "  {:<10} {:<7} {:<7} {:<7} {:<7} {:<7} {:<9} {:<8} {:<14} {:<11} {:<8} Tokenizer",
         "Architecture",
         "Inspect",
         "Plan",
@@ -12578,11 +12681,12 @@ fn output_support() {
         "Tokenizer",
         "Legacy",
         "ForgeCore inf",
-        "BoundedCPU"
+        "BoundedCPU",
+        "GPU/MoE"
     );
     for capability in ARCHITECTURES {
         println!(
-            "  {:<10} {:<7} {:<7} {:<7} {:<7} {:<7} {:<9} {:<8} {:<14} {:<11} {}",
+            "  {:<10} {:<7} {:<7} {:<7} {:<7} {:<7} {:<9} {:<8} {:<14} {:<11} {:<8} {}",
             capability.name,
             yes_no(capability.inspect),
             yes_no(capability.plan),
@@ -12593,6 +12697,7 @@ fn output_support() {
             capability.legacy_run.label(),
             capability.forgecore_run.label(),
             capability.forgecore_bounded_cpu_run.label(),
+            capability.forgecore_gpu_run.label(),
             capability.tokenizer
         );
         println!("    {}", capability.notes);
@@ -12609,6 +12714,10 @@ fn output_support() {
     println!(
         "  Validated bounded CPU inference architectures: [{}]",
         bounded_cpu_execution_architectures().join(", ")
+    );
+    println!(
+        "  Validated GPU/MoE execution architectures: [{}]",
+        gpu_execution_architectures().join(", ")
     );
     println!();
     println!("Quantization support (RAMforge legacy executor):");
@@ -14049,12 +14158,13 @@ fn output_human(model: &GgufModel, max_tensors: usize, model_set: Option<&GgufMo
     println!("  Architecture: {}", architecture);
     if let Some(capability) = ramforge_runtime::support::architecture_capability(architecture) {
         println!(
-            "  Architecture support: inspect={} plan={} legacy-run={} forgecore-run={} bounded-cpu-run={} ({})",
+            "  Architecture support: inspect={} plan={} legacy-run={} forgecore-run={} bounded-cpu-run={} gpu-moe-run={} ({})",
             yes_no(capability.inspect),
             yes_no(capability.plan),
             capability.legacy_run.label(),
             capability.forgecore_run.label(),
             capability.forgecore_bounded_cpu_run.label(),
+            capability.forgecore_gpu_run.label(),
             capability.notes
         );
     } else {
@@ -14082,7 +14192,7 @@ fn output_human(model: &GgufModel, max_tensors: usize, model_set: Option<&GgufMo
         yes_no(capability.forgecore.model_preflight_available),
     );
     println!(
-        "  Runtime stages: metadata_validation={} forgecore_model_load={} forgecore_context={} tokenizer={} legacy_inference={} forgecore_inference={} bounded_cpu_inference={} tokenizer_kind={}",
+        "  Runtime stages: metadata_validation={} forgecore_model_load={} forgecore_context={} tokenizer={} legacy_inference={} forgecore_inference={} bounded_cpu_inference={} gpu_inference={} tokenizer_kind={}",
         yes_no(capability.stages.metadata_validation),
         yes_no(capability.stages.forgecore_model_load_eligible),
         yes_no(capability.stages.forgecore_context_construction_eligible),
@@ -14090,6 +14200,7 @@ fn output_human(model: &GgufModel, max_tensors: usize, model_set: Option<&GgufMo
         yes_no(capability.stages.legacy_inference_execution_supported),
         yes_no(capability.stages.forgecore_inference_execution_supported),
         yes_no(capability.stages.bounded_cpu_inference_execution_supported),
+        yes_no(capability.stages.gpu_inference_execution_supported),
         capability.stages.tokenizer_kind.as_deref().unwrap_or("unknown"),
     );
     for reason in &capability.stages.metadata_validation_reasons {
@@ -14324,7 +14435,7 @@ fn output_plan_human(plan: &ramforge_runtime::plan::PlanResult, model: &GgufMode
         yes_no(capability.forgecore.model_preflight_available),
     );
     println!(
-        "  Runtime stages: metadata_validation={} forgecore_model_load={} forgecore_context={} tokenizer={} legacy_inference={} forgecore_inference={} bounded_cpu_inference={} tokenizer_kind={}",
+        "  Runtime stages: metadata_validation={} forgecore_model_load={} forgecore_context={} tokenizer={} legacy_inference={} forgecore_inference={} bounded_cpu_inference={} gpu_inference={} tokenizer_kind={}",
         yes_no(capability.stages.metadata_validation),
         yes_no(capability.stages.forgecore_model_load_eligible),
         yes_no(capability.stages.forgecore_context_construction_eligible),
@@ -14332,6 +14443,7 @@ fn output_plan_human(plan: &ramforge_runtime::plan::PlanResult, model: &GgufMode
         yes_no(capability.stages.legacy_inference_execution_supported),
         yes_no(capability.stages.forgecore_inference_execution_supported),
         yes_no(capability.stages.bounded_cpu_inference_execution_supported),
+        yes_no(capability.stages.gpu_inference_execution_supported),
         capability.stages.tokenizer_kind.as_deref().unwrap_or("unknown"),
     );
     for reason in &capability.stages.metadata_validation_reasons {
@@ -14560,6 +14672,7 @@ fn output_json(
         "execution_supported_scope": "legacy-ramforge-executor",
         "forgecore_execution_supported": model_support.is_forgecore_supported(),
         "bounded_cpu_execution_supported": model_support.is_bounded_cpu_supported(),
+        "gpu_execution_supported": model_support.is_gpu_supported(),
         "unsupported_tensor_formats": model_support.unsupported_tensor_formats,
         "capability_assessment": capability_assessment,
         "tensor_storage": {

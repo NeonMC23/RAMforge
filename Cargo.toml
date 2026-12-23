@@ -9,7 +9,7 @@ resolver = "2"
 [workspace.dependencies]
 # Pinned immutable forgeCORE revision (safe `forge-core` API only; no path
 # override and no direct `forge-sys`/native FFI dependency in RAMforge).
-forge-core = { git = "https://github.com/NeonMC23/forgeCORE.git", rev = "666ffa94cb2043abd0a2c8a6b218227559b83c01", package = "forge-core" }
+forge-core = { git = "https://github.com/NeonMC23/forgeCORE.git", rev = "391c627ca38f6f36b7b7358f69924686a5809206", package = "forge-core" }
 thiserror = "1.0"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"

@@ -509,6 +509,11 @@ mod tests {
                 } else {
                     RunSupport::NotYet
                 },
+                gpu_run: if supported {
+                    RunSupport::Supported
+                } else {
+                    RunSupport::NotYet
+                },
                 unsupported_tensor_formats: Vec::new(),
             },
             classification_reasons: Vec::new(),

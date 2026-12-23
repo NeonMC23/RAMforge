@@ -135,6 +135,17 @@ pub fn serve_stdio(mut service: InferenceService) -> Result<(), ServiceServerErr
                     "last_unload_report": service.last_unload_report(),
                 }),
             )?,
+            "gpu_execution" => write_event(
+                &mut output,
+                serde_json::json!({
+                    "id": id,
+                    "event": "result",
+                    "contract": service.gpu_execution_service_contract(),
+                    "admission": service.gpu_execution_admission(),
+                    "residency": service.current_gpu_execution_residency(),
+                    "last_unload_report": service.last_unload_report(),
+                }),
+            )?,
             "memory" => match service.memory_observability() {
                 Ok(observability) => write_event(
                     &mut output,
@@ -449,6 +460,7 @@ fn error_kind(error: &ServiceError) -> &'static str {
         ServiceError::Operational(_) => "operational",
         ServiceError::AdmissionRejected(_) => "admission_rejected",
         ServiceError::BoundedCpuAdmissionRejected(_) => "bounded_cpu_admission_rejected",
+        ServiceError::GpuExecutionAdmissionRejected(_) => "gpu_execution_admission_rejected",
     }
 }
 

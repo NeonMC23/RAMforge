@@ -65,8 +65,15 @@ use crate::gpu_runtime::{
 };
 use crate::cuda_dynamic_expert::{
     verify_cuda_dynamic_bridge_model, CudaDynamicExpertBridge, CudaDynamicExpertEvidenceSnapshot,
-    CudaDynamicExpertStats, CUDA_DYNAMIC_EXPERT_SCHEMA_VERSION,
+    CudaDynamicExpertStats, ProviderExpertTransferPolicy, CUDA_DYNAMIC_EXPERT_SCHEMA_VERSION,
 };
+use crate::expert_cache::{ExpertCacheConfig, PrefetchConfig};
+use crate::gpu_execution::{
+    evaluate_gpu_execution_admission, open_gpu_runtime_for_device,
+    validate_gpu_execution_plan, GpuDeviceMemoryObservation, GpuExecutionAdmissionDecision,
+    GpuExecutionPolicy, GpuExecutionRejectionCode, GpuExecutionResidencyReport,
+};
+use crate::weight_streaming::WeightStreamingConfig;
 use crate::dynamic_expert::{
     verify_dynamic_bridge_model, DynamicExpertBridge, DynamicExpertEvidenceSnapshot,
     DynamicExpertStats, DYNAMIC_EXPERT_SCHEMA_VERSION,
@@ -157,6 +164,12 @@ pub struct ServiceCapabilities {
     pub bounded_cpu_inference_supported: bool,
     #[serde(default)]
     pub bounded_cpu_inference_reason: Option<String>,
+    /// GPU/MoE inference execution is available for this plan under the
+    /// attached GpuExecutionPolicy contract.
+    #[serde(default)]
+    pub gpu_inference_supported: bool,
+    #[serde(default)]
+    pub gpu_inference_reason: Option<String>,
     /// Explicit target-scoped N3 experiment authorization active on this
     /// service; distinct from general inference capability.
     #[serde(default)]
@@ -166,12 +179,20 @@ pub struct ServiceCapabilities {
 
 impl ServiceCapabilities {
     pub fn for_plan(plan: &RuntimePlan) -> Self {
-        Self::for_plan_with_bounded_policy(plan, None)
+        Self::for_plan_with_policies(plan, None, None)
     }
 
     pub fn for_plan_with_bounded_policy(
         plan: &RuntimePlan,
         bounded_cpu_policy: Option<&BoundedCpuPolicy>,
+    ) -> Self {
+        Self::for_plan_with_policies(plan, bounded_cpu_policy, None)
+    }
+
+    pub fn for_plan_with_policies(
+        plan: &RuntimePlan,
+        bounded_cpu_policy: Option<&BoundedCpuPolicy>,
+        gpu_execution_policy: Option<&GpuExecutionPolicy>,
     ) -> Self {
         let architecture = plan
             .architecture
@@ -194,7 +215,11 @@ impl ServiceCapabilities {
             crate::bounded_cpu::validate_bounded_cpu_inference_plan(plan, bounded_cpu_policy);
         let bounded_cpu_inference_supported = bounded_result.is_ok();
         let bounded_cpu_inference_reason = bounded_result.err();
-        let inference_execution_supported = general_supported || bounded_cpu_inference_supported;
+        let gpu_result = validate_gpu_execution_plan(plan, gpu_execution_policy);
+        let gpu_inference_supported = gpu_result.is_ok();
+        let gpu_inference_reason = gpu_result.err();
+        let inference_execution_supported =
+            general_supported || bounded_cpu_inference_supported || gpu_inference_supported;
         let inference_execution_reason = if inference_execution_supported {
             None
         } else {
@@ -250,6 +275,8 @@ impl ServiceCapabilities {
             tokenizer_contract,
             bounded_cpu_inference_supported,
             bounded_cpu_inference_reason,
+            gpu_inference_supported,
+            gpu_inference_reason,
             n3_experiment_authorization: None,
             notes: {
                 let mut notes = Vec::new();
@@ -261,6 +288,12 @@ impl ServiceCapabilities {
                     if bounded_cpu_inference_supported && !general_supported {
                         notes.push(
                             "Inference execution is available only through the attached bounded CPU contract: CPU-only, mmap-no-prefetch, no repacking, single sequence, greedy requests and measured host-memory admission; general/GPU execution remains unavailable."
+                                .to_string(),
+                        );
+                    }
+                    if gpu_inference_supported && !general_supported {
+                        notes.push(
+                            "Inference execution is available through the attached GPU/MoE contract: partial CUDA layer offload, actual-device-memory admission, callback-scoped expert residency with bounded provider async H2D transfers, single sequence; full-GPU/general execution remains unavailable."
                                 .to_string(),
                         );
                     }
@@ -409,6 +442,8 @@ pub struct ServiceUnloadReport {
     pub state_after: ServiceState,
     pub errors: Vec<String>,
     pub notes: Vec<String>,
+    #[serde(default)]
+    pub gpu_execution_residency_before_unload: Option<GpuExecutionResidencyReport>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -460,6 +495,44 @@ pub struct BoundedCpuServiceContract {
     pub explicit_token_input_available: bool,
     pub text_prompt_input_requires_validated_inference: bool,
     pub cooperative_cancellation_available: bool,
+    pub notes: Vec<String>,
+}
+
+/// Service-level GPU/MoE execution contract and stage eligibility.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GpuExecutionContract {
+    pub schema_version: u32,
+    pub architecture: Option<String>,
+    pub architecture_registered: bool,
+    pub metadata_validation: bool,
+    pub inference_execution_supported: bool,
+    pub inference_execution_reason: Option<String>,
+    pub capacity_stage: String,
+    pub policy: Option<GpuExecutionPolicy>,
+    pub execution_mode: String,
+    pub backend: String,
+    pub device_id: String,
+    pub gpu_layers: u32,
+    pub load_mode: String,
+    pub weight_repacking: bool,
+    pub context_tokens: u32,
+    pub batch_tokens: u32,
+    pub ubatch_tokens: u32,
+    pub sequence_max: u32,
+    pub threads: u32,
+    pub threads_batch: u32,
+    pub kv_type_k: String,
+    pub kv_type_v: String,
+    pub flash_attn: String,
+    pub offload_kqv: bool,
+    pub op_offload: bool,
+    pub tokenizer_contract: Option<String>,
+    pub tokenizer_available: bool,
+    pub explicit_token_input_available: bool,
+    pub text_prompt_input_requires_validated_inference: bool,
+    pub cooperative_cancellation_available: bool,
+    pub admission: Option<GpuExecutionAdmissionDecision>,
+    pub residency: Option<GpuExecutionResidencyReport>,
     pub notes: Vec<String>,
 }
 
@@ -867,6 +940,7 @@ pub enum ServiceError {
     Operational(GpuOperationalError),
     AdmissionRejected(GpuAdmissionDecision),
     BoundedCpuAdmissionRejected(Box<BoundedCpuAdmissionDecision>),
+    GpuExecutionAdmissionRejected(Box<GpuExecutionAdmissionDecision>),
 }
 
 impl std::fmt::Display for ServiceError {
@@ -914,11 +988,45 @@ impl std::fmt::Display for ServiceError {
                 ),
                 None => formatter.write_str("bounded CPU admission rejected"),
             },
+            Self::GpuExecutionAdmissionRejected(decision) => match decision.as_ref().rejection.as_ref() {
+                Some(rejection) => write!(
+                    formatter,
+                    "GPU execution admission rejected ({:?}): {}",
+                    rejection.code,
+                    rejection.detail
+                ),
+                None => formatter.write_str("GPU execution admission rejected"),
+            },
         }
     }
 }
 
 impl std::error::Error for ServiceError {}
+
+/// Sum observed buffer usage by placement class. GPU device-local buffers are
+/// separated from CUDA host-pinned compute buffers and CPU/host buffers.
+fn observe_gpu_buffer_usage(buffers: &[forge_core::BufferMemory]) -> (u64, u64, u64, u64) {
+    let mut model = 0u64;
+    let mut context = 0u64;
+    let mut compute = 0u64;
+    let mut host_compute = 0u64;
+    for buffer in buffers {
+        let buffer_type = buffer.buffer_type.to_ascii_lowercase();
+        let device = buffer.device_name.to_ascii_lowercase();
+        let is_cuda = buffer_type.contains("cuda") || device.contains("cuda");
+        if !is_cuda {
+            continue;
+        }
+        if buffer_type.contains("host") {
+            host_compute = host_compute.saturating_add(buffer.compute_bytes);
+            continue;
+        }
+        model = model.saturating_add(buffer.model_bytes);
+        context = context.saturating_add(buffer.context_bytes);
+        compute = compute.saturating_add(buffer.compute_bytes);
+    }
+    (model, context, compute, host_compute)
+}
 
 fn cuda_paged_kv_service_error(error: CudaPagedKvError) -> ServiceError {
     match error {
@@ -1340,6 +1448,9 @@ pub struct InferenceService {
     bounded_cpu_residency: Option<BoundedCpuResidencyReport>,
     bounded_cpu_requirements: Option<crate::model_requirements::ModelRequirements>,
     bounded_cpu_model_profile: Option<crate::profiling::ModelProfile>,
+    gpu_execution_policy: Option<GpuExecutionPolicy>,
+    gpu_execution_admission: Option<GpuExecutionAdmissionDecision>,
+    gpu_execution_residency: Option<GpuExecutionResidencyReport>,
 }
 
 fn sequence_probe_output(
@@ -1727,6 +1838,9 @@ impl InferenceService {
             bounded_cpu_residency: None,
             bounded_cpu_requirements: None,
             bounded_cpu_model_profile: None,
+            gpu_execution_policy: None,
+            gpu_execution_admission: None,
+            gpu_execution_residency: None,
         })
     }
 
@@ -1735,9 +1849,10 @@ impl InferenceService {
     }
 
     pub fn capabilities(&self) -> ServiceCapabilities {
-        let mut capabilities = ServiceCapabilities::for_plan_with_bounded_policy(
+        let mut capabilities = ServiceCapabilities::for_plan_with_policies(
             &self.plan,
             self.bounded_cpu_policy.as_ref(),
+            self.gpu_execution_policy.as_ref(),
         );
         capabilities.n3_experiment_authorization = self.n3_experiment_authorization.clone();
         if let Some(authorization) = self.n3_experiment_authorization.as_ref() {
@@ -1915,17 +2030,74 @@ impl InferenceService {
                     }
                     return Ok(());
                 }
-                self.validate_bounded_cpu_generation(options, prompt_token_count)
-                    .map_err(|error| match error {
-                        ServiceError::UnsupportedExecution(reason) => {
-                            ServiceError::UnsupportedExecution(format!(
-                                "{general_error}; bounded CPU inference: {reason}"
-                            ))
+                match self.validate_bounded_cpu_generation(options, prompt_token_count) {
+                    Ok(()) => Ok(()),
+                    Err(bounded_error) => {
+                        if self.gpu_execution_policy.is_some() {
+                            return self
+                                .validate_gpu_execution_generation(options, prompt_token_count)
+                                .map_err(|error| match error {
+                                    ServiceError::UnsupportedExecution(reason) => {
+                                        ServiceError::UnsupportedExecution(format!(
+                                            "{general_error}; GPU execution: {reason}"
+                                        ))
+                                    }
+                                    other => other,
+                                });
                         }
-                        other => other,
-                    })
+                        Err(match bounded_error {
+                            ServiceError::UnsupportedExecution(reason) => {
+                                ServiceError::UnsupportedExecution(format!(
+                                    "{general_error}; bounded CPU inference: {reason}"
+                                ))
+                            }
+                            other => other,
+                        })
+                    }
+                }
             }
         }
+    }
+
+    fn validate_gpu_execution_generation(
+        &self,
+        options: &GenerationOptions,
+        prompt_token_count: Option<usize>,
+    ) -> Result<(), ServiceError> {
+        crate::gpu_execution::validate_gpu_execution_plan(
+            &self.plan,
+            self.gpu_execution_policy.as_ref(),
+        )
+        .map_err(ServiceError::UnsupportedExecution)?;
+        if options.max_tokens == 0 {
+            return Err(ServiceError::Configuration(
+                "GPU MoE inference requires max_tokens greater than zero".to_string(),
+            ));
+        }
+        if options.temperature != 0.0
+            || !options.temperature.is_finite()
+            || options.top_k.is_some()
+            || options.top_p.is_some()
+        {
+            return Err(ServiceError::Configuration(
+                "GPU MoE inference is greedy-only: temperature must be 0 and top-k/top-p unset"
+                    .to_string(),
+            ));
+        }
+        if let Some(count) = prompt_token_count {
+            if count == 0 {
+                return Err(ServiceError::Configuration(
+                    "GPU MoE inference prompt must contain at least one token".to_string(),
+                ));
+            }
+            if count >= self.plan.effective.context_tokens as usize {
+                return Err(ServiceError::Configuration(format!(
+                    "GPU MoE inference prompt has {} tokens but planned context is {}",
+                    count, self.plan.effective.context_tokens
+                )));
+            }
+        }
+        Ok(())
     }
 
     fn validate_bounded_cpu_generation(
@@ -2040,7 +2212,13 @@ impl InferenceService {
             self.bounded_cpu_policy.as_ref(),
         );
         let bounded_cpu_inference_supported = bounded_result.is_ok();
-        let inference_execution_supported = general_supported || bounded_cpu_inference_supported;
+        let gpu_result = crate::gpu_execution::validate_gpu_execution_plan(
+            &self.plan,
+            self.gpu_execution_policy.as_ref(),
+        );
+        let gpu_inference_supported = gpu_result.is_ok();
+        let inference_execution_supported =
+            general_supported || bounded_cpu_inference_supported || gpu_inference_supported;
         let inference_execution_reason = if inference_execution_supported {
             None
         } else {
@@ -2051,6 +2229,8 @@ impl InferenceService {
             .is_some_and(|entry| entry.forgecore_tokenizer.is_supported());
         let capacity_stage = if general_supported {
             "inference-execution-validated".to_string()
+        } else if gpu_inference_supported {
+            "gpu-moe-execution-validated (partial-offload/expert-residency/single-sequence)".to_string()
         } else if bounded_cpu_inference_supported {
             "bounded-cpu-inference-validated (greedy/single-sequence/file-backed)".to_string()
         } else if tokenizer_available {
@@ -2071,9 +2251,20 @@ impl InferenceService {
                 "bounded CPU inference fallback is available only with an attached BoundedCpuPolicy: CPU-only, mmap-no-prefetch, no repack, single sequence, batch=1, greedy requests; general/GPU inference is not promoted".to_string(),
             );
         }
+        if gpu_inference_supported && !general_supported {
+            notes.push(
+                "GPU/MoE execution is available only with an attached GpuExecutionPolicy: partial GPU layer offload, actual-device-memory admission, callback-scoped expert residency with bounded provider async H2D transfers, single sequence; full-GPU/general inference is not promoted"
+                    .to_string(),
+            );
+        }
         if let Some(reason) = bounded_result.err() {
-            if !general_supported && !bounded_cpu_inference_supported {
+            if !general_supported && !bounded_cpu_inference_supported && !gpu_inference_supported {
                 notes.push(format!("bounded CPU inference unavailable: {reason}"));
+            }
+        }
+        if let Some(reason) = gpu_result.err() {
+            if !general_supported && !gpu_inference_supported && !bounded_cpu_inference_supported {
+                notes.push(format!("GPU execution unavailable: {reason}"));
             }
         }
         if let Some(policy) = self.bounded_cpu_policy.as_ref() {
@@ -2118,6 +2309,148 @@ impl InferenceService {
             cooperative_cancellation_available: inference_execution_supported,
             notes,
         }
+    }
+
+    pub fn gpu_execution_service_contract(&self) -> GpuExecutionContract {
+        let architecture = self
+            .plan
+            .architecture
+            .as_ref()
+            .and_then(|architecture| architecture.architecture.clone());
+        let capability = architecture
+            .as_deref()
+            .and_then(crate::support::architecture_capability);
+        let metadata_validation = match architecture.as_deref() {
+            Some("nemochonk") => self
+                .plan
+                .architecture
+                .as_ref()
+                .and_then(|metadata| {
+                    crate::kv_intel::architecture::HybridStateLayout::from_architecture(metadata)
+                        .ok()
+                        .flatten()
+                })
+                .is_some(),
+            Some(_) => capability
+                .is_some_and(|entry| entry.metadata_validation.is_supported()),
+            None => false,
+        };
+        let (general_supported, general_reason) = match architecture.as_deref() {
+            Some(name) => match crate::support::ensure_forgecore_inference_supported(name) {
+                Ok(()) => (true, None),
+                Err(reason) => (false, Some(reason)),
+            },
+            None => (
+                false,
+                Some(
+                    "plan architecture metadata is unavailable; inference execution eligibility is unestablished"
+                        .to_string(),
+                ),
+            ),
+        };
+        let gpu_result = crate::gpu_execution::validate_gpu_execution_plan(
+            &self.plan,
+            self.gpu_execution_policy.as_ref(),
+        );
+        let gpu_supported = gpu_result.is_ok();
+        let bounded_supported = crate::bounded_cpu::validate_bounded_cpu_inference_plan(
+            &self.plan,
+            self.bounded_cpu_policy.as_ref(),
+        )
+        .is_ok();
+        let inference_execution_supported =
+            general_supported || bounded_supported || gpu_supported;
+        let tokenizer_contract = capability.map(|entry| entry.tokenizer.to_string());
+        let tokenizer_available = capability
+            .is_some_and(|entry| entry.forgecore_tokenizer.is_supported());
+        let capacity_stage = if general_supported {
+            "inference-execution-validated".to_string()
+        } else if gpu_supported {
+            "gpu-moe-execution-validated (partial-offload/expert-residency/single-sequence)".to_string()
+        } else if bounded_supported {
+            "bounded-cpu-inference-validated (greedy/single-sequence/file-backed)".to_string()
+        } else if tokenizer_available {
+            "metadata/load/context/tokenizer-validated; inference-execution-not-validated".to_string()
+        } else {
+            "metadata-validation-unestablished; execution-not-validated".to_string()
+        };
+        let mut notes = vec![
+            "GPU contract: partial CUDA layer offload with explicit actual-device-memory admission; CPU-resident layers remain file-backed".to_string(),
+            "routed experts are demanded by native MoE execution through the callbacks at ffn_moe_topk/ffn_moe_out; provider-owned async H2D jobs complete before registration/binding; no transfer/compute overlap is claimed".to_string(),
+            "single sequence, batch=1, ubatch=1, greedy generation; measured host/device residency and native placement readback are recorded after load/context".to_string(),
+            "safe stop: reject on admission, placement mismatch, exceeded observed native memory, transfer/registration/binding failure, non-finite logits or incomplete cleanup".to_string(),
+        ];
+        if gpu_supported && !general_supported {
+            notes.push(
+                "GPU/MoE execution is available only through the attached GpuExecutionPolicy contract; general/full-GPU execution is not promoted".to_string(),
+            );
+        }
+        if let Some(reason) = gpu_result.err() {
+            if !general_supported && !gpu_supported {
+                notes.push(format!("GPU execution unavailable: {reason}"));
+            }
+        }
+        if let Some(policy) = self.gpu_execution_policy.as_ref() {
+            notes.push(format!(
+                "GPU policy: safety_headroom_bytes={} expert_device_budget_bytes={} expert_host_cache_bytes={} expert_host_staging_bytes={} host_runtime_allowance_bytes={} context_compute_allowance_bytes={} max_pending_expert_transfers={} require_expert_residency={}",
+                policy.safety_headroom_bytes,
+                policy.expert_device_budget_bytes,
+                policy.expert_host_cache_bytes,
+                policy.expert_host_staging_bytes,
+                policy.host_runtime_allowance_bytes,
+                policy.context_compute_allowance_bytes,
+                policy.max_pending_expert_transfers,
+                policy.require_expert_residency
+            ));
+        }
+        GpuExecutionContract {
+            schema_version: 1,
+            architecture,
+            architecture_registered: capability.is_some(),
+            metadata_validation,
+            inference_execution_supported,
+            inference_execution_reason: if inference_execution_supported {
+                None
+            } else {
+                general_reason
+            },
+            capacity_stage,
+            policy: self.gpu_execution_policy.clone(),
+            execution_mode: format!("{:?}", self.plan.effective.execution_mode),
+            backend: self.plan.effective.backend.clone(),
+            device_id: self.plan.effective.device_id.clone(),
+            gpu_layers: self.plan.effective.gpu_layers,
+            load_mode: self.plan.effective.load_mode.clone(),
+            weight_repacking: self.plan.effective.weight_repacking,
+            context_tokens: self.plan.effective.context_tokens,
+            batch_tokens: self.plan.effective.batch_tokens,
+            ubatch_tokens: self.plan.effective.ubatch_tokens,
+            sequence_max: self.plan.effective.sequence_max,
+            threads: self.plan.effective.threads,
+            threads_batch: self.plan.effective.threads_batch,
+            kv_type_k: self.plan.effective.kv_type_k.clone(),
+            kv_type_v: self.plan.effective.kv_type_v.clone(),
+            flash_attn: self.plan.effective.flash_attn.clone(),
+            offload_kqv: self.plan.effective.offload_kqv,
+            op_offload: self.plan.effective.op_offload,
+            tokenizer_contract,
+            tokenizer_available,
+            explicit_token_input_available: true,
+            text_prompt_input_requires_validated_inference: !inference_execution_supported,
+            cooperative_cancellation_available: inference_execution_supported,
+            admission: self.gpu_execution_admission.clone(),
+            residency: self.current_gpu_execution_residency(),
+            notes,
+        }
+    }
+
+    pub fn current_gpu_execution_residency(&self) -> Option<GpuExecutionResidencyReport> {
+        let mut report = self.gpu_execution_residency.clone()?;
+        if let Some(bridge) = self.cuda_dynamic_expert_boundary.as_ref() {
+            report.dynamic_expert_stats =
+                serde_json::to_value(bridge.stats()).ok();
+        }
+        Some(report)
     }
 
     pub fn last_unload_report(&self) -> Option<&ServiceUnloadReport> {
@@ -2284,6 +2617,25 @@ impl InferenceService {
     /// Last post-load native tensor-residency verification for the bounded path.
     pub fn bounded_cpu_residency(&self) -> Option<&BoundedCpuResidencyReport> {
         self.bounded_cpu_residency.as_ref()
+    }
+
+    /// Attach the fail-closed GPU/MoE execution contract to this service.
+    pub fn with_gpu_execution(mut self, policy: GpuExecutionPolicy) -> Result<Self, ServiceError> {
+        policy.validate().map_err(ServiceError::Configuration)?;
+        self.gpu_execution_policy = Some(policy);
+        Ok(self)
+    }
+
+    pub fn gpu_execution_policy(&self) -> Option<&GpuExecutionPolicy> {
+        self.gpu_execution_policy.as_ref()
+    }
+
+    pub fn gpu_execution_admission(&self) -> Option<&GpuExecutionAdmissionDecision> {
+        self.gpu_execution_admission.as_ref()
+    }
+
+    pub fn gpu_execution_residency(&self) -> Option<&GpuExecutionResidencyReport> {
+        self.gpu_execution_residency.as_ref()
     }
 
     pub fn native_kv_state_cache(&self) -> Option<&Arc<NativeKvStateCache>> {
@@ -4957,6 +5309,8 @@ impl InferenceService {
         self.bounded_cpu_residency = None;
         self.bounded_cpu_requirements = None;
         self.bounded_cpu_model_profile = None;
+        self.gpu_execution_admission = None;
+        self.gpu_execution_residency = None;
         let path = PathBuf::from(&self.plan.model_path);
         if self.bounded_cpu_policy.is_some() {
             let mut conflicts = Vec::new();
@@ -4990,6 +5344,48 @@ impl InferenceService {
             if !conflicts.is_empty() {
                 return Err(ServiceError::Configuration(format!(
                     "bounded CPU contract cannot be combined with: {}",
+                    conflicts.join(", ")
+                )));
+            }
+        }
+        if self.gpu_execution_policy.is_some() {
+            if self.bounded_cpu_policy.is_some() {
+                return Err(ServiceError::Configuration(
+                    "cannot combine bounded CPU and GPU/MoE execution contracts on one service"
+                        .to_string(),
+                ));
+            }
+            let mut conflicts = Vec::new();
+            if self.draft_path.is_some() {
+                conflicts.push("speculative draft");
+            }
+            if self.cuda_paged_kv_config.is_some() {
+                conflicts.push("CUDA paged KV");
+            }
+            if self.native_kv_cache.is_some() {
+                conflicts.push("native KV snapshot cache");
+            }
+            if self.expert_boundary.is_some() {
+                conflicts.push("static expert boundary");
+            }
+            if self.dynamic_expert_boundary.is_some() {
+                conflicts.push("CPU dynamic expert streaming");
+            }
+            if self.cuda_dynamic_expert_boundary.is_some() {
+                conflicts.push("externally attached CUDA dynamic expert boundary");
+            }
+            if self.routing_options.is_some() {
+                conflicts.push("routing observation");
+            }
+            if !self.staging_request.layers.is_empty() || self.staging_request.auto {
+                conflicts.push("staged layers");
+            }
+            if !self.multi_device_ids.is_empty() {
+                conflicts.push("multi-device offload");
+            }
+            if !conflicts.is_empty() {
+                return Err(ServiceError::Configuration(format!(
+                    "GPU/MoE execution contract cannot be combined with: {}",
                     conflicts.join(", ")
                 )));
             }
@@ -5044,6 +5440,75 @@ impl InferenceService {
             self.bounded_cpu_admission = Some(decision);
             self.bounded_cpu_requirements = Some(requirements);
             self.bounded_cpu_model_profile = Some(profile);
+        }
+        let mut gpu_runtime_for_bridge: Option<R12GpuRuntime> = None;
+        if let Some(policy) = self.gpu_execution_policy.clone() {
+            let plan_result = validate_gpu_execution_plan(&self.plan, Some(&policy));
+            let mut device_memory = None;
+            match open_gpu_runtime_for_device(&self.plan.effective.device_id) {
+                Ok((runtime, selector)) => {
+                    match runtime.device_memory() {
+                        Ok(memory) => {
+                            device_memory = Some(GpuDeviceMemoryObservation {
+                                device_id: self.plan.effective.device_id.clone(),
+                                total_bytes: memory.total_bytes,
+                                free_bytes: memory.free_bytes,
+                                source: format!(
+                                    "forgeCORE R12 GPU runtime device_memory via selector '{selector}' (actual free at load admission)"
+                                ),
+                            });
+                        }
+                        Err(error) => {
+                            self.errors.push(format!(
+                                "GPU device memory observation failed: {error}"
+                            ));
+                        }
+                    }
+                    if plan_result.is_ok() {
+                        gpu_runtime_for_bridge = Some(runtime);
+                    }
+                }
+                Err(error) => {
+                    self.errors.push(format!(
+                        "GPU runtime open failed during admission: {error}"
+                    ));
+                }
+            }
+            let host_available = collect_machine_profile(&MachineProfileConfig::default())
+                .memory
+                .os_available_bytes
+                .as_ref()
+                .copied();
+            let decision = if let Err(error) = plan_result {
+                // Build a typed rejected decision through the same evaluator;
+                // structural failures reject before any native model work.
+                let mut decision = evaluate_gpu_execution_admission(
+                    &gguf,
+                    &self.plan,
+                    &policy,
+                    device_memory.as_ref(),
+                    host_available,
+                );
+                if decision.is_admitted() {
+                    decision = decision.with_rejection(
+                        GpuExecutionRejectionCode::InvalidPlan,
+                        error,
+                    );
+                }
+                decision
+            } else {
+                evaluate_gpu_execution_admission(
+                    &gguf,
+                    &self.plan,
+                    &policy,
+                    device_memory.as_ref(),
+                    host_available,
+                )
+            };
+            self.gpu_execution_admission = Some(decision.clone());
+            if !decision.is_admitted() {
+                return Err(ServiceError::GpuExecutionAdmissionRejected(Box::new(decision)));
+            }
         }
         let tokenizer = Tokenizer::from_gguf(&gguf).map_err(ServiceError::Tokenizer)?;
         if let Some(config) = self.cuda_paged_kv_config.as_ref() {
@@ -5298,6 +5763,210 @@ impl InferenceService {
                 )));
             }
         }
+        let mut gpu_dynamic_bridge: Option<Arc<CudaDynamicExpertBridge>> = None;
+        if let Some(decision) = self.gpu_execution_admission.clone() {
+            if decision.is_admitted() {
+                let metadata = model.metadata().clone();
+                let mut layer_devices = Vec::new();
+                for layer in 0..metadata.layer_count {
+                    layer_devices.push(
+                        model
+                            .layer_device_label(layer)
+                            .unwrap_or_else(|_| "unknown".to_string()),
+                    );
+                }
+                let expected_transformer = decision.offloaded_transformer_layers.len() as u32;
+                let mut mismatches = Vec::new();
+                if effective_gpu_layers != decision.requested_gpu_layers {
+                    mismatches.push(format!(
+                        "native effective_gpu_layers {} differs from admitted requested {}",
+                        effective_gpu_layers, decision.requested_gpu_layers
+                    ));
+                }
+                if metadata.gpu_transformer_layers != expected_transformer {
+                    mismatches.push(format!(
+                        "native gpu_transformer_layers {} differs from admitted offloaded transformer count {}",
+                        metadata.gpu_transformer_layers, expected_transformer
+                    ));
+                }
+                if metadata.cpu_transformer_layers
+                    != metadata.layer_count.saturating_sub(expected_transformer)
+                {
+                    mismatches.push(format!(
+                        "native cpu_transformer_layers {} differs from expected {}",
+                        metadata.cpu_transformer_layers,
+                        metadata.layer_count.saturating_sub(expected_transformer)
+                    ));
+                }
+                if metadata.output_device_type.eq_ignore_ascii_case("cpu") {
+                    mismatches.push(
+                        "native output layer is on CPU despite admitted GPU offload".to_string(),
+                    );
+                }
+                for layer in 0..metadata.layer_count {
+                    let label = layer_devices
+                        .get(layer as usize)
+                        .cloned()
+                        .unwrap_or_else(|| "unknown".to_string());
+                    let expected_gpu = decision.offloaded_transformer_layers.contains(&layer);
+                    let actual_gpu = label.to_ascii_lowercase().starts_with("gpu");
+                    if expected_gpu != actual_gpu {
+                        mismatches.push(format!(
+                            "layer {layer} device '{}' disagrees with admitted placement (expected {})",
+                            label,
+                            if expected_gpu { "gpu" } else { "cpu" }
+                        ));
+                    }
+                }
+                let model_breakdown = model
+                    .memory_breakdown()
+                    .map_err(|error| ServiceError::Execution(error.to_string()))?;
+                let (observed_model, observed_context, observed_compute, observed_host_compute) =
+                    observe_gpu_buffer_usage(&model_breakdown);
+                let observed_total = observed_model
+                    .saturating_add(observed_context)
+                    .saturating_add(observed_compute);
+                let admitted_operational = decision
+                    .projected_model_bytes
+                    .saturating_add(decision.projected_context_state_bytes)
+                    .saturating_add(decision.projected_compute_bytes);
+                if observed_total > admitted_operational {
+                    mismatches.push(format!(
+                        "post-load native GPU buffers {} bytes exceed admitted operational allowance {} bytes (model={} context={} compute={})",
+                        observed_total,
+                        admitted_operational,
+                        observed_model,
+                        observed_context,
+                        observed_compute
+                    ));
+                }
+                let mut residency = GpuExecutionResidencyReport {
+                    schema_version: crate::gpu_execution::GPU_EXECUTION_SCHEMA_VERSION,
+                    device_id: decision.device_id.clone(),
+                    requested_gpu_layers: decision.requested_gpu_layers,
+                    effective_gpu_layers,
+                    gpu_transformer_layers: Some(metadata.gpu_transformer_layers),
+                    cpu_transformer_layers: Some(metadata.cpu_transformer_layers),
+                    output_device_type: Some(metadata.output_device_type.clone()),
+                    layer_devices: layer_devices.clone(),
+                    observed_gpu_model_bytes: observed_model,
+                    observed_gpu_context_bytes: observed_context,
+                    observed_gpu_compute_bytes: observed_compute,
+                    observed_gpu_total_bytes: observed_total,
+                    observed_gpu_host_compute_bytes: observed_host_compute,
+                    admitted_projected_device_bytes: decision.projected_total_device_bytes,
+                    within_admission: Some(observed_total <= admitted_operational),
+                    dynamic_expert_stats: None,
+                    detail: vec![
+                        "post-load native buffer observation; context/compute buffers are verified again after context creation"
+                            .to_string(),
+                        format!(
+                            "admitted operational allowance {} bytes (model={} context_state={} compute={}) plus expert_device_budget={} and safety_headroom={}",
+                            admitted_operational,
+                            decision.projected_model_bytes,
+                            decision.projected_context_state_bytes,
+                            decision.projected_compute_bytes,
+                            decision.expert_device_budget_bytes,
+                            decision.safety_headroom_bytes
+                        ),
+                    ],
+                    sampled_at_unix_ms: crate::profiling::now_unix_ms(),
+                };
+                if !mismatches.is_empty() {
+                    let detail = mismatches.join("; ");
+                    let rejected = decision.with_rejection(
+                        GpuExecutionRejectionCode::NativePlacementMismatch,
+                        detail.clone(),
+                    );
+                    self.gpu_execution_admission = Some(rejected.clone());
+                    residency.detail.push(detail);
+                    self.gpu_execution_residency = Some(residency);
+                    return Err(ServiceError::GpuExecutionAdmissionRejected(Box::new(rejected)));
+                }
+                if decision.require_expert_residency && decision.routed_layer_count > 0 {
+                    let policy = self
+                        .gpu_execution_policy
+                        .clone()
+                        .ok_or_else(|| ServiceError::Configuration("GPU policy missing".to_string()))?;
+                    let runtime = gpu_runtime_for_bridge.as_ref().ok_or_else(|| {
+                        ServiceError::Execution(
+                            "GPU runtime unavailable for dynamic expert residency bridge".to_string(),
+                        )
+                    })?;
+                    let build = (|| -> Result<CudaDynamicExpertBridge, String> {
+                        let cache_config = ExpertCacheConfig {
+                            weight: WeightStreamingConfig {
+                                resident_capacity_bytes: policy.expert_host_cache_bytes,
+                                staging_bytes: policy
+                                    .expert_host_staging_bytes
+                                    .min(64 * 1024 * 1024)
+                                    .max(1),
+                            },
+                            prefetch: PrefetchConfig::demand_only(),
+                        };
+                        let host_budget = Arc::new(
+                            SharedMemoryBudget::new(
+                                policy
+                                    .expert_host_cache_bytes
+                                    .saturating_add(policy.expert_host_staging_bytes.saturating_mul(2)),
+                            )
+                            .map_err(|error| format!("host expert budget: {error}"))?,
+                        );
+                        let device_budget = Arc::new(
+                            DeviceMemoryBudget::new(
+                                format!(
+                                    "ramforge:gpu_moe:{}:{}",
+                                    self.plan.effective.device_id,
+                                    self.plan
+                                        .model_fingerprint
+                                        .clone()
+                                        .unwrap_or_else(|| "model".to_string())
+                                ),
+                                policy.expert_device_budget_bytes,
+                                0,
+                            )
+                            .map_err(|error| format!("device expert budget: {error}"))?,
+                        );
+                        let bridge = CudaDynamicExpertBridge::new_with_budgets(
+                            model_set.primary_path(),
+                            cache_config,
+                            host_budget,
+                            device_budget,
+                            runtime,
+                        )
+                        .map_err(|error| format!("construct dynamic expert bridge: {error}"))?;
+                        bridge
+                            .with_provider_async_transfers(ProviderExpertTransferPolicy {
+                                max_pending_jobs: policy.max_pending_expert_transfers as usize,
+                                max_staging_bytes: policy.expert_host_staging_bytes,
+                            })
+                            .map_err(|error| {
+                                format!("configure provider async expert transfers: {error}")
+                            })
+                    })();
+                    match build {
+                        Ok(bridge) => {
+                            residency.dynamic_expert_stats =
+                                serde_json::to_value(bridge.stats()).ok();
+                            gpu_dynamic_bridge = Some(Arc::new(bridge));
+                        }
+                        Err(detail) => {
+                            let rejected = decision.with_rejection(
+                                GpuExecutionRejectionCode::DynamicExpertSetupFailed,
+                                detail.clone(),
+                            );
+                            self.gpu_execution_admission = Some(rejected.clone());
+                            residency.detail.push(detail);
+                            self.gpu_execution_residency = Some(residency);
+                            return Err(ServiceError::GpuExecutionAdmissionRejected(Box::new(
+                                rejected,
+                            )));
+                        }
+                    }
+                }
+                self.gpu_execution_residency = Some(residency);
+            }
+        }
         if let Some(config) = self.cuda_paged_kv_config.as_ref() {
             let metadata = model.metadata();
             if metadata.cpu_transformer_layers != 0
@@ -5399,6 +6068,9 @@ impl InferenceService {
         };
         self.tokenizer = Some(tokenizer);
         self.provider_tokenizer_info = provider_tokenizer_info;
+        if let Some(bridge) = gpu_dynamic_bridge {
+            self.cuda_dynamic_expert_boundary = Some(bridge);
+        }
         self.model = Some(model);
         let model_bytes = self
             .model
@@ -5659,6 +6331,131 @@ impl InferenceService {
                     "install callback-scoped CUDA dynamic expert demand handler: {error}"
                 ))
             })?;
+        }
+        if let Some(decision) = self.gpu_execution_admission.clone() {
+            if decision.is_admitted() {
+                if decision.require_expert_residency && decision.routed_layer_count > 0 {
+                    let Some(bridge) = self.cuda_dynamic_expert_boundary.as_ref() else {
+                        drop(session);
+                        let rejected = decision.with_rejection(
+                            GpuExecutionRejectionCode::DynamicExpertSetupFailed,
+                            "GPU MoE policy requires dynamic expert residency but no bridge is attached"
+                                .to_string(),
+                        );
+                        self.gpu_execution_admission = Some(rejected.clone());
+                        return Err(ServiceError::GpuExecutionAdmissionRejected(Box::new(
+                            rejected,
+                        )));
+                    };
+                    if !bridge.provider_async_transfers_enabled() {
+                        drop(session);
+                        let rejected = decision.with_rejection(
+                            GpuExecutionRejectionCode::DynamicExpertSetupFailed,
+                            "GPU MoE policy requires provider async expert transfers but the bridge is not configured for them"
+                                .to_string(),
+                        );
+                        self.gpu_execution_admission = Some(rejected.clone());
+                        return Err(ServiceError::GpuExecutionAdmissionRejected(Box::new(
+                            rejected,
+                        )));
+                    }
+                }
+                let breakdown = session
+                    .memory_breakdown()
+                    .map_err(|error| ServiceError::Execution(error.to_string()))?;
+                let (observed_model, observed_context, observed_compute, observed_host_compute) =
+                    observe_gpu_buffer_usage(&breakdown);
+                let observed_total = observed_model
+                    .saturating_add(observed_context)
+                    .saturating_add(observed_compute);
+                let admitted_operational = decision
+                    .projected_model_bytes
+                    .saturating_add(decision.projected_context_state_bytes)
+                    .saturating_add(decision.projected_compute_bytes);
+                let within = observed_total <= admitted_operational;
+                let metadata = model.metadata().clone();
+                let mut layer_devices = Vec::new();
+                for layer in 0..metadata.layer_count {
+                    layer_devices.push(
+                        model
+                            .layer_device_label(layer)
+                            .unwrap_or_else(|_| "unknown".to_string()),
+                    );
+                }
+                let mut report = self.gpu_execution_residency.clone().unwrap_or_else(|| {
+                    GpuExecutionResidencyReport {
+                        schema_version: crate::gpu_execution::GPU_EXECUTION_SCHEMA_VERSION,
+                        device_id: decision.device_id.clone(),
+                        requested_gpu_layers: decision.requested_gpu_layers,
+                        effective_gpu_layers: metadata.effective_gpu_layers,
+                        gpu_transformer_layers: Some(metadata.gpu_transformer_layers),
+                        cpu_transformer_layers: Some(metadata.cpu_transformer_layers),
+                        output_device_type: Some(metadata.output_device_type.clone()),
+                        layer_devices: layer_devices.clone(),
+                        observed_gpu_model_bytes: 0,
+                        observed_gpu_context_bytes: 0,
+                        observed_gpu_compute_bytes: 0,
+                        observed_gpu_total_bytes: 0,
+                        observed_gpu_host_compute_bytes: 0,
+                        admitted_projected_device_bytes: decision.projected_total_device_bytes,
+                        within_admission: None,
+                        dynamic_expert_stats: None,
+                        detail: Vec::new(),
+                        sampled_at_unix_ms: None,
+                    }
+                });
+                report.effective_gpu_layers = metadata.effective_gpu_layers;
+                report.gpu_transformer_layers = Some(metadata.gpu_transformer_layers);
+                report.cpu_transformer_layers = Some(metadata.cpu_transformer_layers);
+                report.output_device_type = Some(metadata.output_device_type.clone());
+                report.layer_devices = layer_devices;
+                report.observed_gpu_model_bytes = observed_model;
+                report.observed_gpu_context_bytes = observed_context;
+                report.observed_gpu_compute_bytes = observed_compute;
+                report.observed_gpu_total_bytes = observed_total;
+                report.observed_gpu_host_compute_bytes = observed_host_compute;
+                report.admitted_projected_device_bytes = decision.projected_total_device_bytes;
+                report.within_admission = Some(within);
+                report.sampled_at_unix_ms = crate::profiling::now_unix_ms();
+                report.detail.push(format!(
+                    "post-context native GPU buffers: model={} context={} compute={} total={} admitted_operational={} within={} host_compute={}",
+                    observed_model,
+                    observed_context,
+                    observed_compute,
+                    observed_total,
+                    admitted_operational,
+                    within,
+                    observed_host_compute
+                ));
+                if let Some(bridge) = self.cuda_dynamic_expert_boundary.as_ref() {
+                    report.dynamic_expert_stats = serde_json::to_value(bridge.stats()).ok();
+                    if let Ok(evidence) = bridge.snapshot() {
+                        report.detail.push(format!(
+                            "dynamic expert bridge: provider_async={} device_budget_used={} device_budget_pending_release={} host_budget_used={} host_budget_available={}",
+                            bridge.provider_async_transfers_enabled(),
+                            evidence.device_budget.used_bytes,
+                            evidence.device_budget.pending_release_bytes,
+                            evidence.host_budget.used_bytes,
+                            evidence.host_budget.available_bytes,
+                        ));
+                    }
+                }
+                self.gpu_execution_residency = Some(report);
+                if !within {
+                    drop(session);
+                    let rejected = decision.with_rejection(
+                        GpuExecutionRejectionCode::NativeMemoryExceedsAdmission,
+                        format!(
+                            "observed native GPU buffers {} bytes exceed admitted operational allowance {} bytes",
+                            observed_total, admitted_operational
+                        ),
+                    );
+                    self.gpu_execution_admission = Some(rejected.clone());
+                    return Err(ServiceError::GpuExecutionAdmissionRejected(Box::new(
+                        rejected,
+                    )));
+                }
+            }
         }
         let effective_configuration = BoundedCpuEffectiveConfiguration {
             requested_context_tokens: self.plan.effective.context_tokens,
@@ -9735,6 +10532,7 @@ impl InferenceService {
     pub fn unload_with_report(&mut self) -> ServiceUnloadReport {
         let previous_state = self.state;
         let errors_before = self.errors.len();
+        let mut gpu_residency_before_unload = self.current_gpu_execution_residency();
         let context_lifetime = self
             .session
             .as_ref()
@@ -9796,6 +10594,35 @@ impl InferenceService {
         self.bounded_cpu_residency = None;
         self.bounded_cpu_requirements = None;
         self.bounded_cpu_model_profile = None;
+        if self.gpu_execution_policy.is_some() {
+            if let Some(bridge) = self.cuda_dynamic_expert_boundary.take() {
+                let stats = bridge.stats();
+                if let Some(report) = gpu_residency_before_unload.as_mut() {
+                    report.dynamic_expert_stats = serde_json::to_value(&stats).ok();
+                }
+                if stats.active_windows != 0
+                    || stats.pending_releases != 0
+                    || stats.device_bytes_outstanding != 0
+                    || stats.host_staging_bytes_outstanding != 0
+                    || stats.provider_async_staging_bytes_outstanding != 0
+                {
+                    self.errors.push(format!(
+                        "GPU dynamic expert bridge retained residual state after unload: active_windows={} pending_releases={} device_bytes_outstanding={} host_staging_bytes_outstanding={} provider_staging_outstanding={}",
+                        stats.active_windows,
+                        stats.pending_releases,
+                        stats.device_bytes_outstanding,
+                        stats.host_staging_bytes_outstanding,
+                        stats.provider_async_staging_bytes_outstanding
+                    ));
+                }
+                if let Err(error) = bridge.close() {
+                    self.errors
+                        .push(format!("close GPU dynamic expert bridge during unload: {error}"));
+                }
+            }
+        }
+        self.gpu_execution_admission = None;
+        self.gpu_execution_residency = None;
         self.state = ServiceState::Terminated;
 
         let mapping_after = if mapping_paths.is_empty() {
@@ -9842,6 +10669,7 @@ impl InferenceService {
                 "service ownership clearing and mapping removal are native lifecycle facts; process RSS/PSS include allocator, heap and process metadata retention until process exit".to_string(),
                 "no RSS baseline forcing or allocator trimming is performed".to_string(),
             ],
+            gpu_execution_residency_before_unload: gpu_residency_before_unload,
         };
         self.last_unload_report = Some(report.clone());
         report
@@ -10737,6 +11565,108 @@ mod tests {
             sample_generation_token(&Sampler::greedy(), &[-1.0, 3.0, 2.0]).unwrap(),
             1
         );
+    }
+
+    fn gpu_moe_plan() -> RuntimePlan {
+        let mut plan = n3_plan();
+        plan.effective.execution_mode = crate::runtime_plan::ExecutionMode::Hybrid;
+        plan.effective.backend = "cuda".to_string();
+        plan.effective.device_id = "cuda:0".to_string();
+        plan.effective.gpu_layers = 4;
+        plan.requested_gpu_layers = Some(4);
+        plan.effective.load_mode = "mmap-no-prefetch".to_string();
+        plan.effective.weight_repacking = false;
+        plan.effective.batch_tokens = 1;
+        plan.effective.ubatch_tokens = 1;
+        plan.effective.sequence_max = 1;
+        plan.effective.kv_unified = false;
+        plan.effective.offload_kqv = true;
+        plan.effective.op_offload = false;
+        plan
+    }
+
+    #[test]
+    fn generic_gpu_moe_gate_uses_capability_policy_and_plan_not_target_identity() {
+        let plan = gpu_moe_plan();
+        let service = InferenceService::new(plan.clone())
+            .expect("service")
+            .with_gpu_execution(crate::gpu_execution::GpuExecutionPolicy::default())
+            .expect("policy");
+        let capabilities = service.capabilities();
+        assert!(capabilities.inference_execution_supported);
+        assert!(capabilities.gpu_inference_supported);
+        assert!(capabilities.gpu_inference_reason.is_none());
+        assert!(!capabilities.bounded_cpu_inference_supported);
+        assert!(capabilities
+            .notes
+            .iter()
+            .any(|note| note.contains("GPU/MoE contract")));
+        let contract = service.gpu_execution_service_contract();
+        assert!(contract.inference_execution_supported);
+        assert!(contract
+            .capacity_stage
+            .contains("gpu-moe-execution-validated"));
+        assert!(contract.policy.is_some());
+        let options = GenerationOptions {
+            prompt: "hi".to_string(),
+            max_tokens: 2,
+            temperature: 0.0,
+            top_k: None,
+            top_p: None,
+        };
+        assert!(service
+            .generation_gate(
+                N3ExperimentInputMode::TextPromptStreaming,
+                Some(1),
+                &options
+            )
+            .is_ok());
+        let mut non_greedy = options.clone();
+        non_greedy.temperature = 0.5;
+        assert!(matches!(
+            service.generation_gate(
+                N3ExperimentInputMode::TextPromptStreaming,
+                Some(1),
+                &non_greedy
+            ),
+            Err(ServiceError::Configuration(_))
+        ));
+        assert!(matches!(
+            service.generation_gate(
+                N3ExperimentInputMode::TextPromptStreaming,
+                Some(64),
+                &options
+            ),
+            Err(ServiceError::Configuration(_))
+        ));
+        // Without the explicit policy, the GPU-only architecture stays closed.
+        let no_policy = InferenceService::new(plan.clone()).expect("service");
+        assert!(!no_policy.capabilities().inference_execution_supported);
+        assert!(!no_policy.capabilities().gpu_inference_supported);
+        assert!(matches!(
+            no_policy.generation_gate(
+                N3ExperimentInputMode::TextPromptStreaming,
+                Some(1),
+                &options
+            ),
+            Err(ServiceError::UnsupportedExecution(_))
+        ));
+        // Plan-level violations fail the GPU contract even with a policy.
+        let mut repacked = plan.clone();
+        repacked.effective.weight_repacking = true;
+        let repacked = InferenceService::new(repacked)
+            .expect("service")
+            .with_gpu_execution(crate::gpu_execution::GpuExecutionPolicy::default())
+            .expect("policy");
+        assert!(!repacked.capabilities().gpu_inference_supported);
+        let mut wide = plan;
+        wide.effective.batch_tokens = 2;
+        wide.effective.ubatch_tokens = 2;
+        let wide = InferenceService::new(wide)
+            .expect("service")
+            .with_gpu_execution(crate::gpu_execution::GpuExecutionPolicy::default())
+            .expect("policy");
+        assert!(!wide.capabilities().gpu_inference_supported);
     }
 
     fn n3_plan() -> RuntimePlan {

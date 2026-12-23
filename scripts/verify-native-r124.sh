@@ -1,7 +1,7 @@
 #!/usr/bin/env sh
 # Verify that a native llama.cpp/ggml tree matches the pinned forgeCORE
 # 14-patch / 30-file build required by RAMforge's forge-core dependency
-# (public forgeCORE revision 666ffa94cb2043abd0a2c8a6b218227559b83c01;
+# (public forgeCORE revision 391c627ca38f6f36b7b7358f69924686a5809206;
 # forgeCORE 14-patch/30-file manifest SHA-256 c6a3ac772b6828d941c0095bb9c30700a15397338966987d911af40b3866aa9c).
 # The file name is retained for compatibility with existing evidence scripts.
 #

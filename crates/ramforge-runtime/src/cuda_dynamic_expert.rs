@@ -24,7 +24,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use forge_core::{
     DType, ExpertDemandRequest, ExpertFallbackObservation, ExpertReleaseRequest,
     ExpertWindowOutcome, GpuBuffer, GpuExpertBufferDescriptor, GpuExpertDemandExecution,
-    GpuExpertDemandHandler, GpuExpertUploadReport, GpuMemoryAccess, NativeStreamingPlacement,
+    GpuExpertDemandHandler, GpuExpertDemandTransferReport, GpuExpertPendingUpload,
+    GpuExpertUploadReport, GpuMemoryAccess, NativeStreamingPlacement,
     NativeStreamingReleaseCompletion, NativeStreamingResourceRef,
     CUDA_EXPERT_DEMAND_STREAMING_CONTRACT_VERSION,
 };
@@ -133,6 +134,30 @@ impl From<ExpertFallbackObservation> for CudaExpertFallbackObservationSnapshot {
     }
 }
 
+/// Policy for provider-owned asynchronous H2D expert transfer jobs used by
+/// callback-scoped expert residency.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProviderExpertTransferPolicy {
+    pub max_pending_jobs: usize,
+    pub max_staging_bytes: u64,
+}
+
+impl ProviderExpertTransferPolicy {
+    pub fn validate(&self) -> Result<(), CudaDynamicExpertError> {
+        if self.max_pending_jobs == 0 || self.max_pending_jobs > 64 {
+            return Err(CudaDynamicExpertError::Invalid(
+                "provider expert transfer max_pending_jobs must be in 1..=64".to_string(),
+            ));
+        }
+        if self.max_staging_bytes == 0 {
+            return Err(CudaDynamicExpertError::Invalid(
+                "provider expert transfer max_staging_bytes must be non-zero".to_string(),
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// Bounded callback-scoped CUDA dynamic-expert counters.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CudaDynamicExpertStats {
@@ -192,6 +217,32 @@ pub struct CudaDynamicExpertStats {
     pub injected_stale_binding_layer: Option<u32>,
     pub corrupt_layer: Option<u32>,
     pub max_experts_per_tensor: Option<u32>,
+    #[serde(default)]
+    pub provider_async_transfers_enabled: bool,
+    #[serde(default)]
+    pub provider_async_submitted_jobs: u64,
+    #[serde(default)]
+    pub provider_async_completed_jobs: u64,
+    #[serde(default)]
+    pub provider_async_failed_jobs: u64,
+    #[serde(default)]
+    pub provider_async_submitted_bytes: u64,
+    #[serde(default)]
+    pub provider_async_completed_bytes: u64,
+    #[serde(default)]
+    pub provider_async_staging_bytes_outstanding: u64,
+    #[serde(default)]
+    pub provider_async_staging_bytes_peak: u64,
+    #[serde(default)]
+    pub provider_async_max_pending_observed: u64,
+    #[serde(default)]
+    pub provider_async_publication_groups_completed: u64,
+    #[serde(default)]
+    pub provider_async_publication_failures: u64,
+    #[serde(default)]
+    pub provider_async_max_pending_jobs_limit: u64,
+    #[serde(default)]
+    pub provider_async_max_staging_bytes_limit: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -212,6 +263,10 @@ pub struct CudaDynamicExpertResourceReport {
     pub upload_stream_wait_ns: u64,
     pub host_staging_bytes: u64,
     pub released: bool,
+    #[serde(default)]
+    pub transfer_path: String,
+    #[serde(default)]
+    pub provider_job_id: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -240,6 +295,20 @@ pub struct CudaDynamicExpertWindowReport {
     pub active_windows_after: u64,
     pub cleanup_ok: bool,
     pub error: Option<String>,
+    #[serde(default)]
+    pub transfer_path: String,
+    #[serde(default)]
+    pub provider_jobs_submitted: u64,
+    #[serde(default)]
+    pub provider_jobs_completed: u64,
+    #[serde(default)]
+    pub provider_bytes: u64,
+    #[serde(default)]
+    pub provider_staging_bytes: u64,
+    #[serde(default)]
+    pub provider_wait_ns_total: u64,
+    #[serde(default)]
+    pub provider_publication_ready: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -471,9 +540,12 @@ struct ActiveCudaResource {
     committed: bool,
     bound: bool,
     released: bool,
+    registered: bool,
     owner: Option<GpuBuffer>,
     upload_stream_wait_ns: u64,
     host_staging_bytes: u64,
+    transfer_path: String,
+    provider_job_id: Option<u64>,
 }
 
 struct PendingCudaRelease {
@@ -494,6 +566,13 @@ struct ActiveCudaWindow {
     n_tokens: u32,
     resources: Vec<ActiveCudaResource>,
     upload_reports: Vec<GpuExpertUploadReport>,
+    transfer_path: String,
+    provider_jobs_submitted: u64,
+    provider_jobs_completed: u64,
+    provider_bytes: u64,
+    provider_staging_bytes: u64,
+    provider_wait_ns: u64,
+    provider_publication_ready: bool,
 }
 
 struct CudaDynamicExpertHandler {
@@ -507,6 +586,7 @@ struct CudaDynamicExpertHandler {
     /// means no placement filter (legacy/test handler used directly). CPU
     /// layers stay on native model storage and are reported as fallback.
     gpu_layers: Option<Arc<BTreeSet<u32>>>,
+    provider_transfer_policy: Option<ProviderExpertTransferPolicy>,
     active: HashMap<u64, ActiveCudaWindow>,
     skipped_cpu_windows: HashMap<u64, u32>,
     binding_generation: u64,
@@ -581,6 +661,47 @@ impl CudaDynamicExpertHandler {
         resource: &mut ActiveCudaResource,
     ) -> Result<(), String> {
         if resource.released {
+            return Ok(());
+        }
+        if !resource.registered {
+            let mut owner = resource.owner.take().ok_or_else(|| {
+                format!(
+                    "unregistered callback resource {} has no live owner",
+                    resource.resource_id
+                )
+            })?;
+            if let Err(error) = owner.release() {
+                resource.owner = Some(owner);
+                return Err(format!(
+                    "release unregistered callback owner {}: {error}",
+                    resource.resource_id
+                ));
+            }
+            if resource.committed {
+                self.device_budget
+                    .finalize_release(resource.reservation_id)
+                    .map_err(|error| format!("finalize device reservation: {error}"))?;
+                if let Ok(mut state) = lock_shared(&self.shared) {
+                    state.stats.device_bytes_released_total =
+                        state.stats.device_bytes_released_total.saturating_add(resource.slice_bytes);
+                    state.stats.device_bytes_outstanding =
+                        state.stats.device_bytes_outstanding.saturating_sub(resource.slice_bytes);
+                    state.stats.releases_finalized_total =
+                        state.stats.releases_finalized_total.saturating_add(1);
+                }
+            } else {
+                cancel_device_reservation(
+                    &self.shared,
+                    &self.device_budget,
+                    resource.reservation_id,
+                    resource.slice_bytes,
+                )?;
+            }
+            resource.released = true;
+            if let Ok(mut state) = lock_shared(&self.shared) {
+                state.stats.resources_released_total =
+                    state.stats.resources_released_total.saturating_add(1);
+            }
             return Ok(());
         }
         if resource.bound {
@@ -845,6 +966,13 @@ fn finalize_destroyed_resource(
 struct BuildSummary {
     upload_reports: Vec<GpuExpertUploadReport>,
     bound_experts: Vec<u32>,
+    transfer_path: String,
+    provider_jobs_submitted: u64,
+    provider_jobs_completed: u64,
+    provider_bytes: u64,
+    provider_staging_bytes: u64,
+    provider_wait_ns: u64,
+    provider_publication_ready: bool,
 }
 
 impl CudaDynamicExpertHandler {
@@ -857,6 +985,17 @@ impl CudaDynamicExpertHandler {
         injected_after_bind: bool,
         injected_stale_binding: bool,
     ) -> Result<(ExpertWindowToken, ExpertWindowReport, Vec<ActiveCudaResource>, BuildSummary), String> {
+        if let Some(policy) = self.provider_transfer_policy {
+            return self.build_window_resources_provider_async(
+                execution,
+                request,
+                bound_expert_limit,
+                corrupt,
+                injected_after_bind,
+                injected_stale_binding,
+                policy,
+            );
+        }
         let tensors = self
             .tensors_by_layer
             .get(&request.layer)
@@ -1182,9 +1321,12 @@ impl CudaDynamicExpertHandler {
                         committed: false,
                         bound: false,
                         released: false,
+                        registered: true,
                         owner: Some(owner),
                         upload_stream_wait_ns: upload.stream_wait_ns,
                         host_staging_bytes: upload.host_staging_bytes,
+                        transfer_path: "synchronous_forge_demand_upload".to_string(),
+                        provider_job_id: None,
                     };
                     let observation_error = if observation.kind
                         != forge_core::StreamingResourceKind::Expert
@@ -1332,6 +1474,657 @@ impl CudaDynamicExpertHandler {
         let summary = BuildSummary {
             upload_reports,
             bound_experts: actual_bound_experts,
+            transfer_path: "synchronous_forge_demand_upload".to_string(),
+            provider_jobs_submitted: 0,
+            provider_jobs_completed: 0,
+            provider_bytes: 0,
+            provider_staging_bytes: 0,
+            provider_wait_ns: 0,
+            provider_publication_ready: true,
+        };
+        Ok((token, cache_window, resources, summary))
+    }
+}
+
+
+#[derive(Debug, Default)]
+struct ProviderWindowTotals {
+    jobs_submitted: u64,
+    jobs_completed: u64,
+    bytes: u64,
+    staging_bytes: u64,
+    wait_ns: u64,
+}
+
+#[allow(clippy::too_many_arguments)]
+impl CudaDynamicExpertHandler {
+    fn complete_provider_upload(
+        &self,
+        execution: &mut GpuExpertDemandExecution<'_>,
+        resource: &mut ActiveCudaResource,
+        upload: GpuExpertPendingUpload,
+        staging_name: Option<String>,
+        staging_outstanding: &mut u64,
+    ) -> Result<(), String> {
+        let slice_bytes = resource.slice_bytes;
+        let wait_result = upload.wait();
+        if let Some(staging_name) = staging_name {
+            let released = release_host_staging(&self.shared, &self.host_budget, &staging_name);
+            if let Ok(bytes) = released {
+                *staging_outstanding = staging_outstanding.saturating_sub(bytes);
+            } else if let Err(error) = released {
+                if wait_result.is_ok() {
+                    return Err(error);
+                }
+            }
+            if let Ok(mut state) = lock_shared(&self.shared) {
+                state.stats.provider_async_staging_bytes_outstanding = *staging_outstanding;
+            }
+        }
+        let report: GpuExpertDemandTransferReport = match wait_result {
+            Ok(report) => report,
+            Err(error) => {
+                if let Ok(mut state) = lock_shared(&self.shared) {
+                    state.stats.provider_async_failed_jobs =
+                        state.stats.provider_async_failed_jobs.saturating_add(1);
+                    state.stats.provider_async_publication_failures = state
+                        .stats
+                        .provider_async_publication_failures
+                        .saturating_add(1);
+                    state.stats.last_error = Some(format!(
+                        "provider async H2D upload failed for {} expert {} layer {}: {error}",
+                        resource.tensor_name, resource.expert, resource.layer
+                    ));
+                }
+                return Err(format!(
+                    "provider async H2D upload failed for {} expert {} layer {}: {error}",
+                    resource.tensor_name, resource.expert, resource.layer
+                ));
+            }
+        };
+        if report.contract_version != forge_core::GPU_EXPERT_TRANSFER_CONTRACT_VERSION
+            || report.device != execution.device()
+            || report.offset != 0
+            || report.byte_length != slice_bytes
+            || report.host_staging_bytes != slice_bytes
+            || report.job_id.job_id == 0
+            || report.source_retained
+            || report.destination_retained
+            || !report.retentions_released
+        {
+            if let Ok(mut state) = lock_shared(&self.shared) {
+                state.stats.provider_async_failed_jobs =
+                    state.stats.provider_async_failed_jobs.saturating_add(1);
+                state.stats.provider_async_publication_failures = state
+                    .stats
+                    .provider_async_publication_failures
+                    .saturating_add(1);
+                state.stats.last_error = Some(format!(
+                    "provider async H2D upload report mismatch for {} expert {} layer {}",
+                    resource.tensor_name, resource.expert, resource.layer
+                ));
+            }
+            return Err(format!(
+                "provider async H2D upload report mismatch for {} expert {} layer {}",
+                resource.tensor_name, resource.expert, resource.layer
+            ));
+        }
+        resource.upload_stream_wait_ns = report.wait_ns;
+        resource.host_staging_bytes = report.host_staging_bytes;
+        resource.provider_job_id = Some(report.job_id.job_id);
+        if let Ok(mut state) = lock_shared(&self.shared) {
+            let stats = &mut state.stats;
+            stats.provider_async_completed_jobs =
+                stats.provider_async_completed_jobs.saturating_add(1);
+            stats.provider_async_completed_bytes = stats
+                .provider_async_completed_bytes
+                .saturating_add(report.byte_length);
+        }
+        Ok(())
+    }
+
+    fn build_window_resources_provider_async(
+        &mut self,
+        execution: &mut GpuExpertDemandExecution<'_>,
+        request: &ExpertDemandRequest,
+        bound_expert_limit: Option<usize>,
+        corrupt: bool,
+        injected_after_bind: bool,
+        injected_stale_binding: bool,
+        policy: ProviderExpertTransferPolicy,
+    ) -> Result<(ExpertWindowToken, ExpertWindowReport, Vec<ActiveCudaResource>, BuildSummary), String> {
+        policy.validate().map_err(|error| error.to_string())?;
+        let tensors = self
+            .tensors_by_layer
+            .get(&request.layer)
+            .cloned()
+            .ok_or_else(|| format!("no routed expert tensors for layer {}", request.layer))?;
+        if request.unique_experts.is_empty() {
+            return Err(format!("demand for layer {} selected no unique experts", request.layer));
+        }
+        let n_expert = tensors
+            .first()
+            .map(|tensor| tensor.n_expert)
+            .ok_or_else(|| format!("layer {} has no routed metadata", request.layer))?;
+        for expert in &request.unique_experts {
+            if *expert >= n_expert {
+                return Err(format!(
+                    "demand for layer {} selected expert {} outside n_expert {}",
+                    request.layer, expert, n_expert
+                ));
+            }
+        }
+        let effective_limit = bound_expert_limit
+            .unwrap_or(request.unique_experts.len())
+            .min(request.unique_experts.len());
+        if effective_limit == 0 {
+            return Err(format!(
+                "RAMforge CUDA demand policy bound zero experts for layer {}",
+                request.layer
+            ));
+        }
+        let bound_experts = request.unique_experts[..effective_limit].to_vec();
+        let bound_set: BTreeSet<u32> = bound_experts.iter().copied().collect();
+        let demand = ExpertDemand::new(
+            request.layer,
+            request.unique_experts.clone(),
+            DemandProvenance::NativeRoutingObservation,
+        )
+        .with_source(format!(
+            "callback-cuda-demand-provider-async execution={} layer={} tokens={} selected={}",
+            request.execution_generation,
+            request.layer,
+            request.n_tokens,
+            request.selected_experts.len()
+        ));
+        let loaded = if self.manager.has_async_runtime() {
+            self.manager
+                .begin_expert_window_async_detailed(demand)
+                .map(|load| (load.token, Some(load.completions)))
+        } else {
+            self.manager
+                .begin_expert_window(&self.source, &self.host_budget, demand)
+                .map(|token| (token, None))
+        };
+        let (token, _completions) = loaded
+            .map_err(|error| format!("RAMforge CUDA demand cache window failed for layer {}: {error}", request.layer))?;
+        let cache_window = token.report.clone();
+
+        struct PreparedSegment {
+            meta: RoutedTensorMeta,
+            expert: u32,
+            data: Vec<u8>,
+        }
+        let mut prepared = Vec::new();
+        for expert_id in token.experts.iter() {
+            if !bound_set.contains(&expert_id.expert) {
+                continue;
+            }
+            let segments = self
+                .manager
+                .resident_segments(&expert_id.weight_unit())
+                .map_err(|error| {
+                    format!(
+                        "read resident segments for layer {} expert {}: {error}",
+                        request.layer, expert_id.expert
+                    )
+                })?
+                .ok_or_else(|| {
+                    format!(
+                        "resident segments missing for layer {} expert {}",
+                        request.layer, expert_id.expert
+                    )
+                })?;
+            let mut seen_tensors = BTreeSet::new();
+            for segment in segments {
+                if !seen_tensors.insert(segment.tensor_name.clone()) {
+                    return Err(format!(
+                        "duplicate resident tensor segment {} for layer {} expert {}",
+                        segment.tensor_name, request.layer, expert_id.expert
+                    ));
+                }
+                let meta = tensors
+                    .iter()
+                    .find(|tensor| tensor.name == segment.tensor_name)
+                    .ok_or_else(|| {
+                        format!(
+                            "resident segment tensor {} is not a routed tensor of layer {}",
+                            segment.tensor_name, request.layer
+                        )
+                    })?;
+                if segment.bytes == 0 || segment.data.len() as u64 != segment.bytes {
+                    return Err(format!(
+                        "resident segment {} for expert {} has inconsistent length {} vs {}",
+                        segment.tensor_name,
+                        expert_id.expert,
+                        segment.data.len(),
+                        segment.bytes
+                    ));
+                }
+                if segment.bytes != meta.slice_bytes {
+                    return Err(format!(
+                        "resident segment {} bytes {} mismatch routed metadata bytes {}",
+                        segment.tensor_name, segment.bytes, meta.slice_bytes
+                    ));
+                }
+                let data = if corrupt {
+                    if meta.dtype == DType::F32 {
+                        let unit = 0.5f32.to_ne_bytes();
+                        let len = segment.data.len();
+                        let mut bytes = Vec::with_capacity(len);
+                        while bytes.len() < len {
+                            bytes.extend_from_slice(&unit);
+                        }
+                        bytes.truncate(len);
+                        bytes
+                    } else {
+                        vec![0u8; segment.data.len()]
+                    }
+                } else {
+                    segment.data
+                };
+                prepared.push(PreparedSegment {
+                    meta: meta.clone(),
+                    expert: expert_id.expert,
+                    data,
+                });
+            }
+            let expected_tensors: BTreeSet<&str> = tensors.iter().map(|tensor| tensor.name.as_str()).collect();
+            let seen_refs: BTreeSet<&str> = seen_tensors.iter().map(String::as_str).collect();
+            if expected_tensors != seen_refs {
+                return Err(format!(
+                    "resident segments for layer {} expert {} cover {:?}, expected {:?}",
+                    request.layer, expert_id.expert, seen_refs, expected_tensors
+                ));
+            }
+        }
+        for item in &prepared {
+            if item.meta.slice_bytes > policy.max_staging_bytes {
+                return Err(format!(
+                    "provider expert transfer slice {} bytes for {} exceeds policy max_staging_bytes {}",
+                    item.meta.slice_bytes, item.meta.name, policy.max_staging_bytes
+                ));
+            }
+        }
+
+        let device_index = execution.device().index();
+        let mut resources: Vec<ActiveCudaResource> = Vec::new();
+        let mut pending: Vec<Option<GpuExpertPendingUpload>> = Vec::new();
+        let mut staging_names: Vec<Option<String>> = Vec::new();
+        let mut totals = ProviderWindowTotals::default();
+        let mut staging_outstanding = 0u64;
+        // Disjoint borrow helper: pending/staging/resources are indexed together.
+        let mut publication_ready = false;
+
+        let prepare_result: Result<(), String> = (|| {
+            for item in prepared {
+                while pending.iter().filter(|slot| slot.is_some()).count() >= policy.max_pending_jobs
+                    || staging_outstanding.saturating_add(item.meta.slice_bytes) > policy.max_staging_bytes
+                {
+                    let Some(index) = pending.iter().position(|slot| slot.is_some()) else {
+                        break;
+                    };
+                    let upload = pending[index].take().expect("pending upload");
+                    let staging_name = staging_names[index].take();
+                    let resource = resources.get_mut(index).expect("resource index");
+                    self.complete_provider_upload(
+                        execution,
+                        resource,
+                        upload,
+                        staging_name,
+                        &mut staging_outstanding,
+                    )?;
+                    if let Ok(mut state) = lock_shared(&self.shared) {
+                        state.stats.provider_async_staging_bytes_outstanding =
+                            staging_outstanding;
+                    }
+                }
+                let slice_bytes = item.meta.slice_bytes;
+                let resource_id = NEXT_CUDA_DEMAND_RESOURCE_ID.fetch_add(1, Ordering::Relaxed);
+                let resource_generation = 1u64;
+                let budget_name = format!(
+                    "cuda_demand_provider:gpu:{device_index}:resource:{resource_id}:{}:{}",
+                    item.meta.name, item.expert
+                );
+                let reservation_id = reserve_device_budget(
+                    &self.shared,
+                    &self.device_budget,
+                    &budget_name,
+                    slice_bytes,
+                )?;
+                let staging_name = format!("cuda_demand_provider:staging:resource:{resource_id}");
+                if let Err(error) = reserve_host_staging(
+                    &self.shared,
+                    &self.host_budget,
+                    &staging_name,
+                    slice_bytes,
+                ) {
+                    let _ = cancel_device_reservation(
+                        &self.shared,
+                        &self.device_budget,
+                        reservation_id,
+                        slice_bytes,
+                    );
+                    return Err(error);
+                }
+                let mut owner = match execution.allocate_device_buffer(slice_bytes) {
+                    Ok(owner) => owner,
+                    Err(error) => {
+                        let _ = release_host_staging(&self.shared, &self.host_budget, &staging_name);
+                        let _ = cancel_device_reservation(
+                            &self.shared,
+                            &self.device_budget,
+                            reservation_id,
+                            slice_bytes,
+                        );
+                        return Err(format!(
+                            "provider allocate device buffer for {} expert {}: {error}",
+                            item.meta.name, item.expert
+                        ));
+                    }
+                };
+                let upload_result = execution.submit_provider_expert_upload(&owner, 0, &item.data);
+                let upload = match upload_result {
+                    Ok(upload) => upload,
+                    Err(error) => {
+                        let _ = owner.release();
+                        let _ = release_host_staging(&self.shared, &self.host_budget, &staging_name);
+                        let _ = cancel_device_reservation(
+                            &self.shared,
+                            &self.device_budget,
+                            reservation_id,
+                            slice_bytes,
+                        );
+                        if let Ok(mut state) = lock_shared(&self.shared) {
+                            state.stats.provider_async_failed_jobs =
+                                state.stats.provider_async_failed_jobs.saturating_add(1);
+                            state.stats.provider_async_publication_failures = state
+                                .stats
+                                .provider_async_publication_failures
+                                .saturating_add(1);
+                        }
+                        return Err(format!(
+                            "provider submit async H2D upload for {} expert {}: {error}",
+                            item.meta.name, item.expert
+                        ));
+                    }
+                };
+                totals.jobs_submitted = totals.jobs_submitted.saturating_add(1);
+                staging_outstanding = staging_outstanding.saturating_add(slice_bytes);
+                resources.push(ActiveCudaResource {
+                    resource_id,
+                    resource_generation,
+                    binding_generation: 0,
+                    tensor_name: item.meta.name.clone(),
+                    layer: item.meta.layer,
+                    expert: item.expert,
+                    slice_bytes,
+                    reservation_id,
+                    committed: false,
+                    bound: false,
+                    released: false,
+                    registered: false,
+                    owner: Some(owner),
+                    upload_stream_wait_ns: 0,
+                    host_staging_bytes: 0,
+                    transfer_path: "provider_async_h2d_job".to_string(),
+                    provider_job_id: None,
+                });
+                pending.push(Some(upload));
+                staging_names.push(Some(staging_name));
+                if let Ok(mut state) = lock_shared(&self.shared) {
+                    let stats = &mut state.stats;
+                    stats.provider_async_transfers_enabled = true;
+                    stats.provider_async_submitted_jobs =
+                        stats.provider_async_submitted_jobs.saturating_add(1);
+                    stats.provider_async_submitted_bytes =
+                        stats.provider_async_submitted_bytes.saturating_add(slice_bytes);
+                    stats.provider_async_staging_bytes_outstanding = staging_outstanding;
+                    stats.provider_async_staging_bytes_peak = stats
+                        .provider_async_staging_bytes_peak
+                        .max(staging_outstanding);
+                    stats.provider_async_max_pending_observed = stats
+                        .provider_async_max_pending_observed
+                        .max(pending.iter().filter(|slot| slot.is_some()).count() as u64);
+                }
+            }
+            // Explicit completion boundary: every provider job must complete
+            // before any resource may be registered or published.
+            while let Some(index) = pending.iter().position(|slot| slot.is_some()) {
+                let upload = pending[index].take().expect("pending upload");
+                let staging_name = staging_names[index].take();
+                let resource = resources.get_mut(index).expect("resource index");
+                self.complete_provider_upload(
+                    execution,
+                    resource,
+                    upload,
+                    staging_name,
+                    &mut staging_outstanding,
+                )?;
+            }
+            if let Ok(mut state) = lock_shared(&self.shared) {
+                state.stats.provider_async_staging_bytes_outstanding = staging_outstanding;
+            }
+            publication_ready = true;
+
+            // Registration/publication: only after all transfers completed.
+            for index in 0..resources.len() {
+                let (meta_name, expert, layer, n_expert, dtype, shape, slice_bytes) = {
+                    let resource = &resources[index];
+                    let meta = tensors
+                        .iter()
+                        .find(|meta| meta.name == resource.tensor_name)
+                        .ok_or_else(|| {
+                            format!(
+                                "provider resource tensor {} missing routed metadata",
+                                resource.tensor_name
+                            )
+                        })?;
+                    (
+                        meta.name.clone(),
+                        resource.expert,
+                        resource.layer,
+                        meta.n_expert,
+                        meta.dtype,
+                        meta.shape,
+                        resource.slice_bytes,
+                    )
+                };
+                let owner = resources[index]
+                    .owner
+                    .as_ref()
+                    .ok_or_else(|| format!("provider resource {} has no owner", resources[index].resource_id))?;
+                let view = match owner.device_view(0, slice_bytes, GpuMemoryAccess::ReadOnly) {
+                    Ok(view) => view,
+                    Err(error) => {
+                        return Err(format!(
+                            "provider device view for {} expert {}: {error}",
+                            meta_name, expert
+                        ))
+                    }
+                };
+                let descriptor = GpuExpertBufferDescriptor::new(
+                    resources[index].resource_id,
+                    resources[index].resource_generation,
+                    &meta_name,
+                    layer,
+                    expert,
+                    n_expert,
+                    dtype,
+                    shape,
+                );
+                let observation = match execution.register_expert_buffer(view, descriptor) {
+                    Ok(observation) => observation,
+                    Err(error) => {
+                        return Err(format!(
+                            "provider register external CUDA expert {} expert {}: {error}",
+                            meta_name, expert
+                        ))
+                    }
+                };
+                if observation.kind != forge_core::StreamingResourceKind::Expert
+                    || observation.placement != NativeStreamingPlacement::ExternalDevice
+                    || observation.device != Some(execution.device())
+                    || !observation.immutable
+                    || observation.byte_size != slice_bytes
+                    || observation.copied_bytes != 0
+                    || !observation.direct_pointer_binding_verified
+                    || observation.tensor_name.as_deref() != Some(meta_name.as_str())
+                    || observation.expert != Some(expert)
+                    || observation.layer != Some(layer)
+                {
+                    return Err(format!(
+                        "native observation mismatch for provider resource {}",
+                        resources[index].resource_id
+                    ));
+                }
+                resources[index].registered = true;
+                if let Ok(mut state) = lock_shared(&self.shared) {
+                    state.stats.callback_resources_registered =
+                        state.stats.callback_resources_registered.saturating_add(1);
+                }
+                commit_device_reservation(
+                    &self.shared,
+                    &self.device_budget,
+                    resources[index].reservation_id,
+                    slice_bytes,
+                )?;
+                resources[index].committed = true;
+            }
+
+            // Bind tensor groups only after registration succeeded.
+            for (tensor_index, meta) in tensors.iter().enumerate() {
+                let refs: Vec<NativeStreamingResourceRef> = resources
+                    .iter()
+                    .filter(|resource| resource.tensor_name == meta.name)
+                    .map(|resource| {
+                        NativeStreamingResourceRef::new(
+                            resource.resource_id,
+                            resource.resource_generation,
+                        )
+                    })
+                    .collect();
+                if refs.is_empty() {
+                    continue;
+                }
+                let expected = if injected_stale_binding && tensor_index == 0 {
+                    self.binding_generation.wrapping_add(7)
+                } else {
+                    self.binding_generation
+                };
+                match execution.bind_expert_group(&meta.name, &refs, expected) {
+                    Ok(outcome) => {
+                        self.binding_generation = outcome.binding_generation;
+                        if outcome.copied_bytes != 0 {
+                            return Err(format!(
+                                "bind_expert_group returned nonzero copied_bytes {} for {}",
+                                outcome.copied_bytes, meta.name
+                            ));
+                        }
+                        for resource in resources
+                            .iter_mut()
+                            .filter(|resource| resource.tensor_name == meta.name)
+                        {
+                            resource.bound = true;
+                            resource.binding_generation = outcome.binding_generation;
+                        }
+                        if let Ok(mut state) = lock_shared(&self.shared) {
+                            state.stats.binding_operations =
+                                state.stats.binding_operations.saturating_add(1);
+                        }
+                    }
+                    Err(error) => {
+                        if injected_stale_binding && tensor_index == 0 {
+                            if let Ok(mut state) = lock_shared(&self.shared) {
+                                state.stats.stale_binding_rejections =
+                                    state.stats.stale_binding_rejections.saturating_add(1);
+                            }
+                        }
+                        return Err(format!(
+                            "provider bind external CUDA expert group {} layer {}: {error}",
+                            meta.name, request.layer
+                        ));
+                    }
+                }
+                if injected_after_bind && tensor_index == 0 {
+                    return Err(format!(
+                        "injected RAMforge CUDA provider expert failure after binding at layer {}",
+                        request.layer
+                    ));
+                }
+            }
+            Ok(())
+        })();
+
+        if let Err(error) = prepare_result {
+            let mut errors = vec![error];
+            // Drain or drop outstanding provider jobs fail-closed before owner
+            // cleanup; no partial window may be published.
+            for index in 0..pending.len() {
+                if let Some(upload) = pending[index].take() {
+                    if let Err(wait_error) = upload.wait() {
+                        errors.push(format!(
+                            "provider cleanup wait failed for resource {}: {wait_error}",
+                            resources
+                                .get(index)
+                                .map(|r| r.resource_id)
+                                .unwrap_or(0)
+                        ));
+                    }
+                }
+                if let Some(staging_name) = staging_names[index].take() {
+                    if let Err(release_error) =
+                        release_host_staging(&self.shared, &self.host_budget, &staging_name)
+                    {
+                        errors.push(release_error);
+                    }
+                }
+            }
+            errors.extend(self.cleanup_resources(execution, &mut resources));
+            if let Err(cancel_error) = self.manager.cancel_expert_window(&self.host_budget, token) {
+                errors.push(format!("rollback CUDA cache window: {cancel_error}"));
+            }
+            if let Ok(mut state) = lock_shared(&self.shared) {
+                state.stats.provider_async_publication_failures = state
+                    .stats
+                    .provider_async_publication_failures
+                    .saturating_add(1);
+                state.stats.provider_async_staging_bytes_outstanding = 0;
+                state.stats.last_error = Some(errors.join("; "));
+            }
+            return Err(errors.join("; "));
+        }
+        let _ = publication_ready;
+        totals.jobs_completed = resources
+            .iter()
+            .filter(|resource| resource.provider_job_id.is_some())
+            .count() as u64;
+        totals.bytes = resources.iter().map(|resource| resource.slice_bytes).sum();
+        totals.staging_bytes = resources
+            .iter()
+            .map(|resource| resource.host_staging_bytes)
+            .sum();
+        totals.wait_ns = resources
+            .iter()
+            .map(|resource| resource.upload_stream_wait_ns)
+            .sum();
+        if let Ok(mut state) = lock_shared(&self.shared) {
+            state.stats.provider_async_publication_groups_completed = state
+                .stats
+                .provider_async_publication_groups_completed
+                .saturating_add(1);
+            state.stats.last_error = None;
+        }
+        let summary = BuildSummary {
+            upload_reports: Vec::new(),
+            bound_experts: bound_experts.clone(),
+            transfer_path: "provider_async_h2d_job".to_string(),
+            provider_jobs_submitted: totals.jobs_submitted,
+            provider_jobs_completed: totals.jobs_completed,
+            provider_bytes: totals.bytes,
+            provider_staging_bytes: totals.staging_bytes,
+            provider_wait_ns: totals.wait_ns,
+            provider_publication_ready: true,
         };
         Ok((token, cache_window, resources, summary))
     }
@@ -1487,6 +2280,13 @@ impl GpuExpertDemandHandler for CudaDynamicExpertHandler {
                 n_tokens: request.n_tokens,
                 resources,
                 upload_reports: summary.upload_reports,
+                transfer_path: summary.transfer_path,
+                provider_jobs_submitted: summary.provider_jobs_submitted,
+                provider_jobs_completed: summary.provider_jobs_completed,
+                provider_bytes: summary.provider_bytes,
+                provider_staging_bytes: summary.provider_staging_bytes,
+                provider_wait_ns: summary.provider_wait_ns,
+                provider_publication_ready: summary.provider_publication_ready,
             },
         );
         Ok(window_id)
@@ -1631,6 +2431,8 @@ impl GpuExpertDemandHandler for CudaDynamicExpertHandler {
                 upload_stream_wait_ns: resource.upload_stream_wait_ns,
                 host_staging_bytes: resource.host_staging_bytes,
                 released: resource.released,
+                transfer_path: resource.transfer_path.clone(),
+                provider_job_id: resource.provider_job_id,
             });
         }
         let fallback = match execution.fallback_observation() {
@@ -1672,22 +2474,39 @@ impl GpuExpertDemandHandler for CudaDynamicExpertHandler {
         let pending_after = self.pending_releases.len();
         let cleanup_ok =
             errors.is_empty() && all_resources_released && pending_after == pending_before;
-        let upload_count = active.upload_reports.len() as u64;
-        let upload_bytes_total = active
-            .upload_reports
-            .iter()
-            .map(|report| report.byte_length)
-            .sum();
-        let host_staging_bytes_total = active
-            .upload_reports
-            .iter()
-            .map(|report| report.host_staging_bytes)
-            .sum();
-        let upload_stream_wait_ns_total = active
-            .upload_reports
-            .iter()
-            .map(|report| report.stream_wait_ns)
-            .sum();
+        let provider_path = active.transfer_path == "provider_async_h2d_job";
+        let upload_count = if provider_path {
+            active.provider_jobs_completed
+        } else {
+            active.upload_reports.len() as u64
+        };
+        let upload_bytes_total = if provider_path {
+            active.provider_bytes
+        } else {
+            active
+                .upload_reports
+                .iter()
+                .map(|report| report.byte_length)
+                .sum()
+        };
+        let host_staging_bytes_total = if provider_path {
+            active.provider_staging_bytes
+        } else {
+            active
+                .upload_reports
+                .iter()
+                .map(|report| report.host_staging_bytes)
+                .sum()
+        };
+        let upload_stream_wait_ns_total = if provider_path {
+            active.provider_wait_ns
+        } else {
+            active
+                .upload_reports
+                .iter()
+                .map(|report| report.stream_wait_ns)
+                .sum()
+        };
         let device_bytes_total = active
             .resources
             .iter()
@@ -1724,6 +2543,13 @@ impl GpuExpertDemandHandler for CudaDynamicExpertHandler {
             active_windows_after,
             cleanup_ok,
             error: error_text.clone(),
+            transfer_path: active.transfer_path.clone(),
+            provider_jobs_submitted: active.provider_jobs_submitted,
+            provider_jobs_completed: active.provider_jobs_completed,
+            provider_bytes: active.provider_bytes,
+            provider_staging_bytes: active.provider_staging_bytes,
+            provider_wait_ns_total: active.provider_wait_ns,
+            provider_publication_ready: active.provider_publication_ready,
         };
         if let Ok(mut state) = lock_shared(&self.shared) {
             let stats = &mut state.stats;
@@ -1833,6 +2659,7 @@ pub struct CudaDynamicExpertBridge {
     model_id: String,
     tensors_by_layer: Arc<BTreeMap<u32, Vec<RoutedTensorMeta>>>,
     shared: Arc<Mutex<CudaDynamicExpertShared>>,
+    provider_transfer_policy: Option<ProviderExpertTransferPolicy>,
 }
 
 impl CudaDynamicExpertBridge {
@@ -1903,6 +2730,7 @@ impl CudaDynamicExpertBridge {
             model_id: expected,
             tensors_by_layer: Arc::new(tensors_by_layer),
             shared: Arc::new(Mutex::new(CudaDynamicExpertShared::default())),
+            provider_transfer_policy: None,
         })
     }
 
@@ -2026,6 +2854,29 @@ impl CudaDynamicExpertBridge {
         Ok(())
     }
 
+    /// Enable provider-owned asynchronous H2D expert transfer jobs for
+    /// callback-scoped demand windows. Every job completes with provider proof
+    /// before any resource is registered or published for native consumption;
+    /// outstanding jobs and pinned staging bytes are bounded by this policy.
+    pub fn with_provider_async_transfers(
+        mut self,
+        policy: ProviderExpertTransferPolicy,
+    ) -> Result<Self, CudaDynamicExpertError> {
+        policy.validate()?;
+        self.provider_transfer_policy = Some(policy);
+        if let Ok(mut state) = lock_shared(&self.shared) {
+            state.stats.provider_async_transfers_enabled = true;
+            state.stats.provider_async_max_pending_jobs_limit =
+                policy.max_pending_jobs as u64;
+            state.stats.provider_async_max_staging_bytes_limit = policy.max_staging_bytes;
+        }
+        Ok(self)
+    }
+
+    pub fn provider_async_transfers_enabled(&self) -> bool {
+        self.provider_transfer_policy.is_some()
+    }
+
     pub fn handler(&self) -> Box<dyn GpuExpertDemandHandler> {
         self.handler_with_gpu_layers(None)
     }
@@ -2042,6 +2893,7 @@ impl CudaDynamicExpertBridge {
             shared: Arc::clone(&self.shared),
             tensors_by_layer: Arc::clone(&self.tensors_by_layer),
             gpu_layers: gpu_layers.map(Arc::new),
+            provider_transfer_policy: self.provider_transfer_policy,
             active: HashMap::new(),
             skipped_cpu_windows: HashMap::new(),
             binding_generation: 0,
@@ -2234,7 +3086,7 @@ fn build_tensor_metadata(
             })?;
             if !validated_cuda_routed_dtype(dtype) {
                 return Err(CudaDynamicExpertError::Unsupported(format!(
-                    "callback-scoped CUDA dynamic experts support validated routed dtypes F32, Q4_K, Q5_0, Q8_0; routed tensor '{}' has dtype {}",
+                    "callback-scoped CUDA dynamic experts support validated routed dtypes F32, Q4_K, Q5_0, Q8_0, MXFP4; routed tensor '{}' has dtype {}",
                     tensor_name,
                     dtype.name()
                 )));
@@ -2281,7 +3133,10 @@ fn build_tensor_metadata(
 }
 
 fn validated_cuda_routed_dtype(dtype: DType) -> bool {
-    matches!(dtype, DType::F32 | DType::Q4_K | DType::Q5_0 | DType::Q8_0)
+    matches!(
+        dtype,
+        DType::F32 | DType::Q4_K | DType::Q5_0 | DType::Q8_0 | DType::MXFP4
+    )
 }
 
 fn routed_slice_bytes(
@@ -2338,8 +3193,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn provider_async_transfer_policy_is_bounded() {
+        assert!(ProviderExpertTransferPolicy {
+            max_pending_jobs: 0,
+            max_staging_bytes: 1,
+        }
+        .validate()
+        .is_err());
+        assert!(ProviderExpertTransferPolicy {
+            max_pending_jobs: 1,
+            max_staging_bytes: 0,
+        }
+        .validate()
+        .is_err());
+        assert!(ProviderExpertTransferPolicy {
+            max_pending_jobs: 4,
+            max_staging_bytes: 64 * 1024 * 1024,
+        }
+        .validate()
+        .is_ok());
+    }
+
+    #[test]
     fn validated_cuda_routed_dtype_policy_is_strict() {
-        for dtype in [DType::F32, DType::Q4_K, DType::Q5_0, DType::Q8_0] {
+        for dtype in [
+            DType::F32,
+            DType::Q4_K,
+            DType::Q5_0,
+            DType::Q8_0,
+            DType::MXFP4,
+        ] {
             assert!(validated_cuda_routed_dtype(dtype), "{}", dtype.name());
         }
         for dtype in [

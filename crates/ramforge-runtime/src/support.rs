@@ -67,6 +67,9 @@ pub struct ArchitectureCapability {
     /// requests, measured host-memory admission). This is independent from
     /// general/GPU forgeCORE execution support.
     pub forgecore_bounded_cpu_run: RunSupport,
+    /// GPU/MoE execution (including partial layer offload and callback-scoped
+    /// expert residency) under an attached `GpuExecutionPolicy`.
+    pub forgecore_gpu_run: RunSupport,
     pub notes: &'static str,
 }
 
@@ -84,6 +87,7 @@ pub const ARCHITECTURES: &[ArchitectureCapability] = &[
         legacy_run: RunSupport::Supported,
         forgecore_run: RunSupport::Supported,
         forgecore_bounded_cpu_run: RunSupport::Supported,
+        forgecore_gpu_run: RunSupport::Supported,
         notes: "dense llama-compatible transformer; validated on both backends",
     },
     ArchitectureCapability {
@@ -99,6 +103,7 @@ pub const ARCHITECTURES: &[ArchitectureCapability] = &[
         legacy_run: RunSupport::Supported,
         forgecore_run: RunSupport::Supported,
         forgecore_bounded_cpu_run: RunSupport::Supported,
+        forgecore_gpu_run: RunSupport::Supported,
         notes: "dense qwen2 transformer (including qwen2.5), including validated Q/K/V biases",
     },
     ArchitectureCapability {
@@ -114,6 +119,7 @@ pub const ARCHITECTURES: &[ArchitectureCapability] = &[
         legacy_run: RunSupport::NotYet,
         forgecore_run: RunSupport::Supported,
         forgecore_bounded_cpu_run: RunSupport::Supported,
+        forgecore_gpu_run: RunSupport::Supported,
         notes: "GPT-NeoX/Pythia parallel-residual transformer; executed through forgeCORE/libllama (use --backend forgecore)",
     },
     ArchitectureCapability {
@@ -129,6 +135,7 @@ pub const ARCHITECTURES: &[ArchitectureCapability] = &[
         legacy_run: RunSupport::NotYet,
         forgecore_run: RunSupport::Supported,
         forgecore_bounded_cpu_run: RunSupport::Supported,
+        forgecore_gpu_run: RunSupport::Supported,
         notes: "DeepSeek-V2/Coder-V2 MoE transformer; executed through forgeCORE/libllama (use --backend forgecore); validated on the 15.7B/64-expert Q4_K_M model",
     },
     ArchitectureCapability {
@@ -144,7 +151,8 @@ pub const ARCHITECTURES: &[ArchitectureCapability] = &[
         legacy_run: RunSupport::NotYet,
         forgecore_run: RunSupport::NotYet,
         forgecore_bounded_cpu_run: RunSupport::Supported,
-        notes: "NemoChonk hybrid attention/SSM/indexer MoE architecture; metadata validation, model load, context construction, provider-native tekken-num3 tokenizer and bounded CPU inference (under BoundedCpuPolicy: CPU-only, mmap-no-prefetch, no repack, single sequence, greedy) are validated; general/GPU/unbounded inference remains fail-closed",
+        forgecore_gpu_run: RunSupport::Supported,
+        notes: "NemoChonk hybrid attention/SSM/indexer MoE architecture; metadata validation, model load, context construction, provider-native tekken-num3 tokenizer, bounded CPU inference and partial GPU MoE execution with callback-scoped expert residency and provider async H2D transfers are validated on the target; general/unbounded execution remains fail-closed",
     },
     ArchitectureCapability {
         name: "mistral",
@@ -159,6 +167,7 @@ pub const ARCHITECTURES: &[ArchitectureCapability] = &[
         legacy_run: RunSupport::NotYet,
         forgecore_run: RunSupport::NotYet,
         forgecore_bounded_cpu_run: RunSupport::NotYet,
+        forgecore_gpu_run: RunSupport::NotYet,
         notes: "Mistral GGUFs normally declare general.architecture=llama; a literal 'mistral' tag has no validated execution path",
     },
     ArchitectureCapability {
@@ -174,6 +183,7 @@ pub const ARCHITECTURES: &[ArchitectureCapability] = &[
         legacy_run: RunSupport::NotYet,
         forgecore_run: RunSupport::NotYet,
         forgecore_bounded_cpu_run: RunSupport::NotYet,
+        forgecore_gpu_run: RunSupport::NotYet,
         notes: "inspect/plan only; forgeCORE/libllama execution has not been validated",
     },
     ArchitectureCapability {
@@ -189,6 +199,7 @@ pub const ARCHITECTURES: &[ArchitectureCapability] = &[
         legacy_run: RunSupport::NotYet,
         forgecore_run: RunSupport::NotYet,
         forgecore_bounded_cpu_run: RunSupport::NotYet,
+        forgecore_gpu_run: RunSupport::NotYet,
         notes: "hybrid attention/SSM architecture; intentionally not aliased to qwen2",
     },
     ArchitectureCapability {
@@ -204,6 +215,7 @@ pub const ARCHITECTURES: &[ArchitectureCapability] = &[
         legacy_run: RunSupport::NotYet,
         forgecore_run: RunSupport::NotYet,
         forgecore_bounded_cpu_run: RunSupport::NotYet,
+        forgecore_gpu_run: RunSupport::NotYet,
         notes: "inspect/plan only; forgeCORE/libllama execution has not been validated",
     },
     ArchitectureCapability {
@@ -219,6 +231,7 @@ pub const ARCHITECTURES: &[ArchitectureCapability] = &[
         legacy_run: RunSupport::NotYet,
         forgecore_run: RunSupport::NotYet,
         forgecore_bounded_cpu_run: RunSupport::NotYet,
+        forgecore_gpu_run: RunSupport::NotYet,
         notes: "inspect/plan only; forgeCORE/libllama execution has not been validated",
     },
 ];
@@ -319,6 +332,15 @@ pub fn bounded_cpu_execution_architectures() -> Vec<&'static str> {
         .collect()
 }
 
+/// Architectures with validated GPU/MoE execution under `GpuExecutionPolicy`.
+pub fn gpu_execution_architectures() -> Vec<&'static str> {
+    ARCHITECTURES
+        .iter()
+        .filter(|capability| capability.forgecore_gpu_run.is_supported())
+        .map(|capability| capability.name)
+        .collect()
+}
+
 /// Preflight used only by the legacy executor.
 ///
 /// When an architecture is valid through the ForgeCore/libllama backend, the
@@ -361,6 +383,8 @@ pub fn ensure_execution_supported(architecture: &str) -> Result<(), String> {
 
     let bounded_note = if capability.forgecore_bounded_cpu_run.is_supported() {
         "; bounded CPU inference is available only through the bounded CPU service contract (for example `serve --bounded-cpu` with BoundedCpuPolicy), not the legacy executor"
+    } else if capability.forgecore_gpu_run.is_supported() {
+        "; GPU/MoE execution is available only through the explicit GpuExecutionPolicy contract (serve --gpu-expert-residency), not the legacy executor"
     } else {
         ""
     };
@@ -382,6 +406,8 @@ pub fn ensure_forgecore_inference_supported(architecture: &str) -> Result<(), St
         Some(capability) => {
             let bounded_note = if capability.forgecore_bounded_cpu_run.is_supported() {
                 "; bounded CPU inference is available under the bounded CPU service contract (BoundedCpuPolicy/serve --bounded-cpu) only"
+            } else if capability.forgecore_gpu_run.is_supported() {
+                "; GPU/MoE execution is available under the explicit GpuExecutionPolicy contract (serve --gpu-expert-residency) only"
             } else {
                 ""
             };
@@ -435,6 +461,29 @@ pub fn ensure_bounded_cpu_inference_supported(architecture: &str) -> Result<(), 
         )),
         None => Err(format!(
             "architecture '{}' is not registered in RAMforge's capability registry; bounded CPU inference is not validated or claimed",
+            architecture
+        )),
+    }
+}
+
+/// Reject GPU execution for architectures whose registered capability does not
+/// include validated GPU/MoE execution. Callers must still attach a
+/// `GpuExecutionPolicy` and pass actual-device-memory admission.
+pub fn ensure_gpu_inference_supported(architecture: &str) -> Result<(), String> {
+    match architecture_capability(architecture) {
+        Some(capability) if capability.forgecore_gpu_run.is_supported() => Ok(()),
+        Some(capability) => Err(format!(
+            "architecture '{}' is not validated for GPU/MoE inference execution: metadata-validation={} forgecore-model-load={} forgecore-context={} forgecore-tokenizer={} forgecore-gpu-inference={} ({}); GPU execution requires validated metadata, model load, context and tokenizer stages",
+            architecture,
+            capability.metadata_validation.label(),
+            capability.forgecore_model_load.label(),
+            capability.forgecore_context.label(),
+            capability.forgecore_tokenizer.label(),
+            capability.forgecore_gpu_run.label(),
+            capability.notes
+        )),
+        None => Err(format!(
+            "architecture '{}' is not registered in RAMforge's capability registry; GPU/MoE inference execution is not validated or claimed",
             architecture
         )),
     }
@@ -497,6 +546,8 @@ pub struct ModelExecutionSupport {
     pub forgecore_run: RunSupport,
     #[serde(default)]
     pub bounded_cpu_run: RunSupport,
+    #[serde(default)]
+    pub gpu_run: RunSupport,
     pub unsupported_tensor_formats: Vec<String>,
 }
 
@@ -515,6 +566,11 @@ impl ModelExecutionSupport {
     /// Validated bounded CPU inference support under `BoundedCpuPolicy`.
     pub fn is_bounded_cpu_supported(&self) -> bool {
         self.bounded_cpu_run == RunSupport::Supported
+    }
+
+    /// Validated GPU/MoE inference support under `GpuExecutionPolicy`.
+    pub fn is_gpu_supported(&self) -> bool {
+        self.gpu_run == RunSupport::Supported
     }
 
     /// Legacy label retained for existing inspect/plan JSON consumers.
@@ -540,6 +596,9 @@ pub fn model_execution_support(model: &GgufModel) -> ModelExecutionSupport {
             .unwrap_or(RunSupport::NotYet),
         bounded_cpu_run: capability
             .map(|capability| capability.forgecore_bounded_cpu_run)
+            .unwrap_or(RunSupport::NotYet),
+        gpu_run: capability
+            .map(|capability| capability.forgecore_gpu_run)
             .unwrap_or(RunSupport::NotYet),
         unsupported_tensor_formats: unsupported_inference_tensor_formats(model),
     }
@@ -597,6 +656,8 @@ pub struct CapabilityStages {
     pub forgecore_inference_execution_supported: bool,
     #[serde(default)]
     pub bounded_cpu_inference_execution_supported: bool,
+    #[serde(default)]
+    pub gpu_inference_execution_supported: bool,
 }
 
 /// Explicit distinction between metadata recognition, generic planning,
@@ -701,6 +762,12 @@ pub fn capability_assessment(model: &GgufModel) -> ModelCapabilityAssessment {
         && forgecore_model_load
         && forgecore_context
         && capability.is_some_and(|entry| entry.forgecore_tokenizer.is_supported());
+    let gpu_inference_execution_supported = capability
+        .is_some_and(|entry| entry.forgecore_gpu_run.is_supported())
+        && metadata_validation
+        && forgecore_model_load
+        && forgecore_context
+        && capability.is_some_and(|entry| entry.forgecore_tokenizer.is_supported());
     let tokenizer_kind = capability.map(|entry| entry.tokenizer.to_string());
     if tokenizer_stage_supported && !tokenizer_metadata_present {
         metadata_validation_reasons.push(
@@ -714,9 +781,9 @@ pub fn capability_assessment(model: &GgufModel) -> ModelCapabilityAssessment {
         && forgecore_context
         && tokenizer_available
     {
-        if bounded_cpu_inference_execution_supported {
+        if bounded_cpu_inference_execution_supported || gpu_inference_execution_supported {
             limitations.push(format!(
-                "architecture '{}' is validated for metadata, model load, context construction and tokenizer availability, but general/GPU/unbounded inference/decode execution is not validated; load/context success does not imply inference support for general execution. Bounded CPU inference is separately gated by the attached BoundedCpuPolicy contract",
+                "architecture '{}' is validated for metadata, model load, context construction and tokenizer availability, but general/unbounded inference/decode execution is not validated; load/context success does not imply inference support for general execution. Bounded CPU inference is gated by BoundedCpuPolicy and GPU/MoE execution is gated by the attached GpuExecutionPolicy contract",
                 architecture.as_deref().unwrap_or("unknown")
             ));
         } else {
@@ -728,7 +795,13 @@ pub fn capability_assessment(model: &GgufModel) -> ModelCapabilityAssessment {
     }
     if bounded_cpu_inference_execution_supported && !forgecore_implemented {
         limitations.push(format!(
-            "architecture '{}' supports bounded CPU inference only through the attached BoundedCpuPolicy/serve --bounded-cpu contract (CPU-only, mmap-no-prefetch, repacking disabled, single sequence, greedy requests, measured host-memory admission); general/GPU/unbounded execution is not promoted by this capability",
+            "architecture '{}' supports bounded CPU inference only through the attached BoundedCpuPolicy/serve --bounded-cpu contract (CPU-only, mmap-no-prefetch, repacking disabled, single sequence, greedy requests, measured host-memory admission); general/unbounded execution is not promoted by this capability",
+            architecture.as_deref().unwrap_or("unknown")
+        ));
+    }
+    if gpu_inference_execution_supported && !forgecore_implemented {
+        limitations.push(format!(
+            "architecture '{}' supports GPU/MoE execution only through the attached GpuExecutionPolicy/serve --gpu-expert-residency contract (partial GPU layer offload, actual-device-memory admission, callback-scoped expert residency with bounded provider H2D transfers, single-sequence); full-GPU/general execution is not promoted by this capability",
             architecture.as_deref().unwrap_or("unknown")
         ));
     }
@@ -805,6 +878,7 @@ pub fn capability_assessment(model: &GgufModel) -> ModelCapabilityAssessment {
             legacy_inference_execution_supported: legacy_implemented,
             forgecore_inference_execution_supported: forgecore_implemented,
             bounded_cpu_inference_execution_supported,
+            gpu_inference_execution_supported,
         },
         legacy: BackendCapabilityAssessment {
             implemented: legacy_implemented,

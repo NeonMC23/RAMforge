@@ -49,6 +49,7 @@ pub mod forgecore;
 pub mod gpu_admission;
 pub mod gpu_observability;
 pub mod gpu_operational;
+pub mod gpu_execution;
 pub mod gpu_runtime;
 pub mod graph_manifest;
 pub mod inference;
@@ -159,6 +160,14 @@ pub use n3_campaign::{
     N3CampaignPlan, N3CampaignReport, N3CampaignRequestResult, N3CampaignRequestSpec,
     N3_CAMPAIGN_DEFAULT_MAX_FILE_BACKED_RESIDENT_BYTES, N3_CAMPAIGN_MAX_REQUESTS,
     N3_CAMPAIGN_MIN_HOST_AVAILABLE_BYTES, N3_CAMPAIGN_SCHEMA_VERSION,
+};
+pub use gpu_execution::{
+    evaluate_gpu_execution_admission, gpu_model_geometry, observe_gpu_device_memory,
+    open_gpu_runtime_for_device, project_gpu_offload, select_gpu_layers,
+    validate_gpu_execution_plan,
+    GpuDeviceMemoryObservation, GpuExecutionAdmissionDecision, GpuExecutionPolicy,
+    GpuExecutionRejection, GpuExecutionRejectionCode, GpuExecutionResidencyReport,
+    GpuLayerSelection, GpuModelGeometry, GPU_EXECUTION_SCHEMA_VERSION,
 };
 pub use n3_experiment::{
     check_n3_resource_guard, capture_n3_resource_snapshot, run_n3_bounded_cpu_experiment,
