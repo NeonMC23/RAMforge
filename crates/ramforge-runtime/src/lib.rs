@@ -140,6 +140,7 @@ pub mod streaming_overlap;
 pub mod shared_budget;
 pub mod weight_streaming;
 pub mod bounded_generation;
+pub mod execution_policy;
 pub mod execution_session;
 pub mod performance;
 pub mod n3_campaign;
@@ -150,7 +151,14 @@ pub mod tokenizer_contract;
 pub use tokenizer_contract::{ProviderStreamingDecoder, TokenizerContract, TokenizerContractError};
 pub use performance::{
     ExecutionConfigurationSummary, GenerationPerformanceSummary, GenerationTimingBreakdown,
-    LatencySummary, ObservationProfile, SessionPerformanceSummary, PERFORMANCE_SCHEMA_VERSION,
+    LatencySummary, ObservationProfile, ProviderTimingObservation, SessionPerformanceSummary,
+    PERFORMANCE_SCHEMA_VERSION,
+};
+pub use execution_policy::{
+    build_execution_policy_report, ExecutionPolicyReport, ExecutionStrategyDescriptor,
+    ExecutionStrategyKind, ExecutionStrategyState, FallbackPolicy, HardwareObservationSummary,
+    PerformancePolicyFoundation, ProviderCapabilitySummary, StrategyAdmissionSummary,
+    StrategyMemoryEnvelope, EXECUTION_POLICY_SCHEMA_VERSION,
 };
 pub use execution_session::{
     ExecutionSession, ExecutionSessionCapabilities, ExecutionSessionHealth,
@@ -162,16 +170,19 @@ pub use execution_session::{
     EXECUTION_SESSION_SCHEMA_VERSION,
 };
 pub use bounded_generation::{
-    analyze_logits, capture_generation_resource_snapshot, check_generation_resource_limits,
+    analyze_logits, capture_generation_guard_snapshot, capture_generation_resource_snapshot,
+    check_generation_resource_limits, check_generation_resource_limits_strict,
     summarize_generation_emissions, validate_decode_observation,
     validate_observation_progression, BoundedGenerationReport, BoundedGenerationRequest,
-    ContextReusePolicy, GenerationCheckpointAbort, GenerationCheckpointAbortKind,
+    CheckpointObservationPolicy, CheckpointObservationStats, ContextReusePolicy,
+    GenerationCheckpointAbort, GenerationCheckpointAbortKind,
     GenerationContextDisposition, GenerationDecodeObservation, GenerationEmissionEvent,
     GenerationEmissionSource, GenerationEmissionSummary, GenerationExecutionMonitor,
     GenerationObservationError, GenerationObservationErrorKind, GenerationOutcome,
     GenerationPeakMetrics, GenerationResourceLimitBreach, GenerationResourceLimitBreachKind,
     GenerationResourceLimits, GenerationResourceObservation, GenerationResourceSnapshot,
-    GenerationStopReason, LogitsAnalysis, BOUNDED_GENERATION_SCHEMA_VERSION,
+    GenerationStopReason, LogitsAnalysis, ResourceObservationKind,
+    BOUNDED_GENERATION_SCHEMA_VERSION,
 };
 pub use session_campaign::{
     run_bounded_session_campaign, SessionCampaignBoundedCpu, SessionCampaignComparison,

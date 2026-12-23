@@ -42,7 +42,15 @@ pub struct GenerationTimingBreakdown {
     #[serde(default)]
     pub prompt_decode_ns: u64,
     #[serde(default)]
+    pub prompt_provider_decode_call_ns: u64,
+    #[serde(default)]
+    pub prompt_provider_synchronize_ns: u64,
+    #[serde(default)]
     pub continuation_decode_ns: u64,
+    #[serde(default)]
+    pub continuation_provider_decode_call_ns: u64,
+    #[serde(default)]
+    pub continuation_provider_synchronize_ns: u64,
     #[serde(default)]
     pub sampling_ns: u64,
     #[serde(default)]
@@ -89,9 +97,45 @@ impl GenerationTimingBreakdown {
         })
     }
 
+    /// Inclusive provider decode call time as measured around
+    /// `session.decode_tokens` (native compute + provider logits
+    /// materialization/copy; provider internals cannot be split without a
+    /// provider timing contract).
+    pub fn provider_decode_call_ns(&self) -> u64 {
+        self.prompt_provider_decode_call_ns
+            .saturating_add(self.continuation_provider_decode_call_ns)
+    }
+
+    /// Inclusive provider synchronize-call time measured around the explicit
+    /// `session.synchronize()` boundary.
+    pub fn provider_synchronize_ns(&self) -> u64 {
+        self.prompt_provider_synchronize_ns
+            .saturating_add(self.continuation_provider_synchronize_ns)
+    }
+
     pub fn total_native_decode_ns(&self) -> u64 {
         self.prompt_decode_ns
             .saturating_add(self.continuation_decode_ns)
+    }
+
+    /// RAMforge-side stages measured separately from provider calls.
+    pub fn ramforge_observed_stage_ns(&self) -> u64 {
+        self.prompt_tokenization_ns
+            .saturating_add(self.sampling_ns)
+            .saturating_add(self.tokenizer_decode_ns)
+            .saturating_add(self.sink_ns)
+            .saturating_add(self.observation_overhead_ns())
+    }
+
+    /// Residual inside the request wrapper after provider decode/sync calls
+    /// and explicitly instrumented RAMforge stages (loop/emission/accounting
+    /// and uninstrumented wrapper work). Never overlaps provider call fields.
+    pub fn unattributed_request_ns(&self) -> u64 {
+        self.total_request_ns.saturating_sub(
+            self.provider_decode_call_ns()
+                .saturating_add(self.provider_synchronize_ns())
+                .saturating_add(self.ramforge_observed_stage_ns()),
+        )
     }
 
     /// Add timing samples from another request/summary.
@@ -100,9 +144,21 @@ impl GenerationTimingBreakdown {
             .prompt_tokenization_ns
             .saturating_add(other.prompt_tokenization_ns);
         self.prompt_decode_ns = self.prompt_decode_ns.saturating_add(other.prompt_decode_ns);
+        self.prompt_provider_decode_call_ns = self
+            .prompt_provider_decode_call_ns
+            .saturating_add(other.prompt_provider_decode_call_ns);
+        self.prompt_provider_synchronize_ns = self
+            .prompt_provider_synchronize_ns
+            .saturating_add(other.prompt_provider_synchronize_ns);
         self.continuation_decode_ns = self
             .continuation_decode_ns
             .saturating_add(other.continuation_decode_ns);
+        self.continuation_provider_decode_call_ns = self
+            .continuation_provider_decode_call_ns
+            .saturating_add(other.continuation_provider_decode_call_ns);
+        self.continuation_provider_synchronize_ns = self
+            .continuation_provider_synchronize_ns
+            .saturating_add(other.continuation_provider_synchronize_ns);
         self.sampling_ns = self.sampling_ns.saturating_add(other.sampling_ns);
         self.tokenizer_decode_ns = self
             .tokenizer_decode_ns
@@ -171,6 +227,51 @@ impl LatencySummary {
     }
 }
 
+/// Provider execution timing boundary observation. When a provider does not
+/// expose per-phase native timings, only RAMforge wrapper boundaries are
+/// populated and `provider_timing_available` remains false; native compute and
+/// logits-copy durations are never inferred from unrelated intervals.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProviderTimingObservation {
+    pub schema_version: u32,
+    pub provider_timing_available: bool,
+    pub provider_native_compute_ns: Option<u64>,
+    pub provider_logits_copy_ns: Option<u64>,
+    /// Inclusive wrapper around provider `decode_tokens` calls (native compute
+    /// plus provider result/logits materialization); synchronize is separate.
+    pub provider_decode_call_wrapper_ns: u64,
+    pub provider_synchronize_call_wrapper_ns: u64,
+    pub provider_timing_source: String,
+    pub unavailable_reason: Option<String>,
+}
+
+impl Default for ProviderTimingObservation {
+    fn default() -> Self {
+        Self {
+            schema_version: PERFORMANCE_SCHEMA_VERSION,
+            provider_timing_available: false,
+            provider_native_compute_ns: None,
+            provider_logits_copy_ns: None,
+            provider_decode_call_wrapper_ns: 0,
+            provider_synchronize_call_wrapper_ns: 0,
+            provider_timing_source: "ramforge_wrapper_boundaries_only".to_string(),
+            unavailable_reason: Some(
+                "pinned forgeCORE exposes decode and logits copy through one synchronous call without a per-phase timing API; native compute and logits-copy durations are unavailable".to_string(),
+            ),
+        }
+    }
+}
+
+impl ProviderTimingObservation {
+    pub fn from_timing(timing: &GenerationTimingBreakdown) -> Self {
+        Self {
+            provider_decode_call_wrapper_ns: timing.provider_decode_call_ns(),
+            provider_synchronize_call_wrapper_ns: timing.provider_synchronize_ns(),
+            ..Self::default()
+        }
+    }
+}
+
 /// Correctness-preserving performance summary attached to a bounded report.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GenerationPerformanceSummary {
@@ -183,6 +284,8 @@ pub struct GenerationPerformanceSummary {
     pub decode_tokens_per_second: Option<f64>,
     pub observation_overhead_share: Option<f64>,
     pub decode_resource_observation_share: Option<f64>,
+    #[serde(default)]
+    pub provider_timing: ProviderTimingObservation,
 }
 
 impl Default for GenerationPerformanceSummary {
@@ -197,6 +300,7 @@ impl Default for GenerationPerformanceSummary {
             decode_tokens_per_second: None,
             observation_overhead_share: None,
             decode_resource_observation_share: None,
+            provider_timing: ProviderTimingObservation::default(),
         }
     }
 }
@@ -222,6 +326,8 @@ pub struct SessionPerformanceSummary {
     pub full_observation_requests: u64,
     pub performance_observation_requests: u64,
     pub generation_tokens_per_second: Option<f64>,
+    #[serde(default)]
+    pub provider_timing: ProviderTimingObservation,
 }
 
 impl Default for SessionPerformanceSummary {
@@ -245,6 +351,7 @@ impl Default for SessionPerformanceSummary {
             full_observation_requests: 0,
             performance_observation_requests: 0,
             generation_tokens_per_second: None,
+            provider_timing: ProviderTimingObservation::default(),
         }
     }
 }
@@ -256,6 +363,7 @@ impl SessionPerformanceSummary {
             self.generation_tokens_per_second =
                 Some(self.generated_tokens as f64 / (total_ns as f64 / 1e9));
         }
+        self.provider_timing = ProviderTimingObservation::from_timing(&self.timing_totals);
     }
 }
 
@@ -295,6 +403,28 @@ pub struct ExecutionConfigurationSummary {
     pub effective_threads_match_requested: Option<bool>,
     pub effective_threads_batch_match_requested: Option<bool>,
     pub effective_configuration_verified: bool,
+    #[serde(default)]
+    pub requested_gpu_layers: Option<u32>,
+    #[serde(default)]
+    pub effective_gpu_layers: Option<u32>,
+    #[serde(default)]
+    pub gpu_transformer_layers: Option<u32>,
+    #[serde(default)]
+    pub cpu_transformer_layers: Option<u32>,
+    #[serde(default)]
+    pub output_device_type: Option<String>,
+    #[serde(default)]
+    pub expert_residency_strategy: Option<String>,
+    #[serde(default)]
+    pub moe_cache_configured_bytes: Option<u64>,
+    #[serde(default)]
+    pub gpu_admission_outcome: Option<String>,
+    #[serde(default)]
+    pub gpu_within_admission: Option<bool>,
+    #[serde(default)]
+    pub native_moe_cache_configured_bytes: Option<u64>,
+    #[serde(default)]
+    pub host_resident_routed_expert_bytes: Option<u64>,
     pub notes: Vec<String>,
 }
 
@@ -307,6 +437,7 @@ pub fn summarize_generation_performance(
     generation_tokens_per_second: f64,
     decode_tokens_per_second: Option<f64>,
 ) -> GenerationPerformanceSummary {
+    let provider_timing = ProviderTimingObservation::from_timing(&timing);
     GenerationPerformanceSummary {
         schema_version: PERFORMANCE_SCHEMA_VERSION,
         observation_profile,
@@ -317,6 +448,7 @@ pub fn summarize_generation_performance(
         prompt_tokens_per_second,
         generation_tokens_per_second,
         decode_tokens_per_second,
+        provider_timing,
     }
 }
 
@@ -353,7 +485,11 @@ mod tests {
         let mut timing = GenerationTimingBreakdown {
             prompt_tokenization_ns: 100,
             prompt_decode_ns: 10_000,
+            prompt_provider_decode_call_ns: 8_000,
+            prompt_provider_synchronize_ns: 2_000,
             continuation_decode_ns: 20_000,
+            continuation_provider_decode_call_ns: 19_000,
+            continuation_provider_synchronize_ns: 1_000,
             sampling_ns: 200,
             tokenizer_decode_ns: 300,
             sink_ns: 400,
@@ -365,6 +501,10 @@ mod tests {
         };
         assert_eq!(timing.observation_overhead_ns(), 3_500);
         assert_eq!(timing.total_native_decode_ns(), 30_000);
+        assert_eq!(timing.provider_decode_call_ns(), 27_000);
+        assert_eq!(timing.provider_synchronize_ns(), 3_000);
+        assert_eq!(timing.ramforge_observed_stage_ns(), 4_500);
+        assert_eq!(timing.unattributed_request_ns(), 500);
         assert_eq!(timing.observation_overhead_share(), Some(0.1));
         assert_eq!(
             timing.decode_resource_observation_share(),
@@ -397,6 +537,9 @@ mod tests {
         assert_eq!(summary.schema_version, PERFORMANCE_SCHEMA_VERSION);
         assert_eq!(summary.observation_profile, ObservationProfile::Performance);
         assert_eq!(summary.observation_overhead_share, Some(0.1));
+        assert!(!summary.provider_timing.provider_timing_available);
+        assert_eq!(summary.provider_timing.provider_native_compute_ns, None);
+        assert!(summary.provider_timing.unavailable_reason.is_some());
         let json = serde_json::to_string(&summary).expect("serialize");
         let back: GenerationPerformanceSummary = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(back, summary);

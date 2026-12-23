@@ -21,44 +21,58 @@ use crate::bounded_cpu::{
     BoundedCpuAdmissionDecision, BoundedCpuEffectiveConfiguration, BoundedCpuPolicy,
     BoundedCpuRejection, BoundedCpuRejectionCode, BoundedCpuResidencyReport,
 };
-use crate::context_config::{FlashAttentionMode, KvCacheType};
 use crate::bounded_generation::{
     analyze_logits, capture_generation_resource_snapshot, summarize_generation_emissions,
     validate_decode_observation, BoundedGenerationReport, BoundedGenerationRequest,
-    ContextReusePolicy, GenerationCheckpointAbort, GenerationContextDisposition,
-    GenerationDecodeObservation, GenerationEmissionEvent, GenerationEmissionSource,
-    GenerationExecutionMonitor, GenerationObservationErrorKind, GenerationOutcome,
-    GenerationPeakMetrics, GenerationResourceObservation, GenerationStopReason,
-};
-use crate::performance::{
-    ExecutionConfigurationSummary, ObservationProfile, PERFORMANCE_SCHEMA_VERSION,
-};
-use crate::n3_experiment::{
-    N3DecodeObservation, N3ExperimentAuthorization, N3ExperimentInputMode,
-};
-use crate::tokenizer_contract::{
-    ProviderStreamingDecoder, TokenizerContract, TokenizerContractError,
+    CheckpointObservationPolicy, ContextReusePolicy, GenerationCheckpointAbort,
+    GenerationContextDisposition, GenerationDecodeObservation, GenerationEmissionEvent,
+    GenerationEmissionSource, GenerationExecutionMonitor, GenerationObservationErrorKind,
+    GenerationOutcome, GenerationPeakMetrics, GenerationResourceObservation, GenerationStopReason,
 };
 use crate::budget_coordination::{
     BudgetCoordinationError, BudgetCoordinator, HostDeviceBudgetSnapshot,
 };
-use crate::machine_profile::{collect_machine_profile, MachineProfileConfig};
-use crate::model_requirements::{model_requirements, ModelRequirementConfig};
-use crate::profiling::model_profile;
+use crate::context_config::{FlashAttentionMode, KvCacheType};
+use crate::cuda_dynamic_expert::{
+    verify_cuda_dynamic_bridge_model, CudaDynamicExpertBridge, CudaDynamicExpertEvidenceSnapshot,
+    CudaDynamicExpertStats, ProviderExpertTransferPolicy, CUDA_DYNAMIC_EXPERT_SCHEMA_VERSION,
+};
 use crate::cuda_paged_kv::{
     layout_for_model, validate_model_metadata_binding, validate_model_preflight,
-    CudaPagedKvAttachment, CudaPagedKvBlockObservationSnapshot,
-    CudaPagedKvCleanupReport, CudaPagedKvConfig, CudaPagedKvConsistencyCheck,
-    CudaPagedKvCowCapability, CudaPagedKvCowReport, CudaPagedKvCopyReport, CudaPagedKvError,
-    CudaPagedKvEvictionReport, CudaPagedKvManager, CudaPagedKvPendingReleaseReport,
-    CudaPagedKvPoolCounters, CudaPagedKvPoolCounts, CudaPagedKvSequenceReleaseReport,
-    CudaPagedKvSequenceSnapshot, CudaPagedKvSnapshot, LogitProbeReport, LogitProbeStep,
+    CudaPagedKvAttachment, CudaPagedKvBlockObservationSnapshot, CudaPagedKvCleanupReport,
+    CudaPagedKvConfig, CudaPagedKvConsistencyCheck, CudaPagedKvCopyReport,
+    CudaPagedKvCowCapability, CudaPagedKvCowReport, CudaPagedKvError, CudaPagedKvEvictionReport,
+    CudaPagedKvManager, CudaPagedKvPendingReleaseReport, CudaPagedKvPoolCounters,
+    CudaPagedKvPoolCounts, CudaPagedKvSequenceReleaseReport, CudaPagedKvSequenceSnapshot,
+    CudaPagedKvSnapshot, LogitProbeReport, LogitProbeStep,
 };
 use crate::device_budget::DeviceMemoryBudget;
+use crate::dynamic_expert::{
+    verify_dynamic_bridge_model, DynamicExpertBridge, DynamicExpertEvidenceSnapshot,
+    DynamicExpertStats, DYNAMIC_EXPERT_SCHEMA_VERSION,
+};
+use crate::expert_boundary::{
+    verify_bridge_model, ExpertBoundaryBridge, ExpertBoundaryStats, StaticExpertPlacementReport,
+};
+use crate::expert_cache::{ExpertCacheConfig, PrefetchConfig};
+use crate::forgecore::{
+    ForgeCoreContextOptions, ForgeCoreContinuousStep, ForgeCoreModel, ForgeCoreModelOptions,
+    ForgeCoreSession,
+};
 use crate::gpu_admission::{
     evaluate_gpu_paged_kv_admission, reject_admission_without_runtime, GpuAdmissionContext,
     GpuAdmissionCowBlock, GpuAdmissionDecision, GpuAdmissionSequenceState, GpuAdmissionSnapshot,
     GpuAdmissionState, GpuPagedKvAdmissionRequest,
+};
+use crate::gpu_execution::{
+    evaluate_gpu_execution_admission, host_resident_expert_patterns,
+    host_resident_expert_tensor_names, open_gpu_runtime_for_device, validate_gpu_execution_plan,
+    verify_host_resident_expert_residency, GpuDeviceMemoryObservation,
+    GpuExecutionAdmissionDecision, GpuExecutionPolicy, GpuExecutionRejectionCode,
+    GpuExecutionResidencyReport, GpuExpertResidencyStrategy,
+};
+use crate::gpu_observability::{
+    collect_observability, GpuObservability, StagingCounters, StagingObservation, StagingState,
 };
 use crate::gpu_operational::{
     orchestrate_paged_kv_cleanup, GpuCapabilityAssessment, GpuOperationalError,
@@ -68,50 +82,34 @@ use crate::gpu_operational::{
 use crate::gpu_runtime::{
     R12CapabilityState, R12GpuRuntime, R12GpuRuntimeReport, R12PagedKvProbeResult,
 };
-use crate::cuda_dynamic_expert::{
-    verify_cuda_dynamic_bridge_model, CudaDynamicExpertBridge, CudaDynamicExpertEvidenceSnapshot,
-    CudaDynamicExpertStats, ProviderExpertTransferPolicy, CUDA_DYNAMIC_EXPERT_SCHEMA_VERSION,
+use crate::host_staging::{
+    HostStagingMode, HostStagingReport, HostStagingStatus, PinnedPool, ReadBatching,
 };
-use crate::expert_cache::{ExpertCacheConfig, PrefetchConfig};
-use crate::gpu_execution::{
-    evaluate_gpu_execution_admission, host_resident_expert_patterns,
-    host_resident_expert_tensor_names, open_gpu_runtime_for_device, validate_gpu_execution_plan,
-    verify_host_resident_expert_residency, GpuDeviceMemoryObservation,
-    GpuExecutionAdmissionDecision, GpuExecutionPolicy, GpuExecutionRejectionCode,
-    GpuExecutionResidencyReport, GpuExpertResidencyStrategy,
+use crate::machine_profile::{collect_machine_profile, MachineProfileConfig};
+use crate::memory_report::{process_io, process_memory_split, process_rss, ProcessIo};
+use crate::model_requirements::{model_requirements, ModelRequirementConfig};
+use crate::n3_experiment::{N3DecodeObservation, N3ExperimentAuthorization, N3ExperimentInputMode};
+use crate::native_kv_state::{NativeKvContextKey, NativeKvStateCache, NativeKvStateConfig};
+use crate::performance::{
+    ExecutionConfigurationSummary, ObservationProfile, PERFORMANCE_SCHEMA_VERSION,
 };
-use crate::weight_streaming::WeightStreamingConfig;
-use crate::dynamic_expert::{
-    verify_dynamic_bridge_model, DynamicExpertBridge, DynamicExpertEvidenceSnapshot,
-    DynamicExpertStats, DYNAMIC_EXPERT_SCHEMA_VERSION,
-};
-use crate::expert_boundary::{
-    verify_bridge_model, ExpertBoundaryBridge, ExpertBoundaryStats, StaticExpertPlacementReport,
-};
-use crate::forgecore::{
-    ForgeCoreContextOptions, ForgeCoreContinuousStep, ForgeCoreModel, ForgeCoreModelOptions,
-    ForgeCoreSession,
-};
+use crate::profiling::model_profile;
+use crate::residency_engine::process_faults;
 use crate::runtime_intel::continuous::{
     ContinuousConfig, ContinuousEngine, ContinuousRequest, ContinuousRunInput,
     ContinuousSessionReport, ContinuousStep, ContinuousStepOutput,
 };
 use crate::runtime_intel::proposal::AutonomyPolicy;
 use crate::runtime_intel::resource_model::MemoryDomain;
-use crate::gpu_observability::{
-    collect_observability, GpuObservability, StagingCounters, StagingObservation, StagingState,
-};
-use crate::host_staging::{
-    HostStagingMode, HostStagingReport, HostStagingStatus, PinnedPool, ReadBatching,
-};
-use crate::memory_report::{process_io, process_memory_split, process_rss, ProcessIo};
-use crate::native_kv_state::{NativeKvContextKey, NativeKvStateCache, NativeKvStateConfig};
-use crate::residency_engine::process_faults;
 use crate::runtime_plan::RuntimePlan;
 use crate::sampling::Sampler;
 use crate::shared_budget::SharedMemoryBudget;
 use crate::staging::{Engine, StagingError};
 use crate::staging_plan::{StagingLayerPlan, StagingPlan, StagingPlanState, StagingRequest};
+use crate::tokenizer_contract::{
+    ProviderStreamingDecoder, TokenizerContract, TokenizerContractError,
+};
+use crate::weight_streaming::WeightStreamingConfig;
 use crate::ExpertRoutingOptions;
 use forge_core::{ExpertBindingInfo, ExpertLifecycleState};
 use ramforge_core::{discover_model_set, Tokenizer};
@@ -986,24 +984,27 @@ impl std::fmt::Display for ServiceError {
             Self::AdmissionRejected(decision) => {
                 write!(formatter, "GPU paged-KV admission rejected: {decision}")
             }
-            Self::BoundedCpuAdmissionRejected(decision) => match decision.as_ref().rejection.as_ref() {
-                Some(rejection) => write!(
-                    formatter,
-                    "bounded CPU admission rejected ({}): {}",
-                    rejection.code.label(),
-                    rejection.detail
-                ),
-                None => formatter.write_str("bounded CPU admission rejected"),
-            },
-            Self::GpuExecutionAdmissionRejected(decision) => match decision.as_ref().rejection.as_ref() {
-                Some(rejection) => write!(
-                    formatter,
-                    "GPU execution admission rejected ({:?}): {}",
-                    rejection.code,
-                    rejection.detail
-                ),
-                None => formatter.write_str("GPU execution admission rejected"),
-            },
+            Self::BoundedCpuAdmissionRejected(decision) => {
+                match decision.as_ref().rejection.as_ref() {
+                    Some(rejection) => write!(
+                        formatter,
+                        "bounded CPU admission rejected ({}): {}",
+                        rejection.code.label(),
+                        rejection.detail
+                    ),
+                    None => formatter.write_str("bounded CPU admission rejected"),
+                }
+            }
+            Self::GpuExecutionAdmissionRejected(decision) => {
+                match decision.as_ref().rejection.as_ref() {
+                    Some(rejection) => write!(
+                        formatter,
+                        "GPU execution admission rejected ({:?}): {}",
+                        rejection.code, rejection.detail
+                    ),
+                    None => formatter.write_str("GPU execution admission rejected"),
+                }
+            }
         }
     }
 }
@@ -1120,12 +1121,8 @@ fn build_gpu_admission_context(
         .map(|fault| format!("{}: {}", fault.code, fault.message))
         .or_else(|| operational.last_operation_error().map(str::to_string))
         .or_else(|| {
-            (operational.state() != GpuOperationalState::Ready).then(|| {
-                format!(
-                    "operational state is {}",
-                    operational.state().label()
-                )
-            })
+            (operational.state() != GpuOperationalState::Ready)
+                .then(|| format!("operational state is {}", operational.state().label()))
         });
     let blocks_by_id = snapshot
         .blocks
@@ -1164,10 +1161,7 @@ fn build_gpu_admission_context(
         })
         .collect::<Vec<_>>();
     let next_free_sequence_slot = attachment.manager.allocate_sequence_slot(session).ok();
-    let managed_state_consistent = snapshot
-        .consistency
-        .as_ref()
-        .is_none_or(|check| check.ok);
+    let managed_state_consistent = snapshot.consistency.as_ref().is_none_or(|check| check.ok);
     GpuAdmissionContext {
         operational_state: operational.state(),
         operational_generation: operational.lifecycle_generation(),
@@ -1367,9 +1361,8 @@ fn cleanup_pool_after_generate_error(
             (error, Some(report))
         }
         Err(cleanup_error) => {
-            let escalation = format!(
-                "sequence/pool cleanup failed after {operation}: {cleanup_error}"
-            );
+            let escalation =
+                format!("sequence/pool cleanup failed after {operation}: {cleanup_error}");
             let error = escalate_operation_failure(
                 operational,
                 operation,
@@ -1487,7 +1480,11 @@ fn sequence_probe_output(
     SequenceProbeOutput {
         sequence: u32::try_from(prompt_index).unwrap_or(u32::MAX),
         prompt_index,
-        prompt_digest: format!("len={}:fnv={:016x}", prompt.len(), fnv1a64(prompt.as_bytes())),
+        prompt_digest: format!(
+            "len={}:fnv={:016x}",
+            prompt.len(),
+            fnv1a64(prompt.as_bytes())
+        ),
         prompt_tokens: prompt_tokens as u64,
         first_token_id: u32::try_from(best).unwrap_or(u32::MAX),
         logits_checksum_bps: checksum,
@@ -1495,7 +1492,10 @@ fn sequence_probe_output(
 }
 
 fn tokens_len(prompt: &[u32], generated: &[u32]) -> usize {
-    prompt.len().saturating_add(generated.len()).saturating_sub(1)
+    prompt
+        .len()
+        .saturating_add(generated.len())
+        .saturating_sub(1)
 }
 
 fn argmax(values: &[f32]) -> u32 {
@@ -1602,61 +1602,55 @@ fn build_generation_decode_observation(
     let full = observation_profile == ObservationProfile::Full;
     let mut observation_error = None;
     let mut resource_sampling_ns = 0u64;
-    let (
-        native_model_bytes,
-        native_context_bytes,
-        native_compute_bytes,
-        snapshot,
-        mapping,
-        split,
-    ) = if full {
-        let resource_started = Instant::now();
-        let (native_model_bytes, native_context_bytes, native_compute_bytes) =
-            match session.memory_breakdown() {
-                Ok(entries) => {
-                    let mut model = 0u64;
-                    let mut context = 0u64;
-                    let mut compute = 0u64;
-                    for entry in entries {
-                        model = model.saturating_add(entry.model_bytes);
-                        context = context.saturating_add(entry.context_bytes);
-                        compute = compute.saturating_add(entry.compute_bytes);
+    let (native_model_bytes, native_context_bytes, native_compute_bytes, snapshot, mapping, split) =
+        if full {
+            let resource_started = Instant::now();
+            let (native_model_bytes, native_context_bytes, native_compute_bytes) =
+                match session.memory_breakdown() {
+                    Ok(entries) => {
+                        let mut model = 0u64;
+                        let mut context = 0u64;
+                        let mut compute = 0u64;
+                        for entry in entries {
+                            model = model.saturating_add(entry.model_bytes);
+                            context = context.saturating_add(entry.context_bytes);
+                            compute = compute.saturating_add(entry.compute_bytes);
+                        }
+                        (Some(model), Some(context), Some(compute))
                     }
-                    (Some(model), Some(context), Some(compute))
-                }
-                Err(error) => {
-                    observation_error = Some(format!(
-                        "native memory breakdown unavailable for decode observation: {error}"
-                    ));
-                    (None, None, None)
-                }
+                    Err(error) => {
+                        observation_error = Some(format!(
+                            "native memory breakdown unavailable for decode observation: {error}"
+                        ));
+                        (None, None, None)
+                    }
+                };
+            let snapshot = capture_generation_resource_snapshot();
+            let mapping = if mapping_paths.is_empty() {
+                None
+            } else {
+                crate::page_residency::model_mapping_residency_paths(
+                    mapping_paths.iter().map(PathBuf::as_path),
+                )
             };
-        let snapshot = capture_generation_resource_snapshot();
-        let mapping = if mapping_paths.is_empty() {
-            None
-        } else {
-            crate::page_residency::model_mapping_residency_paths(
-                mapping_paths.iter().map(PathBuf::as_path),
+            if !mapping_paths.is_empty() && mapping.is_none() {
+                observation_error = Some(
+                    "mapping residency observation unavailable for decode observation".to_string(),
+                );
+            }
+            let split = process_memory_split();
+            resource_sampling_ns = duration_ns(resource_started.elapsed());
+            (
+                native_model_bytes,
+                native_context_bytes,
+                native_compute_bytes,
+                Some(snapshot),
+                mapping,
+                split,
             )
+        } else {
+            (None, None, None, None, None, None)
         };
-        if !mapping_paths.is_empty() && mapping.is_none() {
-            observation_error = Some(
-                "mapping residency observation unavailable for decode observation".to_string(),
-            );
-        }
-        let split = process_memory_split();
-        resource_sampling_ns = duration_ns(resource_started.elapsed());
-        (
-            native_model_bytes,
-            native_context_bytes,
-            native_compute_bytes,
-            Some(snapshot),
-            mapping,
-            split,
-        )
-    } else {
-        (None, None, None, None, None, None)
-    };
     let observation = GenerationDecodeObservation {
         schema_version: crate::bounded_generation::BOUNDED_GENERATION_SCHEMA_VERSION,
         step,
@@ -1730,6 +1724,10 @@ fn capture_generation_resource_observation(
         resource: capture_generation_resource_snapshot(),
         mapping_residency,
         native_memory,
+        observation_kind: crate::bounded_generation::ResourceObservationKind::FullSample,
+        guard_evaluated: false,
+        mapping_reused: false,
+        mapping_sample_age_ns: None,
     }
 }
 
@@ -1745,6 +1743,7 @@ fn bounded_checkpoint(
         .timing_breakdown
         .checkpoint_observation_ns
         .saturating_add(duration_ns(started.elapsed()));
+    report.checkpoint_observation_stats = monitor.stats();
     match result {
         Ok(observation) => {
             report.resource_observations.push(observation);
@@ -2047,6 +2046,9 @@ impl InferenceService {
                 effective.threads_batch
             ));
         }
+        let gpu_policy = self.gpu_execution_policy.as_ref();
+        let gpu_admission = self.gpu_execution_admission();
+        let gpu_residency = self.current_gpu_execution_residency();
         ExecutionConfigurationSummary {
             schema_version: PERFORMANCE_SCHEMA_VERSION,
             model_path: plan.model_path.clone(),
@@ -2079,8 +2081,37 @@ impl InferenceService {
             effective_threads_match_requested: threads_match,
             effective_threads_batch_match_requested: threads_batch_match,
             effective_configuration_verified,
+            requested_gpu_layers: status.requested_gpu_layers.or(plan.requested_gpu_layers),
+            effective_gpu_layers: status.effective_gpu_layers,
+            gpu_transformer_layers: status.gpu_transformer_layers,
+            cpu_transformer_layers: status.cpu_transformer_layers,
+            output_device_type: status.output_device_type.clone(),
+            expert_residency_strategy: gpu_policy
+                .map(|policy| policy.expert_residency_strategy.label().to_string()),
+            moe_cache_configured_bytes: gpu_policy.and_then(|policy| {
+                (policy.expert_residency_strategy
+                    == crate::gpu_execution::GpuExpertResidencyStrategy::HostResidentMoeCache)
+                    .then_some(policy.moe_cache_bytes)
+            }),
+            gpu_admission_outcome: gpu_admission.map(|decision| decision.outcome.clone()),
+            gpu_within_admission: gpu_residency
+                .as_ref()
+                .and_then(|residency| residency.within_admission),
+            native_moe_cache_configured_bytes: gpu_residency
+                .as_ref()
+                .map(|residency| residency.native_moe_cache_configured_bytes),
+            host_resident_routed_expert_bytes: gpu_residency
+                .as_ref()
+                .map(|residency| residency.host_resident_routed_expert_bytes),
             notes,
         }
+    }
+
+    /// Generic execution-strategy policy report: requested/admitted/effective
+    /// strategy, candidates, hardware observations, provider capabilities and
+    /// explicit no-silent-fallback/no-automatic-selection policy.
+    pub fn execution_policy_report(&self) -> crate::execution_policy::ExecutionPolicyReport {
+        crate::execution_policy::build_execution_policy_report(self)
     }
 
     /// Ask the provider to release resident clean file-backed mapping pages for
@@ -2320,7 +2351,11 @@ impl InferenceService {
         self.provider_tokenizer_info
             .as_ref()
             .and_then(|info| info.eos_id)
-            .or_else(|| self.tokenizer.as_ref().and_then(|tokenizer| tokenizer.eos_id))
+            .or_else(|| {
+                self.tokenizer
+                    .as_ref()
+                    .and_then(|tokenizer| tokenizer.eos_id)
+            })
     }
 
     /// Structured bounded CPU execution contract derived from the resolved
@@ -2346,8 +2381,7 @@ impl InferenceService {
                         .flatten()
                 })
                 .is_some(),
-            Some(_) => capability
-                .is_some_and(|entry| entry.metadata_validation.is_supported()),
+            Some(_) => capability.is_some_and(|entry| entry.metadata_validation.is_supported()),
             None => false,
         };
         let (general_supported, general_reason) = match architecture.as_deref() {
@@ -2381,16 +2415,18 @@ impl InferenceService {
             general_reason
         };
         let tokenizer_contract = capability.map(|entry| entry.tokenizer.to_string());
-        let tokenizer_available = capability
-            .is_some_and(|entry| entry.forgecore_tokenizer.is_supported());
+        let tokenizer_available =
+            capability.is_some_and(|entry| entry.forgecore_tokenizer.is_supported());
         let capacity_stage = if general_supported {
             "inference-execution-validated".to_string()
         } else if gpu_inference_supported {
-            "gpu-moe-execution-validated (partial-offload/expert-residency/single-sequence)".to_string()
+            "gpu-moe-execution-validated (partial-offload/expert-residency/single-sequence)"
+                .to_string()
         } else if bounded_cpu_inference_supported {
             "bounded-cpu-inference-validated (greedy/single-sequence/file-backed)".to_string()
         } else if tokenizer_available {
-            "metadata/load/context/tokenizer-validated; inference-execution-not-validated".to_string()
+            "metadata/load/context/tokenizer-validated; inference-execution-not-validated"
+                .to_string()
         } else if metadata_validation {
             "metadata-validated; load/context/tokenizer/inference-not-validated".to_string()
         } else {
@@ -2487,8 +2523,7 @@ impl InferenceService {
                         .flatten()
                 })
                 .is_some(),
-            Some(_) => capability
-                .is_some_and(|entry| entry.metadata_validation.is_supported()),
+            Some(_) => capability.is_some_and(|entry| entry.metadata_validation.is_supported()),
             None => false,
         };
         let (general_supported, general_reason) = match architecture.as_deref() {
@@ -2514,19 +2549,20 @@ impl InferenceService {
             self.bounded_cpu_policy.as_ref(),
         )
         .is_ok();
-        let inference_execution_supported =
-            general_supported || bounded_supported || gpu_supported;
+        let inference_execution_supported = general_supported || bounded_supported || gpu_supported;
         let tokenizer_contract = capability.map(|entry| entry.tokenizer.to_string());
-        let tokenizer_available = capability
-            .is_some_and(|entry| entry.forgecore_tokenizer.is_supported());
+        let tokenizer_available =
+            capability.is_some_and(|entry| entry.forgecore_tokenizer.is_supported());
         let capacity_stage = if general_supported {
             "inference-execution-validated".to_string()
         } else if gpu_supported {
-            "gpu-moe-execution-validated (partial-offload/expert-residency/single-sequence)".to_string()
+            "gpu-moe-execution-validated (partial-offload/expert-residency/single-sequence)"
+                .to_string()
         } else if bounded_supported {
             "bounded-cpu-inference-validated (greedy/single-sequence/file-backed)".to_string()
         } else if tokenizer_available {
-            "metadata/load/context/tokenizer-validated; inference-execution-not-validated".to_string()
+            "metadata/load/context/tokenizer-validated; inference-execution-not-validated"
+                .to_string()
         } else {
             "metadata-validation-unestablished; execution-not-validated".to_string()
         };
@@ -2620,8 +2656,7 @@ impl InferenceService {
     pub fn current_gpu_execution_residency(&self) -> Option<GpuExecutionResidencyReport> {
         let mut report = self.gpu_execution_residency.clone()?;
         if let Some(bridge) = self.cuda_dynamic_expert_boundary.as_ref() {
-            report.dynamic_expert_stats =
-                serde_json::to_value(bridge.stats()).ok();
+            report.dynamic_expert_stats = serde_json::to_value(bridge.stats()).ok();
         }
         Some(report)
     }
@@ -2821,13 +2856,8 @@ impl InferenceService {
     /// attachment the service keeps the existing contiguous-KV behavior
     /// unchanged. R11.6 contiguous native KV snapshots cannot be combined with
     /// this path; that conflict is rejected rather than silently resolved.
-    pub fn with_cuda_paged_kv(
-        mut self,
-        config: CudaPagedKvConfig,
-    ) -> Result<Self, ServiceError> {
-        config
-            .validate()
-            .map_err(cuda_paged_kv_service_error)?;
+    pub fn with_cuda_paged_kv(mut self, config: CudaPagedKvConfig) -> Result<Self, ServiceError> {
+        config.validate().map_err(cuda_paged_kv_service_error)?;
         if self.native_kv_cache.is_some() {
             return Err(ServiceError::Configuration(
                 "cannot combine R11.6 contiguous native KV snapshot cache with R12.4 CUDA paged KV"
@@ -2850,9 +2880,7 @@ impl InferenceService {
         self.cuda_paged_kv.is_some()
     }
 
-    pub fn cuda_paged_kv_snapshot(
-        &self,
-    ) -> Result<Option<CudaPagedKvSnapshot>, ServiceError> {
+    pub fn cuda_paged_kv_snapshot(&self) -> Result<Option<CudaPagedKvSnapshot>, ServiceError> {
         let Some(attachment) = self.cuda_paged_kv.as_ref() else {
             return Ok(None);
         };
@@ -2972,13 +3000,12 @@ impl InferenceService {
         let decision = self.cuda_paged_kv_preflight(request);
         if !decision.accepted {
             if let Some(rejection) = decision.rejection.as_ref() {
-                self.cuda_paged_kv_operational.record_operation_rejection(
-                    request.operation().label(),
-                    &rejection.message,
-                );
+                self.cuda_paged_kv_operational
+                    .record_operation_rejection(request.operation().label(), &rejection.message);
             }
         }
-        self.cuda_paged_kv_admission.record_decision(decision.clone());
+        self.cuda_paged_kv_admission
+            .record_decision(decision.clone());
         if !decision.accepted {
             return Err(ServiceError::AdmissionRejected(decision));
         }
@@ -3047,12 +3074,8 @@ impl InferenceService {
                     "explicit recovery completed verified cleanup/shutdown to state {}; no native device/context reset performed",
                     self.cuda_paged_kv_operational.state().label()
                 );
-                self.cuda_paged_kv_operational.finish_recovery_attempt(
-                    attempt_id,
-                    from_state,
-                    true,
-                    detail,
-                );
+                self.cuda_paged_kv_operational
+                    .finish_recovery_attempt(attempt_id, from_state, true, detail);
                 let outcome = self
                     .cuda_paged_kv_operational
                     .last_recovery_outcome()
@@ -3078,12 +3101,8 @@ impl InferenceService {
                     failure.stage.label(),
                     failure.error
                 );
-                self.cuda_paged_kv_operational.finish_recovery_attempt(
-                    attempt_id,
-                    from_state,
-                    false,
-                    detail,
-                );
+                self.cuda_paged_kv_operational
+                    .finish_recovery_attempt(attempt_id, from_state, false, detail);
                 Err(ServiceError::Operational(failure.error))
             }
         }
@@ -3149,12 +3168,13 @@ impl InferenceService {
                 expected: "session ready".to_string(),
                 actual: self.state,
             })?;
-        let attachment = self.cuda_paged_kv.as_mut().ok_or_else(|| {
-            ServiceError::InvalidState {
+        let attachment = self
+            .cuda_paged_kv
+            .as_mut()
+            .ok_or_else(|| ServiceError::InvalidState {
                 expected: "CUDA paged-KV attachment".to_string(),
                 actual: self.state,
-            }
-        })?;
+            })?;
         let sequence = match sequence {
             Some(sequence) => sequence,
             None => match attachment.manager.allocate_sequence_slot(session) {
@@ -3184,9 +3204,8 @@ impl InferenceService {
         let logits = match session.decode_sequence_tokens(prompt_tokens, 0, sequence) {
             Ok(logits) => logits,
             Err(error) => {
-                let original = format!(
-                    "CUDA paged KV prompt decode failed on sequence {sequence}: {error}"
-                );
+                let original =
+                    format!("CUDA paged KV prompt decode failed on sequence {sequence}: {error}");
                 return Err(isolate_sequence_failure(
                     &mut self.cuda_paged_kv_operational,
                     &mut attachment.manager,
@@ -3202,9 +3221,8 @@ impl InferenceService {
             .manager
             .note_committed_tokens(sequence, prompt_len)
         {
-            let original = format!(
-                "CUDA paged KV prompt bookkeeping failed on sequence {sequence}: {error}"
-            );
+            let original =
+                format!("CUDA paged KV prompt bookkeeping failed on sequence {sequence}: {error}");
             return Err(isolate_sequence_failure(
                 &mut self.cuda_paged_kv_operational,
                 &mut attachment.manager,
@@ -3276,12 +3294,13 @@ impl InferenceService {
                 expected: "session ready".to_string(),
                 actual: self.state,
             })?;
-        let attachment = self.cuda_paged_kv.as_mut().ok_or_else(|| {
-            ServiceError::InvalidState {
+        let attachment = self
+            .cuda_paged_kv
+            .as_mut()
+            .ok_or_else(|| ServiceError::InvalidState {
                 expected: "CUDA paged-KV attachment".to_string(),
                 actual: self.state,
-            }
-        })?;
+            })?;
         let committed = match attachment.manager.sequence_committed_tokens(sequence) {
             Ok(committed) => committed,
             Err(error) => {
@@ -3305,12 +3324,11 @@ impl InferenceService {
                 .record_boundary_rejection("decode_sequence", &error.to_string());
             return Err(error);
         }
-        if let Err(error) = attachment.manager.ensure_sequence_capacity(
-            session,
-            sequence,
-            total_tokens,
-            committed,
-        ) {
+        if let Err(error) =
+            attachment
+                .manager
+                .ensure_sequence_capacity(session, sequence, total_tokens, committed)
+        {
             // Boundary revalidation failed despite accepted preflight. The
             // manager rolled back before native decode and the sequence remains
             // valid at its previous committed length.
@@ -3322,9 +3340,10 @@ impl InferenceService {
             return Err(mapped);
         }
         let decode_positions = (committed..total_tokens).collect::<Vec<_>>();
-        if let Err(error) = attachment
-            .manager
-            .prepare_cow_write(session, sequence, &decode_positions)
+        if let Err(error) =
+            attachment
+                .manager
+                .prepare_cow_write(session, sequence, &decode_positions)
         {
             let mapped = cuda_paged_kv_service_error(error);
             self.cuda_paged_kv_admission
@@ -3336,9 +3355,8 @@ impl InferenceService {
         let logits = match session.decode_sequence_tokens(tokens, committed, sequence) {
             Ok(logits) => logits,
             Err(error) => {
-                let original = format!(
-                    "CUDA paged KV decode failed on sequence {sequence}: {error}"
-                );
+                let original =
+                    format!("CUDA paged KV decode failed on sequence {sequence}: {error}");
                 return Err(isolate_sequence_failure(
                     &mut self.cuda_paged_kv_operational,
                     &mut attachment.manager,
@@ -3354,9 +3372,8 @@ impl InferenceService {
             .manager
             .note_committed_tokens(sequence, total_tokens)
         {
-            let original = format!(
-                "CUDA paged KV decode bookkeeping failed on sequence {sequence}: {error}"
-            );
+            let original =
+                format!("CUDA paged KV decode bookkeeping failed on sequence {sequence}: {error}");
             return Err(isolate_sequence_failure(
                 &mut self.cuda_paged_kv_operational,
                 &mut attachment.manager,
@@ -3393,12 +3410,13 @@ impl InferenceService {
                 expected: "session ready".to_string(),
                 actual: self.state,
             })?;
-        let attachment = self.cuda_paged_kv.as_mut().ok_or_else(|| {
-            ServiceError::InvalidState {
+        let attachment = self
+            .cuda_paged_kv
+            .as_mut()
+            .ok_or_else(|| ServiceError::InvalidState {
                 expected: "CUDA paged-KV attachment".to_string(),
                 actual: self.state,
-            }
-        })?;
+            })?;
         let destination = match destination_sequence {
             Some(sequence) => sequence,
             None => attachment
@@ -3443,12 +3461,13 @@ impl InferenceService {
                 expected: "session ready".to_string(),
                 actual: self.state,
             })?;
-        let attachment = self.cuda_paged_kv.as_mut().ok_or_else(|| {
-            ServiceError::InvalidState {
+        let attachment = self
+            .cuda_paged_kv
+            .as_mut()
+            .ok_or_else(|| ServiceError::InvalidState {
                 expected: "CUDA paged-KV attachment".to_string(),
                 actual: self.state,
-            }
-        })?;
+            })?;
         match attachment
             .manager
             .prepare_cow_write(session, sequence, positions)
@@ -3484,12 +3503,13 @@ impl InferenceService {
                 expected: "session ready".to_string(),
                 actual: self.state,
             })?;
-        let attachment = self.cuda_paged_kv.as_mut().ok_or_else(|| {
-            ServiceError::InvalidState {
+        let attachment = self
+            .cuda_paged_kv
+            .as_mut()
+            .ok_or_else(|| ServiceError::InvalidState {
                 expected: "CUDA paged-KV attachment".to_string(),
                 actual: self.state,
-            }
-        })?;
+            })?;
         let report = match attachment
             .manager
             .unbind_sequence_to_pool(session, sequence)
@@ -3537,12 +3557,13 @@ impl InferenceService {
                 expected: "session ready".to_string(),
                 actual: self.state,
             })?;
-        let attachment = self.cuda_paged_kv.as_mut().ok_or_else(|| {
-            ServiceError::InvalidState {
+        let attachment = self
+            .cuda_paged_kv
+            .as_mut()
+            .ok_or_else(|| ServiceError::InvalidState {
                 expected: "CUDA paged-KV attachment".to_string(),
                 actual: self.state,
-            }
-        })?;
+            })?;
         match attachment.manager.cancel_sequence(session, sequence) {
             Ok(report) => Ok(report),
             Err(error) => {
@@ -3595,12 +3616,13 @@ impl InferenceService {
                 expected: "session ready".to_string(),
                 actual: self.state,
             })?;
-        let attachment = self.cuda_paged_kv.as_mut().ok_or_else(|| {
-            ServiceError::InvalidState {
+        let attachment = self
+            .cuda_paged_kv
+            .as_mut()
+            .ok_or_else(|| ServiceError::InvalidState {
                 expected: "CUDA paged-KV attachment".to_string(),
                 actual: self.state,
-            }
-        })?;
+            })?;
         match attachment.manager.unload_sequence(session, sequence) {
             Ok(report) => Ok(report),
             Err(error) => {
@@ -3650,12 +3672,13 @@ impl InferenceService {
                 expected: "session ready".to_string(),
                 actual: self.state,
             })?;
-        let attachment = self.cuda_paged_kv.as_mut().ok_or_else(|| {
-            ServiceError::InvalidState {
+        let attachment = self
+            .cuda_paged_kv
+            .as_mut()
+            .ok_or_else(|| ServiceError::InvalidState {
                 expected: "CUDA paged-KV attachment".to_string(),
                 actual: self.state,
-            }
-        })?;
+            })?;
         match attachment.manager.evict_free_blocks(session, max_blocks) {
             Ok(report) => {
                 if !report.errors.is_empty() {
@@ -3693,12 +3716,13 @@ impl InferenceService {
                 expected: "session ready".to_string(),
                 actual: self.state,
             })?;
-        let attachment = self.cuda_paged_kv.as_mut().ok_or_else(|| {
-            ServiceError::InvalidState {
+        let attachment = self
+            .cuda_paged_kv
+            .as_mut()
+            .ok_or_else(|| ServiceError::InvalidState {
                 expected: "CUDA paged-KV attachment".to_string(),
                 actual: self.state,
-            }
-        })?;
+            })?;
         attachment
             .manager
             .drain_pending_releases(session)
@@ -3709,7 +3733,9 @@ impl InferenceService {
                     "drain_pending_releases",
                     original.clone(),
                     "pending_release_drain_failed",
-                    format!("pending-release drain failed; accounting may be incomplete: {original}"),
+                    format!(
+                        "pending-release drain failed; accounting may be incomplete: {original}"
+                    ),
                 )
             })
     }
@@ -3733,20 +3759,19 @@ impl InferenceService {
                 expected: "session ready".to_string(),
                 actual: self.state,
             })?;
-        let attachment = self.cuda_paged_kv.as_mut().ok_or_else(|| {
-            ServiceError::InvalidState {
+        let attachment = self
+            .cuda_paged_kv
+            .as_mut()
+            .ok_or_else(|| ServiceError::InvalidState {
                 expected: "CUDA paged-KV attachment".to_string(),
                 actual: self.state,
-            }
-        })?;
+            })?;
         match attachment.manager.wait_pending_releases(session, timeout) {
             Ok(report) => Ok(report),
             Err(error) => {
                 let mapped = cuda_paged_kv_service_error(error);
-                self.cuda_paged_kv_operational.record_operation_error(
-                    "wait_pending_releases",
-                    &mapped.to_string(),
-                );
+                self.cuda_paged_kv_operational
+                    .record_operation_error("wait_pending_releases", &mapped.to_string());
                 Err(mapped)
             }
         }
@@ -3756,18 +3781,20 @@ impl InferenceService {
     pub fn cuda_paged_kv_shared_blocks(
         &self,
     ) -> Result<Vec<CudaPagedKvBlockObservationSnapshot>, ServiceError> {
-        let attachment = self.cuda_paged_kv.as_ref().ok_or_else(|| {
-            ServiceError::InvalidState {
+        let attachment = self
+            .cuda_paged_kv
+            .as_ref()
+            .ok_or_else(|| ServiceError::InvalidState {
                 expected: "CUDA paged-KV attachment".to_string(),
                 actual: self.state,
-            }
-        })?;
-        let session = self.session.as_ref().ok_or_else(|| {
-            ServiceError::InvalidState {
+            })?;
+        let session = self
+            .session
+            .as_ref()
+            .ok_or_else(|| ServiceError::InvalidState {
                 expected: "session ready".to_string(),
                 actual: self.state,
-            }
-        })?;
+            })?;
         attachment
             .manager
             .native_shared_blocks(session)
@@ -3795,12 +3822,13 @@ impl InferenceService {
         let Some(attachment) = self.cuda_paged_kv.as_ref() else {
             return Ok(None);
         };
-        let session = self.session.as_ref().ok_or_else(|| {
-            ServiceError::InvalidState {
+        let session = self
+            .session
+            .as_ref()
+            .ok_or_else(|| ServiceError::InvalidState {
                 expected: "session ready".to_string(),
                 actual: self.state,
-            }
-        })?;
+            })?;
         attachment
             .manager
             .verify_consistency(session)
@@ -3831,12 +3859,13 @@ impl InferenceService {
                 expected: "session ready".to_string(),
                 actual: self.state,
             })?;
-        let attachment = self.cuda_paged_kv.as_mut().ok_or_else(|| {
-            ServiceError::InvalidState {
+        let attachment = self
+            .cuda_paged_kv
+            .as_mut()
+            .ok_or_else(|| ServiceError::InvalidState {
                 expected: "CUDA paged-KV attachment".to_string(),
                 actual: self.state,
-            }
-        })?;
+            })?;
         attachment
             .manager
             .allocate_block(session)
@@ -3864,12 +3893,13 @@ impl InferenceService {
                 expected: "session ready".to_string(),
                 actual: self.state,
             })?;
-        let attachment = self.cuda_paged_kv.as_mut().ok_or_else(|| {
-            ServiceError::InvalidState {
+        let attachment = self
+            .cuda_paged_kv
+            .as_mut()
+            .ok_or_else(|| ServiceError::InvalidState {
                 expected: "CUDA paged-KV attachment".to_string(),
                 actual: self.state,
-            }
-        })?;
+            })?;
         match attachment.manager.release_block(session, block_id) {
             Ok(outcome) => Ok(outcome),
             Err(error) => {
@@ -3902,12 +3932,13 @@ impl InferenceService {
                 expected: "session ready".to_string(),
                 actual: self.state,
             })?;
-        let attachment = self.cuda_paged_kv.as_mut().ok_or_else(|| {
-            ServiceError::InvalidState {
+        let attachment = self
+            .cuda_paged_kv
+            .as_mut()
+            .ok_or_else(|| ServiceError::InvalidState {
                 expected: "CUDA paged-KV attachment".to_string(),
                 actual: self.state,
-            }
-        })?;
+            })?;
         let result = attachment
             .manager
             .copy_block(session, source_block_id, destination_block_id)
@@ -4054,12 +4085,13 @@ impl InferenceService {
             ));
         }
         let layout = {
-            let model = self.model.as_ref().ok_or_else(|| {
-                ServiceError::InvalidState {
+            let model = self
+                .model
+                .as_ref()
+                .ok_or_else(|| ServiceError::InvalidState {
                     expected: "model loaded".to_string(),
                     actual: self.state,
-                }
-            })?;
+                })?;
             layout_for_model(model.metadata(), &config).map_err(cuda_paged_kv_service_error)?
         };
         self.cuda_paged_kv_operational
@@ -4078,79 +4110,79 @@ impl InferenceService {
             }
         };
         let mut provisional_assessment: Option<GpuCapabilityAssessment> = None;
-        let init_result: Result<(CudaPagedKvManager, GpuCapabilityAssessment), ServiceError> = (|| {
-            let device_snapshot = runtime.device_snapshot();
-            let probe = runtime.probe_cuda_paged_kv();
-            let runtime_report = runtime
-                .report()
-                .map_err(|error| cuda_paged_kv_service_error(error.into()))?;
-            let provisional = GpuCapabilityAssessment::from_probe(
-                config.device_selector.as_deref(),
-                &device_snapshot,
-                runtime_report.runtime_contract_version,
-                &probe,
-                false,
-            );
-            provisional_assessment = Some(provisional.clone());
-            if !provisional.device_identity_valid {
-                return Err(ServiceError::Operational(
-                    GpuOperationalError::CapabilityUnavailable {
-                        capability: "r12_cuda_paged_kv".to_string(),
-                        state: provisional.native_paged_kv_capability,
-                        reason: provisional
-                            .native_paged_kv_reason
-                            .clone()
-                            .unwrap_or_else(|| "configured device selector mismatch".to_string()),
-                    },
-                ));
-            }
-            if !provisional.readiness.execution_usable {
-                return Err(ServiceError::Operational(
-                    GpuOperationalError::CapabilityUnavailable {
-                        capability: "r12_gpu_execution".to_string(),
-                        state: provisional.native_paged_kv_capability,
-                        reason: format!(
-                            "initialized device is not execution-usable: {}",
-                            provisional.readiness.reasons.join("; ")
-                        ),
-                    },
-                ));
-            }
-            if probe.state != R12CapabilityState::Supported {
-                return Err(ServiceError::Operational(
-                    GpuOperationalError::CapabilityUnavailable {
-                        capability: "r12_cuda_paged_kv".to_string(),
-                        state: probe.state,
-                        reason: probe.error.clone().unwrap_or_else(|| {
-                            "native R12.4 paged-KV procedure probe did not report supported"
-                                .to_string()
-                        }),
-                    },
-                ));
-            }
-            let observed = runtime
-                .device_memory()
-                .map_err(|error| cuda_paged_kv_service_error(error.into()))?;
-            let capacity = match config.vram_budget_bytes {
-                Some(capacity) => capacity,
-                None => observed.free_bytes,
-            };
-            if let Some(capacity) = config.vram_budget_bytes {
-                if capacity > runtime.device().total_bytes {
-                    return Err(ServiceError::Configuration(format!(
+        let init_result: Result<(CudaPagedKvManager, GpuCapabilityAssessment), ServiceError> =
+            (|| {
+                let device_snapshot = runtime.device_snapshot();
+                let probe = runtime.probe_cuda_paged_kv();
+                let runtime_report = runtime
+                    .report()
+                    .map_err(|error| cuda_paged_kv_service_error(error.into()))?;
+                let provisional = GpuCapabilityAssessment::from_probe(
+                    config.device_selector.as_deref(),
+                    &device_snapshot,
+                    runtime_report.runtime_contract_version,
+                    &probe,
+                    false,
+                );
+                provisional_assessment = Some(provisional.clone());
+                if !provisional.device_identity_valid {
+                    return Err(ServiceError::Operational(
+                        GpuOperationalError::CapabilityUnavailable {
+                            capability: "r12_cuda_paged_kv".to_string(),
+                            state: provisional.native_paged_kv_capability,
+                            reason: provisional.native_paged_kv_reason.clone().unwrap_or_else(
+                                || "configured device selector mismatch".to_string(),
+                            ),
+                        },
+                    ));
+                }
+                if !provisional.readiness.execution_usable {
+                    return Err(ServiceError::Operational(
+                        GpuOperationalError::CapabilityUnavailable {
+                            capability: "r12_gpu_execution".to_string(),
+                            state: provisional.native_paged_kv_capability,
+                            reason: format!(
+                                "initialized device is not execution-usable: {}",
+                                provisional.readiness.reasons.join("; ")
+                            ),
+                        },
+                    ));
+                }
+                if probe.state != R12CapabilityState::Supported {
+                    return Err(ServiceError::Operational(
+                        GpuOperationalError::CapabilityUnavailable {
+                            capability: "r12_cuda_paged_kv".to_string(),
+                            state: probe.state,
+                            reason: probe.error.clone().unwrap_or_else(|| {
+                                "native R12.4 paged-KV procedure probe did not report supported"
+                                    .to_string()
+                            }),
+                        },
+                    ));
+                }
+                let observed = runtime
+                    .device_memory()
+                    .map_err(|error| cuda_paged_kv_service_error(error.into()))?;
+                let capacity = match config.vram_budget_bytes {
+                    Some(capacity) => capacity,
+                    None => observed.free_bytes,
+                };
+                if let Some(capacity) = config.vram_budget_bytes {
+                    if capacity > runtime.device().total_bytes {
+                        return Err(ServiceError::Configuration(format!(
                         "configured CUDA paged-KV VRAM budget {capacity} exceeds device total {}",
                         runtime.device().total_bytes
                     )));
+                    }
                 }
-            }
-            if capacity == 0 {
-                return Err(ServiceError::Configuration(
+                if capacity == 0 {
+                    return Err(ServiceError::Configuration(
                     "CUDA paged-KV effective VRAM capacity is zero (no free device memory or zero configured budget)"
                         .to_string(),
                 ));
-            }
-            if config.vram_headroom_bytes > capacity {
-                return Err(ServiceError::Configuration(format!(
+                }
+                if config.vram_headroom_bytes > capacity {
+                    return Err(ServiceError::Configuration(format!(
                     "CUDA paged-KV VRAM headroom {} exceeds effective capacity {} ({}); reduce --vram-headroom or provide a larger budget",
                     config.vram_headroom_bytes,
                     capacity,
@@ -4160,48 +4192,49 @@ impl InferenceService {
                         "observed device free bytes"
                     }
                 )));
-            }
-            let budget = Arc::new(
-                DeviceMemoryBudget::new(
-                    format!(
-                        "cuda:{} {}",
-                        runtime.device().ordinal,
-                        runtime.device().name
-                    ),
-                    capacity,
-                    config.vram_headroom_bytes,
-                )
-                .map_err(|error| cuda_paged_kv_service_error(error.into()))?,
-            );
-            let session = self.session.as_mut().ok_or_else(|| {
-                ServiceError::InvalidState {
-                    expected: "session ready".to_string(),
-                    actual: self.state,
                 }
-            })?;
-            session
-                .gpu_paged_kv_open(runtime.runtime(), runtime.device_id(), layout)
-                .map_err(|error| {
-                    ServiceError::Execution(format!("open CUDA paged KV: {error}"))
-                })?;
-            let manager = CudaPagedKvManager::new(
-                runtime.runtime_arc(),
-                runtime.device_id(),
-                device_snapshot.clone(),
-                layout,
-                budget,
-            )
-            .map_err(cuda_paged_kv_service_error)?
-            .with_policy(config.max_free_blocks, config.eviction_policy);
-            let final_assessment = GpuCapabilityAssessment::from_probe(
-                config.device_selector.as_deref(),
-                &device_snapshot,
-                runtime_report.runtime_contract_version,
-                &probe,
-                true,
-            );
-            Ok((manager, final_assessment))
-        })();
+                let budget = Arc::new(
+                    DeviceMemoryBudget::new(
+                        format!(
+                            "cuda:{} {}",
+                            runtime.device().ordinal,
+                            runtime.device().name
+                        ),
+                        capacity,
+                        config.vram_headroom_bytes,
+                    )
+                    .map_err(|error| cuda_paged_kv_service_error(error.into()))?,
+                );
+                let session = self
+                    .session
+                    .as_mut()
+                    .ok_or_else(|| ServiceError::InvalidState {
+                        expected: "session ready".to_string(),
+                        actual: self.state,
+                    })?;
+                session
+                    .gpu_paged_kv_open(runtime.runtime(), runtime.device_id(), layout)
+                    .map_err(|error| {
+                        ServiceError::Execution(format!("open CUDA paged KV: {error}"))
+                    })?;
+                let manager = CudaPagedKvManager::new(
+                    runtime.runtime_arc(),
+                    runtime.device_id(),
+                    device_snapshot.clone(),
+                    layout,
+                    budget,
+                )
+                .map_err(cuda_paged_kv_service_error)?
+                .with_policy(config.max_free_blocks, config.eviction_policy);
+                let final_assessment = GpuCapabilityAssessment::from_probe(
+                    config.device_selector.as_deref(),
+                    &device_snapshot,
+                    runtime_report.runtime_contract_version,
+                    &probe,
+                    true,
+                );
+                Ok((manager, final_assessment))
+            })();
         match init_result {
             Ok((manager, assessment)) => {
                 self.cuda_paged_kv_capability = Some(assessment);
@@ -4382,36 +4415,39 @@ impl InferenceService {
                 "expert boundary is not attached; use with_expert_boundary".to_string(),
             )
         })?;
-        let session = self.session.as_ref().ok_or_else(|| {
-            ServiceError::InvalidState {
+        let session = self
+            .session
+            .as_ref()
+            .ok_or_else(|| ServiceError::InvalidState {
                 expected: "session ready".to_string(),
                 actual: self.state,
-            }
-        })?;
+            })?;
         bridge
             .bind_static_experts(session, layer, experts)
             .map_err(|error| ServiceError::Execution(error.to_string()))
     }
 
     pub fn expert_bindings(&self) -> Result<Vec<ExpertBindingInfo>, ServiceError> {
-        let session = self.session.as_ref().ok_or_else(|| {
-            ServiceError::InvalidState {
+        let session = self
+            .session
+            .as_ref()
+            .ok_or_else(|| ServiceError::InvalidState {
                 expected: "session ready".to_string(),
                 actual: self.state,
-            }
-        })?;
+            })?;
         session
             .expert_bindings()
             .map_err(|error| ServiceError::Execution(error.to_string()))
     }
 
     pub fn expert_lifecycle_state(&self) -> Result<ExpertLifecycleState, ServiceError> {
-        let session = self.session.as_ref().ok_or_else(|| {
-            ServiceError::InvalidState {
+        let session = self
+            .session
+            .as_ref()
+            .ok_or_else(|| ServiceError::InvalidState {
                 expected: "session ready".to_string(),
                 actual: self.state,
-            }
-        })?;
+            })?;
         session
             .expert_lifecycle_state()
             .map_err(|error| ServiceError::Execution(error.to_string()))
@@ -4675,17 +4711,14 @@ impl InferenceService {
                 for (index, values) in logits.iter().enumerate() {
                     let token = argmax(values.values());
                     generated[index].push(token);
-                    let position = u32::try_from(tokenized[index].len() + generated[index].len() - 1)
-                        .map_err(|_| {
-                            ServiceError::Configuration(
-                                "generated position exceeds u32".to_string(),
-                            )
-                        })?;
-                    step.push((
-                        u32::try_from(index).unwrap_or(u32::MAX),
-                        token,
-                        position,
-                    ));
+                    let position =
+                        u32::try_from(tokenized[index].len() + generated[index].len() - 1)
+                            .map_err(|_| {
+                                ServiceError::Configuration(
+                                    "generated position exceeds u32".to_string(),
+                                )
+                            })?;
+                    step.push((u32::try_from(index).unwrap_or(u32::MAX), token, position));
                 }
                 if generated[0].len() >= max_tokens as usize {
                     break;
@@ -4726,7 +4759,8 @@ impl InferenceService {
                         .decode_sequence_tokens(&[token], position, sequence)
                         .map_err(|error| ServiceError::Execution(error.to_string()))?;
                 }
-                generation_ns = generation_ns.saturating_add(duration_ns(generation_started.elapsed()));
+                generation_ns =
+                    generation_ns.saturating_add(duration_ns(generation_started.elapsed()));
             }
         }
         let outputs = generated
@@ -4760,8 +4794,7 @@ impl InferenceService {
             outputs,
             notes: vec![
                 "greedy generation only; temperature and sampling are not varied".to_string(),
-                "batched mode decodes one token per sequence in a single native batch"
-                    .to_string(),
+                "batched mode decodes one token per sequence in a single native batch".to_string(),
                 "sequential mode keeps all sequences in one context but runs them one at a time"
                     .to_string(),
             ],
@@ -4808,9 +4841,7 @@ impl InferenceService {
         self.ensure_inference_execution_supported()?;
         self.ensure_session()?;
         let native_model = self.model.as_ref().ok_or_else(|| {
-            ServiceError::Configuration(
-                "batched generation requires a loaded model".to_string(),
-            )
+            ServiceError::Configuration("batched generation requires a loaded model".to_string())
         })?;
         let eos = self.eos_token_id();
         let tokenized = requests
@@ -4823,9 +4854,7 @@ impl InferenceService {
             ));
         }
         let session = self.session.as_mut().ok_or_else(|| {
-            ServiceError::Configuration(
-                "batched generation requires a created session".to_string(),
-            )
+            ServiceError::Configuration("batched generation requires a created session".to_string())
         })?;
         // Batched generation clears the KV cache; invalidate any prompt-prefix
         // cache from an earlier epoch before writing new sequences.
@@ -4868,11 +4897,7 @@ impl InferenceService {
             for (index, tokens) in tokenized.iter().enumerate() {
                 let prefill_started = Instant::now();
                 let output = session
-                    .decode_sequence_tokens(
-                        tokens,
-                        0,
-                        u32::try_from(index).unwrap_or(u32::MAX),
-                    )
+                    .decode_sequence_tokens(tokens, 0, u32::try_from(index).unwrap_or(u32::MAX))
                     .map_err(|error| ServiceError::Execution(error.to_string()))?;
                 prefill_ns = prefill_ns.saturating_add(duration_ns(prefill_started.elapsed()));
                 logits.push(output);
@@ -4956,10 +4981,7 @@ impl InferenceService {
                         )
                     })?;
                 step_tokens.push(token);
-                step_sequences.push((
-                    u32::try_from(index).unwrap_or(u32::MAX),
-                    position,
-                ));
+                step_sequences.push((u32::try_from(index).unwrap_or(u32::MAX), position));
             }
             if step_sequences.is_empty() {
                 break;
@@ -4982,11 +5004,11 @@ impl InferenceService {
                 .decode_multi_sequence(&sequences)
                 .map_err(|error| ServiceError::Execution(error.to_string()))?;
             for (index, (sequence, _)) in step_sequences.iter().enumerate() {
-                logits[usize::try_from(*sequence).unwrap_or(0)] = outputs
-                    .get(index)
-                    .cloned()
-                    .ok_or_else(|| {
-                        ServiceError::Execution("batched decode returned too few logits".to_string())
+                logits[usize::try_from(*sequence).unwrap_or(0)] =
+                    outputs.get(index).cloned().ok_or_else(|| {
+                        ServiceError::Execution(
+                            "batched decode returned too few logits".to_string(),
+                        )
                     })?;
             }
         }
@@ -5057,9 +5079,7 @@ impl InferenceService {
         self.ensure_inference_execution_supported()?;
         self.ensure_session()?;
         let native_model = self.model.as_ref().ok_or_else(|| {
-            ServiceError::Configuration(
-                "continuous generation requires a loaded model".to_string(),
-            )
+            ServiceError::Configuration("continuous generation requires a loaded model".to_string())
         })?;
         let prompt_tokens_list = input
             .requests
@@ -5084,7 +5104,10 @@ impl InferenceService {
         }
         let context_length = session.context_length_per_sequence();
         let mut config = input.config;
-        config.max_batch_tokens = config.max_batch_tokens.min(session.effective_batch_tokens()).max(1);
+        config.max_batch_tokens = config
+            .max_batch_tokens
+            .min(session.effective_batch_tokens())
+            .max(1);
         config.max_prefill_tokens_per_iteration = config
             .max_prefill_tokens_per_iteration
             .min(config.max_batch_tokens)
@@ -5347,10 +5370,13 @@ impl InferenceService {
     pub fn memory_observation(
         &self,
     ) -> Result<crate::memory_intel::RuntimeMemoryObservation, ServiceError> {
-        let model = self.model.as_ref().ok_or_else(|| ServiceError::InvalidState {
-            expected: "model loaded".to_string(),
-            actual: self.state,
-        })?;
+        let model = self
+            .model
+            .as_ref()
+            .ok_or_else(|| ServiceError::InvalidState {
+                expected: "model loaded".to_string(),
+                actual: self.state,
+            })?;
         let convert = |entries: Vec<forge_core::context::BufferMemory>| {
             entries
                 .into_iter()
@@ -5604,11 +5630,18 @@ impl InferenceService {
                 .apply_kv_cache_types(kv_type_k, kv_type_v)
                 .map_err(ServiceError::Configuration)?;
             let machine = collect_machine_profile(&MachineProfileConfig::default());
-            let decision =
-                evaluate_bounded_cpu_admission(&machine, &profile, &requirements, &self.plan, &policy);
+            let decision = evaluate_bounded_cpu_admission(
+                &machine,
+                &profile,
+                &requirements,
+                &self.plan,
+                &policy,
+            );
             if !decision.is_admitted() {
                 self.bounded_cpu_admission = Some(decision.clone());
-                return Err(ServiceError::BoundedCpuAdmissionRejected(Box::new(decision)));
+                return Err(ServiceError::BoundedCpuAdmissionRejected(Box::new(
+                    decision,
+                )));
             }
             self.bounded_cpu_admission = Some(decision);
             self.bounded_cpu_requirements = Some(requirements);
@@ -5634,9 +5667,8 @@ impl InferenceService {
                             });
                         }
                         Err(error) => {
-                            self.errors.push(format!(
-                                "GPU device memory observation failed: {error}"
-                            ));
+                            self.errors
+                                .push(format!("GPU device memory observation failed: {error}"));
                         }
                     }
                     if plan_result.is_ok() {
@@ -5644,9 +5676,8 @@ impl InferenceService {
                     }
                 }
                 Err(error) => {
-                    self.errors.push(format!(
-                        "GPU runtime open failed during admission: {error}"
-                    ));
+                    self.errors
+                        .push(format!("GPU runtime open failed during admission: {error}"));
                 }
             }
             let host_available = collect_machine_profile(&MachineProfileConfig::default())
@@ -5665,10 +5696,8 @@ impl InferenceService {
                     host_available,
                 );
                 if decision.is_admitted() {
-                    decision = decision.with_rejection(
-                        GpuExecutionRejectionCode::InvalidPlan,
-                        error,
-                    );
+                    decision =
+                        decision.with_rejection(GpuExecutionRejectionCode::InvalidPlan, error);
                 }
                 decision
             } else {
@@ -5682,7 +5711,9 @@ impl InferenceService {
             };
             self.gpu_execution_admission = Some(decision.clone());
             if !decision.is_admitted() {
-                return Err(ServiceError::GpuExecutionAdmissionRejected(Box::new(decision)));
+                return Err(ServiceError::GpuExecutionAdmissionRejected(Box::new(
+                    decision,
+                )));
             }
             if decision.expert_residency_strategy
                 == GpuExpertResidencyStrategy::HostResidentMoeCache
@@ -5731,9 +5762,7 @@ impl InferenceService {
         }
         let tokenizer = Tokenizer::from_gguf(&gguf).map_err(ServiceError::Tokenizer)?;
         if let Some(config) = self.cuda_paged_kv_config.as_ref() {
-            config
-                .validate()
-                .map_err(cuda_paged_kv_service_error)?;
+            config.validate().map_err(cuda_paged_kv_service_error)?;
             if self.native_kv_cache.is_some() {
                 return Err(ServiceError::Configuration(
                     "cannot combine R11.6 contiguous native KV snapshot cache with R12.4 CUDA paged KV"
@@ -5792,15 +5821,16 @@ impl InferenceService {
                     plan_v.label()
                 )));
             }
-            validate_model_preflight(&gguf, self.plan.architecture.as_ref(), config)
-                .map_err(|error| match error {
+            validate_model_preflight(&gguf, self.plan.architecture.as_ref(), config).map_err(
+                |error| match error {
                     CudaPagedKvError::Unsupported(_)
                     | CudaPagedKvError::DeviceUnavailable(_)
                     | CudaPagedKvError::UnsupportedCow(_) => {
                         ServiceError::UnsupportedExecution(error.to_string())
                     }
                     other => ServiceError::Configuration(other.to_string()),
-                })?;
+                },
+            )?;
         }
         let registry = crate::DeviceRegistry::discover();
         let requested_device =
@@ -5980,7 +6010,9 @@ impl InferenceService {
                 if let Some(decision) = self.bounded_cpu_admission.take() {
                     let rejected = decision.with_rejection(code, detail);
                     self.bounded_cpu_admission = Some(rejected.clone());
-                    return Err(ServiceError::BoundedCpuAdmissionRejected(Box::new(rejected)));
+                    return Err(ServiceError::BoundedCpuAdmissionRejected(Box::new(
+                        rejected,
+                    )));
                 }
                 return Err(ServiceError::UnsupportedExecution(format!(
                     "bounded CPU residency could not be verified: {detail}"
@@ -6043,38 +6075,37 @@ impl InferenceService {
                     }
                 }
                 let mut host_resident_failed = false;
-                let host_resident_experts =
-                    if decision.expert_residency_strategy
-                        == GpuExpertResidencyStrategy::HostResidentMoeCache
-                        && decision.host_resident_routed_layer_count > 0
-                    {
-                        let storage = model
-                            .tensor_storage()
-                            .map_err(|error| ServiceError::Execution(error.to_string()))?;
-                        let routed_layers: Vec<u32> = decision
-                            .offloaded_layers
-                            .iter()
-                            .filter(|layer| {
-                                !layer.is_output_layer && layer.routed_expert_tensor_count > 0
-                            })
-                            .map(|layer| layer.layer)
-                            .collect();
-                        let report = verify_host_resident_expert_residency(
-                            &storage,
-                            &gpu_host_resident_tensor_names,
-                            &routed_layers,
-                        );
-                        if !report.verified {
-                            host_resident_failed = true;
-                            mismatches.push(format!(
-                                "host-resident routed expert verification failed: {}",
-                                report.detail.join("; ")
-                            ));
-                        }
-                        Some(report)
-                    } else {
-                        None
-                    };
+                let host_resident_experts = if decision.expert_residency_strategy
+                    == GpuExpertResidencyStrategy::HostResidentMoeCache
+                    && decision.host_resident_routed_layer_count > 0
+                {
+                    let storage = model
+                        .tensor_storage()
+                        .map_err(|error| ServiceError::Execution(error.to_string()))?;
+                    let routed_layers: Vec<u32> = decision
+                        .offloaded_layers
+                        .iter()
+                        .filter(|layer| {
+                            !layer.is_output_layer && layer.routed_expert_tensor_count > 0
+                        })
+                        .map(|layer| layer.layer)
+                        .collect();
+                    let report = verify_host_resident_expert_residency(
+                        &storage,
+                        &gpu_host_resident_tensor_names,
+                        &routed_layers,
+                    );
+                    if !report.verified {
+                        host_resident_failed = true;
+                        mismatches.push(format!(
+                            "host-resident routed expert verification failed: {}",
+                            report.detail.join("; ")
+                        ));
+                    }
+                    Some(report)
+                } else {
+                    None
+                };
                 let model_breakdown = model
                     .memory_breakdown()
                     .map_err(|error| ServiceError::Execution(error.to_string()))?;
@@ -6168,20 +6199,22 @@ impl InferenceService {
                     self.gpu_execution_admission = Some(rejected.clone());
                     residency.detail.push(detail);
                     self.gpu_execution_residency = Some(residency);
-                    return Err(ServiceError::GpuExecutionAdmissionRejected(Box::new(rejected)));
+                    return Err(ServiceError::GpuExecutionAdmissionRejected(Box::new(
+                        rejected,
+                    )));
                 }
                 if decision.require_expert_residency
                     && decision.routed_layer_count > 0
                     && decision.expert_residency_strategy
                         == GpuExpertResidencyStrategy::DeviceModelExternalResidency
                 {
-                    let policy = self
-                        .gpu_execution_policy
-                        .clone()
-                        .ok_or_else(|| ServiceError::Configuration("GPU policy missing".to_string()))?;
+                    let policy = self.gpu_execution_policy.clone().ok_or_else(|| {
+                        ServiceError::Configuration("GPU policy missing".to_string())
+                    })?;
                     let runtime = gpu_runtime_for_bridge.as_ref().ok_or_else(|| {
                         ServiceError::Execution(
-                            "GPU runtime unavailable for dynamic expert residency bridge".to_string(),
+                            "GPU runtime unavailable for dynamic expert residency bridge"
+                                .to_string(),
                         )
                     })?;
                     let build = (|| -> Result<CudaDynamicExpertBridge, String> {
@@ -6196,11 +6229,9 @@ impl InferenceService {
                             prefetch: PrefetchConfig::demand_only(),
                         };
                         let host_budget = Arc::new(
-                            SharedMemoryBudget::new(
-                                policy
-                                    .expert_host_cache_bytes
-                                    .saturating_add(policy.expert_host_staging_bytes.saturating_mul(2)),
-                            )
+                            SharedMemoryBudget::new(policy.expert_host_cache_bytes.saturating_add(
+                                policy.expert_host_staging_bytes.saturating_mul(2),
+                            ))
                             .map_err(|error| format!("host expert budget: {error}"))?,
                         );
                         let device_budget = Arc::new(
@@ -6270,13 +6301,14 @@ impl InferenceService {
                     metadata.output_device_type
                 )));
             }
-            validate_model_metadata_binding(metadata, self.plan.architecture.as_ref())
-                .map_err(|error| match error {
+            validate_model_metadata_binding(metadata, self.plan.architecture.as_ref()).map_err(
+                |error| match error {
                     CudaPagedKvError::Unsupported(_) => {
                         ServiceError::UnsupportedExecution(error.to_string())
                     }
                     other => ServiceError::Configuration(other.to_string()),
-                })?;
+                },
+            )?;
             layout_for_model(metadata, config).map_err(|error| match error {
                 CudaPagedKvError::Unsupported(_)
                 | CudaPagedKvError::DeviceUnavailable(_)
@@ -6346,8 +6378,9 @@ impl InferenceService {
         let provider_tokenizer_info = match TokenizerContract::new(&model) {
             Ok(contract) => Some(contract.info().clone()),
             Err(error) => {
-                let tokenizer_required = crate::support::architecture_capability(&architecture_name)
-                    .is_some_and(|capability| capability.forgecore_tokenizer.is_supported());
+                let tokenizer_required =
+                    crate::support::architecture_capability(&architecture_name)
+                        .is_some_and(|capability| capability.forgecore_tokenizer.is_supported());
                 if tokenizer_required {
                     return Err(ServiceError::Tokenizer(error.to_string()));
                 }
@@ -6403,10 +6436,13 @@ impl InferenceService {
                 .encode_prompt(prompt)
                 .map_err(tokenizer_contract_error);
         }
-        let tokenizer = self.tokenizer.as_ref().ok_or_else(|| ServiceError::InvalidState {
-            expected: "tokenizer loaded".to_string(),
-            actual: self.state,
-        })?;
+        let tokenizer = self
+            .tokenizer
+            .as_ref()
+            .ok_or_else(|| ServiceError::InvalidState {
+                expected: "tokenizer loaded".to_string(),
+                actual: self.state,
+            })?;
         Ok(tokenizer.encode(prompt, true))
     }
 
@@ -6472,10 +6508,13 @@ impl InferenceService {
         effective: BoundedCpuEffectiveConfiguration,
     ) -> Result<(), ServiceError> {
         let context_breakdown = {
-            let session = self.session.as_ref().ok_or_else(|| ServiceError::InvalidState {
-                expected: "session ready".to_string(),
-                actual: self.state,
-            })?;
+            let session = self
+                .session
+                .as_ref()
+                .ok_or_else(|| ServiceError::InvalidState {
+                    expected: "session ready".to_string(),
+                    actual: self.state,
+                })?;
             session
                 .memory_breakdown()
                 .map_err(|error| ServiceError::Execution(error.to_string()))?
@@ -6574,26 +6613,25 @@ impl InferenceService {
                 expected: "model loaded".to_string(),
                 actual: self.state,
             })?;
-        let (gpu_moe_cache_size, gpu_moe_cache_cpu_share) = match self
-            .gpu_execution_admission
-            .as_ref()
-        {
-            Some(decision)
-                if decision.is_admitted()
-                    && decision.expert_residency_strategy
-                        == GpuExpertResidencyStrategy::HostResidentMoeCache
-                    && decision.projected_moe_cache_bytes > 0 =>
-            {
-                let size = usize::try_from(decision.projected_moe_cache_bytes).map_err(|_| {
-                    ServiceError::Configuration(format!(
-                        "moe cache size {} exceeds platform usize",
-                        decision.projected_moe_cache_bytes
-                    ))
-                })?;
-                (size, decision.moe_cache_cpu_share)
-            }
-            _ => (0, 0.0),
-        };
+        let (gpu_moe_cache_size, gpu_moe_cache_cpu_share) =
+            match self.gpu_execution_admission.as_ref() {
+                Some(decision)
+                    if decision.is_admitted()
+                        && decision.expert_residency_strategy
+                            == GpuExpertResidencyStrategy::HostResidentMoeCache
+                        && decision.projected_moe_cache_bytes > 0 =>
+                {
+                    let size =
+                        usize::try_from(decision.projected_moe_cache_bytes).map_err(|_| {
+                            ServiceError::Configuration(format!(
+                                "moe cache size {} exceeds platform usize",
+                                decision.projected_moe_cache_bytes
+                            ))
+                        })?;
+                    (size, decision.moe_cache_cpu_share)
+                }
+                _ => (0, 0.0),
+            };
         let mut session = model
             .open_context(ForgeCoreContextOptions {
                 n_ctx: Some(self.plan.effective.context_tokens),
@@ -6624,9 +6662,7 @@ impl InferenceService {
             session
                 .set_expert_demand_handler(bridge.handler())
                 .map_err(|error| {
-                    ServiceError::Context(format!(
-                        "install native expert demand handler: {error}"
-                    ))
+                    ServiceError::Context(format!("install native expert demand handler: {error}"))
                 })?;
         }
         if let Some(bridge) = self.dynamic_expert_boundary.as_ref() {
@@ -6709,8 +6745,10 @@ impl InferenceService {
                     .saturating_add(decision.projected_context_state_bytes)
                     .saturating_add(decision.projected_compute_bytes)
                     .saturating_add(decision.projected_moe_cache_bytes);
-                let host_context_within = observed_host_context <= decision.host_expert_staging_bytes;
-                let host_compute_within = observed_host_compute <= decision.host_runtime_allowance_bytes;
+                let host_context_within =
+                    observed_host_context <= decision.host_expert_staging_bytes;
+                let host_compute_within =
+                    observed_host_compute <= decision.host_runtime_allowance_bytes;
                 let within = observed_total <= admitted_operational
                     && host_context_within
                     && host_compute_within;
@@ -6766,7 +6804,8 @@ impl InferenceService {
                 report.within_admission = Some(within);
                 report.expert_residency_strategy = Some(decision.expert_residency_strategy);
                 report.native_moe_cache_configured_bytes = decision.projected_moe_cache_bytes;
-                report.host_resident_routed_expert_bytes = decision.host_resident_routed_expert_bytes;
+                report.host_resident_routed_expert_bytes =
+                    decision.host_resident_routed_expert_bytes;
                 report.sampled_at_unix_ms = crate::profiling::now_unix_ms();
                 report.detail.push(format!(
                     "post-context native GPU buffers: model={} context={} compute={} total={} admitted_operational={} within={} host_context={} host_context_limit={} host_compute={} host_compute_limit={} strategy={} moe_cache_configured={}",
@@ -6862,9 +6901,7 @@ impl InferenceService {
                 .map_err(ServiceError::Configuration)?;
             let kv_type_v = KvCacheType::parse(&self.plan.effective.kv_type_v)
                 .map_err(ServiceError::Configuration)?;
-            if let Err(error) =
-                effective_requirements.apply_kv_cache_types(kv_type_k, kv_type_v)
-            {
+            if let Err(error) = effective_requirements.apply_kv_cache_types(kv_type_k, kv_type_v) {
                 drop(session);
                 return Err(self.reject_bounded_cpu_with_rejection(BoundedCpuRejection {
                     code: BoundedCpuRejectionCode::InvalidKvConfiguration,
@@ -7457,18 +7494,16 @@ impl InferenceService {
         let submit_ns = duration_ns(submit_started.elapsed());
         if let Err(error) = submit_result {
             self.pinned_pool.release(host);
-            let primary = ServiceError::Execution(format!(
-                "pipeline transfer submission failed: {error}"
-            ));
+            let primary =
+                ServiceError::Execution(format!("pipeline transfer submission failed: {error}"));
             return Err(discard_pending_after_failure(session, primary));
         }
         // Ensure the DMA has started before the caller begins compute. This is
         // the anchor for overlap accounting; it does not wait for completion.
         if let Err(error) = engine.wait_started() {
             self.pinned_pool.release(host);
-            let primary = ServiceError::Execution(format!(
-                "pipeline transfer start failed: {error}"
-            ));
+            let primary =
+                ServiceError::Execution(format!("pipeline transfer start failed: {error}"));
             return Err(discard_pending_after_failure(session, primary));
         }
 
@@ -7627,8 +7662,7 @@ impl InferenceService {
         };
         let invalidation_started = Instant::now();
         if let Err(error) = session.invalidate_graph() {
-            let primary =
-                ServiceError::Execution(format!("pipeline invalidation failed: {error}"));
+            let primary = ServiceError::Execution(format!("pipeline invalidation failed: {error}"));
             let (error, failed) = fail_pipeline_commit(
                 &mut self.pinned_pool,
                 session,
@@ -7922,9 +7956,8 @@ impl InferenceService {
                     let mut rollback_errors = Vec::new();
                     for layer in &staged_now {
                         if let Err(error) = session.evict_layer_cuda(*layer) {
-                            rollback_errors.push(format!(
-                                "rollback evict staged layer {layer}: {error}"
-                            ));
+                            rollback_errors
+                                .push(format!("rollback evict staged layer {layer}: {error}"));
                         }
                     }
                     let mut staged_after_evict = match current_staged_layers(session) {
@@ -8606,7 +8639,8 @@ impl InferenceService {
             }
             tokens
         };
-        report.timing_breakdown.prompt_tokenization_ns = duration_ns(tokenization_started.elapsed());
+        report.timing_breakdown.prompt_tokenization_ns =
+            duration_ns(tokenization_started.elapsed());
         report.prompt_tokens = Some(prompt_tokens.clone());
         let expected_vocab_len = self
             .model
@@ -8629,12 +8663,16 @@ impl InferenceService {
             .first()
             .and_then(|observation| observation.mapping_residency.as_ref())
             .map(|mapping| mapping.rss_bytes);
-        let mut monitor = GenerationExecutionMonitor::new(
+        let checkpoint_policy =
+            CheckpointObservationPolicy::for_profile(request.observation_profile);
+        report.checkpoint_observation_policy = checkpoint_policy.clone();
+        let mut monitor = GenerationExecutionMonitor::new_with_policy(
             effective_limits.clone(),
             baseline_resource,
             baseline_mapping_resident,
             mapping_paths.clone(),
             request.timeout_ms,
+            checkpoint_policy,
         );
         if let Err(abort) = bounded_checkpoint(&mut monitor, &mut report, "before_prompt", cancel) {
             let detail = abort.detail();
@@ -8880,6 +8918,7 @@ impl InferenceService {
             }};
         }
 
+        monitor.invalidate_mapping_cache();
         let mut prompt_logits = None;
         let prompt_total_tokens = prompt_tokens.len();
         let last_prompt_index = prompt_total_tokens.saturating_sub(1);
@@ -8920,12 +8959,24 @@ impl InferenceService {
                     ServiceState::Failed
                 ),
             };
+            let provider_call_ns = duration_ns(decode_started.elapsed());
+            monitor.invalidate_mapping_cache();
+            let sync_started = Instant::now();
             session.synchronize();
-            let elapsed_ns = duration_ns(decode_started.elapsed());
+            let provider_sync_ns = duration_ns(sync_started.elapsed());
+            let elapsed_ns = provider_call_ns.saturating_add(provider_sync_ns);
             report.timing_breakdown.prompt_decode_ns = report
                 .timing_breakdown
                 .prompt_decode_ns
                 .saturating_add(elapsed_ns);
+            report.timing_breakdown.prompt_provider_decode_call_ns = report
+                .timing_breakdown
+                .prompt_provider_decode_call_ns
+                .saturating_add(provider_call_ns);
+            report.timing_breakdown.prompt_provider_synchronize_ns = report
+                .timing_breakdown
+                .prompt_provider_synchronize_ns
+                .saturating_add(provider_sync_ns);
             prompt_decoded_count = prompt_decoded_count.saturating_add(1);
             let step = u32::try_from(report.observations.len() + 1).unwrap_or(u32::MAX);
             let observation_started = Instant::now();
@@ -9174,12 +9225,24 @@ impl InferenceService {
                     ServiceState::Failed
                 ),
             };
+            let provider_call_ns = duration_ns(decode_token_started.elapsed());
+            monitor.invalidate_mapping_cache();
+            let sync_started = Instant::now();
             session.synchronize();
-            let elapsed_ns = duration_ns(decode_token_started.elapsed());
+            let provider_sync_ns = duration_ns(sync_started.elapsed());
+            let elapsed_ns = provider_call_ns.saturating_add(provider_sync_ns);
             report.timing_breakdown.continuation_decode_ns = report
                 .timing_breakdown
                 .continuation_decode_ns
                 .saturating_add(elapsed_ns);
+            report.timing_breakdown.continuation_provider_decode_call_ns = report
+                .timing_breakdown
+                .continuation_provider_decode_call_ns
+                .saturating_add(provider_call_ns);
+            report.timing_breakdown.continuation_provider_synchronize_ns = report
+                .timing_breakdown
+                .continuation_provider_synchronize_ns
+                .saturating_add(provider_sync_ns);
             continuation_decodes = continuation_decodes.saturating_add(1);
             let step = u32::try_from(report.observations.len() + 1).unwrap_or(u32::MAX);
             let observation_started = Instant::now();
@@ -9473,8 +9536,7 @@ impl InferenceService {
     {
         if self.cuda_paged_kv_config.is_some() {
             return Err(ServiceError::UnsupportedExecution(
-                "explicit token-ID generation is not supported with CUDA paged KV"
-                    .to_string(),
+                "explicit token-ID generation is not supported with CUDA paged KV".to_string(),
             ));
         }
         if self.state != ServiceState::Ready {
@@ -9585,7 +9647,10 @@ impl InferenceService {
                 .map_err(|error| {
                     ServiceError::Execution(format!("native KV lookup failed: {error}"))
                 })?;
-            let cache_prefix_len = lease.as_ref().map(|lease| lease.prefix_tokens()).unwrap_or(0);
+            let cache_prefix_len = lease
+                .as_ref()
+                .map(|lease| lease.prefix_tokens())
+                .unwrap_or(0);
             if cache_prefix_len > reused {
                 session.clear_kv();
                 let lease = lease.expect("cache prefix length implies a lease");
@@ -9908,7 +9973,6 @@ impl InferenceService {
         Ok(report)
     }
 
-
     /// Decode a contiguous-KV probe and return owned logits for the prompt and
     /// each explicitly supplied continuation token. Used for evidence only;
     /// it never enables paged KV or falls back across modes.
@@ -9994,9 +10058,7 @@ impl InferenceService {
             corrupted_block_id: None,
             paged_kv_snapshot_before_cleanup: None,
             paged_kv_cleanup: None,
-            notes: vec![
-                "contiguous-KV probe; explicit sync after each decode".to_string(),
-            ],
+            notes: vec!["contiguous-KV probe; explicit sync after each decode".to_string()],
         })
     }
 
@@ -10054,12 +10116,13 @@ impl InferenceService {
                 session.context_length()
             )));
         }
-        let attachment = self.cuda_paged_kv.as_mut().ok_or_else(|| {
-            ServiceError::InvalidState {
+        let attachment = self
+            .cuda_paged_kv
+            .as_mut()
+            .ok_or_else(|| ServiceError::InvalidState {
                 expected: "CUDA paged-KV attachment".to_string(),
                 actual: self.state,
-            }
-        })?;
+            })?;
         if attachment.manager.sequence_count() > 0 {
             return Err(ServiceError::Execution(
                 "active CUDA paged-KV sequence(s) exist; finish or cancel them before probe"
@@ -10081,28 +10144,19 @@ impl InferenceService {
             }
         }
         if reverse_physical_order {
-            let blocks_needed = total_tokens.div_ceil(
-                attachment.manager.layout().block_tokens as usize,
-            ) as u32;
+            let blocks_needed =
+                total_tokens.div_ceil(attachment.manager.layout().block_tokens as usize) as u32;
             let mut blocks = match attachment.manager.allocate_blocks(session, blocks_needed) {
                 Ok(blocks) => blocks,
                 Err(error) => {
                     let suffix = cleanup_cuda_paged_kv_probe_error(session, attachment);
-                    return Err(ServiceError::Execution(format!(
-                        "{error}; {suffix}"
-                    )));
+                    return Err(ServiceError::Execution(format!("{error}; {suffix}")));
                 }
             };
             blocks.reverse();
-            if let Err(error) =
-                attachment
-                    .manager
-                    .bind_new_sequence(session, 0, &blocks, 0)
-            {
+            if let Err(error) = attachment.manager.bind_new_sequence(session, 0, &blocks, 0) {
                 let suffix = cleanup_cuda_paged_kv_probe_error(session, attachment);
-                return Err(ServiceError::Execution(format!(
-                    "{error}; {suffix}"
-                )));
+                return Err(ServiceError::Execution(format!("{error}; {suffix}")));
             }
         } else if let Err(error) =
             attachment
@@ -10110,9 +10164,7 @@ impl InferenceService {
                 .create_sequence(session, 0, prompt_len as u32, 0)
         {
             let suffix = cleanup_cuda_paged_kv_probe_error(session, attachment);
-            return Err(ServiceError::Execution(format!(
-                "{error}; {suffix}"
-            )));
+            return Err(ServiceError::Execution(format!("{error}; {suffix}")));
         }
         let sequence_blocks = attachment
             .manager
@@ -10135,9 +10187,7 @@ impl InferenceService {
             .note_committed_tokens(0, prompt_len as u32)
         {
             let suffix = cleanup_cuda_paged_kv_probe_error(session, attachment);
-            return Err(ServiceError::Execution(format!(
-                "{error}; {suffix}"
-            )));
+            return Err(ServiceError::Execution(format!("{error}; {suffix}")));
         }
         steps.push(LogitProbeStep {
             label: "prompt".to_string(),
@@ -10172,16 +10222,13 @@ impl InferenceService {
                 corrupted_block_id = Some(block_id);
             }
             let required_tokens = committed.saturating_add(1);
-            if let Err(error) = attachment.manager.ensure_sequence_capacity(
-                session,
-                0,
-                required_tokens,
-                committed,
-            ) {
+            if let Err(error) =
+                attachment
+                    .manager
+                    .ensure_sequence_capacity(session, 0, required_tokens, committed)
+            {
                 let suffix = cleanup_cuda_paged_kv_probe_error(session, attachment);
-                return Err(ServiceError::Execution(format!(
-                    "{error}; {suffix}"
-                )));
+                return Err(ServiceError::Execution(format!("{error}; {suffix}")));
             }
             logits = match session.decode_tokens(&[*token], committed) {
                 Ok(logits) => logits,
@@ -10193,14 +10240,9 @@ impl InferenceService {
                 }
             };
             session.synchronize();
-            if let Err(error) = attachment
-                .manager
-                .note_committed_tokens(0, required_tokens)
-            {
+            if let Err(error) = attachment.manager.note_committed_tokens(0, required_tokens) {
                 let suffix = cleanup_cuda_paged_kv_probe_error(session, attachment);
-                return Err(ServiceError::Execution(format!(
-                    "{error}; {suffix}"
-                )));
+                return Err(ServiceError::Execution(format!("{error}; {suffix}")));
             }
             steps.push(LogitProbeStep {
                 label: format!("next{}", index + 1),
@@ -10329,12 +10371,13 @@ impl InferenceService {
                 expected: "session ready".to_string(),
                 actual: self.state,
             })?;
-        let attachment = self.cuda_paged_kv.as_mut().ok_or_else(|| {
-            ServiceError::InvalidState {
+        let attachment = self
+            .cuda_paged_kv
+            .as_mut()
+            .ok_or_else(|| ServiceError::InvalidState {
                 expected: "CUDA paged-KV attachment".to_string(),
                 actual: self.state,
-            }
-        })?;
+            })?;
         // Never implicitly wipe active multi-sequence ownership. Normally
         // completed retained free blocks may be reused; pending deferred
         // releases are drained when their native views are gone.
@@ -10345,16 +10388,13 @@ impl InferenceService {
             ));
         }
         let _ = attachment.manager.drain_pending_releases(session);
-        if let Err(error) =
-            attachment
-                .manager
-                .create_sequence(session, 0, prompt_len as u32, 0)
+        if let Err(error) = attachment
+            .manager
+            .create_sequence(session, 0, prompt_len as u32, 0)
         {
             let mapped = cuda_paged_kv_service_error(error);
-            self.cuda_paged_kv_admission.record_boundary_rejection(
-                "generate.begin_sequence",
-                &mapped.to_string(),
-            );
+            self.cuda_paged_kv_admission
+                .record_boundary_rejection("generate.begin_sequence", &mapped.to_string());
             let (error, report) = cleanup_pool_after_generate_error(
                 &mut self.cuda_paged_kv_operational,
                 session,
@@ -10538,10 +10578,8 @@ impl InferenceService {
                 .record_decision(decision.clone());
             if !decision.accepted {
                 if let Some(rejection) = decision.rejection.as_ref() {
-                    self.cuda_paged_kv_operational.record_operation_rejection(
-                        "generate.decode_sequence",
-                        &rejection.message,
-                    );
+                    self.cuda_paged_kv_operational
+                        .record_operation_rejection("generate.decode_sequence", &rejection.message);
                 }
                 let original = ServiceError::AdmissionRejected(decision);
                 let (error, report) = cleanup_pool_after_generate_error(
@@ -10564,10 +10602,8 @@ impl InferenceService {
                 next_position,
             ) {
                 let mapped = cuda_paged_kv_service_error(error);
-                self.cuda_paged_kv_admission.record_boundary_rejection(
-                    "generate.decode_sequence",
-                    &mapped.to_string(),
-                );
+                self.cuda_paged_kv_admission
+                    .record_boundary_rejection("generate.decode_sequence", &mapped.to_string());
                 let (error, report) = cleanup_pool_after_generate_error(
                     &mut self.cuda_paged_kv_operational,
                     session,
@@ -10603,10 +10639,7 @@ impl InferenceService {
                 }
             };
             session.synchronize();
-            if let Err(error) = attachment
-                .manager
-                .note_committed_tokens(0, required_tokens)
-            {
+            if let Err(error) = attachment.manager.note_committed_tokens(0, required_tokens) {
                 let mapped = cuda_paged_kv_service_error(error);
                 let (error, report) = cleanup_pool_after_generate_error(
                     &mut self.cuda_paged_kv_operational,
@@ -11209,8 +11242,9 @@ impl InferenceService {
                     ));
                 }
                 if let Err(error) = bridge.close() {
-                    self.errors
-                        .push(format!("close GPU dynamic expert bridge during unload: {error}"));
+                    self.errors.push(format!(
+                        "close GPU dynamic expert bridge during unload: {error}"
+                    ));
                 }
             }
         }
@@ -11279,9 +11313,7 @@ impl Drop for InferenceService {
         // Never drop a live context while a pipeline transfer or pending slot
         // may still reference device memory.
         let _ = self.abort_staged_pipeline();
-        if self.cuda_paged_kv.is_some()
-            && self.cleanup_cuda_paged_kv_attachment().is_err()
-        {
+        if self.cuda_paged_kv.is_some() && self.cleanup_cuda_paged_kv_attachment().is_err() {
             self.force_finalize_cuda_paged_kv_unload();
         }
     }
@@ -11649,14 +11681,10 @@ mod tests {
                 },
                 crate::model_architecture::NonKvStateMetadata {
                     kind: "indexer".to_string(),
-                    parameters: [
-                        ("head_count", 4u64),
-                        ("key_length", 128),
-                        ("top_k", 2048),
-                    ]
-                    .into_iter()
-                    .map(|(key, value)| (key.to_string(), value))
-                    .collect(),
+                    parameters: [("head_count", 4u64), ("key_length", 128), ("top_k", 2048)]
+                        .into_iter()
+                        .map(|(key, value)| (key.to_string(), value))
+                        .collect(),
                 },
             ],
             embedding_length: Some(3072),
@@ -11791,9 +11819,7 @@ mod tests {
             .sequence_generation_probe(&["hi"], 1, false)
             .unwrap_err();
         assert!(matches!(error, ServiceError::UnsupportedExecution(_)));
-        let error = service
-            .contiguous_logit_probe("hi", &[1])
-            .unwrap_err();
+        let error = service.contiguous_logit_probe("hi", &[1]).unwrap_err();
         assert!(matches!(error, ServiceError::UnsupportedExecution(_)));
     }
 
@@ -11825,7 +11851,10 @@ mod tests {
         };
         seed_cache(&mut service);
         service.unload();
-        assert!(service.prefix_cache.is_none(), "unload clears cached prefix");
+        assert!(
+            service.prefix_cache.is_none(),
+            "unload clears cached prefix"
+        );
 
         seed_cache(&mut service);
         service.state = ServiceState::Empty;
@@ -11848,8 +11877,8 @@ mod tests {
             .encode_prompt_text("hello")
             .expect_err("unloaded service cannot tokenize");
         assert!(matches!(error, ServiceError::InvalidState { .. }));
-        let error = decode_token_text(None, &[1])
-            .expect_err("unloaded decoder has no tokenizer source");
+        let error =
+            decode_token_text(None, &[1]).expect_err("unloaded decoder has no tokenizer source");
         assert!(matches!(error, ServiceError::InvalidState { .. }));
     }
 
@@ -11936,8 +11965,16 @@ mod tests {
     #[test]
     fn r15_operational_and_read_only_preflight_are_explicit_before_runtime() {
         let service = InferenceService::new(plan()).expect("service");
-        assert!(service.cuda_paged_kv_operational_snapshot().state == GpuOperationalState::Uninitialized);
-        assert!(service.cuda_paged_kv_operational_snapshot().transitions_total == 0);
+        assert!(
+            service.cuda_paged_kv_operational_snapshot().state
+                == GpuOperationalState::Uninitialized
+        );
+        assert!(
+            service
+                .cuda_paged_kv_operational_snapshot()
+                .transitions_total
+                == 0
+        );
         assert!(service.cuda_paged_kv_diagnostics().expect("diag").is_none());
         assert!(service.status().cuda_paged_kv_operational_state.is_none());
 
@@ -12034,9 +12071,7 @@ mod tests {
         assert!(matches!(error, ServiceError::Tokenizer(_)));
     }
 
-    fn bounded_decision(
-        admitted: bool,
-    ) -> BoundedCpuAdmissionDecision {
+    fn bounded_decision(admitted: bool) -> BoundedCpuAdmissionDecision {
         BoundedCpuAdmissionDecision {
             schema_version: crate::bounded_cpu::BOUNDED_CPU_SCHEMA_VERSION,
             model_fingerprint: Some("fnv:test".to_string()),
@@ -12146,8 +12181,8 @@ mod tests {
             (f32::NEG_INFINITY, "-Inf"),
         ];
         for (invalid, label) in cases {
-            let error = sample_generation_token(&Sampler::greedy(), &[0.0, invalid, 1.0])
-                .unwrap_err();
+            let error =
+                sample_generation_token(&Sampler::greedy(), &[0.0, invalid, 1.0]).unwrap_err();
             assert!(matches!(error, ServiceError::Execution(_)));
             assert_eq!(
                 error.to_string(),
@@ -12851,10 +12886,7 @@ struct ForgeCoreContinuousEngine<'a> {
 }
 
 impl ContinuousEngine for ForgeCoreContinuousEngine<'_> {
-    fn step(
-        &mut self,
-        steps: &[ContinuousStep],
-    ) -> Result<Vec<ContinuousStepOutput>, String> {
+    fn step(&mut self, steps: &[ContinuousStep]) -> Result<Vec<ContinuousStepOutput>, String> {
         let native = steps
             .iter()
             .map(|step| ForgeCoreContinuousStep {

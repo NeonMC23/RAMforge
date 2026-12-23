@@ -1082,6 +1082,98 @@ fn execution_session_fixture_performance_profile_and_timing_breakdown() {
     assert!(full_bounded.timing_breakdown.checkpoint_observation_ns > 0);
     assert!(full_bounded.timing_breakdown.decode_resource_observation_ns > 0);
     assert_eq!(
+        full_bounded.timing_breakdown.prompt_decode_ns,
+        full_bounded.timing_breakdown.prompt_provider_decode_call_ns
+            + full_bounded.timing_breakdown.prompt_provider_synchronize_ns
+    );
+    assert_eq!(
+        full_bounded.timing_breakdown.continuation_decode_ns,
+        full_bounded
+            .timing_breakdown
+            .continuation_provider_decode_call_ns
+            + full_bounded
+                .timing_breakdown
+                .continuation_provider_synchronize_ns
+    );
+    assert!(full_bounded.timing_breakdown.provider_decode_call_ns() > 0);
+    assert!(
+        !full_bounded
+            .performance_summary
+            .provider_timing
+            .provider_timing_available
+    );
+    assert!(full_bounded
+        .performance_summary
+        .provider_timing
+        .provider_native_compute_ns
+        .is_none());
+    assert!(full_bounded
+        .performance_summary
+        .provider_timing
+        .unavailable_reason
+        .is_some());
+    assert_eq!(
+        full_bounded
+            .performance_summary
+            .provider_timing
+            .provider_decode_call_wrapper_ns,
+        full_bounded.timing_breakdown.provider_decode_call_ns()
+    );
+    assert_eq!(
+        full_bounded.checkpoint_observation_policy,
+        ramforge_runtime::CheckpointObservationPolicy::default()
+    );
+    assert_eq!(
+        full_bounded.checkpoint_observation_policy.observation_kind,
+        ramforge_runtime::ResourceObservationKind::FullSample
+    );
+    assert!(
+        !full_bounded
+            .checkpoint_observation_policy
+            .reuse_mapping_within_validity
+    );
+    assert!(
+        full_bounded
+            .checkpoint_observation_stats
+            .full_diagnostic_snapshots
+            > 0
+    );
+    assert_eq!(
+        full_bounded
+            .checkpoint_observation_stats
+            .safety_guard_snapshots,
+        0
+    );
+    assert_eq!(
+        full_bounded
+            .checkpoint_observation_stats
+            .mapping_reused_samples,
+        0
+    );
+    assert!(
+        full_bounded
+            .checkpoint_observation_stats
+            .mapping_fresh_samples
+            > 0
+    );
+    assert_eq!(
+        full_bounded
+            .checkpoint_observation_stats
+            .guard_observation_unavailable_breaches,
+        0
+    );
+    assert!(full_bounded
+        .resource_observations
+        .iter()
+        .all(|observation| {
+            observation.observation_kind == ramforge_runtime::ResourceObservationKind::FullSample
+                && !observation.mapping_reused
+        }));
+    assert!(full_bounded
+        .resource_observations
+        .iter()
+        .any(|observation| observation.guard_evaluated));
+    assert_eq!(
         full_bounded.performance_summary.inter_token_latency.samples,
         3
     );
@@ -1126,6 +1218,99 @@ fn execution_session_fixture_performance_profile_and_timing_breakdown() {
     assert_eq!(
         performance_bounded.performance_summary.observation_profile,
         ObservationProfile::Performance
+    );
+    assert_eq!(
+        performance_bounded
+            .checkpoint_observation_policy
+            .observation_kind,
+        ramforge_runtime::ResourceObservationKind::SafetyGuardSample
+    );
+    assert!(
+        performance_bounded
+            .checkpoint_observation_policy
+            .reuse_mapping_within_validity
+    );
+    assert!(
+        performance_bounded
+            .checkpoint_observation_policy
+            .mapping_sample_max_age_ns
+            > 0
+    );
+    assert!(
+        performance_bounded
+            .checkpoint_observation_policy
+            .mapping_max_reuses_without_refresh
+            > 0
+    );
+    assert!(
+        performance_bounded
+            .checkpoint_observation_stats
+            .safety_guard_snapshots
+            > 0
+    );
+    assert_eq!(
+        performance_bounded
+            .checkpoint_observation_stats
+            .full_diagnostic_snapshots,
+        0
+    );
+    assert!(
+        performance_bounded
+            .checkpoint_observation_stats
+            .mapping_fresh_samples
+            > 0
+    );
+    assert!(
+        performance_bounded
+            .checkpoint_observation_stats
+            .mapping_reused_samples
+            > 0
+    );
+    assert_eq!(
+        performance_bounded
+            .checkpoint_observation_stats
+            .mapping_unavailable,
+        0
+    );
+    assert_eq!(
+        performance_bounded
+            .checkpoint_observation_stats
+            .guard_observation_unavailable_breaches,
+        0
+    );
+    assert!(
+        performance_bounded
+            .timing_breakdown
+            .provider_decode_call_ns()
+            > 0
+    );
+    assert!(
+        !performance_bounded
+            .performance_summary
+            .provider_timing
+            .provider_timing_available
+    );
+    assert!(performance_bounded
+        .resource_observations
+        .iter()
+        .any(|observation| observation.guard_evaluated
+            && observation.observation_kind
+                == ramforge_runtime::ResourceObservationKind::SafetyGuardSample
+            && observation.mapping_reused
+            && observation.mapping_sample_age_ns.is_some()));
+    assert_eq!(
+        performance_bounded
+            .resource_observations
+            .first()
+            .map(|o| o.observation_kind),
+        Some(ramforge_runtime::ResourceObservationKind::FullSample)
+    );
+    assert_eq!(
+        performance_bounded
+            .resource_observations
+            .last()
+            .map(|o| o.observation_kind),
+        Some(ramforge_runtime::ResourceObservationKind::FullSample)
     );
     assert_eq!(
         performance_bounded
@@ -1205,6 +1390,112 @@ fn execution_session_fixture_performance_profile_and_timing_breakdown() {
     assert_eq!(performance_summary.requests, 2);
     assert_eq!(performance_summary.inter_token_latency.samples, 6);
     assert!(performance_summary.generation_tokens_per_second.is_some());
+    assert!(
+        !performance_summary
+            .provider_timing
+            .provider_timing_available
+    );
+    assert!(
+        performance_summary
+            .provider_timing
+            .provider_decode_call_wrapper_ns
+            > 0
+    );
+    assert!(configuration
+        .requested_gpu_layers
+        .is_none_or(|layers| layers == 0));
+    assert!(configuration
+        .effective_gpu_layers
+        .is_none_or(|layers| layers == 0));
+    assert_eq!(configuration.expert_residency_strategy, None);
+    assert_eq!(configuration.gpu_within_admission, None);
+    let execution_policy = snapshot
+        .execution_policy
+        .as_ref()
+        .expect("execution policy report");
+    assert_eq!(execution_policy.schema_version, 1);
+    assert_eq!(execution_policy.requested_strategy, None);
+    assert_eq!(execution_policy.admitted_strategy, None);
+    assert_eq!(execution_policy.effective_strategy, None);
+    assert_eq!(
+        execution_policy.fallback_policy,
+        ramforge_runtime::FallbackPolicy::ExplicitSelectionOnlyNoSilentSwitch
+    );
+    assert!(!execution_policy.automatic_strategy_switching);
+    assert!(
+        !execution_policy
+            .performance_policy
+            .automatic_strategy_selection_enabled
+    );
+    assert!(
+        !execution_policy
+            .performance_policy
+            .automatic_thread_selection_enabled
+    );
+    assert_eq!(execution_policy.strategy_candidates.len(), 3);
+    assert!(execution_policy
+        .strategy_candidates
+        .iter()
+        .all(|candidate| !candidate.selected && candidate.admission.admitted.is_none()));
+    let cpu_candidate = execution_policy
+        .strategy_candidates
+        .iter()
+        .find(|candidate| candidate.kind == ramforge_runtime::ExecutionStrategyKind::CpuBounded)
+        .expect("cpu candidate");
+    assert!(cpu_candidate.supported);
+    assert!(!cpu_candidate.policy_attached);
+    assert_eq!(
+        cpu_candidate.state,
+        ramforge_runtime::ExecutionStrategyState::Unavailable
+    );
+    for candidate in execution_policy
+        .strategy_candidates
+        .iter()
+        .filter(|candidate| candidate.kind != ramforge_runtime::ExecutionStrategyKind::CpuBounded)
+    {
+        assert!(!candidate.supported);
+        assert_eq!(
+            candidate.state,
+            ramforge_runtime::ExecutionStrategyState::Unsupported
+        );
+        assert!(candidate
+            .notes
+            .iter()
+            .any(|note| note.contains("no routed experts")));
+    }
+    assert_eq!(
+        execution_policy.model_requirements.architecture.as_deref(),
+        Some("gptneox")
+    );
+    assert_eq!(
+        execution_policy
+            .model_requirements
+            .architecture_kind
+            .as_deref(),
+        Some("dense")
+    );
+    assert!(execution_policy.model_requirements.layer_count.is_some());
+    assert_eq!(execution_policy.model_requirements.expert_count, None);
+    assert!(!execution_policy.model_requirements.has_non_kv_state);
+    assert_eq!(
+        execution_policy
+            .provider_capabilities
+            .architecture
+            .as_deref(),
+        Some("gptneox")
+    );
+    assert!(
+        execution_policy
+            .provider_capabilities
+            .general_inference_supported
+    );
+    assert!(execution_policy.provider_capabilities.bounded_cpu_supported);
+    assert!(
+        execution_policy
+            .provider_capabilities
+            .gpu_inference_supported
+    );
+    assert!(execution_policy.cpu_bounded_fallback_available);
 
     let unload = session.unload();
     assert_eq!(unload.state_after, ServiceState::Terminated);
@@ -1276,6 +1567,22 @@ fn execution_session_fixture_thread_and_observation_profile_matrix() {
                     "generation_tokens_per_second": stats.generation_tokens_per_second,
                     "decode_tokens_per_second": stats.decode_tokens_per_second,
                     "observation_overhead_ns": timing.observation_overhead_ns(),
+                    "prompt_provider_decode_call_ns": timing.prompt_provider_decode_call_ns,
+                    "prompt_provider_synchronize_ns": timing.prompt_provider_synchronize_ns,
+                    "continuation_provider_decode_call_ns": timing.continuation_provider_decode_call_ns,
+                    "continuation_provider_synchronize_ns": timing.continuation_provider_synchronize_ns,
+                    "provider_decode_call_ns": timing.provider_decode_call_ns(),
+                    "provider_synchronize_ns": timing.provider_synchronize_ns(),
+                    "ramforge_observed_stage_ns": timing.ramforge_observed_stage_ns(),
+                    "unattributed_request_ns": timing.unattributed_request_ns(),
+                    "provider_native_compute_available": bounded.performance_summary.provider_timing.provider_timing_available,
+                    "checkpoint_guard_checks": bounded.checkpoint_observation_stats.guard_checks,
+                    "checkpoint_full_snapshots": bounded.checkpoint_observation_stats.full_diagnostic_snapshots,
+                    "checkpoint_safety_snapshots": bounded.checkpoint_observation_stats.safety_guard_snapshots,
+                    "mapping_fresh_samples": bounded.checkpoint_observation_stats.mapping_fresh_samples,
+                    "mapping_reused_samples": bounded.checkpoint_observation_stats.mapping_reused_samples,
+                    "mapping_unavailable": bounded.checkpoint_observation_stats.mapping_unavailable,
+                    "guard_observation_unavailable_breaches": bounded.checkpoint_observation_stats.guard_observation_unavailable_breaches,
                     "inter_token_samples": bounded.performance_summary.inter_token_latency.samples,
                 }));
             }

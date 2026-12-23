@@ -367,6 +367,10 @@ fn snapshot_stage(
         resource: capture_n3_resource_snapshot(),
         mapping_residency: service.mapping_residency_observation(),
         native_memory,
+        observation_kind: crate::bounded_generation::ResourceObservationKind::FullSample,
+        guard_evaluated: false,
+        mapping_reused: false,
+        mapping_sample_age_ns: None,
     }
 }
 
@@ -387,6 +391,10 @@ fn finish_n3_report(
         resource: capture_n3_resource_snapshot(),
         mapping_residency: None,
         native_memory: None,
+        observation_kind: crate::bounded_generation::ResourceObservationKind::FullSample,
+        guard_evaluated: false,
+        mapping_reused: false,
+        mapping_sample_age_ns: None,
     });
     report
 }
@@ -485,6 +493,10 @@ pub fn run_n3_bounded_cpu_experiment(
             resource: capture_n3_resource_snapshot(),
             mapping_residency: None,
             native_memory: None,
+            observation_kind: crate::bounded_generation::ResourceObservationKind::FullSample,
+            guard_evaluated: false,
+            mapping_reused: false,
+            mapping_sample_age_ns: None,
         });
         return report;
     }
@@ -513,6 +525,10 @@ pub fn run_n3_bounded_cpu_experiment(
             resource: capture_n3_resource_snapshot(),
             mapping_residency: None,
             native_memory: None,
+            observation_kind: crate::bounded_generation::ResourceObservationKind::FullSample,
+            guard_evaluated: false,
+            mapping_reused: false,
+            mapping_sample_age_ns: None,
         });
         return report;
     }
@@ -535,6 +551,10 @@ pub fn run_n3_bounded_cpu_experiment(
             resource: capture_n3_resource_snapshot(),
             mapping_residency: None,
             native_memory: None,
+            observation_kind: crate::bounded_generation::ResourceObservationKind::FullSample,
+            guard_evaluated: false,
+            mapping_reused: false,
+            mapping_sample_age_ns: None,
         });
         return report;
     }
@@ -568,6 +588,10 @@ pub fn run_n3_bounded_cpu_experiment(
             resource: capture_n3_resource_snapshot(),
             mapping_residency: None,
             native_memory: None,
+            observation_kind: crate::bounded_generation::ResourceObservationKind::FullSample,
+            guard_evaluated: false,
+            mapping_reused: false,
+            mapping_sample_age_ns: None,
         });
         return report;
     }
@@ -841,6 +865,10 @@ pub fn run_n3_bounded_cpu_experiment(
         resource: capture_n3_resource_snapshot(),
         mapping_residency: None,
         native_memory: None,
+        observation_kind: crate::bounded_generation::ResourceObservationKind::FullSample,
+        guard_evaluated: false,
+        mapping_reused: false,
+        mapping_sample_age_ns: None,
     });
     report.success = report.error.is_none()
         && report.runs.len() == runs_requested as usize

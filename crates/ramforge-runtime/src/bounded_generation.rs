@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 use crate::memory_intel::RuntimeMemoryObservation;
-use crate::page_residency::{model_mapping_residency_paths, MappingResidency};
+use crate::page_residency::MappingResidency;
 use crate::performance::{
     summarize_generation_performance, GenerationPerformanceSummary, GenerationTimingBreakdown,
     LatencySummary, ObservationProfile, PERFORMANCE_SCHEMA_VERSION,
@@ -126,6 +126,39 @@ pub fn capture_generation_resource_snapshot() -> GenerationResourceSnapshot {
     }
     if let Ok(loadavg) = std::fs::read_to_string("/proc/loadavg") {
         snapshot.loadavg = loadavg.lines().next().map(|line| line.trim().to_string());
+    }
+    snapshot
+}
+
+/// Cheap safety-guard resource snapshot: process counters from
+/// `/proc/self/status` plus host memory from `/proc/meminfo`. It intentionally
+/// avoids `/proc/self/smaps_rollup` and `/proc/self/loadavg`, which are
+/// diagnostic-only for safety limits. Fields not covered remain `None`; a
+/// missing required field is rejected by the strict guard checker rather than
+/// treated as safe.
+pub fn capture_generation_guard_snapshot() -> GenerationResourceSnapshot {
+    let mut snapshot = GenerationResourceSnapshot::default();
+    if let Ok(status) = std::fs::read_to_string("/proc/self/status") {
+        let fields = parse_proc_kb_fields(
+            &status,
+            &["VmRSS", "VmHWM", "RssAnon", "RssFile", "RssShmem", "VmSwap"],
+        );
+        snapshot.process_vm_rss_bytes = fields.get("VmRSS").copied();
+        snapshot.process_vm_hwm_bytes = fields.get("VmHWM").copied();
+        snapshot.process_rss_anon_bytes = fields.get("RssAnon").copied();
+        snapshot.process_rss_file_bytes = fields.get("RssFile").copied();
+        snapshot.process_rss_shmem_bytes = fields.get("RssShmem").copied();
+        snapshot.process_swap_bytes = fields.get("VmSwap").copied();
+    }
+    if let Ok(meminfo) = std::fs::read_to_string("/proc/meminfo") {
+        let fields = parse_proc_kb_fields(
+            &meminfo,
+            &["MemTotal", "MemAvailable", "SwapTotal", "SwapFree"],
+        );
+        snapshot.host_mem_total_bytes = fields.get("MemTotal").copied();
+        snapshot.host_mem_available_bytes = fields.get("MemAvailable").copied();
+        snapshot.host_swap_total_bytes = fields.get("SwapTotal").copied();
+        snapshot.host_swap_free_bytes = fields.get("SwapFree").copied();
     }
     snapshot
 }
@@ -256,6 +289,18 @@ pub fn analyze_logits(values: &[f32]) -> LogitsAnalysis {
     }
 }
 
+/// How a resource observation was produced. `FullSample` includes all
+/// diagnostic fields (including `/proc/self/smaps_rollup`); `SafetyGuardSample`
+/// contains only cheap safety-critical fields and is used at in-request guard
+/// checkpoints under the `Performance` profile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResourceObservationKind {
+    #[default]
+    FullSample,
+    SafetyGuardSample,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GenerationResourceObservation {
     pub stage: String,
@@ -263,6 +308,97 @@ pub struct GenerationResourceObservation {
     pub mapping_residency: Option<MappingResidency>,
     #[serde(default)]
     pub native_memory: Option<RuntimeMemoryObservation>,
+    #[serde(default)]
+    pub observation_kind: ResourceObservationKind,
+    /// True when this observation was used for a safety/guard decision.
+    #[serde(default)]
+    pub guard_evaluated: bool,
+    /// True when `<mapping_residency>` is a reused valid sample rather than a
+    /// fresh `/proc/self/smaps` sample.
+    #[serde(default)]
+    pub mapping_reused: bool,
+    /// Age of a reused mapping sample. `None` for fresh samples.
+    #[serde(default)]
+    pub mapping_sample_age_ns: Option<u64>,
+}
+
+/// Explicit checkpoint observation policy. The `Full` profile uses
+/// full/fresh observations at every checkpoint; `Performance` separates cheap
+/// safety snapshots from diagnostics and reuses mapping residency only within
+/// explicit validity bounds (no native activity, <= max age, <= max reuses).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CheckpointObservationPolicy {
+    #[serde(default)]
+    pub observation_kind: ResourceObservationKind,
+    #[serde(default)]
+    pub reuse_mapping_within_validity: bool,
+    #[serde(default)]
+    pub mapping_sample_max_age_ns: u64,
+    #[serde(default)]
+    pub mapping_max_reuses_without_refresh: u32,
+}
+
+impl Default for CheckpointObservationPolicy {
+    fn default() -> Self {
+        Self {
+            observation_kind: ResourceObservationKind::FullSample,
+            reuse_mapping_within_validity: false,
+            mapping_sample_max_age_ns: 0,
+            mapping_max_reuses_without_refresh: 0,
+        }
+    }
+}
+
+pub const PERFORMANCE_MAPPING_SAMPLE_MAX_AGE_NS: u64 = 1_000_000_000;
+pub const PERFORMANCE_MAPPING_MAX_REUSES_WITHOUT_REFRESH: u32 = 1;
+
+impl CheckpointObservationPolicy {
+    pub fn for_profile(profile: ObservationProfile) -> Self {
+        match profile {
+            ObservationProfile::Full => Self::default(),
+            ObservationProfile::Performance => Self {
+                observation_kind: ResourceObservationKind::SafetyGuardSample,
+                reuse_mapping_within_validity: true,
+                mapping_sample_max_age_ns: PERFORMANCE_MAPPING_SAMPLE_MAX_AGE_NS,
+                mapping_max_reuses_without_refresh: PERFORMANCE_MAPPING_MAX_REUSES_WITHOUT_REFRESH,
+            },
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if self.reuse_mapping_within_validity {
+            if self.mapping_sample_max_age_ns == 0 {
+                return Err(
+                    "mapping_sample_max_age_ns must be > 0 when mapping reuse is enabled"
+                        .to_string(),
+                );
+            }
+            if self.mapping_max_reuses_without_refresh == 0 {
+                return Err(
+                    "mapping_max_reuses_without_refresh must be > 0 when mapping reuse is enabled"
+                        .to_string(),
+                );
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Counters proving how checkpoint observations were produced and reused.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CheckpointObservationStats {
+    pub guard_checks: u64,
+    pub full_diagnostic_snapshots: u64,
+    pub safety_guard_snapshots: u64,
+    pub mapping_fresh_samples: u64,
+    pub mapping_reused_samples: u64,
+    pub mapping_reuse_rejected_generation: u64,
+    pub mapping_reuse_rejected_age: u64,
+    pub mapping_reuse_rejected_max_reuses: u64,
+    pub mapping_unavailable: u64,
+    pub native_activity_invalidations: u64,
+    pub guard_observation_unavailable_breaches: u64,
+    pub max_mapping_reuse_age_ns: u64,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -486,6 +622,9 @@ pub enum GenerationResourceLimitBreachKind {
     AnonymousGrowth,
     FileBackedResidentAbsolute,
     FileBackedResidentGrowth,
+    /// A required safety observation was unavailable; fail closed rather than
+    /// silently treating the guard as satisfied.
+    ObservationUnavailable,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -595,6 +734,73 @@ pub fn check_generation_resource_limits(
     Ok(())
 }
 
+/// Fail-closed wrapper around `check_generation_resource_limits`: every limit
+/// that is configured requires its observation to be present. Missing fields
+/// produce `ObservationUnavailable` instead of silently skipping the guard.
+pub fn check_generation_resource_limits_strict(
+    baseline: &GenerationResourceSnapshot,
+    baseline_mapping_resident_bytes: Option<u64>,
+    current: &GenerationResourceSnapshot,
+    current_mapping_resident_bytes: Option<u64>,
+    limits: &GenerationResourceLimits,
+    stage: &str,
+) -> Result<(), GenerationResourceLimitBreach> {
+    let missing = |field: &str, detail: String| GenerationResourceLimitBreach {
+        kind: GenerationResourceLimitBreachKind::ObservationUnavailable,
+        stage: stage.to_string(),
+        observed_bytes: 0,
+        limit_bytes: 0,
+        detail: format!(
+            "required safety observation unavailable at stage {stage}: {field}: {detail}"
+        ),
+    };
+    if limits.min_host_available_bytes.is_some() && current.host_mem_available_bytes.is_none() {
+        return Err(missing(
+            "host_mem_available_bytes",
+            "host memory availability could not be observed".to_string(),
+        ));
+    }
+    if (limits.max_anonymous_bytes.is_some() || limits.max_anonymous_growth_bytes.is_some())
+        && current.anonymous_footprint_bytes().is_none()
+    {
+        return Err(missing(
+            "anonymous_footprint_bytes",
+            "process anonymous resident/swap counters could not be observed".to_string(),
+        ));
+    }
+    if limits.max_anonymous_growth_bytes.is_some() && baseline.anonymous_footprint_bytes().is_none()
+    {
+        return Err(missing(
+            "baseline_anonymous_footprint_bytes",
+            "baseline anonymous footprint is unavailable".to_string(),
+        ));
+    }
+    if limits.max_file_backed_resident_bytes.is_some() && current_mapping_resident_bytes.is_none() {
+        return Err(missing(
+            "mapping_resident_bytes",
+            "model mapping residency could not be observed for an active file-backed limit"
+                .to_string(),
+        ));
+    }
+    if limits.max_file_backed_growth_bytes.is_some()
+        && (baseline_mapping_resident_bytes.is_none() || current_mapping_resident_bytes.is_none())
+    {
+        return Err(missing(
+            "mapping_resident_bytes",
+            "baseline or current model mapping residency is unavailable for an active file-backed growth limit"
+                .to_string(),
+        ));
+    }
+    check_generation_resource_limits(
+        baseline,
+        baseline_mapping_resident_bytes,
+        current,
+        current_mapping_resident_bytes,
+        limits,
+        stage,
+    )
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GenerationCheckpointAbortKind {
     Cancelled,
@@ -643,13 +849,30 @@ impl GenerationCheckpointAbort {
 
 /// Reusable cooperative checkpoint monitor: captures resource/mapping
 /// observations and enforces cancellation, timeout and resource limits.
+///
+/// `Performance` uses cheap safety-guard snapshots at checkpoints plus
+/// mapping residency reuse only while the explicit validity policy holds
+/// (same native-activity generation, age <= max age, <= max reuses). Any
+/// native decode/context activity invalidates the cache. Missing required
+/// safety observations fail closed through the strict guard checker.
 pub struct GenerationExecutionMonitor {
     limits: GenerationResourceLimits,
     baseline: GenerationResourceSnapshot,
     baseline_mapping_resident_bytes: Option<u64>,
-    mapping_paths: Vec<PathBuf>,
+    mapping_targets: std::collections::HashSet<String>,
     started: Instant,
     timeout_ms: Option<u64>,
+    policy: CheckpointObservationPolicy,
+    native_activity_generation: u64,
+    cached_mapping: Option<CachedMappingObservation>,
+    stats: CheckpointObservationStats,
+}
+
+struct CachedMappingObservation {
+    residency: MappingResidency,
+    sampled_at: Instant,
+    generation: u64,
+    reuse_count: u32,
 }
 
 impl GenerationExecutionMonitor {
@@ -660,13 +883,38 @@ impl GenerationExecutionMonitor {
         mapping_paths: Vec<PathBuf>,
         timeout_ms: Option<u64>,
     ) -> Self {
-        Self {
+        Self::new_with_policy(
             limits,
             baseline,
             baseline_mapping_resident_bytes,
             mapping_paths,
+            timeout_ms,
+            CheckpointObservationPolicy::default(),
+        )
+    }
+
+    pub fn new_with_policy(
+        limits: GenerationResourceLimits,
+        baseline: GenerationResourceSnapshot,
+        baseline_mapping_resident_bytes: Option<u64>,
+        mapping_paths: Vec<PathBuf>,
+        timeout_ms: Option<u64>,
+        policy: CheckpointObservationPolicy,
+    ) -> Self {
+        let mapping_targets = crate::page_residency::canonical_mapping_targets(
+            mapping_paths.iter().map(|path| path.as_path()),
+        );
+        Self {
+            limits,
+            baseline,
+            baseline_mapping_resident_bytes,
+            mapping_targets,
             started: Instant::now(),
             timeout_ms,
+            policy,
+            native_activity_generation: 0,
+            cached_mapping: None,
+            stats: CheckpointObservationStats::default(),
         }
     }
 
@@ -678,22 +926,106 @@ impl GenerationExecutionMonitor {
         self.started.elapsed()
     }
 
+    pub fn policy(&self) -> &CheckpointObservationPolicy {
+        &self.policy
+    }
+
+    pub fn stats(&self) -> CheckpointObservationStats {
+        self.stats.clone()
+    }
+
+    /// Explicitly invalidate cached mapping residency after native decode or
+    /// context/model state activity. Cache reuse is never allowed across this
+    /// boundary.
+    pub fn invalidate_mapping_cache(&mut self) {
+        self.native_activity_generation = self.native_activity_generation.saturating_add(1);
+        if self.cached_mapping.take().is_some() {
+            self.stats.native_activity_invalidations =
+                self.stats.native_activity_invalidations.saturating_add(1);
+        }
+    }
+
+    fn observe_mapping(&mut self) -> (Option<MappingResidency>, bool, Option<u64>) {
+        if let Some(cache) = self.cached_mapping.as_ref() {
+            let age = cache.sampled_at.elapsed();
+            if self.policy.reuse_mapping_within_validity {
+                if cache.generation != self.native_activity_generation {
+                    self.stats.mapping_reuse_rejected_generation = self
+                        .stats
+                        .mapping_reuse_rejected_generation
+                        .saturating_add(1);
+                } else if age.as_nanos() > u128::from(self.policy.mapping_sample_max_age_ns) {
+                    self.stats.mapping_reuse_rejected_age =
+                        self.stats.mapping_reuse_rejected_age.saturating_add(1);
+                } else if cache.reuse_count >= self.policy.mapping_max_reuses_without_refresh {
+                    self.stats.mapping_reuse_rejected_max_reuses = self
+                        .stats
+                        .mapping_reuse_rejected_max_reuses
+                        .saturating_add(1);
+                } else {
+                    let residency = cache.residency.clone();
+                    let age_ns = u64::try_from(age.as_nanos()).unwrap_or(u64::MAX);
+                    self.stats.mapping_reused_samples =
+                        self.stats.mapping_reused_samples.saturating_add(1);
+                    self.stats.max_mapping_reuse_age_ns =
+                        self.stats.max_mapping_reuse_age_ns.max(age_ns);
+                    if let Some(cache) = self.cached_mapping.as_mut() {
+                        cache.reuse_count = cache.reuse_count.saturating_add(1);
+                    }
+                    return (Some(residency), true, Some(age_ns));
+                }
+            }
+        }
+        if self.mapping_targets.is_empty() {
+            self.stats.mapping_unavailable = self.stats.mapping_unavailable.saturating_add(1);
+            self.cached_mapping = None;
+            return (None, false, None);
+        }
+        let mapping =
+            crate::page_residency::model_mapping_residency_canonical_targets(&self.mapping_targets);
+        match mapping.as_ref() {
+            Some(residency) => {
+                self.stats.mapping_fresh_samples =
+                    self.stats.mapping_fresh_samples.saturating_add(1);
+                self.cached_mapping = Some(CachedMappingObservation {
+                    residency: residency.clone(),
+                    sampled_at: Instant::now(),
+                    generation: self.native_activity_generation,
+                    reuse_count: 0,
+                });
+            }
+            None => {
+                self.stats.mapping_unavailable = self.stats.mapping_unavailable.saturating_add(1);
+                self.cached_mapping = None;
+            }
+        }
+        (mapping, false, None)
+    }
+
     pub fn checkpoint(
         &mut self,
         stage: &str,
         cancel: &AtomicBool,
     ) -> Result<GenerationResourceObservation, Box<GenerationCheckpointAbort>> {
-        let resource = capture_generation_resource_snapshot();
-        let mapping = if self.mapping_paths.is_empty() {
-            None
+        self.stats.guard_checks = self.stats.guard_checks.saturating_add(1);
+        let resource = if self.policy.observation_kind == ResourceObservationKind::FullSample {
+            self.stats.full_diagnostic_snapshots =
+                self.stats.full_diagnostic_snapshots.saturating_add(1);
+            capture_generation_resource_snapshot()
         } else {
-            model_mapping_residency_paths(self.mapping_paths.iter().map(|path| path.as_path()))
+            self.stats.safety_guard_snapshots = self.stats.safety_guard_snapshots.saturating_add(1);
+            capture_generation_guard_snapshot()
         };
+        let (mapping, mapping_reused, mapping_sample_age_ns) = self.observe_mapping();
         let observation = GenerationResourceObservation {
             stage: stage.to_string(),
             resource: resource.clone(),
             mapping_residency: mapping.clone(),
             native_memory: None,
+            observation_kind: self.policy.observation_kind,
+            guard_evaluated: true,
+            mapping_reused,
+            mapping_sample_age_ns,
         };
         if cancel.load(Ordering::Relaxed) {
             return Err(Box::new(GenerationCheckpointAbort {
@@ -714,7 +1046,7 @@ impl GenerationExecutionMonitor {
             }
         }
         let mapping_resident = mapping.as_ref().map(|mapping| mapping.rss_bytes);
-        if let Err(breach) = check_generation_resource_limits(
+        if let Err(breach) = check_generation_resource_limits_strict(
             &self.baseline,
             self.baseline_mapping_resident_bytes,
             &resource,
@@ -722,6 +1054,12 @@ impl GenerationExecutionMonitor {
             &self.limits,
             stage,
         ) {
+            if breach.kind == GenerationResourceLimitBreachKind::ObservationUnavailable {
+                self.stats.guard_observation_unavailable_breaches = self
+                    .stats
+                    .guard_observation_unavailable_breaches
+                    .saturating_add(1);
+            }
             return Err(Box::new(GenerationCheckpointAbort {
                 kind: GenerationCheckpointAbortKind::ResourceLimit(breach),
                 observation,
@@ -1148,6 +1486,10 @@ pub struct BoundedGenerationReport {
     pub timing_breakdown: GenerationTimingBreakdown,
     #[serde(default)]
     pub performance_summary: GenerationPerformanceSummary,
+    #[serde(default)]
+    pub checkpoint_observation_policy: CheckpointObservationPolicy,
+    #[serde(default)]
+    pub checkpoint_observation_stats: CheckpointObservationStats,
     pub resource_observations: Vec<GenerationResourceObservation>,
     pub observation_errors: Vec<String>,
     /// Non-fatal execution fallbacks (for example prefix KV trim refusal
@@ -1205,6 +1547,10 @@ impl BoundedGenerationReport {
                 observation_profile: request.observation_profile,
                 ..GenerationPerformanceSummary::default()
             },
+            checkpoint_observation_policy: CheckpointObservationPolicy::for_profile(
+                request.observation_profile,
+            ),
+            checkpoint_observation_stats: CheckpointObservationStats::default(),
             resource_observations: Vec::new(),
             observation_errors: Vec::new(),
             warnings: Vec::new(),
@@ -1427,6 +1773,235 @@ mod tests {
     }
 
     #[test]
+    fn guard_snapshot_omits_diagnostic_only_fields() {
+        let snapshot = capture_generation_guard_snapshot();
+        assert!(snapshot.process_pss_bytes.is_none());
+        assert!(snapshot.process_pss_anon_bytes.is_none());
+        assert!(snapshot.process_pss_file_bytes.is_none());
+        assert!(snapshot.process_anonymous_bytes.is_none());
+        assert!(snapshot.loadavg.is_none());
+        assert!(snapshot.host_mem_total_bytes.is_some());
+        assert!(snapshot.host_mem_available_bytes.is_some());
+        assert!(snapshot.process_rss_anon_bytes.is_some());
+    }
+
+    #[test]
+    fn strict_guard_rejects_missing_required_observations() {
+        let missing = GenerationResourceSnapshot::default();
+        let host_limits = GenerationResourceLimits {
+            min_host_available_bytes: Some(1),
+            ..Default::default()
+        };
+        assert_eq!(
+            check_generation_resource_limits_strict(
+                &missing,
+                None,
+                &missing,
+                None,
+                &host_limits,
+                "missing-host"
+            )
+            .unwrap_err()
+            .kind,
+            GenerationResourceLimitBreachKind::ObservationUnavailable
+        );
+        let anon_limits = GenerationResourceLimits {
+            max_anonymous_bytes: Some(1),
+            ..Default::default()
+        };
+        assert_eq!(
+            check_generation_resource_limits_strict(
+                &missing,
+                None,
+                &missing,
+                None,
+                &anon_limits,
+                "missing-anon"
+            )
+            .unwrap_err()
+            .kind,
+            GenerationResourceLimitBreachKind::ObservationUnavailable
+        );
+        let file_limits = GenerationResourceLimits {
+            max_file_backed_resident_bytes: Some(10),
+            ..Default::default()
+        };
+        let observed = GenerationResourceSnapshot {
+            host_mem_available_bytes: Some(1000),
+            process_rss_anon_bytes: Some(10),
+            process_swap_bytes: Some(0),
+            ..Default::default()
+        };
+        assert_eq!(
+            check_generation_resource_limits_strict(
+                &observed,
+                Some(0),
+                &observed,
+                None,
+                &file_limits,
+                "missing-mapping"
+            )
+            .unwrap_err()
+            .kind,
+            GenerationResourceLimitBreachKind::ObservationUnavailable
+        );
+        assert!(check_generation_resource_limits_strict(
+            &observed,
+            Some(0),
+            &observed,
+            Some(10),
+            &file_limits,
+            "observed"
+        )
+        .is_ok());
+        let growth_limits = GenerationResourceLimits {
+            max_file_backed_growth_bytes: Some(5),
+            ..Default::default()
+        };
+        assert_eq!(
+            check_generation_resource_limits_strict(
+                &observed,
+                None,
+                &observed,
+                Some(10),
+                &growth_limits,
+                "missing-baseline-mapping"
+            )
+            .unwrap_err()
+            .kind,
+            GenerationResourceLimitBreachKind::ObservationUnavailable
+        );
+        let anon_growth_limits = GenerationResourceLimits {
+            max_anonymous_growth_bytes: Some(5),
+            ..Default::default()
+        };
+        assert_eq!(
+            check_generation_resource_limits_strict(
+                &missing,
+                None,
+                &observed,
+                Some(10),
+                &anon_growth_limits,
+                "missing-baseline-anon"
+            )
+            .unwrap_err()
+            .kind,
+            GenerationResourceLimitBreachKind::ObservationUnavailable
+        );
+    }
+
+    #[test]
+    fn performance_monitor_reuses_only_valid_mapping_cache_and_fails_closed() {
+        let baseline = GenerationResourceSnapshot {
+            host_mem_available_bytes: Some(1_000_000),
+            process_rss_anon_bytes: Some(100),
+            process_swap_bytes: Some(0),
+            ..Default::default()
+        };
+        let policy = CheckpointObservationPolicy::for_profile(ObservationProfile::Performance);
+        assert_eq!(
+            policy.observation_kind,
+            ResourceObservationKind::SafetyGuardSample
+        );
+        let cached = MappingResidency {
+            mapping_count: 1,
+            mapped_bytes: 1_000,
+            rss_bytes: 500,
+            pss_bytes: 500,
+            ..Default::default()
+        };
+        let mut monitor = GenerationExecutionMonitor::new_with_policy(
+            GenerationResourceLimits::default(),
+            baseline.clone(),
+            Some(100),
+            vec![PathBuf::from("/nonexistent/n3-4-model.gguf")],
+            Some(60_000),
+            policy.clone(),
+        );
+        monitor.cached_mapping = Some(CachedMappingObservation {
+            residency: cached.clone(),
+            sampled_at: Instant::now(),
+            generation: monitor.native_activity_generation,
+            reuse_count: 0,
+        });
+        let cancel = AtomicBool::new(false);
+        let first = monitor
+            .checkpoint("reused", &cancel)
+            .expect("reused checkpoint");
+        assert_eq!(
+            first.observation_kind,
+            ResourceObservationKind::SafetyGuardSample
+        );
+        assert!(first.guard_evaluated);
+        assert!(first.mapping_reused);
+        assert!(first.mapping_sample_age_ns.is_some());
+        assert_eq!(first.mapping_residency, Some(cached.clone()));
+        assert_eq!(monitor.stats().mapping_reused_samples, 1);
+        assert_eq!(monitor.stats().safety_guard_snapshots, 1);
+
+        // Exceeding max reuse count forces a fresh attempt, which cannot observe
+        // the nonexistent mapping; no file-backed limit is set so the checkpoint
+        // still succeeds, but the missing mapping is explicit in stats/observation.
+        let second = monitor.checkpoint("no-reuse", &cancel).expect("checkpoint");
+        assert!(!second.mapping_reused);
+        assert!(second.mapping_residency.is_none());
+        assert_eq!(monitor.stats().mapping_reuse_rejected_max_reuses, 1);
+        assert_eq!(monitor.stats().mapping_unavailable, 1);
+
+        // Too-old samples are rejected even when generation matches.
+        monitor.cached_mapping = Some(CachedMappingObservation {
+            residency: cached.clone(),
+            sampled_at: Instant::now() - Duration::from_secs(5),
+            generation: monitor.native_activity_generation,
+            reuse_count: 0,
+        });
+        let aged = monitor.checkpoint("aged", &cancel).expect("checkpoint");
+        assert!(!aged.mapping_reused);
+        assert_eq!(monitor.stats().mapping_reuse_rejected_age, 1);
+
+        // Native activity explicitly invalidates the cache.
+        monitor.cached_mapping = Some(CachedMappingObservation {
+            residency: cached,
+            sampled_at: Instant::now(),
+            generation: monitor.native_activity_generation,
+            reuse_count: 0,
+        });
+        monitor.invalidate_mapping_cache();
+        assert!(monitor.cached_mapping.is_none());
+        let invalidated = monitor
+            .checkpoint("invalidated", &cancel)
+            .expect("checkpoint");
+        assert!(!invalidated.mapping_reused);
+        assert!(monitor.stats().native_activity_invalidations >= 1);
+
+        // With an active file-backed limit, missing required mapping
+        // observation fails closed as a resource-limit stop.
+        let strict_policy =
+            CheckpointObservationPolicy::for_profile(ObservationProfile::Performance);
+        let mut strict = GenerationExecutionMonitor::new_with_policy(
+            GenerationResourceLimits {
+                max_file_backed_resident_bytes: Some(1_000),
+                ..Default::default()
+            },
+            baseline,
+            Some(100),
+            vec![PathBuf::from("/nonexistent/n3-4-model.gguf")],
+            Some(60_000),
+            strict_policy,
+        );
+        let abort = strict.checkpoint("strict", &cancel).unwrap_err();
+        assert_eq!(abort.stop_reason(), GenerationStopReason::ResourceLimit);
+        match abort.kind {
+            GenerationCheckpointAbortKind::ResourceLimit(breach) => assert_eq!(
+                breach.kind,
+                GenerationResourceLimitBreachKind::ObservationUnavailable
+            ),
+            other => panic!("unexpected abort kind: {other:?}"),
+        }
+        assert_eq!(strict.stats().guard_observation_unavailable_breaches, 1);
+    }
+
+    #[test]
     fn monitor_checks_cancel_timeout_and_records_observation() {
         let baseline = GenerationResourceSnapshot {
             host_mem_available_bytes: Some(1_000),
@@ -1573,6 +2148,10 @@ mod tests {
                 resource: baseline.clone(),
                 mapping_residency: None,
                 native_memory: None,
+                observation_kind: crate::bounded_generation::ResourceObservationKind::FullSample,
+                guard_evaluated: false,
+                mapping_reused: false,
+                mapping_sample_age_ns: None,
             }],
             &[],
         );
@@ -1600,6 +2179,10 @@ mod tests {
                     ..Default::default()
                 }),
                 native_memory: None,
+                observation_kind: crate::bounded_generation::ResourceObservationKind::FullSample,
+                guard_evaluated: false,
+                mapping_reused: false,
+                mapping_sample_age_ns: None,
             }],
             &[],
         );
@@ -1729,6 +2312,10 @@ mod tests {
                     ..Default::default()
                 }),
                 native_memory: None,
+                observation_kind: crate::bounded_generation::ResourceObservationKind::FullSample,
+                guard_evaluated: false,
+                mapping_reused: false,
+                mapping_sample_age_ns: None,
             },
             GenerationResourceObservation {
                 stage: "after".to_string(),
@@ -1747,6 +2334,10 @@ mod tests {
                     ..Default::default()
                 }),
                 native_memory: None,
+                observation_kind: crate::bounded_generation::ResourceObservationKind::FullSample,
+                guard_evaluated: false,
+                mapping_reused: false,
+                mapping_sample_age_ns: None,
             },
         ];
         let metrics = GenerationPeakMetrics::from_execution(&baseline, Some(0), &observations, &[]);

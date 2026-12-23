@@ -47,15 +47,12 @@ pub fn model_mapping_residency(_model_path: &Path) -> Option<MappingResidency> {
     None
 }
 
-/// Measure current resident pages for all mappings backed by any of `paths`
-/// (for example every shard of a split model). One `/proc/self/smaps` snapshot
-/// is parsed and paths are canonicalized before matching.
+/// Canonicalize model mapping paths once for repeated residency observations.
 #[cfg(target_os = "linux")]
-pub fn model_mapping_residency_paths<'a, I>(paths: I) -> Option<MappingResidency>
+pub fn canonical_mapping_targets<'a, I>(paths: I) -> HashSet<String>
 where
     I: IntoIterator<Item = &'a Path>,
 {
-    let smaps = std::fs::read_to_string("/proc/self/smaps").ok()?;
     let mut targets = HashSet::new();
     for path in paths {
         if let Ok(canonical) = std::fs::canonicalize(path) {
@@ -64,10 +61,48 @@ where
             }
         }
     }
+    targets
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn canonical_mapping_targets<'a, I>(_paths: I) -> HashSet<String>
+where
+    I: IntoIterator<Item = &'a Path>,
+{
+    HashSet::new()
+}
+
+/// Measure current resident pages against pre-canonicalized targets. One
+/// `/proc/self/smaps` snapshot is parsed; callers that already know the
+/// canonical paths avoid repeated filesystem canonicalization.
+#[cfg(target_os = "linux")]
+pub fn model_mapping_residency_canonical_targets(
+    targets: &HashSet<String>,
+) -> Option<MappingResidency> {
     if targets.is_empty() {
         return None;
     }
-    Some(parse_smaps_targets(&smaps, &targets))
+    let smaps = std::fs::read_to_string("/proc/self/smaps").ok()?;
+    Some(parse_smaps_targets(&smaps, targets))
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn model_mapping_residency_canonical_targets(
+    _targets: &HashSet<String>,
+) -> Option<MappingResidency> {
+    None
+}
+
+/// Measure current resident pages for all mappings backed by any of `paths`
+/// (for example every shard of a split model). One `/proc/self/smaps` snapshot
+/// is parsed and paths are canonicalized before matching.
+#[cfg(target_os = "linux")]
+pub fn model_mapping_residency_paths<'a, I>(paths: I) -> Option<MappingResidency>
+where
+    I: IntoIterator<Item = &'a Path>,
+{
+    let targets = canonical_mapping_targets(paths);
+    model_mapping_residency_canonical_targets(&targets)
 }
 
 #[cfg(not(target_os = "linux"))]

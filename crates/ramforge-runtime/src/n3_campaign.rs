@@ -443,6 +443,10 @@ fn check_campaign_global_guard(
         resource: observation,
         mapping_residency: None,
         native_memory: None,
+        observation_kind: crate::bounded_generation::ResourceObservationKind::FullSample,
+        guard_evaluated: false,
+        mapping_reused: false,
+        mapping_sample_age_ns: None,
     };
     let limits = campaign_global_limits(admitted_anonymous_bytes);
     check_generation_resource_limits(
@@ -485,6 +489,10 @@ fn finish_campaign_report(
         resource: after_drop,
         mapping_residency: None,
         native_memory: None,
+        observation_kind: crate::bounded_generation::ResourceObservationKind::FullSample,
+        guard_evaluated: false,
+        mapping_reused: false,
+        mapping_sample_age_ns: None,
     });
     report.total_requests = report.requests.len() as u64;
     report.completed_requests = report

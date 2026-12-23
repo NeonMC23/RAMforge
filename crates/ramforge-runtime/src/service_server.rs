@@ -146,6 +146,14 @@ pub fn serve_stdio(mut service: InferenceService) -> Result<(), ServiceServerErr
                     "last_unload_report": service.last_unload_report(),
                 }),
             )?,
+            "execution_policy" => write_event(
+                &mut output,
+                serde_json::json!({
+                    "id": id,
+                    "event": "result",
+                    "execution_policy": service.execution_policy_report(),
+                }),
+            )?,
             "memory" => match service.memory_observability() {
                 Ok(observability) => write_event(
                     &mut output,
