@@ -1,0 +1,71 @@
+[
+  {
+    "trial": 1,
+    "rc": 0,
+    "elapsed_s": 17.64,
+    "conditions_before": {
+      "loadavg": "3.48 3.56 3.06 2/1471 272951",
+      "meminfo_kb": {
+        "MemAvailable": 9649320,
+        "Cached": 4210304,
+        "SwapFree": 2633940
+      },
+      "gpu": "47 MiB, 4096 MiB"
+    },
+    "conditions_after": {
+      "loadavg": "3.80 3.63 3.09 1/1474 273437",
+      "meminfo_kb": {
+        "MemAvailable": 9811264,
+        "Cached": 3080360,
+        "SwapFree": 2653360
+      },
+      "gpu": "47 MiB, 4096 MiB"
+    }
+  },
+  {
+    "trial": 2,
+    "rc": 0,
+    "elapsed_s": 4.57,
+    "conditions_before": {
+      "loadavg": "3.80 3.63 3.09 1/1474 273439",
+      "meminfo_kb": {
+        "MemAvailable": 9805176,
+        "Cached": 3086952,
+        "SwapFree": 2654312
+      },
+      "gpu": "47 MiB, 4096 MiB"
+    },
+    "conditions_after": {
+      "loadavg": "3.58 3.59 3.08 1/1472 273487",
+      "meminfo_kb": {
+        "MemAvailable": 9783356,
+        "Cached": 3347672,
+        "SwapFree": 2691228
+      },
+      "gpu": "47 MiB, 4096 MiB"
+    }
+  },
+  {
+    "trial": 3,
+    "rc": 0,
+    "elapsed_s": 4.5,
+    "conditions_before": {
+      "loadavg": "3.58 3.59 3.08 2/1472 273489",
+      "meminfo_kb": {
+        "MemAvailable": 9785616,
+        "Cached": 3347680,
+        "SwapFree": 2691232
+      },
+      "gpu": "47 MiB, 4096 MiB"
+    },
+    "conditions_after": {
+      "loadavg": "3.37 3.54 3.07 1/1474 273542",
+      "meminfo_kb": {
+        "MemAvailable": 9568308,
+        "Cached": 4261196,
+        "SwapFree": 2725428
+      },
+      "gpu": "47 MiB, 4096 MiB"
+    }
+  }
+]

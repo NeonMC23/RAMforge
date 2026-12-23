@@ -1,0 +1,16 @@
+{"id": 1, "command": "capabilities"}
+{"id": 2, "command": "status"}
+{"id": 3, "command": "bounded_cpu"}
+{"id": 4, "command": "gpu_execution"}
+{"id": 5, "command": "execution_policy"}
+{"id": 6, "command": "generate", "prompt_tokens": [1], "max_tokens": 4, "temperature": 0.0}
+{"id": 7, "command": "generate", "prompt_tokens": [1], "max_tokens": 4, "temperature": 0.0}
+{"id": 8, "command": "generate", "prompt": "caf\u00e9 na\u00efve \u2014 r\u00e9sum\u00e9", "max_tokens": 4, "temperature": 0.0}
+{"id": 9, "command": "execution_policy"}
+{"id": 10, "command": "provider_safety"}
+{"id": 11, "command": "status"}
+{"id": 12, "command": "memory"}
+{"id": 13, "command": "unload"}
+{"id": 14, "command": "provider_safety"}
+{"id": 15, "command": "execution_policy"}
+{"id": 16, "command": "status"}

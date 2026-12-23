@@ -1,0 +1,26 @@
+{"id": 1, "command": "capabilities"}
+{"id": 2, "command": "bounded_cpu"}
+{"id": 3, "command": "gpu_execution"}
+{"id": 4, "command": "status"}
+{"id": 5, "command": "execution_policy"}
+{"id": 6, "command": "generate", "prompt_tokens": [1], "max_tokens": 1, "temperature": 0.0}
+{"id": 7, "command": "provider_safety"}
+{"id": 8, "command": "execution_policy"}
+{"id": 9, "command": "session"}
+{"id": 10, "command": "status"}
+{"id": 11, "command": "provider_safety"}
+{"id": 12, "command": "execution_policy"}
+{"id": 13, "command": "generate", "prompt_tokens": [1], "max_tokens": 1, "temperature": 0.0}
+{"id": 14, "command": "execution_policy"}
+{"id": 15, "command": "unload"}
+{"id": 16, "command": "status"}
+{"id": 17, "command": "provider_safety"}
+{"id": 18, "command": "execution_policy"}
+{"id": 19, "command": "load"}
+{"id": 20, "command": "status"}
+{"id": 21, "command": "execution_policy"}
+{"id": 22, "command": "generate", "prompt_tokens": [1], "max_tokens": 1, "temperature": 0.0}
+{"id": 23, "command": "provider_safety"}
+{"id": 24, "command": "execution_policy"}
+{"id": 25, "command": "unload"}
+{"id": 26, "command": "status"}
