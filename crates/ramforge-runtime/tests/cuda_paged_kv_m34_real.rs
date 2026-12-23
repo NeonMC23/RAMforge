@@ -187,6 +187,8 @@ fn build_direct_session_and_manager(
             trace_max_events: None,
             routing: None,
             paged_kv: true,
+            moe_cache_size: 0,
+            moe_cache_cpu_share: 0.0,
         })
         .expect("open paged context");
     let config = CudaPagedKvConfig {

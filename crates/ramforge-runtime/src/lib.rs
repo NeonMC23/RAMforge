@@ -181,12 +181,15 @@ pub use n3_campaign::{
     N3_CAMPAIGN_MIN_HOST_AVAILABLE_BYTES, N3_CAMPAIGN_SCHEMA_VERSION,
 };
 pub use gpu_execution::{
-    evaluate_gpu_execution_admission, gpu_model_geometry, observe_gpu_device_memory,
-    open_gpu_runtime_for_device, project_gpu_offload, select_gpu_layers,
-    validate_gpu_execution_plan,
-    GpuDeviceMemoryObservation, GpuExecutionAdmissionDecision, GpuExecutionPolicy,
-    GpuExecutionRejection, GpuExecutionRejectionCode, GpuExecutionResidencyReport,
-    GpuLayerSelection, GpuModelGeometry, GPU_EXECUTION_SCHEMA_VERSION,
+    evaluate_gpu_execution_admission, gpu_model_geometry, host_resident_expert_patterns,
+    host_resident_expert_tensor_names, observe_gpu_device_memory, open_gpu_runtime_for_device,
+    project_gpu_offload, select_gpu_layers, validate_gpu_execution_plan,
+    verify_host_resident_expert_residency, GpuDeviceMemoryObservation,
+    GpuExecutionAdmissionDecision, GpuExecutionPolicy, GpuExecutionRejection,
+    GpuExecutionRejectionCode, GpuExecutionResidencyReport, GpuExpertResidencyStrategy,
+    GpuHostResidentExpertResidencyReport, GpuLayerSelection, GpuModelGeometry,
+    GPU_EXECUTION_DEFAULT_MOE_CACHE_BYTES, GPU_EXECUTION_DEFAULT_MOE_CACHE_CPU_SHARE,
+    GPU_EXECUTION_SCHEMA_VERSION,
 };
 pub use n3_experiment::{
     check_n3_resource_guard, capture_n3_resource_snapshot, run_n3_bounded_cpu_experiment,

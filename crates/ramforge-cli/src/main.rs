@@ -3881,13 +3881,24 @@ enum Commands {
         bounded_cpu: bool,
 
         /// Enforce the fail-closed GPU/MoE execution contract: partial CUDA
-        /// layer offload, actual-device-memory admission, callback-scoped
-        /// expert residency with bounded provider async H2D transfers.
+        /// layer offload, actual-device-memory admission and explicit
+        /// expert-memory residency (default host-resident native MoE cache).
         #[arg(long)]
         gpu_expert_residency: bool,
 
+        /// Routed-expert residency strategy for GPU/MoE execution:
+        /// host-resident-moe-cache (default) or device-model-external-residency
+        /// (FC-ASYNC-05 callback-scoped provider async external device path).
+        #[arg(long, value_name = "STRATEGY")]
+        gpu_expert_strategy: Option<String>,
+
+        /// Native device MoE cache budget in MiB for host-resident-moe-cache
+        /// (default 256 MiB).
+        #[arg(long, value_name = "MIB")]
+        gpu_moe_cache_mib: Option<u64>,
+
         /// Select the largest GPU layer count that fits observed free device
-        /// memory and the default GPU/MoE policy, then execute with it.
+        /// memory and the GPU/MoE policy, then execute with it.
         #[arg(long)]
         gpu_auto_layers: bool,
     },
@@ -5194,6 +5205,8 @@ fn main() {
             no_prefetch,
             bounded_cpu,
             gpu_expert_residency,
+            gpu_expert_strategy,
+            gpu_moe_cache_mib,
             gpu_auto_layers,
         } => {
             if let Err(error) = run_service_stdio(
@@ -5212,6 +5225,8 @@ fn main() {
                 no_prefetch,
                 bounded_cpu,
                 gpu_expert_residency,
+                gpu_expert_strategy,
+                gpu_moe_cache_mib,
                 gpu_auto_layers,
             ) {
                 eprintln!("Error: {error}");
@@ -6864,6 +6879,8 @@ fn run_service_stdio(
     no_prefetch: bool,
     bounded_cpu: bool,
     gpu_expert_residency: bool,
+    gpu_expert_strategy: Option<String>,
+    gpu_moe_cache_mib: Option<u64>,
     gpu_auto_layers: bool,
 ) -> anyhow::Result<()> {
     let ram_bytes = ram
@@ -6932,7 +6949,32 @@ fn run_service_stdio(
         },
         ..MachineProfileConfig::default()
     });
-    let gpu_policy = gpu_expert_residency.then(ramforge_runtime::GpuExecutionPolicy::default);
+    if (gpu_expert_strategy.is_some() || gpu_moe_cache_mib.is_some())
+        && !(gpu_expert_residency || gpu_auto_layers)
+    {
+        return Err(anyhow::anyhow!(
+            "--gpu-expert-strategy/--gpu-moe-cache-mib require --gpu-expert-residency or --gpu-auto-layers"
+        ));
+    }
+    let gpu_policy = if gpu_expert_residency || gpu_auto_layers {
+        let mut policy = ramforge_runtime::GpuExecutionPolicy::default();
+        if let Some(strategy) = gpu_expert_strategy.as_deref() {
+            policy.expert_residency_strategy =
+                ramforge_runtime::GpuExpertResidencyStrategy::parse(strategy)
+                    .map_err(|error| anyhow::anyhow!(error))?;
+        }
+        if let Some(mib) = gpu_moe_cache_mib {
+            policy.moe_cache_bytes = mib
+                .checked_mul(1024 * 1024)
+                .ok_or_else(|| anyhow::anyhow!("--gpu-moe-cache-mib value overflows bytes"))?;
+        }
+        policy
+            .validate()
+            .map_err(|error| anyhow::anyhow!("invalid GPU/MoE policy: {error}"))?;
+        Some(policy)
+    } else {
+        None
+    };
     let mut resolved_gpu_layers = gpu_layers;
     if gpu_auto_layers {
         let policy = gpu_policy
@@ -6988,9 +7030,13 @@ fn run_service_stdio(
         })?;
         resolved_gpu_layers = selection.gpu_layers;
         eprintln!(
-            "GPU auto placement: selected gpu_layers={} (model_bytes={} projected_total_device_bytes={} free_device_bytes={} admitted={})",
+            "GPU auto placement: selected gpu_layers={} strategy={} moe_cache_bytes={} host_resident_routed_expert_bytes={} (model_bytes={} model_bytes_before_host_residency={} projected_total_device_bytes={} free_device_bytes={} admitted={})",
             selection.gpu_layers,
+            selection.admission.expert_residency_strategy.label(),
+            selection.admission.projected_moe_cache_bytes,
+            selection.admission.host_resident_routed_expert_bytes,
             selection.admission.projected_model_bytes,
+            selection.admission.projected_model_bytes_before_host_residency,
             selection.admission.projected_total_device_bytes,
             selection.admission.device_free_bytes.unwrap_or(0),
             selection.admission.is_admitted()
@@ -10784,6 +10830,8 @@ fn run_speculative_inference(
             trace_max_events: None,
             routing: None,
             paged_kv: false,
+            moe_cache_size: 0,
+            moe_cache_cpu_share: 0.0,
         })
         .map_err(|error| anyhow::anyhow!(error))?;
     let mut target_session = target_session;
@@ -10806,6 +10854,8 @@ fn run_speculative_inference(
             trace_max_events: None,
             routing: None,
             paged_kv: false,
+            moe_cache_size: 0,
+            moe_cache_cpu_share: 0.0,
         })
         .map_err(|error| anyhow::anyhow!(error))?;
     let tokenizer_contract = ramforge_runtime::TokenizerContract::new(target_model)
@@ -11647,6 +11697,8 @@ fn run_forgecore_inference(
             trace_max_events: graph_trace.then_some(graph_trace_events),
             routing: routing_options,
             paged_kv: false,
+            moe_cache_size: 0,
+            moe_cache_cpu_share: 0.0,
         })
         .map_err(|error| anyhow::anyhow!(error))?;
     let effective_context = session.effective_context_configuration();

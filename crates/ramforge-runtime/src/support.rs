@@ -801,7 +801,7 @@ pub fn capability_assessment(model: &GgufModel) -> ModelCapabilityAssessment {
     }
     if gpu_inference_execution_supported && !forgecore_implemented {
         limitations.push(format!(
-            "architecture '{}' supports GPU/MoE execution only through the attached GpuExecutionPolicy/serve --gpu-expert-residency contract (partial GPU layer offload, actual-device-memory admission, callback-scoped expert residency with bounded provider H2D transfers, single-sequence); full-GPU/general execution is not promoted by this capability",
+            "architecture '{}' supports GPU/MoE execution only through the attached GpuExecutionPolicy/serve --gpu-expert-residency contract (partial GPU layer offload, actual-device-memory admission, explicit expert residency strategy: host-resident native MoE cache or callback-scoped external device residency with bounded provider H2D transfers, single-sequence); full-GPU/general execution is not promoted by this capability",
             architecture.as_deref().unwrap_or("unknown")
         ));
     }

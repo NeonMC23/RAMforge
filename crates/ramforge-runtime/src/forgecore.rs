@@ -145,6 +145,11 @@ pub struct ForgeCoreModelOptions {
     /// Optional per-device offload proportions. Length must be at least the
     /// number of selected devices; entries must be finite and non-negative.
     pub tensor_split: Option<Vec<f32>>,
+    /// Regex patterns for model tensor names that must stay in host (CPU)
+    /// file-backed memory instead of the offloaded device model buffer.
+    /// Generic caller-owned placement, forwarded to forgeCORE's loader
+    /// `tensor_buft_overrides`; empty preserves the original loader behavior.
+    pub host_resident_tensor_patterns: Vec<String>,
 }
 
 impl Default for ForgeCoreModelOptions {
@@ -160,6 +165,7 @@ impl Default for ForgeCoreModelOptions {
             split_mode: SplitMode::None,
             main_gpu: 0,
             tensor_split: None,
+            host_resident_tensor_patterns: Vec::new(),
         }
     }
 }
@@ -186,10 +192,32 @@ impl ForgeCoreModelOptions {
         self.load_mode = ModelLoadMode::MmapNoPrefetch;
         self
     }
+
+    /// Keep tensors matching these regex patterns in host (CPU) memory.
+    pub fn with_host_resident_tensor_patterns(
+        mut self,
+        patterns: Vec<String>,
+    ) -> Self {
+        self.host_resident_tensor_patterns = patterns;
+        self
+    }
 }
 
 impl ForgeCoreModelOptions {
     fn validate(&self) -> Result<(), ForgeCoreAdapterError> {
+        if self.host_resident_tensor_patterns.len() > 4096 {
+            return Err(ForgeCoreAdapterError::Configuration(format!(
+                "host-resident tensor pattern list has {} entries; at most 4096 are supported",
+                self.host_resident_tensor_patterns.len()
+            )));
+        }
+        for (index, pattern) in self.host_resident_tensor_patterns.iter().enumerate() {
+            if pattern.is_empty() || pattern.len() > 4096 || pattern.as_bytes().contains(&0) {
+                return Err(ForgeCoreAdapterError::Configuration(format!(
+                    "host-resident tensor pattern {index} must be non-empty, at most 4096 bytes and contain no interior NUL"
+                )));
+            }
+        }
         if self.gpu_device_indices.len() > 1 {
             if self.gpu_layers == 0 {
                 return Err(ForgeCoreAdapterError::Configuration(
@@ -509,6 +537,8 @@ impl ForgeCoreModel {
         model_options.check_tensors = options.check_tensors;
         model_options.load_mode = options.load_mode;
         model_options.use_extra_bufts = Some(options.use_extra_bufts);
+        model_options.host_resident_tensor_patterns =
+            options.host_resident_tensor_patterns.clone();
         let model = Model::load_with_options(&path, &model_options)
             .map_err(|error| ForgeCoreAdapterError::Model(error.to_string()))?;
 
@@ -849,6 +879,8 @@ impl ForgeCoreModel {
         context_options.type_v = native_kv_type(options.kv_type_v);
         context_options.flash_attn = native_flash_attention(options.flash_attn);
         context_options.paged_kv = options.paged_kv;
+        context_options.moe_cache_size = options.moe_cache_size;
+        context_options.moe_cache_cpu_share = options.moe_cache_cpu_share;
         context_options.trace = options
             .trace_max_events
             .map(|max_events| ContextTraceOptions { max_events });
@@ -871,7 +903,7 @@ impl ForgeCoreModel {
 /// the adapter never reports a requested value as effective without native
 /// readback (batch, micro-batch, sequences, and threads are readable, KV
 /// dtypes are not at the pinned revision).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ForgeCoreContextOptions {
     /// `None` selects the model's training context length. `Some(value)`
     /// requests that explicit length from ForgeCore.
@@ -914,6 +946,14 @@ pub struct ForgeCoreContextOptions {
     /// block/sequence tables before decode. Default false preserves existing
     /// contiguous-KV behavior.
     pub paged_kv: bool,
+    /// Native device cache budget in bytes for routed experts kept in host
+    /// memory (`0` disables). Forwarded to forgeCORE's context
+    /// `moe_cache_size`; native allocates the cache per device and reports it
+    /// in the context memory breakdown.
+    pub moe_cache_size: usize,
+    /// Share (`0.0..=1.0`) of MoE cache misses computed on the CPU instead of
+    /// uploaded. `0.0` uploads every miss. Requires `moe_cache_size > 0`.
+    pub moe_cache_cpu_share: f32,
 }
 
 impl Default for ForgeCoreContextOptions {
@@ -936,6 +976,8 @@ impl Default for ForgeCoreContextOptions {
             trace_max_events: None,
             routing: None,
             paged_kv: false,
+            moe_cache_size: 0,
+            moe_cache_cpu_share: 0.0,
         }
     }
 }
@@ -999,6 +1041,18 @@ impl ForgeCoreContextOptions {
                 "trace_max_events must be greater than zero".to_string(),
             ));
         }
+        if !self.moe_cache_cpu_share.is_finite()
+            || !(0.0..=1.0).contains(&self.moe_cache_cpu_share)
+        {
+            return Err(ForgeCoreAdapterError::Configuration(
+                "moe_cache_cpu_share must be finite and in 0.0..=1.0".to_string(),
+            ));
+        }
+        if self.moe_cache_size == 0 && self.moe_cache_cpu_share != 0.0 {
+            return Err(ForgeCoreAdapterError::Configuration(
+                "moe_cache_cpu_share requires moe_cache_size > 0".to_string(),
+            ));
+        }
         Ok(())
     }
 }
@@ -1028,7 +1082,7 @@ fn native_flash_attention(value: FlashAttentionMode) -> FlashAttnType {
 ///
 /// KV dtypes have no native getter at the pinned revision, so they are
 /// reported as requested-and-forwarded rather than independently verified.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ForgeCoreContextConfiguration {
     pub requested: ForgeCoreContextOptions,
     pub effective_context_tokens: u32,
@@ -2478,6 +2532,8 @@ mod tests {
         assert_eq!(options.n_ctx, None);
         assert_eq!(options.n_threads, 1);
         assert!(!options.paged_kv);
+        assert_eq!(options.moe_cache_size, 0);
+        assert_eq!(options.moe_cache_cpu_share, 0.0);
         assert!(options.validate().is_ok());
     }
 
@@ -2502,6 +2558,38 @@ mod tests {
         }
         .validate()
         .is_err());
+        assert!(ForgeCoreContextOptions {
+            n_threads: 1,
+            moe_cache_size: 1024,
+            moe_cache_cpu_share: 1.5,
+            ..ForgeCoreContextOptions::default()
+        }
+        .validate()
+        .is_err());
+        assert!(ForgeCoreContextOptions {
+            n_threads: 1,
+            moe_cache_size: 0,
+            moe_cache_cpu_share: 0.5,
+            ..ForgeCoreContextOptions::default()
+        }
+        .validate()
+        .is_err());
+        assert!(ForgeCoreContextOptions {
+            n_threads: 1,
+            moe_cache_size: 1024,
+            moe_cache_cpu_share: 0.25,
+            ..ForgeCoreContextOptions::default()
+        }
+        .validate()
+        .is_ok());
+        let mut model_options = ForgeCoreModelOptions::default();
+        assert!(model_options.validate().is_ok());
+        model_options.host_resident_tensor_patterns = vec!["".to_string()];
+        assert!(model_options.validate().is_err());
+        model_options.host_resident_tensor_patterns = vec!["bad\0pattern".to_string()];
+        assert!(model_options.validate().is_err());
+        model_options.host_resident_tensor_patterns = vec![r"^blk\.3\.ffn_.*_exps\.weight$".to_string()];
+        assert!(model_options.validate().is_ok());
     }
 
     #[test]

@@ -71,9 +71,11 @@ use crate::cuda_dynamic_expert::{
 };
 use crate::expert_cache::{ExpertCacheConfig, PrefetchConfig};
 use crate::gpu_execution::{
-    evaluate_gpu_execution_admission, open_gpu_runtime_for_device,
-    validate_gpu_execution_plan, GpuDeviceMemoryObservation, GpuExecutionAdmissionDecision,
-    GpuExecutionPolicy, GpuExecutionRejectionCode, GpuExecutionResidencyReport,
+    evaluate_gpu_execution_admission, host_resident_expert_patterns,
+    host_resident_expert_tensor_names, open_gpu_runtime_for_device, validate_gpu_execution_plan,
+    verify_host_resident_expert_residency, GpuDeviceMemoryObservation,
+    GpuExecutionAdmissionDecision, GpuExecutionPolicy, GpuExecutionRejectionCode,
+    GpuExecutionResidencyReport, GpuExpertResidencyStrategy,
 };
 use crate::weight_streaming::WeightStreamingConfig;
 use crate::dynamic_expert::{
@@ -295,7 +297,7 @@ impl ServiceCapabilities {
                     }
                     if gpu_inference_supported && !general_supported {
                         notes.push(
-                            "Inference execution is available through the attached GPU/MoE contract: partial CUDA layer offload, actual-device-memory admission, callback-scoped expert residency with bounded provider async H2D transfers, single sequence; full-GPU/general execution remains unavailable."
+                            "Inference execution is available through the attached GPU/MoE contract: partial CUDA layer offload, actual-device-memory admission, explicit expert residency strategy (host-resident native MoE cache or callback-scoped external device residency with provider async H2D transfers), single sequence; full-GPU/general execution remains unavailable."
                                 .to_string(),
                         );
                     }
@@ -421,7 +423,7 @@ pub struct PrefetchStatus {
 /// Structured observation of the service-level unload boundary. It separates
 /// native mapping removal and service ownership clearing from process-level
 /// allocator/heap retention; RSS/PSS are diagnostics, not release guarantees.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ServiceUnloadReport {
     pub schema_version: u32,
     pub previous_state: ServiceState,
@@ -501,7 +503,7 @@ pub struct BoundedCpuServiceContract {
 }
 
 /// Service-level GPU/MoE execution contract and stage eligibility.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GpuExecutionContract {
     pub schema_version: u32,
     pub architecture: Option<String>,
@@ -921,7 +923,7 @@ pub struct GenerationReport {
     pub n3_experiment_authorization: Option<N3ExperimentAuthorization>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum ServiceError {
     InvalidState {
         expected: String,
@@ -1007,11 +1009,17 @@ impl std::error::Error for ServiceError {}
 
 /// Sum observed buffer usage by placement class. GPU device-local buffers are
 /// separated from CUDA host-pinned compute buffers and CPU/host buffers.
-fn observe_gpu_buffer_usage(buffers: &[forge_core::BufferMemory]) -> (u64, u64, u64, u64) {
-    let mut model = 0u64;
-    let mut context = 0u64;
-    let mut compute = 0u64;
-    let mut host_compute = 0u64;
+#[derive(Debug, Clone, Copy, Default)]
+struct ObservedGpuBuffers {
+    model: u64,
+    context: u64,
+    compute: u64,
+    host_compute: u64,
+    host_context: u64,
+}
+
+fn observe_gpu_buffer_usage(buffers: &[forge_core::BufferMemory]) -> ObservedGpuBuffers {
+    let mut observed = ObservedGpuBuffers::default();
     for buffer in buffers {
         let buffer_type = buffer.buffer_type.to_ascii_lowercase();
         let device = buffer.device_name.to_ascii_lowercase();
@@ -1020,14 +1028,18 @@ fn observe_gpu_buffer_usage(buffers: &[forge_core::BufferMemory]) -> (u64, u64, 
             continue;
         }
         if buffer_type.contains("host") {
-            host_compute = host_compute.saturating_add(buffer.compute_bytes);
+            // CUDA host/pinned buffers are host memory, not device-local:
+            // count both compute workspace and any context-owned pinned
+            // allocations (for example native MoE reader staging).
+            observed.host_compute = observed.host_compute.saturating_add(buffer.compute_bytes);
+            observed.host_context = observed.host_context.saturating_add(buffer.context_bytes);
             continue;
         }
-        model = model.saturating_add(buffer.model_bytes);
-        context = context.saturating_add(buffer.context_bytes);
-        compute = compute.saturating_add(buffer.compute_bytes);
+        observed.model = observed.model.saturating_add(buffer.model_bytes);
+        observed.context = observed.context.saturating_add(buffer.context_bytes);
+        observed.compute = observed.compute.saturating_add(buffer.compute_bytes);
     }
-    (model, context, compute, host_compute)
+    observed
 }
 
 fn cuda_paged_kv_service_error(error: CudaPagedKvError) -> ServiceError {
@@ -2406,10 +2418,24 @@ impl InferenceService {
         };
         let mut notes = vec![
             "GPU contract: partial CUDA layer offload with explicit actual-device-memory admission; CPU-resident layers remain file-backed".to_string(),
-            "routed experts are demanded by native MoE execution through the callbacks at ffn_moe_topk/ffn_moe_out; provider-owned async H2D jobs complete before registration/binding; no transfer/compute overlap is claimed".to_string(),
             "single sequence, batch=1, ubatch=1, greedy generation; measured host/device residency and native placement readback are recorded after load/context".to_string(),
-            "safe stop: reject on admission, placement mismatch, exceeded observed native memory, transfer/registration/binding failure, non-finite logits or incomplete cleanup".to_string(),
+            "safe stop: reject on admission, placement mismatch, exceeded observed native device/host memory, expert residency verification/setup failure, non-finite logits or incomplete cleanup".to_string(),
         ];
+        match self
+            .gpu_execution_policy
+            .as_ref()
+            .map(|policy| policy.expert_residency_strategy)
+        {
+            Some(GpuExpertResidencyStrategy::HostResidentMoeCache) => notes.insert(
+                1,
+                "routed expert tensors of GPU-offloaded layers are placed in host file-backed memory via generic tensor buffer overrides; the native context runs a bounded device MoE cache (moe_cache_size) and no full routed-expert copy is materialized in device model memory; no transfer/compute overlap is claimed".to_string(),
+            ),
+            Some(GpuExpertResidencyStrategy::DeviceModelExternalResidency) => notes.insert(
+                1,
+                "routed experts are demanded by native MoE execution through the callbacks at ffn_moe_topk/ffn_moe_out; provider-owned async H2D jobs complete before registration/binding; no transfer/compute overlap is claimed".to_string(),
+            ),
+            None => {}
+        }
         if gpu_supported && !general_supported {
             notes.push(
                 "GPU/MoE execution is available only through the attached GpuExecutionPolicy contract; general/full-GPU execution is not promoted".to_string(),
@@ -2422,7 +2448,7 @@ impl InferenceService {
         }
         if let Some(policy) = self.gpu_execution_policy.as_ref() {
             notes.push(format!(
-                "GPU policy: safety_headroom_bytes={} expert_device_budget_bytes={} expert_host_cache_bytes={} expert_host_staging_bytes={} host_runtime_allowance_bytes={} context_compute_allowance_bytes={} max_pending_expert_transfers={} require_expert_residency={}",
+                "GPU policy: safety_headroom_bytes={} expert_device_budget_bytes={} expert_host_cache_bytes={} expert_host_staging_bytes={} host_runtime_allowance_bytes={} context_compute_allowance_bytes={} max_pending_expert_transfers={} require_expert_residency={} expert_residency_strategy={} moe_cache_bytes={} moe_cache_cpu_share={}",
                 policy.safety_headroom_bytes,
                 policy.expert_device_budget_bytes,
                 policy.expert_host_cache_bytes,
@@ -2430,7 +2456,10 @@ impl InferenceService {
                 policy.host_runtime_allowance_bytes,
                 policy.context_compute_allowance_bytes,
                 policy.max_pending_expert_transfers,
-                policy.require_expert_residency
+                policy.require_expert_residency,
+                policy.expert_residency_strategy.label(),
+                policy.moe_cache_bytes,
+                policy.moe_cache_cpu_share
             ));
         }
         GpuExecutionContract {
@@ -5472,6 +5501,8 @@ impl InferenceService {
             self.bounded_cpu_model_profile = Some(profile);
         }
         let mut gpu_runtime_for_bridge: Option<R12GpuRuntime> = None;
+        let mut gpu_host_resident_patterns: Vec<String> = Vec::new();
+        let mut gpu_host_resident_tensor_names: Vec<String> = Vec::new();
         if let Some(policy) = self.gpu_execution_policy.clone() {
             let plan_result = validate_gpu_execution_plan(&self.plan, Some(&policy));
             let mut device_memory = None;
@@ -5538,6 +5569,50 @@ impl InferenceService {
             self.gpu_execution_admission = Some(decision.clone());
             if !decision.is_admitted() {
                 return Err(ServiceError::GpuExecutionAdmissionRejected(Box::new(decision)));
+            }
+            if decision.expert_residency_strategy
+                == GpuExpertResidencyStrategy::HostResidentMoeCache
+                && decision.host_resident_routed_layer_count > 0
+            {
+                let build = (|| -> Result<(Vec<String>, Vec<String>), String> {
+                    let names = host_resident_expert_tensor_names(
+                        &gguf,
+                        &decision.offloaded_transformer_layers,
+                    )?;
+                    if names.is_empty() {
+                        return Err(
+                            "host-resident MoE cache strategy requires routed expert tensors but name discovery returned none"
+                                .to_string(),
+                        );
+                    }
+                    let patterns = host_resident_expert_patterns(
+                        &gguf,
+                        &decision.offloaded_transformer_layers,
+                    )?;
+                    if patterns.is_empty() {
+                        return Err(
+                            "host-resident MoE cache strategy produced no tensor placement patterns"
+                                .to_string(),
+                        );
+                    }
+                    Ok((patterns, names))
+                })();
+                match build {
+                    Ok((patterns, names)) => {
+                        gpu_host_resident_patterns = patterns;
+                        gpu_host_resident_tensor_names = names;
+                    }
+                    Err(detail) => {
+                        let rejected = decision.with_rejection(
+                            GpuExecutionRejectionCode::HostResidentExpertMismatch,
+                            detail.clone(),
+                        );
+                        self.gpu_execution_admission = Some(rejected.clone());
+                        return Err(ServiceError::GpuExecutionAdmissionRejected(Box::new(
+                            rejected,
+                        )));
+                    }
+                }
             }
         }
         let tokenizer = Tokenizer::from_gguf(&gguf).map_err(ServiceError::Tokenizer)?;
@@ -5706,6 +5781,11 @@ impl InferenceService {
                 None
             },
             extra_device_index,
+            host_resident_tensor_patterns: if self.plan.effective.gpu_layers > 0 {
+                gpu_host_resident_patterns.clone()
+            } else {
+                Vec::new()
+            },
             ..ForgeCoreModelOptions::default()
         };
         options = match self.plan.effective.load_mode.as_str() {
@@ -5848,26 +5928,77 @@ impl InferenceService {
                         ));
                     }
                 }
+                let mut host_resident_failed = false;
+                let host_resident_experts =
+                    if decision.expert_residency_strategy
+                        == GpuExpertResidencyStrategy::HostResidentMoeCache
+                        && decision.host_resident_routed_layer_count > 0
+                    {
+                        let storage = model
+                            .tensor_storage()
+                            .map_err(|error| ServiceError::Execution(error.to_string()))?;
+                        let routed_layers: Vec<u32> = decision
+                            .offloaded_layers
+                            .iter()
+                            .filter(|layer| {
+                                !layer.is_output_layer && layer.routed_expert_tensor_count > 0
+                            })
+                            .map(|layer| layer.layer)
+                            .collect();
+                        let report = verify_host_resident_expert_residency(
+                            &storage,
+                            &gpu_host_resident_tensor_names,
+                            &routed_layers,
+                        );
+                        if !report.verified {
+                            host_resident_failed = true;
+                            mismatches.push(format!(
+                                "host-resident routed expert verification failed: {}",
+                                report.detail.join("; ")
+                            ));
+                        }
+                        Some(report)
+                    } else {
+                        None
+                    };
                 let model_breakdown = model
                     .memory_breakdown()
                     .map_err(|error| ServiceError::Execution(error.to_string()))?;
-                let (observed_model, observed_context, observed_compute, observed_host_compute) =
-                    observe_gpu_buffer_usage(&model_breakdown);
+                let observed = observe_gpu_buffer_usage(&model_breakdown);
+                let observed_model = observed.model;
+                let observed_context = observed.context;
+                let observed_compute = observed.compute;
+                let observed_host_compute = observed.host_compute;
+                let observed_host_context = observed.host_context;
                 let observed_total = observed_model
                     .saturating_add(observed_context)
                     .saturating_add(observed_compute);
                 let admitted_operational = decision
                     .projected_model_bytes
                     .saturating_add(decision.projected_context_state_bytes)
-                    .saturating_add(decision.projected_compute_bytes);
+                    .saturating_add(decision.projected_compute_bytes)
+                    .saturating_add(decision.projected_moe_cache_bytes);
                 if observed_total > admitted_operational {
                     mismatches.push(format!(
-                        "post-load native GPU buffers {} bytes exceed admitted operational allowance {} bytes (model={} context={} compute={})",
+                        "post-load native GPU buffers {} bytes exceed admitted operational allowance {} bytes (model={} context={} compute={} moe_cache={})",
                         observed_total,
                         admitted_operational,
                         observed_model,
                         observed_context,
-                        observed_compute
+                        observed_compute,
+                        decision.projected_moe_cache_bytes
+                    ));
+                }
+                if observed_host_context > decision.host_expert_staging_bytes {
+                    mismatches.push(format!(
+                        "observed native pinned host context {} bytes exceed admitted host staging allowance {} bytes",
+                        observed_host_context, decision.host_expert_staging_bytes
+                    ));
+                }
+                if observed_host_compute > decision.host_runtime_allowance_bytes {
+                    mismatches.push(format!(
+                        "observed native host compute {} bytes exceed admitted host runtime allowance {} bytes",
+                        observed_host_compute, decision.host_runtime_allowance_bytes
                     ));
                 }
                 let mut residency = GpuExecutionResidencyReport {
@@ -5884,36 +6015,52 @@ impl InferenceService {
                     observed_gpu_compute_bytes: observed_compute,
                     observed_gpu_total_bytes: observed_total,
                     observed_gpu_host_compute_bytes: observed_host_compute,
+                    observed_gpu_host_context_bytes: observed_host_context,
                     admitted_projected_device_bytes: decision.projected_total_device_bytes,
                     within_admission: Some(observed_total <= admitted_operational),
+                    expert_residency_strategy: Some(decision.expert_residency_strategy),
+                    native_moe_cache_configured_bytes: decision.projected_moe_cache_bytes,
+                    host_resident_routed_expert_bytes: decision.host_resident_routed_expert_bytes,
+                    host_resident_experts: host_resident_experts.clone(),
                     dynamic_expert_stats: None,
                     detail: vec![
-                        "post-load native buffer observation; context/compute buffers are verified again after context creation"
+                        "post-load native buffer observation; context/compute buffers and host-pinned allowances are verified again after context creation"
                             .to_string(),
                         format!(
-                            "admitted operational allowance {} bytes (model={} context_state={} compute={}) plus expert_device_budget={} and safety_headroom={}",
+                            "admitted operational allowance {} bytes (model={} context_state={} compute={} moe_cache={}) plus expert_device_budget={} and safety_headroom={}; strategy={}",
                             admitted_operational,
                             decision.projected_model_bytes,
                             decision.projected_context_state_bytes,
                             decision.projected_compute_bytes,
+                            decision.projected_moe_cache_bytes,
                             decision.expert_device_budget_bytes,
-                            decision.safety_headroom_bytes
+                            decision.safety_headroom_bytes,
+                            decision.expert_residency_strategy.label()
                         ),
                     ],
                     sampled_at_unix_ms: crate::profiling::now_unix_ms(),
                 };
+                if let Some(report) = host_resident_experts.as_ref() {
+                    residency.detail.extend(report.detail.iter().cloned());
+                }
                 if !mismatches.is_empty() {
                     let detail = mismatches.join("; ");
-                    let rejected = decision.with_rejection(
-                        GpuExecutionRejectionCode::NativePlacementMismatch,
-                        detail.clone(),
-                    );
+                    let code = if host_resident_failed {
+                        GpuExecutionRejectionCode::HostResidentExpertMismatch
+                    } else {
+                        GpuExecutionRejectionCode::NativePlacementMismatch
+                    };
+                    let rejected = decision.with_rejection(code, detail.clone());
                     self.gpu_execution_admission = Some(rejected.clone());
                     residency.detail.push(detail);
                     self.gpu_execution_residency = Some(residency);
                     return Err(ServiceError::GpuExecutionAdmissionRejected(Box::new(rejected)));
                 }
-                if decision.require_expert_residency && decision.routed_layer_count > 0 {
+                if decision.require_expert_residency
+                    && decision.routed_layer_count > 0
+                    && decision.expert_residency_strategy
+                        == GpuExpertResidencyStrategy::DeviceModelExternalResidency
+                {
                     let policy = self
                         .gpu_execution_policy
                         .clone()
@@ -6313,6 +6460,26 @@ impl InferenceService {
                 expected: "model loaded".to_string(),
                 actual: self.state,
             })?;
+        let (gpu_moe_cache_size, gpu_moe_cache_cpu_share) = match self
+            .gpu_execution_admission
+            .as_ref()
+        {
+            Some(decision)
+                if decision.is_admitted()
+                    && decision.expert_residency_strategy
+                        == GpuExpertResidencyStrategy::HostResidentMoeCache
+                    && decision.projected_moe_cache_bytes > 0 =>
+            {
+                let size = usize::try_from(decision.projected_moe_cache_bytes).map_err(|_| {
+                    ServiceError::Configuration(format!(
+                        "moe cache size {} exceeds platform usize",
+                        decision.projected_moe_cache_bytes
+                    ))
+                })?;
+                (size, decision.moe_cache_cpu_share)
+            }
+            _ => (0, 0.0),
+        };
         let mut session = model
             .open_context(ForgeCoreContextOptions {
                 n_ctx: Some(self.plan.effective.context_tokens),
@@ -6335,6 +6502,8 @@ impl InferenceService {
                 trace_max_events: None,
                 routing: self.routing_options,
                 paged_kv: self.cuda_paged_kv_config.is_some(),
+                moe_cache_size: gpu_moe_cache_size,
+                moe_cache_cpu_share: gpu_moe_cache_cpu_share,
             })
             .map_err(|error| ServiceError::Context(error.to_string()))?;
         if let Some(bridge) = self.expert_boundary.as_ref() {
@@ -6364,7 +6533,26 @@ impl InferenceService {
         }
         if let Some(decision) = self.gpu_execution_admission.clone() {
             if decision.is_admitted() {
-                if decision.require_expert_residency && decision.routed_layer_count > 0 {
+                if decision.expert_residency_strategy
+                    == GpuExpertResidencyStrategy::HostResidentMoeCache
+                    && self.cuda_dynamic_expert_boundary.is_some()
+                {
+                    drop(session);
+                    let rejected = decision.with_rejection(
+                        GpuExecutionRejectionCode::PolicyConflict,
+                        "host-resident-moe-cache strategy cannot be combined with an attached callback-scoped CUDA dynamic expert bridge"
+                            .to_string(),
+                    );
+                    self.gpu_execution_admission = Some(rejected.clone());
+                    return Err(ServiceError::GpuExecutionAdmissionRejected(Box::new(
+                        rejected,
+                    )));
+                }
+                if decision.require_expert_residency
+                    && decision.routed_layer_count > 0
+                    && decision.expert_residency_strategy
+                        == GpuExpertResidencyStrategy::DeviceModelExternalResidency
+                {
                     let Some(bridge) = self.cuda_dynamic_expert_boundary.as_ref() else {
                         drop(session);
                         let rejected = decision.with_rejection(
@@ -6393,16 +6581,25 @@ impl InferenceService {
                 let breakdown = session
                     .memory_breakdown()
                     .map_err(|error| ServiceError::Execution(error.to_string()))?;
-                let (observed_model, observed_context, observed_compute, observed_host_compute) =
-                    observe_gpu_buffer_usage(&breakdown);
+                let observed = observe_gpu_buffer_usage(&breakdown);
+                let observed_model = observed.model;
+                let observed_context = observed.context;
+                let observed_compute = observed.compute;
+                let observed_host_compute = observed.host_compute;
+                let observed_host_context = observed.host_context;
                 let observed_total = observed_model
                     .saturating_add(observed_context)
                     .saturating_add(observed_compute);
                 let admitted_operational = decision
                     .projected_model_bytes
                     .saturating_add(decision.projected_context_state_bytes)
-                    .saturating_add(decision.projected_compute_bytes);
-                let within = observed_total <= admitted_operational;
+                    .saturating_add(decision.projected_compute_bytes)
+                    .saturating_add(decision.projected_moe_cache_bytes);
+                let host_context_within = observed_host_context <= decision.host_expert_staging_bytes;
+                let host_compute_within = observed_host_compute <= decision.host_runtime_allowance_bytes;
+                let within = observed_total <= admitted_operational
+                    && host_context_within
+                    && host_compute_within;
                 let metadata = model.metadata().clone();
                 let mut layer_devices = Vec::new();
                 for layer in 0..metadata.layer_count {
@@ -6427,8 +6624,14 @@ impl InferenceService {
                         observed_gpu_compute_bytes: 0,
                         observed_gpu_total_bytes: 0,
                         observed_gpu_host_compute_bytes: 0,
+                        observed_gpu_host_context_bytes: 0,
                         admitted_projected_device_bytes: decision.projected_total_device_bytes,
                         within_admission: None,
+                        expert_residency_strategy: Some(decision.expert_residency_strategy),
+                        native_moe_cache_configured_bytes: decision.projected_moe_cache_bytes,
+                        host_resident_routed_expert_bytes: decision
+                            .host_resident_routed_expert_bytes,
+                        host_resident_experts: None,
                         dynamic_expert_stats: None,
                         detail: Vec::new(),
                         sampled_at_unix_ms: None,
@@ -6444,18 +6647,27 @@ impl InferenceService {
                 report.observed_gpu_compute_bytes = observed_compute;
                 report.observed_gpu_total_bytes = observed_total;
                 report.observed_gpu_host_compute_bytes = observed_host_compute;
+                report.observed_gpu_host_context_bytes = observed_host_context;
                 report.admitted_projected_device_bytes = decision.projected_total_device_bytes;
                 report.within_admission = Some(within);
+                report.expert_residency_strategy = Some(decision.expert_residency_strategy);
+                report.native_moe_cache_configured_bytes = decision.projected_moe_cache_bytes;
+                report.host_resident_routed_expert_bytes = decision.host_resident_routed_expert_bytes;
                 report.sampled_at_unix_ms = crate::profiling::now_unix_ms();
                 report.detail.push(format!(
-                    "post-context native GPU buffers: model={} context={} compute={} total={} admitted_operational={} within={} host_compute={}",
+                    "post-context native GPU buffers: model={} context={} compute={} total={} admitted_operational={} within={} host_context={} host_context_limit={} host_compute={} host_compute_limit={} strategy={} moe_cache_configured={}",
                     observed_model,
                     observed_context,
                     observed_compute,
                     observed_total,
                     admitted_operational,
                     within,
-                    observed_host_compute
+                    observed_host_context,
+                    decision.host_expert_staging_bytes,
+                    observed_host_compute,
+                    decision.host_runtime_allowance_bytes,
+                    decision.expert_residency_strategy.label(),
+                    decision.projected_moe_cache_bytes
                 ));
                 if let Some(bridge) = self.cuda_dynamic_expert_boundary.as_ref() {
                     report.dynamic_expert_stats = serde_json::to_value(bridge.stats()).ok();
@@ -6476,8 +6688,16 @@ impl InferenceService {
                     let rejected = decision.with_rejection(
                         GpuExecutionRejectionCode::NativeMemoryExceedsAdmission,
                         format!(
-                            "observed native GPU buffers {} bytes exceed admitted operational allowance {} bytes",
-                            observed_total, admitted_operational
+                            "observed native memory exceeds admission: gpu_total={} admitted_operational={} within_gpu={} host_context={} host_context_limit={} within_host_context={} host_compute={} host_compute_limit={} within_host_compute={}",
+                            observed_total,
+                            admitted_operational,
+                            observed_total <= admitted_operational,
+                            observed_host_context,
+                            decision.host_expert_staging_bytes,
+                            host_context_within,
+                            observed_host_compute,
+                            decision.host_runtime_allowance_bytes,
+                            host_compute_within
                         ),
                     );
                     self.gpu_execution_admission = Some(rejected.clone());
@@ -6622,6 +6842,8 @@ impl InferenceService {
         }
         if let Some(draft_model) = self.draft_model.as_ref() {
             let draft_session = draft_model.open_context(ForgeCoreContextOptions {
+                moe_cache_size: 0,
+                moe_cache_cpu_share: 0.0,
                 n_ctx: Some(self.plan.effective.context_tokens),
                 n_threads: self.draft_threads as usize,
                 n_threads_batch: Some(self.draft_threads as usize),

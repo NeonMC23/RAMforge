@@ -21,21 +21,69 @@ pub const GPU_EXECUTION_DEFAULT_SAFETY_HEADROOM_BYTES: u64 = 256 * 1024 * 1024;
 pub const GPU_EXECUTION_DEFAULT_EXPERT_DEVICE_BUDGET_BYTES: u64 = 256 * 1024 * 1024;
 pub const GPU_EXECUTION_DEFAULT_EXPERT_HOST_CACHE_BYTES: u64 = 512 * 1024 * 1024;
 pub const GPU_EXECUTION_DEFAULT_EXPERT_HOST_STAGING_BYTES: u64 = 64 * 1024 * 1024;
-pub const GPU_EXECUTION_DEFAULT_HOST_RUNTIME_ALLOWANCE_BYTES: u64 = 512 * 1024 * 1024;
+pub const GPU_EXECUTION_DEFAULT_HOST_RUNTIME_ALLOWANCE_BYTES: u64 = 768 * 1024 * 1024;
 pub const GPU_EXECUTION_DEFAULT_CONTEXT_COMPUTE_ALLOWANCE_BYTES: u64 = 64 * 1024 * 1024;
 pub const GPU_EXECUTION_DEFAULT_MAX_PENDING_EXPERT_TRANSFERS: u32 = 4;
+pub const GPU_EXECUTION_DEFAULT_MOE_CACHE_BYTES: u64 = 256 * 1024 * 1024;
+pub const GPU_EXECUTION_DEFAULT_MOE_CACHE_CPU_SHARE: f32 = 0.0;
 const GPU_LAYER_ALIGNMENT_BYTES: u64 = 128;
 const GPU_LAYER_OVERHEAD_BYTES: u64 = 1024;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Generic routed-expert memory residency strategy for GPU-offloaded MoE
+/// layers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum GpuExpertResidencyStrategy {
+    /// Keep routed expert tensors of GPU-offloaded layers in host file-backed
+    /// memory and let the native context run a bounded on-device MoE cache.
+    /// No full routed-expert copy is materialized in device model memory.
+    #[default]
+    HostResidentMoeCache,
+    /// FC-ASYNC-05 path: keep routed expert tensors in device model memory
+    /// and shadow demanded experts with callback-scoped external device
+    /// residency and provider-owned async H2D jobs.
+    DeviceModelExternalResidency,
+}
+
+impl GpuExpertResidencyStrategy {
+    pub fn parse(value: &str) -> Result<Self, String> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "host-resident-moe-cache" | "host_resident_moe_cache" | "host-resident" | "host" => {
+                Ok(Self::HostResidentMoeCache)
+            }
+            "device-model-external-residency" | "device_model_external_residency"
+            | "external-device" | "external" => Ok(Self::DeviceModelExternalResidency),
+            other => Err(format!(
+                "unknown GPU expert residency strategy '{other}'; expected host-resident-moe-cache or device-model-external-residency"
+            )),
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::HostResidentMoeCache => "host-resident-moe-cache",
+            Self::DeviceModelExternalResidency => "device-model-external-residency",
+        }
+    }
+}
+
+fn default_moe_cache_bytes() -> u64 {
+    GPU_EXECUTION_DEFAULT_MOE_CACHE_BYTES
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GpuExecutionPolicy {
     /// Device headroom kept free beyond the admitted projection.
     pub safety_headroom_bytes: u64,
-    /// RAMforge device-budget allowance for callback-scoped routed experts.
+    /// RAMforge device-budget allowance for callback-scoped routed experts
+    /// (`DeviceModelExternalResidency` strategy).
     pub expert_device_budget_bytes: u64,
-    /// Host-memory shared-budget capacity for reusable host expert segments.
+    /// Host-memory shared-budget capacity for reusable host expert segments
+    /// (`DeviceModelExternalResidency` strategy).
     pub expert_host_cache_bytes: u64,
-    /// Bounded pinned staging budget for provider-owned H2D transfer jobs.
+    /// Bounded host pinned-staging allowance: provider-owned H2D transfer job
+    /// staging for `DeviceModelExternalResidency`, or native MoE reader/direct
+    /// I/O staging for `HostResidentMoeCache`.
     pub expert_host_staging_bytes: u64,
     /// Conservative allowance for process/runtime/CUDA/tokenizer host
     /// overhead beyond the model file mapping and explicit budgets.
@@ -44,8 +92,19 @@ pub struct GpuExecutionPolicy {
     pub context_compute_allowance_bytes: u64,
     /// Maximum provider-owned H2D jobs outstanding for one demand window.
     pub max_pending_expert_transfers: u32,
-    /// Require callback-scoped demand residency for models with routed experts.
+    /// Require expert residency handling for models with routed experts.
     pub require_expert_residency: bool,
+    /// Generic routed-expert residency strategy for GPU-offloaded MoE layers.
+    #[serde(default)]
+    pub expert_residency_strategy: GpuExpertResidencyStrategy,
+    /// Native device MoE cache budget for host-resident routed experts
+    /// (`HostResidentMoeCache` strategy). Counted as device context memory.
+    #[serde(default = "default_moe_cache_bytes")]
+    pub moe_cache_bytes: u64,
+    /// Share (`0.0..=1.0`) of native MoE cache misses computed on CPU instead
+    /// of uploaded to the device. `0.0` uploads every miss.
+    #[serde(default)]
+    pub moe_cache_cpu_share: f32,
 }
 
 impl Default for GpuExecutionPolicy {
@@ -59,6 +118,9 @@ impl Default for GpuExecutionPolicy {
             context_compute_allowance_bytes: GPU_EXECUTION_DEFAULT_CONTEXT_COMPUTE_ALLOWANCE_BYTES,
             max_pending_expert_transfers: GPU_EXECUTION_DEFAULT_MAX_PENDING_EXPERT_TRANSFERS,
             require_expert_residency: true,
+            expert_residency_strategy: GpuExpertResidencyStrategy::HostResidentMoeCache,
+            moe_cache_bytes: GPU_EXECUTION_DEFAULT_MOE_CACHE_BYTES,
+            moe_cache_cpu_share: GPU_EXECUTION_DEFAULT_MOE_CACHE_CPU_SHARE,
         }
     }
 }
@@ -71,24 +133,46 @@ impl GpuExecutionPolicy {
                 self.max_pending_expert_transfers
             ));
         }
+        if !self.moe_cache_cpu_share.is_finite() || !(0.0..=1.0).contains(&self.moe_cache_cpu_share)
+        {
+            return Err(format!(
+                "moe_cache_cpu_share must be finite and in 0.0..=1.0; got {}",
+                self.moe_cache_cpu_share
+            ));
+        }
+        if self.moe_cache_cpu_share != 0.0 && self.moe_cache_bytes == 0 {
+            return Err("moe_cache_cpu_share requires moe_cache_bytes > 0".to_string());
+        }
         if self.require_expert_residency {
-            if self.expert_device_budget_bytes == 0 {
-                return Err(
-                    "expert_device_budget_bytes must be non-zero when expert residency is required"
-                        .to_string(),
-                );
-            }
             if self.expert_host_staging_bytes == 0 {
                 return Err(
-                    "expert_host_staging_bytes must be non-zero when expert residency is required"
+                    "expert_host_staging_bytes must be non-zero when expert residency is required (provider staging or native MoE reader staging allowance)"
                         .to_string(),
                 );
             }
-            if self.expert_host_cache_bytes == 0 {
-                return Err(
-                    "expert_host_cache_bytes must be non-zero when expert residency is required"
-                        .to_string(),
-                );
+            match self.expert_residency_strategy {
+                GpuExpertResidencyStrategy::HostResidentMoeCache => {
+                    if self.moe_cache_bytes == 0 {
+                        return Err(
+                            "moe_cache_bytes must be non-zero when the host-resident native MoE cache strategy is required"
+                                .to_string(),
+                        );
+                    }
+                }
+                GpuExpertResidencyStrategy::DeviceModelExternalResidency => {
+                    if self.expert_device_budget_bytes == 0 {
+                        return Err(
+                            "expert_device_budget_bytes must be non-zero when the external-device expert residency strategy is required"
+                                .to_string(),
+                        );
+                    }
+                    if self.expert_host_cache_bytes == 0 {
+                        return Err(
+                            "expert_host_cache_bytes must be non-zero when the external-device expert residency strategy is required"
+                                .to_string(),
+                        );
+                    }
+                }
             }
         }
         Ok(())
@@ -103,6 +187,8 @@ pub struct GpuLayerGeometry {
     pub aligned_bytes: u64,
     pub routed_expert_tensor_count: u32,
     pub routed_expert_bytes: u64,
+    /// Per-tensor aligned bytes of routed expert tensors in this layer.
+    pub routed_expert_aligned_bytes: u64,
     /// Sum of per-expert slices across all routed tensors in this layer.
     pub per_expert_slice_bytes: Option<u64>,
 }
@@ -140,6 +226,7 @@ pub struct GpuOffloadedLayerAccount {
     pub admitted_bytes: u64,
     pub routed_expert_tensor_count: u32,
     pub routed_expert_bytes: u64,
+    pub routed_expert_aligned_bytes: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -150,6 +237,7 @@ pub struct GpuOffloadProjection {
     pub output_layer_on_gpu: bool,
     pub offloaded_model_bytes: u64,
     pub offloaded_routed_expert_bytes: u64,
+    pub offloaded_routed_expert_aligned_bytes: u64,
     pub offloaded_layers: Vec<GpuOffloadedLayerAccount>,
 }
 
@@ -177,7 +265,9 @@ pub enum GpuExecutionRejectionCode {
     InsufficientHostMemory,
     ExpertLayoutUnsupported,
     ExpertDeviceBudgetTooSmall,
+    MoeCacheBudgetTooSmall,
     NativePlacementMismatch,
+    HostResidentExpertMismatch,
     NativeMemoryExceedsAdmission,
     DynamicExpertSetupFailed,
     PolicyConflict,
@@ -189,7 +279,7 @@ pub struct GpuExecutionRejection {
     pub detail: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GpuExecutionAdmissionDecision {
     pub schema_version: u32,
     pub architecture: Option<String>,
@@ -221,6 +311,20 @@ pub struct GpuExecutionAdmissionDecision {
     pub expert_layer_window_bytes: u64,
     pub max_pending_expert_transfers: u32,
     pub require_expert_residency: bool,
+    #[serde(default)]
+    pub expert_residency_strategy: GpuExpertResidencyStrategy,
+    #[serde(default)]
+    pub projected_model_bytes_before_host_residency: u64,
+    #[serde(default)]
+    pub host_resident_routed_expert_bytes: u64,
+    #[serde(default)]
+    pub host_resident_routed_layer_count: u32,
+    #[serde(default)]
+    pub projected_moe_cache_bytes: u64,
+    #[serde(default)]
+    pub moe_cache_required_bytes: u64,
+    #[serde(default)]
+    pub moe_cache_cpu_share: f32,
     pub offloaded_layers: Vec<GpuOffloadedLayerAccount>,
     pub outcome: String,
     pub rejection: Option<GpuExecutionRejection>,
@@ -240,7 +344,7 @@ impl GpuExecutionAdmissionDecision {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GpuLayerSelection {
     pub schema_version: u32,
     pub gpu_layers: u32,
@@ -249,6 +353,19 @@ pub struct GpuLayerSelection {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GpuHostResidentExpertResidencyReport {
+    pub schema_version: u32,
+    pub offloaded_routed_layers: Vec<u32>,
+    pub tensor_count: u32,
+    pub tensor_bytes: u64,
+    pub all_host_resident: bool,
+    pub all_file_backed: bool,
+    pub all_not_cuda_device: bool,
+    pub verified: bool,
+    pub detail: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GpuExecutionResidencyReport {
     pub schema_version: u32,
     pub device_id: String,
@@ -263,8 +380,18 @@ pub struct GpuExecutionResidencyReport {
     pub observed_gpu_compute_bytes: u64,
     pub observed_gpu_total_bytes: u64,
     pub observed_gpu_host_compute_bytes: u64,
+    #[serde(default)]
+    pub observed_gpu_host_context_bytes: u64,
     pub admitted_projected_device_bytes: u64,
     pub within_admission: Option<bool>,
+    #[serde(default)]
+    pub expert_residency_strategy: Option<GpuExpertResidencyStrategy>,
+    #[serde(default)]
+    pub native_moe_cache_configured_bytes: u64,
+    #[serde(default)]
+    pub host_resident_routed_expert_bytes: u64,
+    #[serde(default)]
+    pub host_resident_experts: Option<GpuHostResidentExpertResidencyReport>,
     pub dynamic_expert_stats: Option<serde_json::Value>,
     pub detail: Vec<String>,
     pub sampled_at_unix_ms: Option<u64>,
@@ -310,9 +437,10 @@ pub fn gpu_model_geometry(model: &GgufModel) -> Result<GpuModelGeometry, String>
         }
     }
 
-    let mut layer_acc: BTreeMap<u32, (u32, u64, u64, u32, u64, Option<u64>)> = BTreeMap::new();
+    type LayerAccumulator = (u32, u64, u64, u32, u64, u64, Option<u64>);
+    let mut layer_acc: BTreeMap<u32, LayerAccumulator> = BTreeMap::new();
     for layer in 0..transformer_layers {
-        layer_acc.insert(layer, (0, 0, 0, 0, 0, Some(0)));
+        layer_acc.insert(layer, (0, 0, 0, 0, 0, 0, Some(0)));
     }
     let mut output_bytes = 0u64;
     let mut output_aligned = 0u64;
@@ -377,8 +505,9 @@ pub fn gpu_model_geometry(model: &GgufModel) -> Result<GpuModelGeometry, String>
                 }
                 entry.3 = entry.3.saturating_add(1);
                 entry.4 = entry.4.saturating_add(bytes);
-                entry.5 = entry
-                    .5
+                entry.5 = entry.5.saturating_add(aligned);
+                entry.6 = entry
+                    .6
                     .and_then(|acc| acc.checked_add(geometry.per_expert_bytes));
                 max_tensor_slice = max_tensor_slice.max(geometry.per_expert_bytes);
             }
@@ -391,8 +520,15 @@ pub fn gpu_model_geometry(model: &GgufModel) -> Result<GpuModelGeometry, String>
 
     let mut layers = Vec::with_capacity(transformer_layers as usize);
     for layer in 0..transformer_layers {
-        let (tensor_count, tensor_bytes, aligned_bytes, routed_count, routed_bytes, per_expert) =
-            layer_acc.remove(&layer).unwrap_or((0, 0, 0, 0, 0, None));
+        let (
+            tensor_count,
+            tensor_bytes,
+            aligned_bytes,
+            routed_count,
+            routed_bytes,
+            routed_aligned_bytes,
+            per_expert,
+        ) = layer_acc.remove(&layer).unwrap_or((0, 0, 0, 0, 0, 0, None));
         if routed_count > 0 {
             routed_layer_count = routed_layer_count.saturating_add(1);
             routed_tensor_count = routed_tensor_count.saturating_add(routed_count);
@@ -408,6 +544,7 @@ pub fn gpu_model_geometry(model: &GgufModel) -> Result<GpuModelGeometry, String>
             aligned_bytes,
             routed_expert_tensor_count: routed_count,
             routed_expert_bytes: routed_bytes,
+            routed_expert_aligned_bytes: routed_aligned_bytes,
             per_expert_slice_bytes: per_expert,
         });
     }
@@ -462,6 +599,7 @@ pub fn project_gpu_offload(
     let mut offloaded_layers = Vec::new();
     let mut model_bytes = 0u64;
     let mut routed_bytes = 0u64;
+    let mut routed_aligned_bytes = 0u64;
     for layer_index in &offloaded_transformer_layers {
         let layer = geometry
             .layers
@@ -471,6 +609,8 @@ pub fn project_gpu_offload(
         let admitted = layer.aligned_bytes.saturating_add(GPU_LAYER_OVERHEAD_BYTES);
         model_bytes = model_bytes.saturating_add(admitted);
         routed_bytes = routed_bytes.saturating_add(layer.routed_expert_bytes);
+        routed_aligned_bytes =
+            routed_aligned_bytes.saturating_add(layer.routed_expert_aligned_bytes);
         offloaded_layers.push(GpuOffloadedLayerAccount {
             layer: layer.layer,
             is_output_layer: false,
@@ -479,6 +619,7 @@ pub fn project_gpu_offload(
             admitted_bytes: admitted,
             routed_expert_tensor_count: layer.routed_expert_tensor_count,
             routed_expert_bytes: layer.routed_expert_bytes,
+            routed_expert_aligned_bytes: layer.routed_expert_aligned_bytes,
         });
     }
     if output_layer_on_gpu {
@@ -494,6 +635,7 @@ pub fn project_gpu_offload(
             admitted_bytes: admitted,
             routed_expert_tensor_count: 0,
             routed_expert_bytes: 0,
+            routed_expert_aligned_bytes: 0,
         });
     }
     Ok(GpuOffloadProjection {
@@ -503,8 +645,184 @@ pub fn project_gpu_offload(
         output_layer_on_gpu,
         offloaded_model_bytes: model_bytes,
         offloaded_routed_expert_bytes: routed_bytes,
+        offloaded_routed_expert_aligned_bytes: routed_aligned_bytes,
         offloaded_layers,
     })
+}
+
+fn regex_escape_literal(value: &str) -> String {
+    let mut escaped = String::with_capacity(value.len() + 8);
+    for ch in value.chars() {
+        if matches!(
+            ch,
+            '\\' | '.' | '+' | '*' | '?' | '(' | ')' | '|' | '[' | ']' | '{' | '}' | '^' | '$'
+        ) {
+            escaped.push('\\');
+        }
+        escaped.push(ch);
+    }
+    escaped
+}
+
+/// Routed-expert tensor names belonging to the offloaded transformer layers,
+/// derived from validated GGUF descriptor geometry. Order is stable sorted.
+pub fn host_resident_expert_tensor_names(
+    model: &GgufModel,
+    offloaded_transformer_layers: &[u32],
+) -> Result<Vec<String>, String> {
+    let geometry = gpu_model_geometry(model)?;
+    let mut expected_count = 0u32;
+    for layer in offloaded_transformer_layers {
+        let entry = geometry
+            .layers
+            .iter()
+            .find(|candidate| candidate.layer == *layer)
+            .ok_or_else(|| format!("layer {layer} missing from model geometry"))?;
+        expected_count = expected_count.saturating_add(entry.routed_expert_tensor_count);
+    }
+    let mut names = Vec::new();
+    for tensor in &model.tensors {
+        if !tensor.name.ends_with("_exps.weight") {
+            continue;
+        }
+        let Some(layer) = layer_from_tensor_name(&tensor.name) else {
+            continue;
+        };
+        if offloaded_transformer_layers.contains(&layer) {
+            names.push(tensor.name.clone());
+        }
+    }
+    names.sort();
+    names.dedup();
+    if names.len() as u32 != expected_count {
+        return Err(format!(
+            "routed expert tensor name discovery found {} tensors but geometry reports {} for offloaded layers {:?}",
+            names.len(),
+            expected_count,
+            offloaded_transformer_layers
+        ));
+    }
+    Ok(names)
+}
+
+/// Generic exact-name regex patterns for `tensor_buft_overrides` that keep
+/// routed expert tensors of the offloaded layers in host (CPU) memory.
+pub fn host_resident_expert_patterns(
+    model: &GgufModel,
+    offloaded_transformer_layers: &[u32],
+) -> Result<Vec<String>, String> {
+    let names = host_resident_expert_tensor_names(model, offloaded_transformer_layers)?;
+    if names.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut patterns = Vec::new();
+    let mut chunk = Vec::new();
+    let mut chunk_len = 0usize;
+    let flush = |patterns: &mut Vec<String>, chunk: &mut Vec<String>, chunk_len: &mut usize| {
+        if chunk.is_empty() {
+            return;
+        }
+        patterns.push(format!("^(?:{})$", chunk.join("|")));
+        chunk.clear();
+        *chunk_len = 0;
+    };
+    for name in names {
+        let escaped = regex_escape_literal(&name);
+        if !chunk.is_empty() && chunk_len + escaped.len() + 1 > 3600 {
+            flush(&mut patterns, &mut chunk, &mut chunk_len);
+        }
+        chunk_len += escaped.len() + 1;
+        chunk.push(escaped);
+    }
+    flush(&mut patterns, &mut chunk, &mut chunk_len);
+    Ok(patterns)
+}
+
+/// Verify post-load native tensor storage proves the offloaded routed expert
+/// tensors stayed host-resident and file-backed, not in a CUDA model buffer.
+pub fn verify_host_resident_expert_residency(
+    storage: &[forge_core::TensorStorageInfo],
+    expected_names: &[String],
+    offloaded_routed_layers: &[u32],
+) -> GpuHostResidentExpertResidencyReport {
+    let mut tensor_count = 0u32;
+    let mut tensor_bytes = 0u64;
+    let mut all_host_resident = true;
+    let mut all_file_backed = true;
+    let mut all_not_cuda_device = true;
+    let mut missing = Vec::new();
+    let mut detail = Vec::new();
+    for name in expected_names {
+        let Some(entry) = storage.iter().find(|entry| &entry.name == name) else {
+            missing.push(name.clone());
+            all_host_resident = false;
+            all_file_backed = false;
+            all_not_cuda_device = false;
+            continue;
+        };
+        tensor_count = tensor_count.saturating_add(1);
+        tensor_bytes = tensor_bytes.saturating_add(entry.tensor_bytes);
+        let buffer_type = entry.buffer_type.to_ascii_lowercase();
+        let device_name = entry.device_name.to_ascii_lowercase();
+        let cuda_device = buffer_type.contains("cuda") || device_name.contains("cuda");
+        if !entry.is_host {
+            all_host_resident = false;
+            detail.push(format!(
+                "tensor '{}' is not host-resident (buffer={} device={})",
+                name, entry.buffer_type, entry.device_name
+            ));
+        }
+        if !entry.file_backed {
+            all_file_backed = false;
+            detail.push(format!(
+                "tensor '{}' is not file-backed (buffer={} device={})",
+                name, entry.buffer_type, entry.device_name
+            ));
+        }
+        if cuda_device {
+            all_not_cuda_device = false;
+            detail.push(format!(
+                "tensor '{}' still uses a CUDA buffer/device ({}/{})",
+                name, entry.buffer_type, entry.device_name
+            ));
+        }
+    }
+    if !missing.is_empty() {
+        detail.push(format!(
+            "{} expected host-resident routed expert tensors are missing from native storage: {:?}",
+            missing.len(),
+            missing
+        ));
+    }
+    let verified = expected_names.len() == tensor_count as usize
+        && missing.is_empty()
+        && all_host_resident
+        && all_file_backed
+        && all_not_cuda_device;
+    detail.insert(
+        0,
+        format!(
+            "host-resident routed expert verification: tensors={} expected={} bytes={} host={} file_backed={} not_cuda_device={} verified={}",
+            tensor_count,
+            expected_names.len(),
+            tensor_bytes,
+            all_host_resident,
+            all_file_backed,
+            all_not_cuda_device,
+            verified
+        ),
+    );
+    GpuHostResidentExpertResidencyReport {
+        schema_version: GPU_EXECUTION_SCHEMA_VERSION,
+        offloaded_routed_layers: offloaded_routed_layers.to_vec(),
+        tensor_count,
+        tensor_bytes,
+        all_host_resident,
+        all_file_backed,
+        all_not_cuda_device,
+        verified,
+        detail,
+    }
 }
 
 fn gpu_runtime_selector_candidates(device_id: &str) -> Vec<String> {
@@ -575,7 +893,7 @@ fn rejected_decision(
     ];
     if let Some(policy) = policy {
         notes.push(format!(
-            "policy: safety_headroom_bytes={} expert_device_budget_bytes={} expert_host_cache_bytes={} expert_host_staging_bytes={} host_runtime_allowance_bytes={} context_compute_allowance_bytes={} max_pending_expert_transfers={} require_expert_residency={}",
+            "policy: safety_headroom_bytes={} expert_device_budget_bytes={} expert_host_cache_bytes={} expert_host_staging_bytes={} host_runtime_allowance_bytes={} context_compute_allowance_bytes={} max_pending_expert_transfers={} require_expert_residency={} expert_residency_strategy={} moe_cache_bytes={} moe_cache_cpu_share={}",
             policy.safety_headroom_bytes,
             policy.expert_device_budget_bytes,
             policy.expert_host_cache_bytes,
@@ -583,7 +901,10 @@ fn rejected_decision(
             policy.host_runtime_allowance_bytes,
             policy.context_compute_allowance_bytes,
             policy.max_pending_expert_transfers,
-            policy.require_expert_residency
+            policy.require_expert_residency,
+            policy.expert_residency_strategy.label(),
+            policy.moe_cache_bytes,
+            policy.moe_cache_cpu_share
         ));
     }
     GpuExecutionAdmissionDecision {
@@ -645,6 +966,17 @@ fn rejected_decision(
         require_expert_residency: policy
             .map(|policy| policy.require_expert_residency)
             .unwrap_or(false),
+        expert_residency_strategy: policy
+            .map(|policy| policy.expert_residency_strategy)
+            .unwrap_or_default(),
+        projected_model_bytes_before_host_residency: 0,
+        host_resident_routed_expert_bytes: 0,
+        host_resident_routed_layer_count: 0,
+        projected_moe_cache_bytes: 0,
+        moe_cache_required_bytes: 0,
+        moe_cache_cpu_share: policy
+            .map(|policy| policy.moe_cache_cpu_share)
+            .unwrap_or(0.0),
         offloaded_layers: Vec::new(),
         outcome: "rejected".to_string(),
         rejection: Some(GpuExecutionRejection { code, detail }),
@@ -844,7 +1176,30 @@ pub fn evaluate_gpu_execution_admission(
         );
     };
     let is_moe = geometry.routed_layer_count > 0;
-    let expert_device_budget = if is_moe {
+    let strategy = policy.expert_residency_strategy;
+    let host_resident = strategy == GpuExpertResidencyStrategy::HostResidentMoeCache;
+    let offloaded_routed_layers: Vec<u32> = projection
+        .offloaded_layers
+        .iter()
+        .filter(|layer| !layer.is_output_layer && layer.routed_expert_tensor_count > 0)
+        .map(|layer| layer.layer)
+        .collect();
+    let offloaded_routed_layer_count = offloaded_routed_layers.len() as u32;
+    let host_resident_routed_layer_count = if host_resident {
+        offloaded_routed_layer_count
+    } else {
+        0
+    };
+    let host_resident_routed_expert_bytes = if host_resident && host_resident_routed_layer_count > 0
+    {
+        projection.offloaded_routed_expert_aligned_bytes
+    } else {
+        0
+    };
+    let projected_model_before_host_residency = projection.offloaded_model_bytes;
+    let projected_model_bytes =
+        projected_model_before_host_residency.saturating_sub(host_resident_routed_expert_bytes);
+    let expert_device_budget = if is_moe && !host_resident {
         policy.expert_device_budget_bytes
     } else {
         0
@@ -853,6 +1208,18 @@ pub fn evaluate_gpu_execution_admission(
         geometry
             .max_layer_per_expert_bytes
             .saturating_mul(u64::from(geometry.expert_used_count.unwrap_or(0)))
+    } else {
+        0
+    };
+    let moe_cache_required_bytes = if host_resident && host_resident_routed_layer_count > 0 {
+        u64::from(geometry.expert_used_count.unwrap_or(0))
+            .saturating_mul(geometry.max_layer_per_expert_bytes)
+            .saturating_mul(u64::from(host_resident_routed_layer_count))
+    } else {
+        0
+    };
+    let projected_moe_cache_bytes = if host_resident && host_resident_routed_layer_count > 0 {
+        policy.moe_cache_bytes
     } else {
         0
     };
@@ -872,7 +1239,28 @@ pub fn evaluate_gpu_execution_admission(
                     .to_string(),
             );
         }
-        if expert_window_bytes > expert_device_budget {
+        if host_resident {
+            if host_resident_routed_layer_count > 0
+                && policy.moe_cache_bytes < moe_cache_required_bytes
+            {
+                return rejected_decision(
+                    plan,
+                    Some(&geometry),
+                    Some(policy),
+                    device_memory,
+                    host_available_bytes,
+                    GpuExecutionRejectionCode::MoeCacheBudgetTooSmall,
+                    format!(
+                        "native MoE cache budget {} bytes is smaller than the conservative one-token-per-routed-layer floor {} bytes ({} routed layers * {} experts * {} bytes per expert)",
+                        policy.moe_cache_bytes,
+                        moe_cache_required_bytes,
+                        host_resident_routed_layer_count,
+                        geometry.expert_used_count.unwrap_or(0),
+                        geometry.max_layer_per_expert_bytes
+                    ),
+                );
+            }
+        } else if expert_window_bytes > expert_device_budget {
             return rejected_decision(
                 plan,
                 Some(&geometry),
@@ -923,31 +1311,47 @@ pub fn evaluate_gpu_execution_admission(
             "available host memory is unavailable; nominal capacity is not assumed".to_string(),
         );
     };
-    let host_expert_cache = if is_moe && policy.require_expert_residency {
+    let host_expert_cache = if !host_resident && is_moe && policy.require_expert_residency {
         policy.expert_host_cache_bytes
     } else {
         0
     };
-    let host_staging = if is_moe && policy.require_expert_residency {
+    let host_staging = if host_resident {
+        if host_resident_routed_layer_count > 0 {
+            policy.expert_host_staging_bytes
+        } else {
+            0
+        }
+    } else if is_moe && policy.require_expert_residency {
         policy.expert_host_staging_bytes
     } else {
         0
     };
     let host_runtime_allowance = policy.host_runtime_allowance_bytes;
-    // The cache manager budget covers reusable host segments plus an equal
-    // read-workspace allowance; provider pinned-staging reservations are
-    // charged separately so they cannot be starved by a full host cache.
-    let host_cache_workspace = host_staging;
+    // External-device mode: the cache manager budget covers reusable host
+    // segments plus an equal read-workspace allowance and separate provider
+    // pinned-staging reservations. Host-resident mode: only the native MoE
+    // reader staging allowance is charged; file-backed mapped experts remain
+    // reclaimable and are not counted as non-reclaimable anonymous memory.
+    let host_cache_workspace = if !host_resident && is_moe && policy.require_expert_residency {
+        host_staging
+    } else {
+        0
+    };
     let host_required = host_expert_cache
         .saturating_add(host_cache_workspace)
         .saturating_add(host_staging)
         .saturating_add(host_runtime_allowance)
         .saturating_add(policy.safety_headroom_bytes);
-    let projected_total_device = projection
-        .offloaded_model_bytes
+    let device_expert_allowance = if host_resident {
+        projected_moe_cache_bytes
+    } else {
+        expert_device_budget
+    };
+    let projected_total_device = projected_model_bytes
         .saturating_add(context_state_bytes)
         .saturating_add(policy.context_compute_allowance_bytes)
-        .saturating_add(expert_device_budget)
+        .saturating_add(device_expert_allowance)
         .saturating_add(policy.safety_headroom_bytes);
     let device_remaining = device_memory
         .free_bytes
@@ -958,12 +1362,15 @@ pub fn evaluate_gpu_execution_admission(
         rejection = Some(GpuExecutionRejection {
             code: GpuExecutionRejectionCode::InsufficientDeviceMemory,
             detail: format!(
-                "projected GPU requirement {} bytes exceeds observed free device memory {} bytes (model={} context_state={} compute={} expert_budget={} headroom={})",
+                "projected GPU requirement {} bytes exceeds observed free device memory {} bytes (model={} model_before_host_residency={} host_resident_routed_experts={} context_state={} compute={} moe_cache={} expert_device_budget={} headroom={})",
                 projected_total_device,
                 device_memory.free_bytes,
-                projection.offloaded_model_bytes,
+                projected_model_bytes,
+                projected_model_before_host_residency,
+                host_resident_routed_expert_bytes,
                 context_state_bytes,
                 policy.context_compute_allowance_bytes,
+                projected_moe_cache_bytes,
                 expert_device_budget,
                 policy.safety_headroom_bytes
             ),
@@ -972,7 +1379,7 @@ pub fn evaluate_gpu_execution_admission(
         rejection = Some(GpuExecutionRejection {
             code: GpuExecutionRejectionCode::InsufficientHostMemory,
             detail: format!(
-                "projected non-reclaimable host requirement {} bytes exceeds observed available host memory {} bytes (expert_cache={} cache_workspace={} provider_staging={} runtime_allowance={} headroom={})",
+                "projected non-reclaimable host requirement {} bytes exceeds observed available host memory {} bytes (expert_cache={} cache_workspace={} staging={} runtime_allowance={} headroom={})",
                 host_required, host_available, host_expert_cache, host_cache_workspace, host_staging, host_runtime_allowance, policy.safety_headroom_bytes
             ),
         });
@@ -981,18 +1388,37 @@ pub fn evaluate_gpu_execution_admission(
         "device admission uses actual observed free device memory; nominal VRAM capacity is not assumed".to_string(),
         "context/state bytes are the full model metadata-derived estimate (conservative upper bound for partial offload)".to_string(),
         "file-backed CPU-resident model weights are reclaimable and excluded from non-reclaimable host requirement; process/allocator overhead remains a separate observed fact".to_string(),
-        "host requirement = expert_host_cache_bytes + cache workspace allowance (equal to expert_host_staging_bytes) + provider pinned staging budget + host_runtime_allowance_bytes + safety_headroom_bytes; separate budgets prevent host cache saturation from starving provider staging".to_string(),
         "native placement readback and post-context memory breakdown are verified after load; admission alone is not a native allocation proof".to_string(),
     ];
+    if host_resident {
+        notes.push(format!(
+            "expert residency strategy host-resident-moe-cache: offloaded routed expert tensors for layers {:?} remain host file-backed ({} aligned bytes removed from GPU model projection); native MoE cache budget {} bytes is admitted as device context memory; host requirement = native reader staging allowance + host_runtime_allowance_bytes + safety_headroom_bytes",
+            offloaded_routed_layers,
+            host_resident_routed_expert_bytes,
+            projected_moe_cache_bytes
+        ));
+    } else {
+        notes.push(format!(
+            "expert residency strategy device-model-external-residency: full offloaded routed expert tensors remain in device model memory ({} bytes) and callback-scoped provider async external residency is admitted with device budget {} bytes; host requirement = expert_host_cache_bytes {} + cache workspace {} + provider pinned staging {} + host_runtime_allowance_bytes {} + safety_headroom_bytes {}",
+            projection.offloaded_routed_expert_aligned_bytes,
+            expert_device_budget,
+            host_expert_cache,
+            host_cache_workspace,
+            host_staging,
+            host_runtime_allowance,
+            policy.safety_headroom_bytes
+        ));
+    }
     if is_moe {
         notes.push(format!(
-            "routed expert geometry: layers={} tensors={} total_bytes={} max_per_expert_layer={} demand_window={} (used={})",
+            "routed expert geometry: layers={} tensors={} total_bytes={} max_per_expert_layer={} demand_window={} (used={}) offloaded_routed_layers={:?}",
             geometry.routed_layer_count,
             geometry.routed_tensor_count,
             geometry.routed_tensor_bytes,
             geometry.max_layer_per_expert_bytes,
             expert_window_bytes,
-            geometry.expert_used_count.unwrap_or(0)
+            geometry.expert_used_count.unwrap_or(0),
+            offloaded_routed_layers
         ));
     }
     GpuExecutionAdmissionDecision {
@@ -1005,7 +1431,7 @@ pub fn evaluate_gpu_execution_admission(
         device_total_bytes: Some(device_memory.total_bytes),
         device_free_bytes: Some(device_memory.free_bytes),
         device_memory_source: Some(device_memory.source.clone()),
-        projected_model_bytes: projection.offloaded_model_bytes,
+        projected_model_bytes,
         projected_context_state_bytes: context_state_bytes,
         projected_compute_bytes: policy.context_compute_allowance_bytes,
         expert_device_budget_bytes: expert_device_budget,
@@ -1026,6 +1452,13 @@ pub fn evaluate_gpu_execution_admission(
         expert_layer_window_bytes: expert_window_bytes,
         max_pending_expert_transfers: policy.max_pending_expert_transfers,
         require_expert_residency: policy.require_expert_residency,
+        expert_residency_strategy: strategy,
+        projected_model_bytes_before_host_residency: projected_model_before_host_residency,
+        host_resident_routed_expert_bytes,
+        host_resident_routed_layer_count,
+        projected_moe_cache_bytes,
+        moe_cache_required_bytes,
+        moe_cache_cpu_share: policy.moe_cache_cpu_share,
         offloaded_layers: projection.offloaded_layers.clone(),
         outcome: if rejection.is_none() {
             "admitted".to_string()
@@ -1152,6 +1585,17 @@ pub fn validate_gpu_execution_plan(
             "GPU MoE execution requires CPU weight repacking disabled (use --no-repack)"
                 .to_string(),
         );
+    }
+    if policy.expert_residency_strategy == GpuExpertResidencyStrategy::HostResidentMoeCache
+        && !matches!(
+            plan.effective.load_mode.as_str(),
+            "mmap" | "mmap-no-prefetch"
+        )
+    {
+        return Err(format!(
+            "host-resident-moe-cache requires file-backed mmap or mmap-no-prefetch load mode; got '{}'",
+            plan.effective.load_mode
+        ));
     }
     if plan.effective.offload_kqv {
         // GPU state/KV offload is supported; this check documents the current
@@ -1382,6 +1826,9 @@ mod tests {
         assert_eq!(geometry.routed_tensor_count, 4);
         assert_eq!(geometry.layers[0].routed_expert_tensor_count, 0);
         assert_eq!(geometry.layers[1].routed_expert_tensor_count, 2);
+        assert!(
+            geometry.layers[1].routed_expert_aligned_bytes > geometry.layers[1].routed_expert_bytes
+        );
         let per_tensor = 4 * 17; // 32-element MXFP4 row (17 bytes) x 4 rows per expert
         assert_eq!(geometry.max_tensor_expert_slice_bytes, per_tensor);
         assert_eq!(geometry.max_layer_per_expert_bytes, per_tensor * 2);
@@ -1421,6 +1868,9 @@ mod tests {
             context_compute_allowance_bytes: 1024,
             max_pending_expert_transfers: 2,
             require_expert_residency: true,
+            expert_residency_strategy: GpuExpertResidencyStrategy::DeviceModelExternalResidency,
+            moe_cache_bytes: 0,
+            moe_cache_cpu_share: 0.0,
         };
         let mut plan = base_plan();
         plan.effective.gpu_layers = 2;
@@ -1503,8 +1953,10 @@ mod tests {
     fn admission_rejects_output_only_expert_residency_and_small_expert_budget() {
         let model = synthetic_moe_model(4);
         let plan = base_plan(); // gpu_layers = 1
-        let mut policy = GpuExecutionPolicy::default();
-        policy.safety_headroom_bytes = 0;
+        let mut policy = GpuExecutionPolicy {
+            safety_headroom_bytes: 0,
+            ..GpuExecutionPolicy::default()
+        };
         let device = GpuDeviceMemoryObservation {
             device_id: "cuda:0".to_string(),
             total_bytes: 1 << 40,
@@ -1522,11 +1974,30 @@ mod tests {
         let mut plan_two = plan.clone();
         plan_two.effective.gpu_layers = 2;
         plan_two.effective.execution_mode = ExecutionMode::Hybrid;
-        policy.expert_device_budget_bytes = 1;
+        policy.moe_cache_bytes = 1;
         let decision = evaluate_gpu_execution_admission(
             &model,
             &plan_two,
             &policy,
+            Some(&device),
+            Some(1 << 40),
+        );
+        assert!(!decision.is_admitted());
+        assert_eq!(
+            decision.rejection.unwrap().code,
+            GpuExecutionRejectionCode::MoeCacheBudgetTooSmall
+        );
+        let external_policy = GpuExecutionPolicy {
+            safety_headroom_bytes: 0,
+            expert_residency_strategy: GpuExpertResidencyStrategy::DeviceModelExternalResidency,
+            moe_cache_bytes: 0,
+            expert_device_budget_bytes: 1,
+            ..GpuExecutionPolicy::default()
+        };
+        let decision = evaluate_gpu_execution_admission(
+            &model,
+            &plan_two,
+            &external_policy,
             Some(&device),
             Some(1 << 40),
         );
@@ -1549,6 +2020,9 @@ mod tests {
             context_compute_allowance_bytes: 1024,
             max_pending_expert_transfers: 2,
             require_expert_residency: true,
+            expert_residency_strategy: GpuExpertResidencyStrategy::DeviceModelExternalResidency,
+            moe_cache_bytes: 0,
+            moe_cache_cpu_share: 0.0,
         };
         let geometry = gpu_model_geometry(&model).expect("geometry");
         let huge_device = GpuDeviceMemoryObservation {
@@ -1607,5 +2081,129 @@ mod tests {
             Some(5)
         );
         assert!(selection.admission.is_admitted());
+    }
+
+    #[test]
+    fn host_resident_patterns_are_exact_and_residency_verification_is_fail_closed() {
+        let model = synthetic_moe_model(4);
+        let names = host_resident_expert_tensor_names(&model, &[3]).expect("names");
+        assert_eq!(
+            names,
+            vec![
+                "blk.3.ffn_down_exps.weight".to_string(),
+                "blk.3.ffn_up_exps.weight".to_string()
+            ]
+        );
+        let patterns = host_resident_expert_patterns(&model, &[3]).expect("patterns");
+        assert_eq!(
+            patterns,
+            vec![r"^(?:blk\.3\.ffn_down_exps\.weight|blk\.3\.ffn_up_exps\.weight)$".to_string()]
+        );
+        let host_entry = |name: &str| forge_core::TensorStorageInfo {
+            name: name.to_string(),
+            buffer_type: "CPU_Mapped".to_string(),
+            device_name: "CPU".to_string(),
+            type_name: "MXFP4".to_string(),
+            layer: Some(3),
+            buffer_index: 0,
+            is_host: true,
+            file_backed: true,
+            tensor_bytes: 544,
+            tensor_offset: Some(0),
+            buffer_bytes: 544,
+        };
+        let storage = vec![
+            host_entry("blk.3.ffn_up_exps.weight"),
+            host_entry("blk.3.ffn_down_exps.weight"),
+        ];
+        let report = verify_host_resident_expert_residency(&storage, &names, &[3]);
+        assert!(report.verified, "{:?}", report.detail);
+        assert_eq!(report.tensor_count, 2);
+        assert_eq!(report.tensor_bytes, 1088);
+        let mut cuda_storage = storage.clone();
+        cuda_storage[0].buffer_type = "CUDA0".to_string();
+        cuda_storage[0].device_name = "CUDA0".to_string();
+        cuda_storage[0].is_host = false;
+        cuda_storage[0].file_backed = false;
+        let bad = verify_host_resident_expert_residency(&cuda_storage, &names, &[3]);
+        assert!(!bad.verified);
+        assert!(!bad.all_host_resident);
+        assert!(!bad.all_file_backed);
+        assert!(!bad.all_not_cuda_device);
+    }
+
+    #[test]
+    fn host_resident_admission_removes_routed_experts_and_accounts_moe_cache() {
+        let model = synthetic_moe_model(4);
+        let mut plan = base_plan();
+        plan.effective.gpu_layers = 4;
+        plan.effective.execution_mode = ExecutionMode::Hybrid;
+        let policy = GpuExecutionPolicy {
+            safety_headroom_bytes: 1024,
+            expert_device_budget_bytes: 8192,
+            expert_host_cache_bytes: 2048,
+            expert_host_staging_bytes: 512,
+            host_runtime_allowance_bytes: 2048,
+            context_compute_allowance_bytes: 1024,
+            max_pending_expert_transfers: 2,
+            require_expert_residency: true,
+            expert_residency_strategy: GpuExpertResidencyStrategy::HostResidentMoeCache,
+            moe_cache_bytes: 1024,
+            moe_cache_cpu_share: 0.0,
+        };
+        let device = GpuDeviceMemoryObservation {
+            device_id: "cuda:0".to_string(),
+            total_bytes: 1 << 40,
+            free_bytes: 1 << 40,
+            source: "test".to_string(),
+        };
+        let decision =
+            evaluate_gpu_execution_admission(&model, &plan, &policy, Some(&device), Some(1 << 30));
+        assert!(decision.is_admitted(), "{:?}", decision.rejection);
+        assert_eq!(
+            decision.expert_residency_strategy,
+            GpuExpertResidencyStrategy::HostResidentMoeCache
+        );
+        assert_eq!(decision.host_resident_routed_layer_count, 3);
+        assert_eq!(decision.expert_device_budget_bytes, 0);
+        assert_eq!(decision.projected_moe_cache_bytes, 1024);
+        assert_eq!(decision.moe_cache_required_bytes, 3 * 2 * 136);
+        assert!(decision.host_resident_routed_expert_bytes > 0);
+        assert_eq!(
+            decision.projected_model_bytes,
+            decision.projected_model_bytes_before_host_residency
+                - decision.host_resident_routed_expert_bytes
+        );
+        assert_eq!(decision.host_expert_cache_bytes, 0);
+        assert_eq!(decision.host_cache_workspace_bytes, 0);
+        assert_eq!(decision.host_expert_staging_bytes, 512);
+        assert_eq!(decision.host_required_bytes, 512 + 2048 + 1024);
+        assert_eq!(
+            decision.projected_total_device_bytes,
+            decision.projected_model_bytes
+                + decision.projected_context_state_bytes
+                + 1024
+                + 1024
+                + 1024
+        );
+
+        let mut external_policy = policy.clone();
+        external_policy.expert_residency_strategy =
+            GpuExpertResidencyStrategy::DeviceModelExternalResidency;
+        external_policy.moe_cache_bytes = 0;
+        let external = evaluate_gpu_execution_admission(
+            &model,
+            &plan,
+            &external_policy,
+            Some(&device),
+            Some(1 << 30),
+        );
+        assert!(external.is_admitted(), "{:?}", external.rejection);
+        assert_eq!(external.host_resident_routed_expert_bytes, 0);
+        assert_eq!(external.host_resident_routed_layer_count, 0);
+        assert_eq!(external.projected_moe_cache_bytes, 0);
+        assert_eq!(external.expert_device_budget_bytes, 8192);
+        assert!(external.projected_model_bytes > decision.projected_model_bytes);
+        assert!(external.host_required_bytes > decision.host_required_bytes);
     }
 }
