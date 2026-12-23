@@ -3794,6 +3794,20 @@ enum Commands {
         #[arg(long)]
         report_out: Option<PathBuf>,
     },
+    /// Narrowly scoped N3.1 bounded-generation campaign for the target model
+    N3Campaign {
+        /// GGUF model file (first shard for a split model)
+        model: PathBuf,
+        /// JSON campaign plan (authorization envelope + bounded request list)
+        #[arg(long)]
+        plan_file: PathBuf,
+        /// Explicit confirmation required to run the bounded N3.1 campaign
+        #[arg(long)]
+        confirm_bounded_cpu_n3: bool,
+        /// Write JSON report to this file (default stdout)
+        #[arg(long)]
+        report_out: Option<PathBuf>,
+    },
     /// Serve the local inference service over JSON-lines stdin/stdout
     Serve {
         /// GGUF model file
@@ -5106,6 +5120,22 @@ fn main() {
                 prompt,
                 max_tokens,
                 repeat_determinism,
+                confirm_bounded_cpu_n3,
+                report_out,
+            ) {
+                eprintln!("Error: {error}");
+                std::process::exit(1);
+            }
+        }
+        Commands::N3Campaign {
+            model,
+            plan_file,
+            confirm_bounded_cpu_n3,
+            report_out,
+        } => {
+            if let Err(error) = run_n3_campaign_cli(
+                model,
+                plan_file,
                 confirm_bounded_cpu_n3,
                 report_out,
             ) {
@@ -6461,6 +6491,86 @@ fn parse_n3_prompt_tokens(value: &str) -> anyhow::Result<Vec<u32>> {
                 .map_err(|error| anyhow::anyhow!("invalid prompt token id '{part}': {error}"))
         })
         .collect()
+}
+
+fn run_n3_campaign_cli(
+    model_path: PathBuf,
+    plan_file: PathBuf,
+    confirm_bounded_cpu_n3: bool,
+    report_out: Option<PathBuf>,
+) -> anyhow::Result<()> {
+    if !confirm_bounded_cpu_n3 {
+        return Err(anyhow::anyhow!(
+            "--confirm-bounded-cpu-n3 is required for the explicitly authorized N3.1 campaign"
+        ));
+    }
+    let plan_text = std::fs::read_to_string(&plan_file)
+        .map_err(|error| anyhow::anyhow!("read N3 campaign plan {}: {error}", plan_file.display()))?;
+    let plan: ramforge_runtime::N3CampaignPlan = serde_json::from_str(&plan_text)
+        .map_err(|error| anyhow::anyhow!("parse N3 campaign plan {}: {error}", plan_file.display()))?;
+    plan.validate().map_err(|error| anyhow::anyhow!(error))?;
+
+    let model_set = discover_model_set(&model_path).map_err(|error| anyhow::anyhow!(error))?;
+    let gguf = model_set.merged_model();
+    let mut requirements = model_requirements(
+        &gguf,
+        ModelRequirementConfig {
+            context_tokens: ramforge_runtime::N3_REQUIRED_CONTEXT_TOKENS,
+            batch_tokens: ramforge_runtime::N3_REQUIRED_BATCH_TOKENS,
+            kv_bytes_per_element: 2,
+        },
+    );
+    requirements
+        .apply_kv_cache_types(
+            ramforge_runtime::KvCacheType::F16,
+            ramforge_runtime::KvCacheType::F16,
+        )
+        .map_err(|error| anyhow::anyhow!(error))?;
+    let threads = ramforge_runtime::N3_REQUIRED_THREADS;
+    let machine = collect_machine_profile(&MachineProfileConfig {
+        model_path: Some(model_path.clone()),
+        ram_budget_bytes: None,
+        cpu: CpuRuntimeSettings {
+            selected_threads: Some(threads),
+            user_thread_limit: None,
+        },
+        ..MachineProfileConfig::default()
+    });
+    let plan_engine = RuntimePlan::resolve_bounded_cpu(
+        &machine,
+        &requirements,
+        model_path.to_string_lossy().as_ref(),
+        &ramforge_runtime::BoundedCpuRequest {
+            context_tokens: ramforge_runtime::N3_REQUIRED_CONTEXT_TOKENS,
+            batch_tokens: ramforge_runtime::N3_REQUIRED_BATCH_TOKENS,
+            ubatch_tokens: Some(ramforge_runtime::N3_REQUIRED_UBATCH_TOKENS),
+            threads,
+            kv_type_k: Some(ramforge_runtime::KvCacheType::F16),
+            kv_type_v: Some(ramforge_runtime::KvCacheType::F16),
+        },
+    )
+    .map_err(|error| anyhow::anyhow!(error))?;
+    let prefix_reuse = plan.prefix_reuse;
+    let service = InferServiceBuilder::new(plan_engine)?.with_prefix_reuse(prefix_reuse);
+    let report = ramforge_runtime::run_n3_bounded_generation_campaign(service, plan);
+    let json = serde_json::to_string_pretty(&report)?;
+    if let Some(path) = report_out {
+        std::fs::write(&path, format!("{json}\n"))
+            .map_err(|error| anyhow::anyhow!("write N3.1 campaign report {}: {error}", path.display()))?;
+        eprintln!("N3.1 campaign report written to {}", path.display());
+    } else {
+        println!("{json}");
+    }
+    if !report.success {
+        return Err(anyhow::anyhow!(
+            "N3.1 bounded campaign failed: {}",
+            report
+                .error
+                .clone()
+                .unwrap_or_else(|| "unknown N3.1 campaign failure".to_string())
+        ));
+    }
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]

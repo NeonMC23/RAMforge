@@ -4,9 +4,10 @@ use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 
 use ramforge_runtime::{
-    collect_machine_profile, model_requirements, CustomRuntimeRequest, GenerationOptions,
-    InferenceService, MachineProfileConfig, ModelRequirementConfig, RuntimePlan,
-    RuntimeProfileKind, ServiceError, ServiceState, TokenGenerationOptions,
+    collect_machine_profile, model_requirements, BoundedGenerationRequest, CustomRuntimeRequest,
+    GenerationContextDisposition, GenerationOptions, GenerationOutcome, GenerationResourceLimits,
+    GenerationStopReason, InferenceService, MachineProfileConfig, ModelRequirementConfig,
+    RuntimePlan, RuntimeProfileKind, ServiceError, ServiceState, TokenGenerationOptions,
 };
 
 fn fixture() -> Option<PathBuf> {
@@ -169,6 +170,350 @@ fn service_executes_streams_and_reports_throughput() {
         report.stats.decode_ns,
         report.stats.decode_tokens_per_second
     );
+    service.unload();
+}
+
+
+fn bounded_request(prompt: Option<&str>, prompt_tokens: Option<Vec<u32>>, max_tokens: u32) -> BoundedGenerationRequest {
+    BoundedGenerationRequest {
+        prompt: prompt.map(str::to_string),
+        prompt_tokens,
+        max_generated_tokens: max_tokens,
+        max_prompt_tokens: Some(16),
+        temperature: 0.0,
+        top_k: None,
+        top_p: None,
+        stop_tokens: Vec::new(),
+        timeout_ms: Some(60_000),
+        resource_limits: GenerationResourceLimits {
+            min_host_available_bytes: Some(128 * 1024 * 1024),
+            max_anonymous_bytes: Some(4 * 1024 * 1024 * 1024),
+            max_anonymous_growth_bytes: None,
+            max_file_backed_resident_bytes: None,
+            max_file_backed_growth_bytes: None,
+        },
+    }
+}
+
+#[test]
+#[ignore = "requires FORGE_TEST_MODEL and a native build"]
+fn bounded_generation_fixture_contract() {
+    let Some(path) = fixture() else {
+        eprintln!("SKIP: FORGE_TEST_MODEL not set");
+        return;
+    };
+    let mut service = service_for(&path, 256, true);
+    let cancel = AtomicBool::new(false);
+    let request = bounded_request(Some("The capital of France is"), None, 4);
+    let mut streamed = String::new();
+    let first = service.generate_bounded(&request, &cancel, |piece| {
+        streamed.push_str(piece);
+        Ok(())
+    });
+    assert!(first.successful, "failure: {:?}", first.error);
+    assert_eq!(first.outcome, GenerationOutcome::Completed);
+    assert_eq!(first.stop_reason, GenerationStopReason::MaxTokens);
+    assert_eq!(first.state_after, ServiceState::Ready);
+    assert_eq!(first.context_disposition, GenerationContextDisposition::Reusable);
+    assert!(first.observation_errors.is_empty(), "observation errors: {:?}", first.observation_errors);
+    let generation = first.generation.as_ref().expect("generation report");
+    let prompt_len = first.prompt_tokens.as_ref().expect("prompt tokens").len() as u32;
+    assert!(prompt_len >= 2, "fixture prompt should tokenize to at least two tokens");
+    assert_eq!(first.prompt_tokens_decoded, prompt_len);
+    assert_eq!(first.continuation_tokens_decoded, 3);
+    assert_eq!(first.observations.len() as u32, prompt_len + 3);
+    assert_eq!(generation.token_ids.len(), 4);
+    assert_eq!(generation.stats.generated_tokens, 4);
+    assert_eq!(generation.stats.prompt_tokens, prompt_len as u64);
+    assert_eq!(generation.stats.prompt_reused_tokens, 0);
+    assert_eq!(generation.stats.stop_reason, "max_tokens");
+    assert_eq!(generation.text, streamed);
+    let non_streaming = service
+        .decode_token_ids_with_provider_tokenizer(&generation.token_ids)
+        .expect("provider decode");
+    assert_eq!(non_streaming, generation.text);
+    assert!(first.peaks.peak_anonymous_footprint_bytes.is_some());
+    assert!(first.peaks.min_host_available_bytes.is_some());
+    for observation in &first.observations {
+        assert!(observation.finite_logits_ok);
+        assert!(observation.logits_len > 0);
+    }
+    // The observation progression is contiguous from position 0.
+    let first_checksums: Vec<String> = first
+        .observations
+        .iter()
+        .map(|observation| observation.logits_checksum_fnv1a64.clone())
+        .collect();
+    let first_tokens = generation.token_ids.clone();
+    let first_text = generation.text.clone();
+
+    // Same-context repeat with prefix reuse: prompt prefix is reused, token
+    // IDs/text and the trailing observation checksums match the first run.
+    let mut streamed_repeat = String::new();
+    let repeat = service.generate_bounded(&request, &cancel, |piece| {
+        streamed_repeat.push_str(piece);
+        Ok(())
+    });
+    assert!(repeat.successful, "repeat failure: {:?}", repeat.error);
+    let repeat_generation = repeat.generation.as_ref().expect("repeat generation");
+    assert!(repeat_generation.stats.prompt_reused_tokens > 0);
+    assert_eq!(repeat_generation.token_ids, first_tokens);
+    assert_eq!(repeat_generation.text, first_text);
+    assert_eq!(repeat_generation.text, streamed_repeat);
+    assert_eq!(repeat.context_disposition, GenerationContextDisposition::Reusable);
+    let tail = first_checksums.len().min(repeat.observations.len());
+    let first_tail = &first_checksums[first_checksums.len() - tail..];
+    let repeat_tail: Vec<String> = repeat
+        .observations
+        .iter()
+        .take(tail)
+        .map(|observation| observation.logits_checksum_fnv1a64.clone())
+        .collect();
+    assert_eq!(first_tail, repeat_tail.as_slice());
+
+    // Fresh context: full observation checksums and tokens match again.
+    service.create_session().expect("fresh context");
+    let fresh = service.generate_bounded(&request, &cancel, |_| Ok(()));
+    assert!(fresh.successful, "fresh failure: {:?}", fresh.error);
+    assert_eq!(fresh.generation.as_ref().expect("fresh generation").token_ids, first_tokens);
+    assert_eq!(fresh.generation.as_ref().expect("fresh generation").text, first_text);
+    assert_eq!(
+        fresh
+            .observations
+            .iter()
+            .map(|observation| observation.logits_checksum_fnv1a64.clone())
+            .collect::<Vec<_>>(),
+        first_checksums
+    );
+
+    // Extra stop token: deterministic derived from the known continuation.
+    let stop_token = first_tokens.get(1).copied().expect("second token");
+    let mut stop_request = request.clone();
+    stop_request.stop_tokens = vec![stop_token];
+    let stopped = service.generate_bounded(&stop_request, &cancel, |_| Ok(()));
+    assert!(stopped.successful, "stop failure: {:?}", stopped.error);
+    assert_eq!(stopped.outcome, GenerationOutcome::Completed);
+    assert_eq!(stopped.stop_reason, GenerationStopReason::StopToken);
+    assert_eq!(
+        stopped.generation.as_ref().expect("stopped generation").token_ids,
+        first_tokens[..1]
+    );
+
+    // Pre-cancel: no native decode, unchanged context, zero prompt tokens
+    // decoded; existing context remains reusable.
+    let pre_cancel = AtomicBool::new(true);
+    let cancelled = service.generate_bounded(&request, &pre_cancel, |_| Ok(()));
+    assert_eq!(cancelled.outcome, GenerationOutcome::Cancelled);
+    assert_eq!(cancelled.stop_reason, GenerationStopReason::Cancelled);
+    assert_eq!(cancelled.prompt_tokens_decoded, 0);
+    assert!(cancelled.observations.is_empty());
+    assert_eq!(cancelled.context_disposition, GenerationContextDisposition::Unchanged);
+    assert_eq!(cancelled.state_after, ServiceState::Ready);
+    let after_pre_cancel = service.generate_bounded(&request, &cancel, |_| Ok(()));
+    assert!(after_pre_cancel.successful);
+
+    // Cancel during token generation: sink requests cancellation after the
+    // first emitted piece; partial token is reported, KV is cleared and the
+    // context remains reusable.
+    let gen_cancel = AtomicBool::new(false);
+    let mut pieces = 0usize;
+    let mut cancel_request = request.clone();
+    cancel_request.max_generated_tokens = 5;
+    let cancelled_gen = service.generate_bounded(&cancel_request, &gen_cancel, |_| {
+        pieces += 1;
+        gen_cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+        Ok(())
+    });
+    assert_eq!(cancelled_gen.outcome, GenerationOutcome::Cancelled);
+    assert_eq!(cancelled_gen.stop_reason, GenerationStopReason::Cancelled);
+    assert_eq!(cancelled_gen.context_disposition, GenerationContextDisposition::ReusableAfterKvClear);
+    assert_eq!(cancelled_gen.state_after, ServiceState::Ready);
+    assert_eq!(pieces, 1);
+    assert_eq!(cancelled_gen.partial_token_ids, first_tokens[..1]);
+    let after_cancel = service.generate_bounded(&request, &cancel, |_| Ok(()));
+    assert!(after_cancel.successful, "post-cancel failure: {:?}", after_cancel.error);
+
+    // Sink failure: partial token is reported, KV is cleared, context reusable.
+    let mut sink_pieces = 0usize;
+    let sink_failed = service.generate_bounded(&cancel_request, &cancel, |_| {
+        sink_pieces += 1;
+        Err("simulated sink failure".to_string())
+    });
+    assert_eq!(sink_failed.outcome, GenerationOutcome::Failed);
+    assert_eq!(sink_failed.stop_reason, GenerationStopReason::SinkError);
+    assert_eq!(sink_failed.context_disposition, GenerationContextDisposition::ReusableAfterKvClear);
+    assert_eq!(sink_failed.partial_token_ids, first_tokens[..1]);
+    assert_eq!(sink_pieces, 1);
+    let after_sink = service.generate_bounded(&request, &cancel, |_| Ok(()));
+    assert!(after_sink.successful, "post-sink failure: {:?}", after_sink.error);
+
+    // Immediate resource-limit rejection before native decode; next request
+    // succeeds with normal limits.
+    let mut guard_request = request.clone();
+    guard_request.resource_limits.min_host_available_bytes = Some(u64::MAX / 2);
+    let resource_stop = service.generate_bounded(&guard_request, &cancel, |_| Ok(()));
+    assert_eq!(resource_stop.outcome, GenerationOutcome::ResourceLimit);
+    assert_eq!(resource_stop.stop_reason, GenerationStopReason::ResourceLimit);
+    assert_eq!(resource_stop.prompt_tokens_decoded, 0);
+    assert_eq!(resource_stop.context_disposition, GenerationContextDisposition::Unchanged);
+    assert_eq!(resource_stop.state_after, ServiceState::Ready);
+    let after_guard = service.generate_bounded(&request, &cancel, |_| Ok(()));
+    assert!(after_guard.successful, "post-guard failure: {:?}", after_guard.error);
+
+    // Prompt-processing timeout: a 200-token explicit prompt with a 1 ms
+    // timeout must stop during prompt processing, clear KV and remain reusable.
+    let timeout_request = BoundedGenerationRequest {
+        prompt: None,
+        prompt_tokens: Some(vec![1; 200]),
+        max_generated_tokens: 2,
+        max_prompt_tokens: Some(256),
+        temperature: 0.0,
+        top_k: None,
+        top_p: None,
+        stop_tokens: Vec::new(),
+        timeout_ms: Some(50),
+        resource_limits: GenerationResourceLimits {
+            min_host_available_bytes: Some(128 * 1024 * 1024),
+            max_anonymous_bytes: Some(4 * 1024 * 1024 * 1024),
+            max_anonymous_growth_bytes: None,
+            max_file_backed_resident_bytes: None,
+            max_file_backed_growth_bytes: None,
+        },
+    };
+    let timed_out = service.generate_bounded(&timeout_request, &cancel, |_| Ok(()));
+    assert_eq!(timed_out.outcome, GenerationOutcome::TimedOut);
+    assert_eq!(timed_out.stop_reason, GenerationStopReason::Timeout);
+    assert!(timed_out.prompt_tokens_decoded < 200);
+    if timed_out.prompt_tokens_decoded == 0 {
+        assert_eq!(timed_out.context_disposition, GenerationContextDisposition::Unchanged);
+    } else {
+        assert_eq!(timed_out.context_disposition, GenerationContextDisposition::ReusableAfterKvClear);
+        assert_eq!(timed_out.observations.len() as u32, timed_out.prompt_tokens_decoded);
+    }
+    assert_eq!(timed_out.state_after, ServiceState::Ready);
+    let after_timeout = service.generate_bounded(&request, &cancel, |_| Ok(()));
+    assert!(after_timeout.successful, "post-timeout failure: {:?}", after_timeout.error);
+
+    let unload = service.unload_with_report();
+    assert_eq!(unload.state_after, ServiceState::Terminated);
+    assert!(unload.errors.is_empty());
+    assert!(!unload.model_present_after);
+    assert!(!unload.session_present_after);
+    assert!(!unload.tokenizer_present_after);
+}
+
+#[test]
+#[ignore = "requires FORGE_TEST_MODEL and a native build"]
+fn bounded_generation_fixture_context_length_stop() {
+    let Some(path) = fixture() else {
+        eprintln!("SKIP: FORGE_TEST_MODEL not set");
+        return;
+    };
+    let mut service = service_for(&path, 64, false);
+    let cancel = AtomicBool::new(false);
+    let request = BoundedGenerationRequest {
+        prompt: None,
+        prompt_tokens: Some(vec![1]),
+        max_generated_tokens: 300,
+        max_prompt_tokens: Some(16),
+        temperature: 0.0,
+        top_k: None,
+        top_p: None,
+        stop_tokens: Vec::new(),
+        timeout_ms: Some(60_000),
+        resource_limits: GenerationResourceLimits {
+            min_host_available_bytes: Some(128 * 1024 * 1024),
+            max_anonymous_bytes: Some(4 * 1024 * 1024 * 1024),
+            max_anonymous_growth_bytes: None,
+            max_file_backed_resident_bytes: None,
+            max_file_backed_growth_bytes: None,
+        },
+    };
+    let report = service.generate_bounded(&request, &cancel, |_| Ok(()));
+    assert!(report.successful, "failure: {:?}", report.error);
+    assert_eq!(report.stop_reason, GenerationStopReason::ContextLength);
+    let generation = report.generation.as_ref().expect("generation");
+    assert!(generation.token_ids.len() < 300);
+    assert!(generation.token_ids.len() <= generation.effective_context_tokens as usize);
+    assert_eq!(report.state_after, ServiceState::Ready);
+    service.unload();
+}
+
+
+#[test]
+#[ignore = "requires FORGE_TEST_MODEL and a native build"]
+fn bounded_generation_fixture_mid_decode_resource_guard_and_invalid_input() {
+    let Some(path) = fixture() else {
+        eprintln!("SKIP: FORGE_TEST_MODEL not set");
+        return;
+    };
+    let mut service = service_for(&path, 256, false);
+    let cancel = AtomicBool::new(false);
+    // Invalid explicit token is rejected before native decode.
+    let invalid = BoundedGenerationRequest {
+        prompt: None,
+        prompt_tokens: Some(vec![u32::MAX]),
+        max_generated_tokens: 2,
+        max_prompt_tokens: Some(16),
+        temperature: 0.0,
+        top_k: None,
+        top_p: None,
+        stop_tokens: Vec::new(),
+        timeout_ms: Some(60_000),
+        resource_limits: GenerationResourceLimits {
+            min_host_available_bytes: Some(128 * 1024 * 1024),
+            max_anonymous_bytes: Some(4 * 1024 * 1024 * 1024),
+            max_anonymous_growth_bytes: None,
+            max_file_backed_resident_bytes: None,
+            max_file_backed_growth_bytes: None,
+        },
+    };
+    let rejected = service.generate_bounded(&invalid, &cancel, |_| Ok(()));
+    assert_eq!(rejected.outcome, GenerationOutcome::Failed);
+    assert_eq!(rejected.stop_reason, GenerationStopReason::InvalidRequest);
+    assert_eq!(rejected.context_disposition, GenerationContextDisposition::Unchanged);
+    assert_eq!(rejected.prompt_tokens_decoded, 0);
+    assert!(rejected.observations.is_empty());
+    assert_eq!(rejected.state_after, ServiceState::Ready);
+
+    // An impossible anonymous limit stops before native decode in a
+    // deterministic way; the context is unchanged and remains reusable.
+    let mut guarded = invalid;
+    guarded.prompt_tokens = Some(vec![1, 1, 1, 1]);
+    guarded.resource_limits.max_anonymous_bytes = Some(1);
+    let limited = service.generate_bounded(&guarded, &cancel, |_| Ok(()));
+    assert_eq!(limited.outcome, GenerationOutcome::ResourceLimit);
+    assert_eq!(limited.stop_reason, GenerationStopReason::ResourceLimit);
+    assert_eq!(limited.prompt_tokens_decoded, 0);
+    assert_eq!(limited.state_after, ServiceState::Ready);
+    assert_eq!(limited.context_disposition, GenerationContextDisposition::Unchanged);
+    assert!(limited.observations.is_empty());
+    assert!(limited.peaks.peak_anonymous_footprint_bytes.unwrap_or(0) > 1);
+
+    // Context remains reusable after the guard stop.
+    let normal = service.generate_bounded(
+        &BoundedGenerationRequest {
+            prompt: None,
+            prompt_tokens: Some(vec![1]),
+            max_generated_tokens: 2,
+            max_prompt_tokens: Some(16),
+            temperature: 0.0,
+            top_k: None,
+            top_p: None,
+            stop_tokens: Vec::new(),
+            timeout_ms: Some(60_000),
+            resource_limits: GenerationResourceLimits {
+                min_host_available_bytes: Some(128 * 1024 * 1024),
+                max_anonymous_bytes: Some(4 * 1024 * 1024 * 1024),
+                max_anonymous_growth_bytes: None,
+                max_file_backed_resident_bytes: None,
+                max_file_backed_growth_bytes: None,
+            },
+        },
+        &cancel,
+        |_| Ok(()),
+    );
+    assert!(normal.successful, "post-guard failure: {:?}", normal.error);
     service.unload();
 }
 

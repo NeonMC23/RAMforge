@@ -16,14 +16,13 @@ use crate::inference_service::{
     ServiceCapabilities, ServiceState, ServiceStatus, ServiceUnloadReport, TokenGenerationOptions,
 };
 use crate::memory_intel::RuntimeMemoryObservation;
-use crate::page_residency::MappingResidency;
 use crate::runtime_plan::RuntimePlan;
 
-pub const N3_EXPERIMENT_SCHEMA_VERSION: u32 = 1;
+pub const N3_EXPERIMENT_SCHEMA_VERSION: u32 = 2;
 pub const N3_TARGET_ARCHITECTURE: &str = "nemochonk";
 pub const N3_TARGET_MODEL_FINGERPRINT: &str = "fnv1a64:55398542d5526abb:size=53382844864";
-pub const N3_MAX_GENERATED_TOKENS: u32 = 2;
-pub const N3_MAX_PROMPT_TOKENS: u32 = 8;
+pub const N3_MAX_GENERATED_TOKENS: u32 = 16;
+pub const N3_MAX_PROMPT_TOKENS: u32 = 16;
 pub const N3_REQUIRED_CONTEXT_TOKENS: u32 = 64;
 pub const N3_REQUIRED_BATCH_TOKENS: u32 = 1;
 pub const N3_REQUIRED_UBATCH_TOKENS: u32 = 1;
@@ -269,163 +268,45 @@ pub fn validate_n3_activation(
     Ok(())
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct N3DecodeObservation {
-    pub schema_version: u32,
-    pub step: u32,
-    pub phase: String,
-    pub tokens_decoded: u32,
-    pub start_position: u32,
-    pub elapsed_ns: u64,
-    pub logits_len: usize,
-    pub logits_copy_bytes: u64,
-    pub finite_logits_ok: bool,
-    pub finite_logits_check: String,
-    pub argmax_token: Option<u32>,
-    pub logits_checksum_fnv1a64: String,
-    pub logits_min: Option<f32>,
-    pub logits_max: Option<f32>,
-    pub process_rss_bytes: Option<u64>,
-    pub process_pss_bytes: Option<u64>,
-    pub process_anonymous_bytes: Option<u64>,
-    pub native_model_bytes: Option<u64>,
-    pub native_context_bytes: Option<u64>,
-    pub native_compute_bytes: Option<u64>,
-}
+pub type N3DecodeObservation = crate::bounded_generation::GenerationDecodeObservation;
+pub type N3ResourceSnapshot = crate::bounded_generation::GenerationResourceSnapshot;
+pub type N3StageSnapshot = crate::bounded_generation::GenerationResourceObservation;
 
 pub fn logits_checksum(values: &[f32]) -> String {
-    let mut hash = 0xcbf29ce484222325u64;
-    for value in values {
-        for byte in value.to_le_bytes() {
-            hash ^= u64::from(byte);
-            hash = hash.wrapping_mul(0x100000001b3);
-        }
-    }
-    format!("{hash:016x}")
+    crate::bounded_generation::logits_checksum(values)
 }
 
 pub fn finite_logits_summary(values: &[f32]) -> (bool, String) {
-    match crate::sampling::validate_finite_logits(values) {
-        Ok(()) => (true, "passed".to_string()),
-        Err(error) => (false, error),
-    }
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct N3ResourceSnapshot {
-    pub process_vm_rss_bytes: Option<u64>,
-    pub process_vm_hwm_bytes: Option<u64>,
-    pub process_rss_anon_bytes: Option<u64>,
-    pub process_rss_file_bytes: Option<u64>,
-    pub process_rss_shmem_bytes: Option<u64>,
-    pub process_pss_bytes: Option<u64>,
-    pub process_pss_anon_bytes: Option<u64>,
-    pub process_pss_file_bytes: Option<u64>,
-    pub process_anonymous_bytes: Option<u64>,
-    pub process_swap_bytes: Option<u64>,
-    pub host_mem_total_bytes: Option<u64>,
-    pub host_mem_available_bytes: Option<u64>,
-    pub host_swap_total_bytes: Option<u64>,
-    pub host_swap_free_bytes: Option<u64>,
-    pub loadavg: Option<String>,
-}
-
-fn parse_proc_kb_fields(text: &str, keys: &[&str]) -> std::collections::BTreeMap<String, u64> {
-    let mut out = std::collections::BTreeMap::new();
-    for line in text.lines() {
-        let Some((key, rest)) = line.split_once(':') else {
-            continue;
-        };
-        let key = key.trim();
-        if !keys.contains(&key) {
-            continue;
-        }
-        let Some(value) = rest
-            .split_whitespace()
-            .next()
-            .and_then(|value| value.parse::<u64>().ok())
-        else {
-            continue;
-        };
-        out.insert(key.to_string(), value.saturating_mul(1024));
-    }
-    out
+    crate::bounded_generation::finite_logits_summary(values)
 }
 
 pub fn capture_n3_resource_snapshot() -> N3ResourceSnapshot {
-    let mut snapshot = N3ResourceSnapshot::default();
-    if let Ok(status) = std::fs::read_to_string("/proc/self/status") {
-        let fields = parse_proc_kb_fields(
-            &status,
-            &["VmRSS", "VmHWM", "RssAnon", "RssFile", "RssShmem", "VmSwap"],
-        );
-        snapshot.process_vm_rss_bytes = fields.get("VmRSS").copied();
-        snapshot.process_vm_hwm_bytes = fields.get("VmHWM").copied();
-        snapshot.process_rss_anon_bytes = fields.get("RssAnon").copied();
-        snapshot.process_rss_file_bytes = fields.get("RssFile").copied();
-        snapshot.process_rss_shmem_bytes = fields.get("RssShmem").copied();
-        snapshot.process_swap_bytes = fields.get("VmSwap").copied();
-    }
-    if let Ok(rollup) = std::fs::read_to_string("/proc/self/smaps_rollup") {
-        let fields = parse_proc_kb_fields(&rollup, &["Pss", "Pss_Anon", "Pss_File", "Anonymous"]);
-        snapshot.process_pss_bytes = fields.get("Pss").copied();
-        snapshot.process_pss_anon_bytes = fields.get("Pss_Anon").copied();
-        snapshot.process_pss_file_bytes = fields.get("Pss_File").copied();
-        snapshot.process_anonymous_bytes = fields.get("Anonymous").copied();
-    }
-    if let Ok(meminfo) = std::fs::read_to_string("/proc/meminfo") {
-        let fields = parse_proc_kb_fields(
-            &meminfo,
-            &["MemTotal", "MemAvailable", "SwapTotal", "SwapFree"],
-        );
-        snapshot.host_mem_total_bytes = fields.get("MemTotal").copied();
-        snapshot.host_mem_available_bytes = fields.get("MemAvailable").copied();
-        snapshot.host_swap_total_bytes = fields.get("SwapTotal").copied();
-        snapshot.host_swap_free_bytes = fields.get("SwapFree").copied();
-    }
-    if let Ok(loadavg) = std::fs::read_to_string("/proc/loadavg") {
-        snapshot.loadavg = loadavg.lines().next().map(|line| line.trim().to_string());
-    }
-    snapshot
+    crate::bounded_generation::capture_generation_resource_snapshot()
 }
 
-/// Bounded resource guard used before/after decode steps. File-backed pages
-/// are reported separately through mapping residency; this guard stops on
-/// exhausted host availability or anonymous growth approaching/exceeding the
-/// admitted anonymous allowance.
+/// Bounded N3 resource guard: host availability and anonymous footprint
+/// (resident + swapped anonymous pages) only. File-backed mapped pages are
+/// explicitly tracked separately by mapping residency observations.
 pub fn check_n3_resource_guard(
     snapshot: &N3ResourceSnapshot,
     admitted_anonymous_bytes: Option<u64>,
     stage: &str,
 ) -> Result<(), String> {
-    if let Some(available) = snapshot.host_mem_available_bytes {
-        if available < N3_AVAILABLE_MEMORY_STOP_BYTES {
-            return Err(format!(
-                "host available memory {} bytes fell below safety threshold {} bytes at stage {stage}",
-                available, N3_AVAILABLE_MEMORY_STOP_BYTES
-            ));
-        }
-    }
-    if let (Some(anonymous), Some(limit)) =
-        (snapshot.process_rss_anon_bytes, admitted_anonymous_bytes)
-    {
-        let approach_limit = limit.saturating_mul(9) / 10;
-        if anonymous > approach_limit {
-            return Err(format!(
-                "anonymous process memory {} bytes approached/exceeded admitted anonymous allowance {} bytes (guard threshold {}) at stage {stage}",
-                anonymous, limit, approach_limit
-            ));
-        }
-    }
-    Ok(())
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct N3StageSnapshot {
-    pub stage: String,
-    pub resource: N3ResourceSnapshot,
-    pub mapping_residency: Option<MappingResidency>,
-    pub native_memory: Option<RuntimeMemoryObservation>,
+    let limits = crate::bounded_generation::GenerationResourceLimits {
+        min_host_available_bytes: Some(N3_AVAILABLE_MEMORY_STOP_BYTES),
+        max_anonymous_bytes: admitted_anonymous_bytes.map(|limit| limit.saturating_mul(9) / 10),
+        ..Default::default()
+    };
+    let baseline = N3ResourceSnapshot::default();
+    crate::bounded_generation::check_generation_resource_limits(
+        &baseline,
+        None,
+        snapshot,
+        None,
+        &limits,
+        stage,
+    )
+    .map_err(|breach| breach.detail)
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

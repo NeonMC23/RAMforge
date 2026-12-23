@@ -22,8 +22,15 @@ use crate::bounded_cpu::{
     BoundedCpuRejection, BoundedCpuRejectionCode, BoundedCpuResidencyReport,
 };
 use crate::context_config::{FlashAttentionMode, KvCacheType};
+use crate::bounded_generation::{
+    capture_generation_resource_snapshot, validate_decode_observation, BoundedGenerationReport,
+    BoundedGenerationRequest, GenerationCheckpointAbort, GenerationContextDisposition,
+    GenerationDecodeObservation, GenerationExecutionMonitor, GenerationObservationErrorKind,
+    GenerationOutcome, GenerationPeakMetrics, GenerationResourceObservation,
+    GenerationStopReason,
+};
 use crate::n3_experiment::{
-    N3DecodeObservation, N3ExperimentAuthorization, N3ExperimentInputMode, N3_EXPERIMENT_SCHEMA_VERSION,
+    N3DecodeObservation, N3ExperimentAuthorization, N3ExperimentInputMode,
 };
 use crate::tokenizer_contract::{
     ProviderStreamingDecoder, TokenizerContract, TokenizerContractError,
@@ -1453,16 +1460,17 @@ fn decode_token_text(
         .map_err(tokenizer_contract_error)
 }
 
-fn observe_n3_decode(
-    observations: &mut Vec<N3DecodeObservation>,
+fn build_generation_decode_observation(
     session: &ForgeCoreSession,
     phase: &str,
     tokens_decoded: u32,
     start_position: u32,
     elapsed_ns: u64,
     values: &[f32],
-) -> Result<(), ServiceError> {
-    let (finite_ok, finite_check) = crate::n3_experiment::finite_logits_summary(values);
+    step: u32,
+    mapping_paths: &[PathBuf],
+) -> (GenerationDecodeObservation, Option<String>) {
+    let (finite_ok, finite_check) = crate::bounded_generation::finite_logits_summary(values);
     let (argmax_token, min, max) = if finite_ok && !values.is_empty() {
         let mut min = values[0];
         let mut max = values[0];
@@ -1478,6 +1486,7 @@ fn observe_n3_decode(
     } else {
         (None, None, None)
     };
+    let mut observation_error = None;
     let (native_model_bytes, native_context_bytes, native_compute_bytes) =
         match session.memory_breakdown() {
             Ok(entries) => {
@@ -1491,12 +1500,30 @@ fn observe_n3_decode(
                 }
                 (Some(model), Some(context), Some(compute))
             }
-            Err(_) => (None, None, None),
+            Err(error) => {
+                observation_error = Some(format!(
+                    "native memory breakdown unavailable for decode observation: {error}"
+                ));
+                (None, None, None)
+            }
         };
+    let snapshot = capture_generation_resource_snapshot();
+    let mapping = if mapping_paths.is_empty() {
+        None
+    } else {
+        crate::page_residency::model_mapping_residency_paths(
+            mapping_paths.iter().map(PathBuf::as_path),
+        )
+    };
+    if !mapping_paths.is_empty() && mapping.is_none() {
+        observation_error = Some(
+            "mapping residency observation unavailable for decode observation".to_string(),
+        );
+    }
     let split = process_memory_split();
-    let observation = N3DecodeObservation {
-        schema_version: N3_EXPERIMENT_SCHEMA_VERSION,
-        step: u32::try_from(observations.len() + 1).unwrap_or(u32::MAX),
+    let observation = GenerationDecodeObservation {
+        schema_version: crate::bounded_generation::BOUNDED_GENERATION_SCHEMA_VERSION,
+        step,
         phase: phase.to_string(),
         tokens_decoded,
         start_position,
@@ -1506,19 +1533,121 @@ fn observe_n3_decode(
         finite_logits_ok: finite_ok,
         finite_logits_check: finite_check.clone(),
         argmax_token,
-        logits_checksum_fnv1a64: crate::n3_experiment::logits_checksum(values),
+        logits_checksum_fnv1a64: crate::bounded_generation::logits_checksum(values),
         logits_min: min,
         logits_max: max,
-        process_rss_bytes: split
-            .as_ref()
-            .map(|split| split.rss_bytes)
+        process_rss_bytes: snapshot
+            .process_vm_rss_bytes
+            .or_else(|| split.as_ref().map(|split| split.rss_bytes))
             .or_else(process_rss),
-        process_pss_bytes: split.as_ref().map(|split| split.pss_bytes),
-        process_anonymous_bytes: split.as_ref().map(|split| split.anonymous_bytes),
+        process_pss_bytes: snapshot
+            .process_pss_bytes
+            .or_else(|| split.as_ref().map(|split| split.pss_bytes)),
+        process_anonymous_bytes: snapshot
+            .process_anonymous_bytes
+            .or_else(|| split.as_ref().map(|split| split.anonymous_bytes)),
         native_model_bytes,
         native_context_bytes,
         native_compute_bytes,
+        process_rss_file_bytes: snapshot.process_rss_file_bytes,
+        process_swap_bytes: snapshot.process_swap_bytes,
+        host_mem_available_bytes: snapshot.host_mem_available_bytes,
+        mapping_resident_bytes: mapping.as_ref().map(|mapping| mapping.rss_bytes),
+        mapping_pss_bytes: mapping.as_ref().map(|mapping| mapping.pss_bytes),
+        mapping_mapped_bytes: mapping.as_ref().map(|mapping| mapping.mapped_bytes),
     };
+    (observation, observation_error)
+}
+
+fn capture_generation_resource_observation(
+    stage: &str,
+    mapping_paths: &[PathBuf],
+    native_memory: Option<crate::memory_intel::RuntimeMemoryObservation>,
+) -> GenerationResourceObservation {
+    let mapping_residency = if mapping_paths.is_empty() {
+        None
+    } else {
+        crate::page_residency::model_mapping_residency_paths(
+            mapping_paths.iter().map(PathBuf::as_path),
+        )
+    };
+    GenerationResourceObservation {
+        stage: stage.to_string(),
+        resource: capture_generation_resource_snapshot(),
+        mapping_residency,
+        native_memory,
+    }
+}
+
+fn bounded_checkpoint(
+    monitor: &mut GenerationExecutionMonitor,
+    report: &mut BoundedGenerationReport,
+    stage: &str,
+    cancel: &AtomicBool,
+) -> Result<(), GenerationCheckpointAbort> {
+    match monitor.checkpoint(stage, cancel) {
+        Ok(observation) => {
+            report.resource_observations.push(observation);
+            Ok(())
+        }
+        Err(abort) => {
+            report.resource_observations.push(abort.observation.clone());
+            Err(abort)
+        }
+    }
+}
+
+fn update_bounded_peaks(report: &mut BoundedGenerationReport) {
+    let baseline = report
+        .resource_observations
+        .first()
+        .map(|observation| observation.resource.clone())
+        .unwrap_or_default();
+    let baseline_mapping_resident = report
+        .resource_observations
+        .first()
+        .and_then(|observation| observation.mapping_residency.as_ref())
+        .map(|mapping| mapping.rss_bytes);
+    report.peaks = GenerationPeakMetrics::from_execution(
+        &baseline,
+        baseline_mapping_resident,
+        &report.resource_observations,
+        &report.observations,
+    );
+}
+
+fn bounded_stop_for_service_error(error: &ServiceError) -> GenerationStopReason {
+    match error {
+        ServiceError::UnsupportedExecution(_) => GenerationStopReason::Unsupported,
+        ServiceError::Configuration(_) => GenerationStopReason::InvalidRequest,
+        ServiceError::InvalidState { .. } => GenerationStopReason::IllegalState,
+        ServiceError::Tokenizer(_) => GenerationStopReason::TokenizerError,
+        _ => GenerationStopReason::NativeDecodeError,
+    }
+}
+
+fn observe_n3_decode(
+    observations: &mut Vec<N3DecodeObservation>,
+    session: &ForgeCoreSession,
+    phase: &str,
+    tokens_decoded: u32,
+    start_position: u32,
+    elapsed_ns: u64,
+    values: &[f32],
+) -> Result<(), ServiceError> {
+    let step = u32::try_from(observations.len() + 1).unwrap_or(u32::MAX);
+    let (observation, _) = build_generation_decode_observation(
+        session,
+        phase,
+        tokens_decoded,
+        start_position,
+        elapsed_ns,
+        values,
+        step,
+        &[],
+    );
+    let finite_ok = observation.finite_logits_ok;
+    let finite_check = observation.finite_logits_check.clone();
     observations.push(observation);
     if finite_ok {
         Ok(())
@@ -1707,6 +1836,23 @@ impl InferenceService {
             return None;
         }
         crate::page_residency::model_mapping_residency_paths(paths.iter().map(PathBuf::as_path))
+    }
+
+    /// Generic point-in-time resource observation combining process/host
+    /// metrics, model-mapping residency and optional native memory breakdown.
+    /// File-backed mapped pages remain a separate field from anonymous memory.
+    pub fn generation_resource_observation(
+        &self,
+        stage: &str,
+        include_native_memory: bool,
+    ) -> GenerationResourceObservation {
+        let paths = self.unload_mapping_paths();
+        let native_memory = if include_native_memory {
+            self.memory_observation().ok()
+        } else {
+            None
+        };
+        capture_generation_resource_observation(stage, &paths, native_memory)
     }
 
     fn generation_gate(
@@ -5753,6 +5899,37 @@ impl InferenceService {
         Ok(())
     }
 
+    /// Reconstruct the model context after a generation path marked the
+    /// service `Failed` because a provider decode/observation invariant was
+    /// violated. RAMforge does not assume a failed native context is reusable;
+    /// it drops that context and opens a fresh one from the still-loaded model
+    /// through `create_session` (which re-runs bounded admission). Model unload
+    /// is not required while the model itself remains valid. If context
+    /// reconstruction fails, the service follows the normal admission failure
+    /// cleanup path.
+    pub fn recover_failed_context(&mut self) -> Result<(), ServiceError> {
+        if self.state != ServiceState::Failed {
+            return Err(ServiceError::InvalidState {
+                expected: "failed".to_string(),
+                actual: self.state,
+            });
+        }
+        if self.model.is_none() {
+            return Err(ServiceError::InvalidState {
+                expected: "model loaded".to_string(),
+                actual: self.state,
+            });
+        }
+        self.prefix_cache = None;
+        let _ = self.abort_staged_pipeline();
+        let _ = self.cleanup_cuda_paged_kv_attachment()?;
+        self.session = None;
+        self.draft_session = None;
+        self.state = ServiceState::ModelLoaded;
+        self.create_session()
+    }
+
+
     /// Prepare a double-buffered pipeline replacement. Allocates the complete
     /// next selection in the native pending slot and submits one asynchronous
     /// H2D batch on the staging stream. Returns before any transfer completes;
@@ -7078,6 +7255,778 @@ impl InferenceService {
             total = total.saturating_add(tensor.tensor_bytes);
         }
         Ok(total)
+    }
+
+    /// Generic bounded-generation entry point.
+    ///
+    /// Unlike the legacy `generate`/`generate_from_tokens` helpers, this method
+    /// returns a structured report for every outcome (completion, cancellation,
+    /// timeout, resource-limit stop or failure), records per-decode and
+    /// per-checkpoint observations, enforces explicit resource limits without
+    /// conflating anonymous and file-backed memory, and performs explicit
+    /// context cleanup/disposition. The native model/context, sampler,
+    /// provider-native tokenizer and streaming contract are shared with the
+    /// existing service path.
+    pub fn generate_bounded<F>(
+        &mut self,
+        request: &BoundedGenerationRequest,
+        cancel: &AtomicBool,
+        mut sink: F,
+    ) -> BoundedGenerationReport
+    where
+        F: FnMut(&str) -> Result<(), String>,
+    {
+        let mut effective_limits = request.resource_limits.clone();
+        if self.bounded_cpu_policy.is_some() {
+            if let Some(admitted) = self
+                .bounded_cpu_admission
+                .as_ref()
+                .and_then(|decision| decision.host_anonymous_required_bytes)
+            {
+                let automatic_anonymous = admitted.saturating_mul(9) / 10;
+                effective_limits.max_anonymous_bytes =
+                    Some(match effective_limits.max_anonymous_bytes {
+                        Some(value) => value.min(automatic_anonymous),
+                        None => automatic_anonymous,
+                    });
+            }
+            effective_limits.min_host_available_bytes =
+                Some(match effective_limits.min_host_available_bytes {
+                    Some(value) => value.max(crate::n3_experiment::N3_AVAILABLE_MEMORY_STOP_BYTES),
+                    None => crate::n3_experiment::N3_AVAILABLE_MEMORY_STOP_BYTES,
+                });
+        }
+        let state_before = self.state;
+        let mut report =
+            BoundedGenerationReport::new(request, state_before, effective_limits.clone());
+        let mapping_paths = self.unload_mapping_paths();
+        let baseline_observation = capture_generation_resource_observation(
+            "before_generation",
+            &mapping_paths,
+            self.memory_observation().ok(),
+        );
+        report.resource_observations.push(baseline_observation);
+
+        macro_rules! fail_predecode {
+            ($stop:expr, $error:expr) => {{
+                let message: String = $error;
+                report.outcome = GenerationOutcome::Failed;
+                report.stop_reason = $stop;
+                report.error = Some(message.clone());
+                report.stop_detail = Some(message);
+                report.successful = false;
+                report.state_after = self.state;
+                report.context_disposition = GenerationContextDisposition::Unchanged;
+                report.resource_observations.push(capture_generation_resource_observation(
+                    "after_rejection",
+                    &mapping_paths,
+                    None,
+                ));
+                update_bounded_peaks(&mut report);
+                return report;
+            }};
+        }
+
+        if let Err(error) = request.validate() {
+            fail_predecode!(GenerationStopReason::InvalidRequest, error);
+        }
+        if self.cuda_paged_kv_config.is_some() {
+            fail_predecode!(
+                GenerationStopReason::Unsupported,
+                "bounded generation is not supported with CUDA paged KV".to_string()
+            );
+        }
+        if self.state != ServiceState::Ready {
+            fail_predecode!(
+                GenerationStopReason::IllegalState,
+                format!(
+                    "invalid service state: expected ready, got {:?}",
+                    self.state
+                )
+            );
+        }
+        let sampling = GenerationOptions {
+            prompt: request.prompt.clone().unwrap_or_default(),
+            max_tokens: request.max_generated_tokens,
+            temperature: request.temperature,
+            top_k: request.top_k,
+            top_p: request.top_p,
+        };
+        let mode = if request.is_text_prompt() {
+            N3ExperimentInputMode::TextPromptStreaming
+        } else {
+            N3ExperimentInputMode::ExplicitTokens
+        };
+        if let Err(error) = self.generation_gate(mode, None, &sampling) {
+            fail_predecode!(bounded_stop_for_service_error(&error), error.to_string());
+        }
+        let prompt_tokens = if let Some(text) = request.prompt.as_ref() {
+            let tokens = match self.encode_prompt_text(text) {
+                Ok(tokens) => tokens,
+                Err(error) => {
+                    fail_predecode!(GenerationStopReason::TokenizerError, error.to_string())
+                }
+            };
+            if tokens.is_empty() {
+                fail_predecode!(
+                    GenerationStopReason::TokenizerError,
+                    "prompt tokenization produced no tokens".to_string()
+                );
+            }
+            if let Err(error) = self.generation_gate(mode, Some(tokens.len()), &sampling) {
+                fail_predecode!(bounded_stop_for_service_error(&error), error.to_string());
+            }
+            if let Some(limit) = request.max_prompt_tokens {
+                if tokens.len() > limit as usize {
+                    fail_predecode!(
+                        GenerationStopReason::InvalidRequest,
+                        format!(
+                            "tokenized prompt has {} tokens, exceeding max_prompt_tokens {limit}",
+                            tokens.len()
+                        )
+                    );
+                }
+            }
+            tokens
+        } else {
+            let tokens = request.prompt_tokens.clone().unwrap_or_default();
+            if let Some(limit) = request.max_prompt_tokens {
+                if tokens.len() > limit as usize {
+                    fail_predecode!(
+                        GenerationStopReason::InvalidRequest,
+                        format!(
+                            "prompt has {} tokens, exceeding max_prompt_tokens {limit}",
+                            tokens.len()
+                        )
+                    );
+                }
+            }
+            if let Err(error) = self.generation_gate(mode, Some(tokens.len()), &sampling) {
+                fail_predecode!(bounded_stop_for_service_error(&error), error.to_string());
+            }
+            let vocab_size = self
+                .model
+                .as_ref()
+                .map(|model| model.metadata().vocab_size as usize)
+                .or_else(|| self.tokenizer.as_ref().map(Tokenizer::vocab_size))
+                .filter(|size| *size > 0);
+            let Some(vocab_size) = vocab_size else {
+                fail_predecode!(
+                    GenerationStopReason::IllegalState,
+                    "loaded model vocabulary size is unavailable".to_string()
+                );
+            };
+            if let Err(error) = validate_prompt_token_ids(&tokens, vocab_size) {
+                fail_predecode!(GenerationStopReason::InvalidRequest, error.to_string());
+            }
+            tokens
+        };
+        report.prompt_tokens = Some(prompt_tokens.clone());
+        let expected_vocab_len = self
+            .model
+            .as_ref()
+            .map(|model| model.metadata().vocab_size as usize)
+            .filter(|size| *size > 0)
+            .or_else(|| {
+                self.tokenizer
+                    .as_ref()
+                    .map(Tokenizer::vocab_size)
+                    .filter(|size| *size > 0)
+            });
+        let baseline_resource = report
+            .resource_observations
+            .first()
+            .map(|observation| observation.resource.clone())
+            .unwrap_or_default();
+        let baseline_mapping_resident = report
+            .resource_observations
+            .first()
+            .and_then(|observation| observation.mapping_residency.as_ref())
+            .map(|mapping| mapping.rss_bytes);
+        let mut monitor = GenerationExecutionMonitor::new(
+            effective_limits.clone(),
+            baseline_resource,
+            baseline_mapping_resident,
+            mapping_paths.clone(),
+            request.timeout_ms,
+        );
+        if let Err(abort) = bounded_checkpoint(&mut monitor, &mut report, "before_prompt", cancel) {
+            let detail = abort.detail();
+            report.stop_reason = abort.stop_reason();
+            report.outcome = abort.outcome();
+            report.error = Some(detail.clone());
+            report.stop_detail = Some(detail);
+            report.successful = false;
+            report.state_after = self.state;
+            report.context_disposition = GenerationContextDisposition::Unchanged;
+            update_bounded_peaks(&mut report);
+            return report;
+        }
+
+        let native_model = match self.model.as_ref() {
+            Some(model) => model,
+            None => fail_predecode!(
+                GenerationStopReason::IllegalState,
+                "model is not loaded".to_string()
+            ),
+        };
+        let eos = self.eos_token_id();
+        let mut reused = self.reusable_prefix(&prompt_tokens);
+        self.prefix_cache = None;
+        let native_cache = self.native_kv_cache.clone();
+        let session = match self.session.as_mut() {
+            Some(session) => session,
+            None => fail_predecode!(
+                GenerationStopReason::IllegalState,
+                "context is not ready".to_string()
+            ),
+        };
+        let effective_context_tokens = session.context_length();
+        let effective_batch_tokens = session.effective_batch_tokens();
+        let effective_ubatch_tokens = session.effective_ubatch_tokens();
+        let effective_threads = session.effective_threads();
+        let effective_sequence_max = session.effective_sequence_max();
+        if prompt_tokens.len() >= effective_context_tokens as usize {
+            fail_predecode!(
+                GenerationStopReason::InvalidRequest,
+                format!(
+                    "prompt has {} tokens but context length is {effective_context_tokens}",
+                    prompt_tokens.len()
+                )
+            );
+        }
+
+        let mut restored_from_cache = false;
+        if let Some(cache) = native_cache.as_ref() {
+            let context_key = NativeKvContextKey::from_session(session);
+            let max_prefix_tokens = prompt_tokens.len().saturating_sub(1);
+            let lease = match cache.lookup_prefix(&context_key, &prompt_tokens, max_prefix_tokens) {
+                Ok(lease) => lease,
+                Err(error) => {
+                    session.clear_kv();
+                    self.prefix_cache = None;
+                    self.state = ServiceState::Ready;
+                    report.stop_reason = GenerationStopReason::NativeDecodeError;
+                    report.outcome = GenerationOutcome::Failed;
+                    let message = format!("native KV lookup failed: {error}");
+                    report.error = Some(message.clone());
+                    report.stop_detail = Some(message);
+                    report.state_after = self.state;
+                    report.context_disposition = GenerationContextDisposition::ReusableAfterKvClear;
+                    report.resource_observations.push(capture_generation_resource_observation(
+                        "after_stop",
+                        &mapping_paths,
+                        None,
+                    ));
+                    update_bounded_peaks(&mut report);
+                    return report;
+                }
+            };
+            let cache_prefix_len = lease
+                .as_ref()
+                .map(|lease| lease.prefix_tokens())
+                .unwrap_or(0);
+            if cache_prefix_len > reused {
+                session.clear_kv();
+                let lease = lease.expect("cache prefix length implies a lease");
+                let import_result = session.import_seq_state(0, lease.snapshot());
+                drop(lease);
+                match import_result {
+                    Ok(()) => {
+                        if let Err(error) = cache.record_restore(true, cache_prefix_len as u64) {
+                            session.clear_kv();
+                            self.prefix_cache = None;
+                            self.state = ServiceState::Ready;
+                            report.stop_reason = GenerationStopReason::NativeDecodeError;
+                            report.outcome = GenerationOutcome::Failed;
+                            let message =
+                                format!("native KV restore accounting failed: {error}");
+                            report.error = Some(message.clone());
+                            report.stop_detail = Some(message);
+                            report.state_after = self.state;
+                            report.context_disposition =
+                                GenerationContextDisposition::ReusableAfterKvClear;
+                            report.resource_observations.push(
+                                capture_generation_resource_observation(
+                                    "after_stop",
+                                    &mapping_paths,
+                                    None,
+                                ),
+                            );
+                            update_bounded_peaks(&mut report);
+                            return report;
+                        }
+                        reused = cache_prefix_len;
+                        self.prefix_cache = None;
+                        restored_from_cache = true;
+                    }
+                    Err(_) => {
+                        session.clear_kv();
+                        let _ = cache.record_restore(false, 0);
+                        reused = 0;
+                        self.prefix_cache = None;
+                    }
+                }
+            } else {
+                drop(lease);
+                if reused == 0 {
+                    session.clear_kv();
+                } else if let Err(error) =
+                    session.remove_kv_range(0, reused as u32, None)
+                {
+                    session.clear_kv();
+                    reused = 0;
+                    self.prefix_cache = None;
+                    report.warnings.push(format!(
+                        "prefix KV trim at {cache_prefix_len} reused token(s) was refused by native memory; cleared KV and fell back to full prompt prefill: {error}"
+                    ));
+                }
+            }
+        } else if reused == 0 {
+            session.clear_kv();
+        } else if let Err(error) = session.remove_kv_range(0, reused as u32, None) {
+            let attempted_reused = reused;
+            session.clear_kv();
+            reused = 0;
+            self.prefix_cache = None;
+            report.warnings.push(format!(
+                "prefix KV trim at {attempted_reused} reused token(s) was refused by native memory without a native cache fallback; cleared KV and fell back to full prompt prefill: {error}"
+            ));
+        }
+
+        self.state = ServiceState::Generating;
+        let rss_before = process_rss();
+        let io_before = process_io();
+        let (minor_faults_before, major_faults_before) = process_faults();
+        let mut token_io = Vec::new();
+        let mut token_ids: Vec<u32> = Vec::new();
+        let mut text = String::new();
+        let mut prompt_decoded_count: u32 = 0;
+        let mut continuation_decodes: u32 = 0;
+        let prompt_started = Instant::now();
+
+        macro_rules! fail_after_decode {
+            ($stop:expr, $error:expr, $state:expr) => {{
+                let message: String = $error;
+                session.clear_kv();
+                self.prefix_cache = None;
+                self.state = $state;
+                report.stop_reason = $stop;
+                report.outcome = GenerationOutcome::Failed;
+                report.error = Some(message.clone());
+                report.stop_detail = Some(message);
+                report.successful = false;
+                report.prompt_tokens_decoded = prompt_decoded_count;
+                report.continuation_tokens_decoded = continuation_decodes;
+                report.prefix_reused_tokens = reused as u64;
+                report.partial_token_ids = token_ids.clone();
+                report.partial_text = Some(text.clone());
+                report.state_after = self.state;
+                report.context_disposition = if $state == ServiceState::Failed {
+                    GenerationContextDisposition::ServiceFailed
+                } else {
+                    GenerationContextDisposition::ReusableAfterKvClear
+                };
+                report.resource_observations.push(capture_generation_resource_observation(
+                    "after_stop",
+                    &mapping_paths,
+                    None,
+                ));
+                update_bounded_peaks(&mut report);
+                return report;
+            }};
+        }
+
+        macro_rules! abort_after_decode {
+            ($abort:expr) => {{
+                let abort = $abort;
+                let detail = abort.detail();
+                session.clear_kv();
+                self.prefix_cache = None;
+                self.state = ServiceState::Ready;
+                report.stop_reason = abort.stop_reason();
+                report.outcome = abort.outcome();
+                report.stop_detail = Some(detail.clone());
+                report.error = Some(detail);
+                report.successful = false;
+                report.prompt_tokens_decoded = prompt_decoded_count;
+                report.continuation_tokens_decoded = continuation_decodes;
+                report.prefix_reused_tokens = reused as u64;
+                report.partial_token_ids = token_ids.clone();
+                report.partial_text = Some(text.clone());
+                report.state_after = self.state;
+                report.context_disposition = GenerationContextDisposition::ReusableAfterKvClear;
+                report.resource_observations.push(capture_generation_resource_observation(
+                    "after_stop",
+                    &mapping_paths,
+                    None,
+                ));
+                update_bounded_peaks(&mut report);
+                return report;
+            }};
+        }
+
+        let mut prompt_logits = None;
+        let prompt_total_tokens = prompt_tokens.len();
+        let last_prompt_index = prompt_total_tokens.saturating_sub(1);
+        let cache_store_split =
+            (native_cache.is_some() && prompt_total_tokens >= 2).then_some(last_prompt_index);
+        let mut next_prompt_position = reused;
+        while next_prompt_position < prompt_total_tokens {
+            if let Some(split) = cache_store_split {
+                if next_prompt_position == split
+                    && !(restored_from_cache && reused == last_prompt_index)
+                {
+                    if let Some(cache) = native_cache.as_ref() {
+                        let _ = cache.store_from_session(session, 0, &prompt_tokens[..split]);
+                    }
+                }
+            }
+            if let Err(abort) = bounded_checkpoint(
+                &mut monitor,
+                &mut report,
+                &format!("before_prompt_token_{next_prompt_position}"),
+                cancel,
+            ) {
+                abort_after_decode!(abort);
+            }
+            let token_io_before = process_io();
+            let token_faults_before = process_faults();
+            let decode_started = Instant::now();
+            let token = prompt_tokens[next_prompt_position];
+            let decoded = match session.decode_tokens(&[token], next_prompt_position as u32) {
+                Ok(decoded) => decoded,
+                Err(error) => fail_after_decode!(
+                    GenerationStopReason::NativeDecodeError,
+                    format!(
+                        "prompt token decode at position {next_prompt_position} failed: {error}"
+                    ),
+                    ServiceState::Failed
+                ),
+            };
+            session.synchronize();
+            let elapsed_ns = duration_ns(decode_started.elapsed());
+            prompt_decoded_count = prompt_decoded_count.saturating_add(1);
+            let step = u32::try_from(report.observations.len() + 1).unwrap_or(u32::MAX);
+            let (observation, observation_error) = build_generation_decode_observation(
+                session,
+                "prompt",
+                1,
+                next_prompt_position as u32,
+                elapsed_ns,
+                decoded.values(),
+                step,
+                &mapping_paths,
+            );
+            report.observations.push(observation);
+            if let Some(message) = observation_error {
+                report.observation_errors.push(message);
+            }
+            token_io.push(token_io_sample(
+                TokenPhase::Prompt,
+                next_prompt_position as u32,
+                decode_started.elapsed(),
+                token_io_before,
+                process_io(),
+                token_faults_before,
+                process_faults(),
+            ));
+            if let Err(error) = validate_decode_observation(
+                report
+                    .observations
+                    .last()
+                    .expect("decode observation was just pushed"),
+                expected_vocab_len,
+                Some(step),
+            ) {
+                match error.kind {
+                    GenerationObservationErrorKind::NonFiniteLogits => fail_after_decode!(
+                        GenerationStopReason::ObservationError,
+                        error.detail,
+                        ServiceState::Ready
+                    ),
+                    _ => fail_after_decode!(
+                        GenerationStopReason::ObservationError,
+                        error.detail,
+                        ServiceState::Failed
+                    ),
+                }
+            }
+            if next_prompt_position == last_prompt_index {
+                prompt_logits = Some(decoded);
+            }
+            if let Err(abort) = bounded_checkpoint(
+                &mut monitor,
+                &mut report,
+                &format!("after_prompt_token_{next_prompt_position}"),
+                cancel,
+            ) {
+                abort_after_decode!(abort);
+            }
+            next_prompt_position += 1;
+        }
+        let prompt_ns = duration_ns(prompt_started.elapsed());
+        if let Err(abort) = bounded_checkpoint(&mut monitor, &mut report, "after_prompt", cancel) {
+            abort_after_decode!(abort);
+        }
+        let mut logits = match prompt_logits {
+            Some(logits) => logits,
+            None => fail_after_decode!(
+                GenerationStopReason::NativeDecodeError,
+                "prompt decode produced no logits".to_string(),
+                ServiceState::Failed
+            ),
+        };
+        let sampler = Sampler::new(request.temperature, request.top_k, request.top_p);
+        let mut decoder = match ProviderStreamingDecoder::new(native_model) {
+            Ok(decoder) => decoder,
+            Err(error) => fail_after_decode!(
+                GenerationStopReason::TokenizerError,
+                tokenizer_contract_error(error).to_string(),
+                ServiceState::Ready
+            ),
+        };
+        let mut first_token: Option<Duration> = None;
+        let mut decode_started: Option<Instant> = None;
+        let mut stop_reason = GenerationStopReason::ContextLength;
+        let mut stop_detail: Option<String> = None;
+        let max_tokens = request.max_generated_tokens as usize;
+        for generated_index in 0..max_tokens {
+            let current_length = prompt_tokens.len().saturating_add(token_ids.len());
+            if current_length >= effective_context_tokens as usize {
+                stop_reason = GenerationStopReason::ContextLength;
+                break;
+            }
+            let next = match sample_generation_token(&sampler, logits.values()) {
+                Ok(token) => token,
+                Err(error) => fail_after_decode!(
+                    GenerationStopReason::ObservationError,
+                    error.to_string(),
+                    ServiceState::Ready
+                ),
+            };
+            if Some(next) == eos {
+                stop_reason = GenerationStopReason::Eos;
+                break;
+            }
+            if request.stop_tokens.contains(&next) {
+                stop_reason = GenerationStopReason::StopToken;
+                stop_detail = Some(format!(
+                    "sampled stop token {next} after {} generated token(s)",
+                    token_ids.len()
+                ));
+                break;
+            }
+            token_ids.push(next);
+            if first_token.is_none() {
+                first_token = Some(prompt_started.elapsed());
+                decode_started = Some(Instant::now());
+            }
+            let piece = match decoder.push(next) {
+                Ok(piece) => piece,
+                Err(error) => fail_after_decode!(
+                    GenerationStopReason::TokenizerError,
+                    tokenizer_contract_error(error).to_string(),
+                    ServiceState::Ready
+                ),
+            };
+            if !piece.is_empty() {
+                text.push_str(&piece);
+                if let Err(error) = sink(&piece) {
+                    fail_after_decode!(
+                        GenerationStopReason::SinkError,
+                        format!("stream sink failed: {error}"),
+                        ServiceState::Ready
+                    );
+                }
+            }
+            if token_ids.len() >= max_tokens {
+                stop_reason = GenerationStopReason::MaxTokens;
+                break;
+            }
+            let next_position = match prompt_tokens
+                .len()
+                .checked_add(token_ids.len())
+                .and_then(|length| length.checked_sub(1))
+                .and_then(|position| u32::try_from(position).ok())
+            {
+                Some(position) => position,
+                None => fail_after_decode!(
+                    GenerationStopReason::OtherError,
+                    "token position overflow".to_string(),
+                    ServiceState::Ready
+                ),
+            };
+            if let Err(abort) = bounded_checkpoint(
+                &mut monitor,
+                &mut report,
+                &format!("before_continue_{generated_index}"),
+                cancel,
+            ) {
+                abort_after_decode!(abort);
+            }
+            let decode_io_before = process_io();
+            let decode_faults_before = process_faults();
+            let decode_token_started = Instant::now();
+            let next_logits = match session.decode_tokens(&[next], next_position) {
+                Ok(logits) => logits,
+                Err(error) => fail_after_decode!(
+                    GenerationStopReason::NativeDecodeError,
+                    format!("continuation decode at position {next_position} failed: {error}"),
+                    ServiceState::Failed
+                ),
+            };
+            session.synchronize();
+            let elapsed_ns = duration_ns(decode_token_started.elapsed());
+            continuation_decodes = continuation_decodes.saturating_add(1);
+            let step = u32::try_from(report.observations.len() + 1).unwrap_or(u32::MAX);
+            let (observation, observation_error) = build_generation_decode_observation(
+                session,
+                "continuation",
+                1,
+                next_position,
+                elapsed_ns,
+                next_logits.values(),
+                step,
+                &mapping_paths,
+            );
+            report.observations.push(observation);
+            if let Some(message) = observation_error {
+                report.observation_errors.push(message);
+            }
+            token_io.push(token_io_sample(
+                TokenPhase::Decode,
+                token_ids.len() as u32,
+                decode_token_started.elapsed(),
+                decode_io_before,
+                process_io(),
+                decode_faults_before,
+                process_faults(),
+            ));
+            if let Err(error) = validate_decode_observation(
+                report
+                    .observations
+                    .last()
+                    .expect("decode observation was just pushed"),
+                expected_vocab_len,
+                Some(step),
+            ) {
+                match error.kind {
+                    GenerationObservationErrorKind::NonFiniteLogits => fail_after_decode!(
+                        GenerationStopReason::ObservationError,
+                        error.detail,
+                        ServiceState::Ready
+                    ),
+                    _ => fail_after_decode!(
+                        GenerationStopReason::ObservationError,
+                        error.detail,
+                        ServiceState::Failed
+                    ),
+                }
+            }
+            logits = next_logits;
+            if let Err(abort) = bounded_checkpoint(
+                &mut monitor,
+                &mut report,
+                &format!("after_continue_{generated_index}"),
+                cancel,
+            ) {
+                abort_after_decode!(abort);
+            }
+        }
+        let trailing = match decoder.finish() {
+            Ok(trailing) => trailing,
+            Err(error) => fail_after_decode!(
+                GenerationStopReason::TokenizerError,
+                tokenizer_contract_error(error).to_string(),
+                ServiceState::Ready
+            ),
+        };
+        text.push_str(&trailing);
+        let total_ns = duration_ns(prompt_started.elapsed());
+        let decode_ns = decode_started.map(|started| duration_ns(started.elapsed()));
+        let generated = token_ids.len() as u64;
+        let decode_tokens = generated.saturating_sub(1);
+        let io_after = process_io();
+        let (minor_faults_after, major_faults_after) = process_faults();
+        let memory_split = process_memory_split();
+        let counter_delta =
+            |before: Option<u64>, after: Option<u64>| Some(after?.saturating_sub(before?));
+        let stats = GenerationStats {
+            prompt_tokens: prompt_tokens.len() as u64,
+            prompt_reused_tokens: reused as u64,
+            generated_tokens: generated,
+            prompt_processing_ns: prompt_ns,
+            time_to_first_token_ns: first_token.map(duration_ns),
+            decode_ns,
+            total_generation_ns: total_ns,
+            prompt_tokens_per_second: rate(
+                prompt_tokens.len().saturating_sub(reused) as u64,
+                prompt_ns,
+            ),
+            decode_tokens_per_second: decode_ns.map(|ns| rate(decode_tokens, ns)),
+            generation_tokens_per_second: rate(generated, total_ns),
+            stop_reason: stop_reason.label().to_string(),
+            rss_before_bytes: rss_before,
+            rss_after_bytes: process_rss(),
+            storage_read_bytes: counter_delta(
+                io_before.as_ref().map(|io| io.read_bytes),
+                io_after.as_ref().map(|io| io.read_bytes),
+            ),
+            rchar_bytes: counter_delta(
+                io_before.as_ref().map(|io| io.rchar_bytes),
+                io_after.as_ref().map(|io| io.rchar_bytes),
+            ),
+            read_syscalls: counter_delta(
+                io_before.as_ref().map(|io| io.read_syscalls),
+                io_after.as_ref().map(|io| io.read_syscalls),
+            ),
+            major_faults: counter_delta(major_faults_before, major_faults_after),
+            minor_faults: counter_delta(minor_faults_before, minor_faults_after),
+            pss_bytes: memory_split.map(|split| split.pss_bytes),
+            pss_file_bytes: memory_split.and_then(|split| split.pss_file_bytes),
+            pss_anon_bytes: memory_split.and_then(|split| split.pss_anon_bytes),
+            anonymous_bytes: memory_split.map(|split| split.anonymous_bytes),
+            swap_bytes: memory_split.map(|split| split.swap_bytes),
+            token_io,
+        };
+        let generation = GenerationReport {
+            text: text.clone(),
+            token_ids: token_ids.clone(),
+            stats,
+            effective_context_tokens,
+            effective_batch_tokens,
+            effective_ubatch_tokens,
+            effective_threads,
+            effective_sequence_max,
+            speculative: None,
+            n3_experiment_authorization: self.n3_experiment_authorization.clone(),
+        };
+        self.state = ServiceState::Ready;
+        if self.prefix_reuse {
+            self.prefix_cache = Some(PrefixCache {
+                key: self.prefix_key(),
+                tokens: prompt_tokens.clone(),
+            });
+        }
+        report.outcome = GenerationOutcome::Completed;
+        report.stop_reason = stop_reason;
+        report.stop_detail = stop_detail;
+        report.error = None;
+        report.successful = true;
+        report.generation = Some(generation);
+        report.prompt_tokens_decoded = prompt_decoded_count;
+        report.continuation_tokens_decoded = continuation_decodes;
+        report.prefix_reused_tokens = reused as u64;
+        report.state_after = self.state;
+        report.context_disposition = GenerationContextDisposition::Reusable;
+        report.resource_observations.push(capture_generation_resource_observation(
+            "after_completion",
+            &mapping_paths,
+            None,
+        ));
+        update_bounded_peaks(&mut report);
+        report
     }
 
     /// Generate tokens, streaming decoded text into `sink`.
@@ -9837,7 +10786,7 @@ mod tests {
 
     fn n3_authorization(mode: N3ExperimentInputMode) -> N3ExperimentAuthorization {
         N3ExperimentAuthorization {
-            schema_version: N3_EXPERIMENT_SCHEMA_VERSION,
+            schema_version: crate::n3_experiment::N3_EXPERIMENT_SCHEMA_VERSION,
             experiment_id: "n3-unit-test".to_string(),
             target_model_fingerprint: crate::n3_experiment::N3_TARGET_MODEL_FINGERPRINT.to_string(),
             input_mode: mode,
@@ -10258,6 +11207,104 @@ mod tests {
         let report = service.unload_with_report();
         assert_eq!(report.state_after, ServiceState::Terminated);
         assert!(service.n3_experiment_authorization().is_none());
+    }
+
+    #[test]
+    fn recover_failed_context_requires_failed_state_and_loaded_model() {
+        let mut service = InferenceService::new(plan()).expect("service");
+        let error = service.recover_failed_context().unwrap_err();
+        assert!(matches!(
+            error,
+            ServiceError::InvalidState { .. }
+        ));
+        service.state = ServiceState::Failed;
+        let error = service.recover_failed_context().unwrap_err();
+        assert!(matches!(
+            error,
+            ServiceError::InvalidState { .. }
+        ));
+        assert_eq!(service.state(), ServiceState::Failed);
+    }
+
+    #[test]
+    fn bounded_generation_reports_predecode_state_and_validation_failures() {
+        let mut service = InferenceService::new(plan()).expect("service");
+        let cancel = AtomicBool::new(false);
+        let request = BoundedGenerationRequest {
+            prompt: None,
+            prompt_tokens: Some(vec![1]),
+            max_generated_tokens: 2,
+            max_prompt_tokens: Some(8),
+            temperature: 0.0,
+            top_k: None,
+            top_p: None,
+            stop_tokens: Vec::new(),
+            timeout_ms: Some(1000),
+            resource_limits: crate::bounded_generation::GenerationResourceLimits {
+                min_host_available_bytes: Some(1),
+                max_anonymous_bytes: Some(2),
+                max_anonymous_growth_bytes: None,
+                max_file_backed_resident_bytes: Some(3),
+                max_file_backed_growth_bytes: None,
+            },
+        };
+        let report = service.generate_bounded(&request, &cancel, |_| Ok(()));
+        assert_eq!(report.outcome, GenerationOutcome::Failed);
+        assert_eq!(report.stop_reason, GenerationStopReason::IllegalState);
+        assert_eq!(
+            report.context_disposition,
+            GenerationContextDisposition::Unchanged
+        );
+        assert!(report.observations.is_empty());
+        assert!(!report.successful);
+
+        let mut invalid = request;
+        invalid.max_generated_tokens = 0;
+        let report = service.generate_bounded(&invalid, &cancel, |_| Ok(()));
+        assert_eq!(report.stop_reason, GenerationStopReason::InvalidRequest);
+        assert_eq!(
+            report.context_disposition,
+            GenerationContextDisposition::Unchanged
+        );
+    }
+
+    #[test]
+    fn n3_authorization_allows_bounded_campaign_envelope() {
+        let mut service = n3_service();
+        let mut authorization = n3_authorization(N3ExperimentInputMode::ExplicitTokens);
+        authorization.max_generated_tokens = crate::n3_experiment::N3_MAX_GENERATED_TOKENS;
+        authorization.max_prompt_tokens = crate::n3_experiment::N3_MAX_PROMPT_TOKENS;
+        assert!(service
+            .authorize_n3_bounded_cpu_experiment(authorization)
+            .is_ok());
+        let options = GenerationOptions {
+            prompt: String::new(),
+            max_tokens: crate::n3_experiment::N3_MAX_GENERATED_TOKENS,
+            temperature: 0.0,
+            top_k: None,
+            top_p: None,
+        };
+        assert!(service
+            .generation_gate(
+                N3ExperimentInputMode::ExplicitTokens,
+                Some(crate::n3_experiment::N3_MAX_PROMPT_TOKENS as usize),
+                &options
+            )
+            .is_ok());
+        let mut over = options.clone();
+        over.max_tokens = crate::n3_experiment::N3_MAX_GENERATED_TOKENS + 1;
+        assert!(matches!(
+            service.generation_gate(N3ExperimentInputMode::ExplicitTokens, Some(1), &over),
+            Err(ServiceError::Configuration(_))
+        ));
+        assert!(matches!(
+            service.generation_gate(
+                N3ExperimentInputMode::ExplicitTokens,
+                Some(crate::n3_experiment::N3_MAX_PROMPT_TOKENS as usize + 1),
+                &options
+            ),
+            Err(ServiceError::Configuration(_))
+        ));
     }
 
     #[test]

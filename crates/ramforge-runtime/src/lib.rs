@@ -138,10 +138,28 @@ pub mod streaming_model;
 pub mod streaming_overlap;
 pub mod shared_budget;
 pub mod weight_streaming;
+pub mod bounded_generation;
+pub mod n3_campaign;
 pub mod n3_experiment;
 pub mod support;
 pub mod tokenizer_contract;
 pub use tokenizer_contract::{ProviderStreamingDecoder, TokenizerContract, TokenizerContractError};
+pub use bounded_generation::{
+    capture_generation_resource_snapshot, check_generation_resource_limits,
+    validate_decode_observation, validate_observation_progression, BoundedGenerationReport,
+    BoundedGenerationRequest, GenerationCheckpointAbort, GenerationCheckpointAbortKind,
+    GenerationContextDisposition, GenerationDecodeObservation, GenerationExecutionMonitor,
+    GenerationObservationError, GenerationObservationErrorKind, GenerationOutcome,
+    GenerationPeakMetrics, GenerationResourceLimitBreach, GenerationResourceLimitBreachKind,
+    GenerationResourceLimits, GenerationResourceObservation, GenerationResourceSnapshot,
+    GenerationStopReason, BOUNDED_GENERATION_SCHEMA_VERSION,
+};
+pub use n3_campaign::{
+    run_n3_bounded_generation_campaign, N3CampaignComparison, N3CampaignExpectation,
+    N3CampaignPlan, N3CampaignReport, N3CampaignRequestResult, N3CampaignRequestSpec,
+    N3_CAMPAIGN_DEFAULT_MAX_FILE_BACKED_RESIDENT_BYTES, N3_CAMPAIGN_MAX_REQUESTS,
+    N3_CAMPAIGN_MIN_HOST_AVAILABLE_BYTES, N3_CAMPAIGN_SCHEMA_VERSION,
+};
 pub use n3_experiment::{
     check_n3_resource_guard, capture_n3_resource_snapshot, run_n3_bounded_cpu_experiment,
     validate_n3_activation, N3DecodeObservation, N3DeterminismReport, N3ExperimentAuthorization,

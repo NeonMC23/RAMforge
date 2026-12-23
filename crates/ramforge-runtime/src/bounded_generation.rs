@@ -1,0 +1,1224 @@
+//! Generic bounded-generation contract, execution limits, runtime resource
+//! observations and provider-observation validation.
+//!
+//! This module is deliberately model- and provider-neutral. It defines the
+//! reusable RAMforge-side policy/limits/observations that concrete execution
+//! paths (including the target-scoped N3/N3.1 NemoChonk experiment path) use;
+//! native allocation and synchronization facts remain owned by forgeCORE.
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+
+use crate::memory_intel::RuntimeMemoryObservation;
+use crate::page_residency::{model_mapping_residency_paths, MappingResidency};
+
+pub const BOUNDED_GENERATION_SCHEMA_VERSION: u32 = 1;
+
+/// Point-in-time process and host resource snapshot. Process anonymous RSS,
+/// swapped anonymous pages and file-backed mapped pages are kept distinct.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GenerationResourceSnapshot {
+    #[serde(default)]
+    pub process_vm_rss_bytes: Option<u64>,
+    #[serde(default)]
+    pub process_vm_hwm_bytes: Option<u64>,
+    #[serde(default)]
+    pub process_rss_anon_bytes: Option<u64>,
+    #[serde(default)]
+    pub process_rss_file_bytes: Option<u64>,
+    #[serde(default)]
+    pub process_rss_shmem_bytes: Option<u64>,
+    #[serde(default)]
+    pub process_pss_bytes: Option<u64>,
+    #[serde(default)]
+    pub process_pss_anon_bytes: Option<u64>,
+    #[serde(default)]
+    pub process_pss_file_bytes: Option<u64>,
+    #[serde(default)]
+    pub process_anonymous_bytes: Option<u64>,
+    #[serde(default)]
+    pub process_swap_bytes: Option<u64>,
+    #[serde(default)]
+    pub host_mem_total_bytes: Option<u64>,
+    #[serde(default)]
+    pub host_mem_available_bytes: Option<u64>,
+    #[serde(default)]
+    pub host_swap_total_bytes: Option<u64>,
+    #[serde(default)]
+    pub host_swap_free_bytes: Option<u64>,
+    #[serde(default)]
+    pub loadavg: Option<String>,
+}
+
+impl GenerationResourceSnapshot {
+    /// Anonymous resident plus swapped-out anonymous pages. This avoids
+    /// treating pages moved to swap as freed anonymous memory; it is an
+    /// observation proxy, not a provider allocation fact.
+    pub fn anonymous_footprint_bytes(&self) -> Option<u64> {
+        match (self.process_rss_anon_bytes, self.process_swap_bytes) {
+            (Some(rss), Some(swap)) => Some(rss.saturating_add(swap)),
+            (Some(rss), None) => Some(rss),
+            (None, Some(swap)) => Some(swap),
+            (None, None) => self.process_anonymous_bytes,
+        }
+    }
+}
+
+fn parse_proc_kb_fields(text: &str, keys: &[&str]) -> std::collections::BTreeMap<String, u64> {
+    let mut out = std::collections::BTreeMap::new();
+    for line in text.lines() {
+        let Some((key, rest)) = line.split_once(':') else {
+            continue;
+        };
+        let key = key.trim();
+        if !keys.contains(&key) {
+            continue;
+        }
+        let Some(value) = rest
+            .split_whitespace()
+            .next()
+            .and_then(|value| value.parse::<u64>().ok())
+        else {
+            continue;
+        };
+        out.insert(key.to_string(), value.saturating_mul(1024));
+    }
+    out
+}
+
+pub fn capture_generation_resource_snapshot() -> GenerationResourceSnapshot {
+    let mut snapshot = GenerationResourceSnapshot::default();
+    if let Ok(status) = std::fs::read_to_string("/proc/self/status") {
+        let fields = parse_proc_kb_fields(
+            &status,
+            &["VmRSS", "VmHWM", "RssAnon", "RssFile", "RssShmem", "VmSwap"],
+        );
+        snapshot.process_vm_rss_bytes = fields.get("VmRSS").copied();
+        snapshot.process_vm_hwm_bytes = fields.get("VmHWM").copied();
+        snapshot.process_rss_anon_bytes = fields.get("RssAnon").copied();
+        snapshot.process_rss_file_bytes = fields.get("RssFile").copied();
+        snapshot.process_rss_shmem_bytes = fields.get("RssShmem").copied();
+        snapshot.process_swap_bytes = fields.get("VmSwap").copied();
+    }
+    if let Ok(rollup) = std::fs::read_to_string("/proc/self/smaps_rollup") {
+        let fields = parse_proc_kb_fields(&rollup, &["Pss", "Pss_Anon", "Pss_File", "Anonymous"]);
+        snapshot.process_pss_bytes = fields.get("Pss").copied();
+        snapshot.process_pss_anon_bytes = fields.get("Pss_Anon").copied();
+        snapshot.process_pss_file_bytes = fields.get("Pss_File").copied();
+        snapshot.process_anonymous_bytes = fields.get("Anonymous").copied();
+    }
+    if let Ok(meminfo) = std::fs::read_to_string("/proc/meminfo") {
+        let fields = parse_proc_kb_fields(
+            &meminfo,
+            &["MemTotal", "MemAvailable", "SwapTotal", "SwapFree"],
+        );
+        snapshot.host_mem_total_bytes = fields.get("MemTotal").copied();
+        snapshot.host_mem_available_bytes = fields.get("MemAvailable").copied();
+        snapshot.host_swap_total_bytes = fields.get("SwapTotal").copied();
+        snapshot.host_swap_free_bytes = fields.get("SwapFree").copied();
+    }
+    if let Ok(loadavg) = std::fs::read_to_string("/proc/loadavg") {
+        snapshot.loadavg = loadavg.lines().next().map(|line| line.trim().to_string());
+    }
+    snapshot
+}
+
+/// Per-decode observation. The first fields are the original N3 observation
+/// surface; the trailing fields are additive generic observations.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GenerationDecodeObservation {
+    pub schema_version: u32,
+    pub step: u32,
+    pub phase: String,
+    pub tokens_decoded: u32,
+    pub start_position: u32,
+    pub elapsed_ns: u64,
+    pub logits_len: usize,
+    pub logits_copy_bytes: u64,
+    pub finite_logits_ok: bool,
+    pub finite_logits_check: String,
+    pub argmax_token: Option<u32>,
+    pub logits_checksum_fnv1a64: String,
+    pub logits_min: Option<f32>,
+    pub logits_max: Option<f32>,
+    pub process_rss_bytes: Option<u64>,
+    pub process_pss_bytes: Option<u64>,
+    pub process_anonymous_bytes: Option<u64>,
+    pub native_model_bytes: Option<u64>,
+    pub native_context_bytes: Option<u64>,
+    pub native_compute_bytes: Option<u64>,
+    #[serde(default)]
+    pub process_rss_file_bytes: Option<u64>,
+    #[serde(default)]
+    pub process_swap_bytes: Option<u64>,
+    #[serde(default)]
+    pub host_mem_available_bytes: Option<u64>,
+    #[serde(default)]
+    pub mapping_resident_bytes: Option<u64>,
+    #[serde(default)]
+    pub mapping_pss_bytes: Option<u64>,
+    #[serde(default)]
+    pub mapping_mapped_bytes: Option<u64>,
+}
+
+pub fn logits_checksum(values: &[f32]) -> String {
+    let mut hash = 0xcbf29ce484222325u64;
+    for value in values {
+        for byte in value.to_le_bytes() {
+            hash ^= u64::from(byte);
+            hash = hash.wrapping_mul(0x100000001b3);
+        }
+    }
+    format!("{hash:016x}")
+}
+
+pub fn finite_logits_summary(values: &[f32]) -> (bool, String) {
+    match crate::sampling::validate_finite_logits(values) {
+        Ok(()) => (true, "passed".to_string()),
+        Err(error) => (false, error),
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GenerationResourceObservation {
+    pub stage: String,
+    pub resource: GenerationResourceSnapshot,
+    pub mapping_residency: Option<MappingResidency>,
+    #[serde(default)]
+    pub native_memory: Option<RuntimeMemoryObservation>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GenerationResourceLimits {
+    #[serde(default)]
+    pub min_host_available_bytes: Option<u64>,
+    #[serde(default)]
+    pub max_anonymous_bytes: Option<u64>,
+    #[serde(default)]
+    pub max_anonymous_growth_bytes: Option<u64>,
+    #[serde(default)]
+    pub max_file_backed_resident_bytes: Option<u64>,
+    #[serde(default)]
+    pub max_file_backed_growth_bytes: Option<u64>,
+}
+
+impl GenerationResourceLimits {
+    pub fn validate(&self) -> Result<(), String> {
+        for (name, value) in [
+            ("min_host_available_bytes", self.min_host_available_bytes),
+            ("max_anonymous_bytes", self.max_anonymous_bytes),
+            ("max_anonymous_growth_bytes", self.max_anonymous_growth_bytes),
+            (
+                "max_file_backed_resident_bytes",
+                self.max_file_backed_resident_bytes,
+            ),
+            (
+                "max_file_backed_growth_bytes",
+                self.max_file_backed_growth_bytes,
+            ),
+        ] {
+            if value == Some(0) {
+                return Err(format!("{name} must be greater than zero when set"));
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BoundedGenerationRequest {
+    pub prompt: Option<String>,
+    pub prompt_tokens: Option<Vec<u32>>,
+    pub max_generated_tokens: u32,
+    #[serde(default)]
+    pub max_prompt_tokens: Option<u32>,
+    #[serde(default)]
+    pub temperature: f32,
+    #[serde(default)]
+    pub top_k: Option<usize>,
+    #[serde(default)]
+    pub top_p: Option<f32>,
+    #[serde(default)]
+    pub stop_tokens: Vec<u32>,
+    #[serde(default)]
+    pub timeout_ms: Option<u64>,
+    #[serde(default)]
+    pub resource_limits: GenerationResourceLimits,
+}
+
+impl BoundedGenerationRequest {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.max_generated_tokens == 0 {
+            return Err("max_generated_tokens must be greater than zero".to_string());
+        }
+        if self.max_prompt_tokens == Some(0) {
+            return Err("max_prompt_tokens must be greater than zero when set".to_string());
+        }
+        if !self.temperature.is_finite() || self.temperature < 0.0 {
+            return Err("temperature must be finite and >= 0".to_string());
+        }
+        if self.top_k == Some(0) {
+            return Err("top_k must be greater than zero when set".to_string());
+        }
+        if let Some(top_p) = self.top_p {
+            if !top_p.is_finite() || top_p <= 0.0 || top_p > 1.0 {
+                return Err("top_p must be finite and in (0, 1]".to_string());
+            }
+        }
+        if self.timeout_ms == Some(0) {
+            return Err("timeout_ms must be greater than zero when set".to_string());
+        }
+        if self.stop_tokens.len() > 64 {
+            return Err("at most 64 stop_tokens are supported".to_string());
+        }
+        match (&self.prompt, &self.prompt_tokens) {
+            (Some(text), None) => {
+                if text.is_empty() {
+                    return Err("prompt is empty".to_string());
+                }
+            }
+            (None, Some(tokens)) => {
+                if tokens.is_empty() {
+                    return Err("prompt_tokens is empty".to_string());
+                }
+                if let Some(limit) = self.max_prompt_tokens {
+                    if tokens.len() > limit as usize {
+                        return Err(format!(
+                            "prompt has {} tokens, exceeding max_prompt_tokens {limit}",
+                            tokens.len()
+                        ));
+                    }
+                }
+            }
+            _ => {
+                return Err(
+                    "bounded generation requires exactly one of prompt or prompt_tokens"
+                        .to_string(),
+                )
+            }
+        }
+        self.resource_limits.validate()
+    }
+
+    pub fn is_text_prompt(&self) -> bool {
+        self.prompt.is_some()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GenerationStopReason {
+    MaxTokens,
+    Eos,
+    StopToken,
+    ContextLength,
+    Cancelled,
+    Timeout,
+    ResourceLimit,
+    SinkError,
+    TokenizerError,
+    ObservationError,
+    NativeDecodeError,
+    InvalidRequest,
+    IllegalState,
+    Unsupported,
+    OtherError,
+}
+
+impl GenerationStopReason {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::MaxTokens => "max_tokens",
+            Self::Eos => "eos",
+            Self::StopToken => "stop_token",
+            Self::ContextLength => "context_length",
+            Self::Cancelled => "cancelled",
+            Self::Timeout => "timeout",
+            Self::ResourceLimit => "resource_limit",
+            Self::SinkError => "sink_error",
+            Self::TokenizerError => "tokenizer_error",
+            Self::ObservationError => "observation_error",
+            Self::NativeDecodeError => "native_decode_error",
+            Self::InvalidRequest => "invalid_request",
+            Self::IllegalState => "illegal_state",
+            Self::Unsupported => "unsupported",
+            Self::OtherError => "other_error",
+        }
+    }
+
+    pub fn is_completed(self) -> bool {
+        matches!(
+            self,
+            Self::MaxTokens | Self::Eos | Self::StopToken | Self::ContextLength
+        )
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GenerationOutcome {
+    Completed,
+    Cancelled,
+    TimedOut,
+    ResourceLimit,
+    Failed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GenerationContextDisposition {
+    /// No native decode or KV mutation occurred.
+    Unchanged,
+    /// Generation completed normally; the context remains reusable.
+    Reusable,
+    /// A native decode or token step began, then stopped by cancellation,
+    /// timeout, resource guard, sink or tokenizer error; RAMforge cleared KV.
+    ReusableAfterKvClear,
+    /// Failed context state requires explicit reconstruction via
+    /// `recover_failed_context` (model unload not required while model is valid).
+    ResetRequired,
+    /// No safe context remains; unload or reconstruction failed.
+    ServiceFailed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum GenerationResourceLimitBreachKind {
+    HostAvailable,
+    AnonymousAbsolute,
+    AnonymousGrowth,
+    FileBackedResidentAbsolute,
+    FileBackedResidentGrowth,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GenerationResourceLimitBreach {
+    pub kind: GenerationResourceLimitBreachKind,
+    pub stage: String,
+    pub observed_bytes: u64,
+    pub limit_bytes: u64,
+    pub detail: String,
+}
+
+/// Check generic resource limits. File-backed mapped pages are checked only
+/// against explicit file-backed limits; they are never folded into anonymous
+/// memory limits.
+pub fn check_generation_resource_limits(
+    baseline: &GenerationResourceSnapshot,
+    baseline_mapping_resident_bytes: Option<u64>,
+    current: &GenerationResourceSnapshot,
+    current_mapping_resident_bytes: Option<u64>,
+    limits: &GenerationResourceLimits,
+    stage: &str,
+) -> Result<(), GenerationResourceLimitBreach> {
+    if let (Some(min_available), Some(available)) = (
+        limits.min_host_available_bytes,
+        current.host_mem_available_bytes,
+    ) {
+        if available < min_available {
+            return Err(GenerationResourceLimitBreach {
+                kind: GenerationResourceLimitBreachKind::HostAvailable,
+                stage: stage.to_string(),
+                observed_bytes: available,
+                limit_bytes: min_available,
+                detail: format!(
+                    "host available memory {available} bytes fell below minimum {min_available} bytes at stage {stage}"
+                ),
+            });
+        }
+    }
+    if let (Some(limit), Some(observed)) =
+        (limits.max_anonymous_bytes, current.anonymous_footprint_bytes())
+    {
+        if observed > limit {
+            return Err(GenerationResourceLimitBreach {
+                kind: GenerationResourceLimitBreachKind::AnonymousAbsolute,
+                stage: stage.to_string(),
+                observed_bytes: observed,
+                limit_bytes: limit,
+                detail: format!(
+                    "anonymous resident+swap footprint {observed} bytes exceeded limit {limit} bytes at stage {stage}"
+                ),
+            });
+        }
+    }
+    if let (Some(limit), Some(baseline_anon), Some(observed)) = (
+        limits.max_anonymous_growth_bytes,
+        baseline.anonymous_footprint_bytes(),
+        current.anonymous_footprint_bytes(),
+    ) {
+        let growth = observed.saturating_sub(baseline_anon);
+        if growth > limit {
+            return Err(GenerationResourceLimitBreach {
+                kind: GenerationResourceLimitBreachKind::AnonymousGrowth,
+                stage: stage.to_string(),
+                observed_bytes: growth,
+                limit_bytes: limit,
+                detail: format!(
+                    "anonymous resident+swap growth {growth} bytes exceeded limit {limit} bytes at stage {stage} (baseline {baseline_anon}, current {observed})"
+                ),
+            });
+        }
+    }
+    if let (Some(limit), Some(observed)) = (
+        limits.max_file_backed_resident_bytes,
+        current_mapping_resident_bytes,
+    ) {
+        if observed > limit {
+            return Err(GenerationResourceLimitBreach {
+                kind: GenerationResourceLimitBreachKind::FileBackedResidentAbsolute,
+                stage: stage.to_string(),
+                observed_bytes: observed,
+                limit_bytes: limit,
+                detail: format!(
+                    "file-backed resident mapped pages {observed} bytes exceeded limit {limit} bytes at stage {stage}"
+                ),
+            });
+        }
+    }
+    if let (Some(limit), Some(baseline_file), Some(observed)) = (
+        limits.max_file_backed_growth_bytes,
+        baseline_mapping_resident_bytes,
+        current_mapping_resident_bytes,
+    ) {
+        let growth = observed.saturating_sub(baseline_file);
+        if growth > limit {
+            return Err(GenerationResourceLimitBreach {
+                kind: GenerationResourceLimitBreachKind::FileBackedResidentGrowth,
+                stage: stage.to_string(),
+                observed_bytes: growth,
+                limit_bytes: limit,
+                detail: format!(
+                    "file-backed resident mapped page growth {growth} bytes exceeded limit {limit} bytes at stage {stage} (baseline {baseline_file}, current {observed})"
+                ),
+            });
+        }
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GenerationCheckpointAbortKind {
+    Cancelled,
+    Timeout { elapsed_ms: u64, limit_ms: u64 },
+    ResourceLimit(GenerationResourceLimitBreach),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GenerationCheckpointAbort {
+    pub kind: GenerationCheckpointAbortKind,
+    pub observation: GenerationResourceObservation,
+}
+
+impl GenerationCheckpointAbort {
+    pub fn stop_reason(&self) -> GenerationStopReason {
+        match self.kind {
+            GenerationCheckpointAbortKind::Cancelled => GenerationStopReason::Cancelled,
+            GenerationCheckpointAbortKind::Timeout { .. } => GenerationStopReason::Timeout,
+            GenerationCheckpointAbortKind::ResourceLimit(_) => GenerationStopReason::ResourceLimit,
+        }
+    }
+
+    pub fn outcome(&self) -> GenerationOutcome {
+        match self.kind {
+            GenerationCheckpointAbortKind::Cancelled => GenerationOutcome::Cancelled,
+            GenerationCheckpointAbortKind::Timeout { .. } => GenerationOutcome::TimedOut,
+            GenerationCheckpointAbortKind::ResourceLimit(_) => GenerationOutcome::ResourceLimit,
+        }
+    }
+
+    pub fn detail(&self) -> String {
+        match &self.kind {
+            GenerationCheckpointAbortKind::Cancelled => {
+                "generation cancelled at bounded checkpoint".to_string()
+            }
+            GenerationCheckpointAbortKind::Timeout {
+                elapsed_ms,
+                limit_ms,
+            } => format!("generation timeout: elapsed {elapsed_ms} ms exceeded limit {limit_ms} ms"),
+            GenerationCheckpointAbortKind::ResourceLimit(breach) => breach.detail.clone(),
+        }
+    }
+}
+
+/// Reusable cooperative checkpoint monitor: captures resource/mapping
+/// observations and enforces cancellation, timeout and resource limits.
+pub struct GenerationExecutionMonitor {
+    limits: GenerationResourceLimits,
+    baseline: GenerationResourceSnapshot,
+    baseline_mapping_resident_bytes: Option<u64>,
+    mapping_paths: Vec<PathBuf>,
+    started: Instant,
+    timeout_ms: Option<u64>,
+}
+
+impl GenerationExecutionMonitor {
+    pub fn new(
+        limits: GenerationResourceLimits,
+        baseline: GenerationResourceSnapshot,
+        baseline_mapping_resident_bytes: Option<u64>,
+        mapping_paths: Vec<PathBuf>,
+        timeout_ms: Option<u64>,
+    ) -> Self {
+        Self {
+            limits,
+            baseline,
+            baseline_mapping_resident_bytes,
+            mapping_paths,
+            started: Instant::now(),
+            timeout_ms,
+        }
+    }
+
+    pub fn mapping_paths(paths: &[PathBuf]) -> Vec<PathBuf> {
+        paths.to_vec()
+    }
+
+    pub fn elapsed(&self) -> Duration {
+        self.started.elapsed()
+    }
+
+    pub fn checkpoint(
+        &mut self,
+        stage: &str,
+        cancel: &AtomicBool,
+    ) -> Result<GenerationResourceObservation, GenerationCheckpointAbort> {
+        let resource = capture_generation_resource_snapshot();
+        let mapping = if self.mapping_paths.is_empty() {
+            None
+        } else {
+            model_mapping_residency_paths(self.mapping_paths.iter().map(|path| path.as_path()))
+        };
+        let observation = GenerationResourceObservation {
+            stage: stage.to_string(),
+            resource: resource.clone(),
+            mapping_residency: mapping.clone(),
+            native_memory: None,
+        };
+        if cancel.load(Ordering::Relaxed) {
+            return Err(GenerationCheckpointAbort {
+                kind: GenerationCheckpointAbortKind::Cancelled,
+                observation,
+            });
+        }
+        if let Some(limit_ms) = self.timeout_ms {
+            let elapsed_ms = u64::try_from(self.elapsed().as_millis()).unwrap_or(u64::MAX);
+            if elapsed_ms >= limit_ms {
+                return Err(GenerationCheckpointAbort {
+                    kind: GenerationCheckpointAbortKind::Timeout {
+                        elapsed_ms,
+                        limit_ms,
+                    },
+                    observation,
+                });
+            }
+        }
+        let mapping_resident = mapping.as_ref().map(|mapping| mapping.rss_bytes);
+        if let Err(breach) = check_generation_resource_limits(
+            &self.baseline,
+            self.baseline_mapping_resident_bytes,
+            &resource,
+            mapping_resident,
+            &self.limits,
+            stage,
+        ) {
+            return Err(GenerationCheckpointAbort {
+                kind: GenerationCheckpointAbortKind::ResourceLimit(breach),
+                observation,
+            });
+        }
+        Ok(observation)
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GenerationPeakMetrics {
+    pub baseline_anonymous_footprint_bytes: Option<u64>,
+    pub peak_process_rss_bytes: Option<u64>,
+    pub peak_anonymous_rss_bytes: Option<u64>,
+    pub peak_anonymous_footprint_bytes: Option<u64>,
+    pub peak_file_backed_rss_bytes: Option<u64>,
+    pub peak_process_pss_bytes: Option<u64>,
+    pub peak_mapping_resident_bytes: Option<u64>,
+    pub peak_mapping_pss_bytes: Option<u64>,
+    pub min_host_available_bytes: Option<u64>,
+    pub anonymous_growth_bytes: Option<u64>,
+    pub file_backed_resident_growth_bytes: Option<u64>,
+    pub peak_native_model_bytes: Option<u64>,
+    pub peak_native_context_bytes: Option<u64>,
+    pub peak_native_compute_bytes: Option<u64>,
+}
+
+impl GenerationPeakMetrics {
+    pub fn from_execution(
+        baseline: &GenerationResourceSnapshot,
+        baseline_mapping_resident: Option<u64>,
+        resource_observations: &[GenerationResourceObservation],
+        decode_observations: &[GenerationDecodeObservation],
+    ) -> Self {
+        let mut metrics = Self {
+            baseline_anonymous_footprint_bytes: baseline.anonymous_footprint_bytes(),
+            ..Self::default()
+        };
+        for observation in resource_observations {
+            let resource = &observation.resource;
+            metrics.peak_process_rss_bytes =
+                max_opt(metrics.peak_process_rss_bytes, resource.process_vm_rss_bytes);
+            metrics.peak_anonymous_rss_bytes = max_opt(
+                metrics.peak_anonymous_rss_bytes,
+                resource.process_rss_anon_bytes,
+            );
+            metrics.peak_anonymous_footprint_bytes = max_opt(
+                metrics.peak_anonymous_footprint_bytes,
+                resource.anonymous_footprint_bytes(),
+            );
+            metrics.peak_file_backed_rss_bytes = max_opt(
+                metrics.peak_file_backed_rss_bytes,
+                resource.process_rss_file_bytes,
+            );
+            metrics.peak_process_pss_bytes =
+                max_opt(metrics.peak_process_pss_bytes, resource.process_pss_bytes);
+            metrics.min_host_available_bytes = min_opt(
+                metrics.min_host_available_bytes,
+                resource.host_mem_available_bytes,
+            );
+            if let Some(mapping) = observation.mapping_residency.as_ref() {
+                metrics.peak_mapping_resident_bytes =
+                    max_opt(metrics.peak_mapping_resident_bytes, Some(mapping.rss_bytes));
+                metrics.peak_mapping_pss_bytes =
+                    max_opt(metrics.peak_mapping_pss_bytes, Some(mapping.pss_bytes));
+            }
+        }
+        for observation in decode_observations {
+            metrics.peak_process_rss_bytes =
+                max_opt(metrics.peak_process_rss_bytes, observation.process_rss_bytes);
+            metrics.peak_anonymous_rss_bytes =
+                max_opt(metrics.peak_anonymous_rss_bytes, observation.process_anonymous_bytes);
+            metrics.peak_file_backed_rss_bytes =
+                max_opt(metrics.peak_file_backed_rss_bytes, observation.process_rss_file_bytes);
+            metrics.peak_process_pss_bytes =
+                max_opt(metrics.peak_process_pss_bytes, observation.process_pss_bytes);
+            metrics.peak_mapping_resident_bytes =
+                max_opt(metrics.peak_mapping_resident_bytes, observation.mapping_resident_bytes);
+            metrics.peak_mapping_pss_bytes =
+                max_opt(metrics.peak_mapping_pss_bytes, observation.mapping_pss_bytes);
+            metrics.min_host_available_bytes = min_opt(
+                metrics.min_host_available_bytes,
+                observation.host_mem_available_bytes,
+            );
+            metrics.peak_native_model_bytes =
+                max_opt(metrics.peak_native_model_bytes, observation.native_model_bytes);
+            metrics.peak_native_context_bytes =
+                max_opt(metrics.peak_native_context_bytes, observation.native_context_bytes);
+            metrics.peak_native_compute_bytes =
+                max_opt(metrics.peak_native_compute_bytes, observation.native_compute_bytes);
+        }
+        if let (Some(base), Some(peak)) = (
+            metrics.baseline_anonymous_footprint_bytes,
+            metrics.peak_anonymous_footprint_bytes,
+        ) {
+            metrics.anonymous_growth_bytes = Some(peak.saturating_sub(base));
+        }
+        if let (Some(base), Some(peak)) = (baseline_mapping_resident, metrics.peak_mapping_resident_bytes)
+        {
+            metrics.file_backed_resident_growth_bytes = Some(peak.saturating_sub(base));
+        }
+        metrics
+    }
+}
+
+fn max_opt(current: Option<u64>, next: Option<u64>) -> Option<u64> {
+    match (current, next) {
+        (Some(a), Some(b)) => Some(a.max(b)),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    }
+}
+
+fn min_opt(current: Option<u64>, next: Option<u64>) -> Option<u64> {
+    match (current, next) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GenerationObservationErrorKind {
+    EmptyLogits,
+    LogitsLengthMismatch,
+    NonFiniteLogits,
+    InvalidPhase,
+    NonContiguousPosition,
+    NonSequentialStep,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GenerationObservationError {
+    pub kind: GenerationObservationErrorKind,
+    pub detail: String,
+}
+
+/// Validate the critical provider observation invariants before a decode
+/// result is accepted for sampling or reporting. Native memory breakdown gaps
+/// are reported separately as non-fatal limitations.
+pub fn validate_decode_observation(
+    observation: &GenerationDecodeObservation,
+    expected_vocab_len: Option<usize>,
+    expected_step: Option<u32>,
+) -> Result<(), GenerationObservationError> {
+    if observation.logits_len == 0 {
+        return Err(GenerationObservationError {
+            kind: GenerationObservationErrorKind::EmptyLogits,
+            detail: "provider decode returned an empty logits vector".to_string(),
+        });
+    }
+    if let Some(expected) = expected_vocab_len {
+        if expected > 0 && observation.logits_len != expected {
+            return Err(GenerationObservationError {
+                kind: GenerationObservationErrorKind::LogitsLengthMismatch,
+                detail: format!(
+                    "provider logits length {} does not match model vocabulary size {expected}",
+                    observation.logits_len
+                ),
+            });
+        }
+    }
+    if !observation.finite_logits_ok {
+        return Err(GenerationObservationError {
+            kind: GenerationObservationErrorKind::NonFiniteLogits,
+            detail: observation.finite_logits_check.clone(),
+        });
+    }
+    if observation.phase != "prompt" && observation.phase != "continuation" {
+        return Err(GenerationObservationError {
+            kind: GenerationObservationErrorKind::InvalidPhase,
+            detail: format!("unknown decode observation phase '{}'", observation.phase),
+        });
+    }
+    if let Some(step) = expected_step {
+        if observation.step != step {
+            return Err(GenerationObservationError {
+                kind: GenerationObservationErrorKind::NonSequentialStep,
+                detail: format!(
+                    "decode observation step {} is not expected step {step}",
+                    observation.step
+                ),
+            });
+        }
+    }
+    Ok(())
+}
+
+pub fn validate_observation_progression(
+    observations: &[GenerationDecodeObservation],
+    expected_step_start: u32,
+    expected_vocab_len: Option<usize>,
+) -> Result<(), GenerationObservationError> {
+    let mut previous_end: Option<u32> = None;
+    for (index, observation) in observations.iter().enumerate() {
+        let expected_step = expected_step_start.saturating_add(index as u32);
+        validate_decode_observation(observation, expected_vocab_len, Some(expected_step))?;
+        if let Some(previous_end) = previous_end {
+            if observation.start_position != previous_end {
+                return Err(GenerationObservationError {
+                    kind: GenerationObservationErrorKind::NonContiguousPosition,
+                    detail: format!(
+                        "decode observation at step {} starts at position {}, expected {previous_end}",
+                        observation.step, observation.start_position
+                    ),
+                });
+            }
+        }
+        previous_end = Some(
+            observation
+                .start_position
+                .checked_add(observation.tokens_decoded)
+                .ok_or_else(|| GenerationObservationError {
+                    kind: GenerationObservationErrorKind::NonContiguousPosition,
+                    detail: "decode observation position overflow".to_string(),
+                })?,
+        );
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BoundedGenerationReport {
+    pub schema_version: u32,
+    pub input_mode: String,
+    pub max_generated_tokens: u32,
+    pub max_prompt_tokens: Option<u32>,
+    pub timeout_ms: Option<u64>,
+    pub stop_tokens: Vec<u32>,
+    pub requested_resource_limits: GenerationResourceLimits,
+    pub effective_resource_limits: GenerationResourceLimits,
+    pub prompt_tokens: Option<Vec<u32>>,
+    pub prompt_encoding_error: Option<String>,
+    pub outcome: GenerationOutcome,
+    pub stop_reason: GenerationStopReason,
+    pub stop_detail: Option<String>,
+    pub error: Option<String>,
+    pub successful: bool,
+    pub generation: Option<crate::inference_service::GenerationReport>,
+    /// Partial generated token IDs and text for non-completed outcomes.
+    #[serde(default)]
+    pub partial_token_ids: Vec<u32>,
+    #[serde(default)]
+    pub partial_text: Option<String>,
+    pub observations: Vec<GenerationDecodeObservation>,
+    pub resource_observations: Vec<GenerationResourceObservation>,
+    pub observation_errors: Vec<String>,
+    /// Non-fatal execution fallbacks (for example prefix KV trim refusal
+    /// followed by clear-KV full re-prefill). Warnings are explicit and do not
+    /// hide provider limitations.
+    #[serde(default)]
+    pub warnings: Vec<String>,
+    pub prompt_tokens_decoded: u32,
+    pub continuation_tokens_decoded: u32,
+    pub prefix_reused_tokens: u64,
+    pub peaks: GenerationPeakMetrics,
+    pub state_before: crate::inference_service::ServiceState,
+    pub state_after: crate::inference_service::ServiceState,
+    pub context_disposition: GenerationContextDisposition,
+}
+
+impl BoundedGenerationReport {
+    pub fn new(
+        request: &BoundedGenerationRequest,
+        state_before: crate::inference_service::ServiceState,
+        effective_resource_limits: GenerationResourceLimits,
+    ) -> Self {
+        Self {
+            schema_version: BOUNDED_GENERATION_SCHEMA_VERSION,
+            input_mode: if request.is_text_prompt() {
+                "text_prompt_streaming".to_string()
+            } else {
+                "explicit_tokens".to_string()
+            },
+            max_generated_tokens: request.max_generated_tokens,
+            max_prompt_tokens: request.max_prompt_tokens,
+            timeout_ms: request.timeout_ms,
+            stop_tokens: request.stop_tokens.clone(),
+            requested_resource_limits: request.resource_limits.clone(),
+            effective_resource_limits,
+            prompt_tokens: None,
+            prompt_encoding_error: None,
+            outcome: GenerationOutcome::Failed,
+            stop_reason: GenerationStopReason::OtherError,
+            stop_detail: None,
+            error: None,
+            successful: false,
+            generation: None,
+            partial_token_ids: Vec::new(),
+            partial_text: None,
+            observations: Vec::new(),
+            resource_observations: Vec::new(),
+            observation_errors: Vec::new(),
+            warnings: Vec::new(),
+            prompt_tokens_decoded: 0,
+            continuation_tokens_decoded: 0,
+            prefix_reused_tokens: 0,
+            peaks: GenerationPeakMetrics::default(),
+            state_before,
+            state_after: state_before,
+            context_disposition: GenerationContextDisposition::Unchanged,
+        }
+    }
+
+    pub fn failed_observations_are_accepted(&self) -> bool {
+        self.observation_errors.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn obs(step: u32, phase: &str, start: u32, len: usize) -> GenerationDecodeObservation {
+        GenerationDecodeObservation {
+            schema_version: BOUNDED_GENERATION_SCHEMA_VERSION,
+            step,
+            phase: phase.to_string(),
+            tokens_decoded: 1,
+            start_position: start,
+            elapsed_ns: 1,
+            logits_len: len,
+            logits_copy_bytes: (len as u64) * 4,
+            finite_logits_ok: true,
+            finite_logits_check: "passed".to_string(),
+            argmax_token: Some(0),
+            logits_checksum_fnv1a64: "0000000000000000".to_string(),
+            logits_min: Some(0.0),
+            logits_max: Some(1.0),
+            process_rss_bytes: None,
+            process_pss_bytes: None,
+            process_anonymous_bytes: None,
+            native_model_bytes: None,
+            native_context_bytes: None,
+            native_compute_bytes: None,
+            process_rss_file_bytes: None,
+            process_swap_bytes: None,
+            host_mem_available_bytes: None,
+            mapping_resident_bytes: None,
+            mapping_pss_bytes: None,
+            mapping_mapped_bytes: None,
+        }
+    }
+
+    #[test]
+    fn request_and_limit_validation_rejects_invalid_bounds() {
+        let valid = BoundedGenerationRequest {
+            prompt: Some("hello".to_string()),
+            prompt_tokens: None,
+            max_generated_tokens: 4,
+            max_prompt_tokens: Some(8),
+            temperature: 0.0,
+            top_k: None,
+            top_p: None,
+            stop_tokens: vec![2],
+            timeout_ms: Some(1000),
+            resource_limits: GenerationResourceLimits {
+                min_host_available_bytes: Some(1),
+                max_anonymous_bytes: Some(2),
+                max_anonymous_growth_bytes: Some(3),
+                max_file_backed_resident_bytes: Some(4),
+                max_file_backed_growth_bytes: Some(5),
+            },
+        };
+        assert!(valid.validate().is_ok());
+        let mut bad = valid.clone();
+        bad.max_generated_tokens = 0;
+        assert!(bad.validate().is_err());
+        let mut bad = valid.clone();
+        bad.prompt_tokens = Some(vec![1]);
+        assert!(bad.validate().is_err());
+        let mut bad = valid.clone();
+        bad.temperature = f32::NAN;
+        assert!(bad.validate().is_err());
+        let mut bad = valid.clone();
+        bad.top_p = Some(0.0);
+        assert!(bad.validate().is_err());
+        let mut bad = valid.clone();
+        bad.timeout_ms = Some(0);
+        assert!(bad.validate().is_err());
+        let mut bad = valid;
+        bad.resource_limits.max_anonymous_bytes = Some(0);
+        assert!(bad.validate().is_err());
+    }
+
+    #[test]
+    fn resource_limits_keep_anonymous_and_file_backed_separate() {
+        let baseline = GenerationResourceSnapshot {
+            host_mem_available_bytes: Some(2_000),
+            process_rss_anon_bytes: Some(100),
+            process_swap_bytes: Some(50),
+            process_rss_file_bytes: Some(20_000),
+            ..Default::default()
+        };
+        let limits = GenerationResourceLimits {
+            min_host_available_bytes: Some(1_000),
+            max_anonymous_bytes: Some(200),
+            max_anonymous_growth_bytes: Some(40),
+            max_file_backed_resident_bytes: Some(10_000),
+            max_file_backed_growth_bytes: None,
+        };
+        // Anonymous footprint 150 is within 200; mapping resident can be
+        // 5,000 even though it is far larger than the anonymous allowance.
+        assert!(check_generation_resource_limits(
+            &baseline,
+            Some(0),
+            &baseline,
+            Some(5_000),
+            &limits,
+            "ok"
+        )
+        .is_ok());
+
+        let mut low_host = baseline.clone();
+        low_host.host_mem_available_bytes = Some(999);
+        assert_eq!(
+            check_generation_resource_limits(&baseline, Some(0), &low_host, Some(0), &limits, "host")
+                .unwrap_err()
+                .kind,
+            GenerationResourceLimitBreachKind::HostAvailable
+        );
+
+        let mut anon_growth = baseline.clone();
+        anon_growth.process_rss_anon_bytes = Some(141); // footprint 191, growth 41
+        assert_eq!(
+            check_generation_resource_limits(
+                &baseline,
+                Some(0),
+                &anon_growth,
+                Some(0),
+                &limits,
+                "anon"
+            )
+            .unwrap_err()
+            .kind,
+            GenerationResourceLimitBreachKind::AnonymousGrowth
+        );
+
+        assert_eq!(
+            check_generation_resource_limits(
+                &baseline,
+                Some(0),
+                &baseline,
+                Some(10_001),
+                &limits,
+                "file"
+            )
+            .unwrap_err()
+            .kind,
+            GenerationResourceLimitBreachKind::FileBackedResidentAbsolute
+        );
+
+        let file_limits = GenerationResourceLimits {
+            max_file_backed_growth_bytes: Some(499),
+            ..Default::default()
+        };
+        assert_eq!(
+            check_generation_resource_limits(
+                &baseline,
+                Some(100),
+                &baseline,
+                Some(600),
+                &file_limits,
+                "file-growth"
+            )
+            .unwrap_err()
+            .kind,
+            GenerationResourceLimitBreachKind::FileBackedResidentGrowth
+        );
+    }
+
+    #[test]
+    fn monitor_checks_cancel_timeout_and_records_observation() {
+        let baseline = GenerationResourceSnapshot {
+            host_mem_available_bytes: Some(1_000),
+            process_rss_anon_bytes: Some(100),
+            ..Default::default()
+        };
+        let limits = GenerationResourceLimits::default();
+        let mut monitor = GenerationExecutionMonitor::new(
+            limits.clone(),
+            baseline.clone(),
+            Some(0),
+            Vec::new(),
+            Some(60_000),
+        );
+        let cancel = AtomicBool::new(false);
+        let observation = monitor.checkpoint("step", &cancel).expect("checkpoint");
+        assert_eq!(observation.stage, "step");
+
+        let cancel = AtomicBool::new(true);
+        let abort = monitor.checkpoint("cancelled", &cancel).unwrap_err();
+        assert_eq!(abort.stop_reason(), GenerationStopReason::Cancelled);
+        assert_eq!(abort.outcome(), GenerationOutcome::Cancelled);
+
+        let mut expired = GenerationExecutionMonitor::new(
+            limits,
+            baseline,
+            Some(0),
+            Vec::new(),
+            Some(1),
+        );
+        std::thread::sleep(Duration::from_millis(2));
+        let abort = expired
+            .checkpoint("expired", &AtomicBool::new(false))
+            .unwrap_err();
+        assert_eq!(abort.stop_reason(), GenerationStopReason::Timeout);
+    }
+
+    #[test]
+    fn observation_validation_rejects_malformed_provider_sequences() {
+        let empty = obs(1, "prompt", 0, 0);
+        assert_eq!(
+            validate_decode_observation(&empty, Some(10), Some(1))
+                .unwrap_err()
+                .kind,
+            GenerationObservationErrorKind::EmptyLogits
+        );
+        let bad_vocab = obs(1, "prompt", 0, 9);
+        assert_eq!(
+            validate_decode_observation(&bad_vocab, Some(10), Some(1))
+                .unwrap_err()
+                .kind,
+            GenerationObservationErrorKind::LogitsLengthMismatch
+        );
+        let mut nonfinite = obs(1, "prompt", 0, 10);
+        nonfinite.finite_logits_ok = false;
+        nonfinite.finite_logits_check = "logits contain NaN at index 0".to_string();
+        assert_eq!(
+            validate_decode_observation(&nonfinite, Some(10), Some(1))
+                .unwrap_err()
+                .kind,
+            GenerationObservationErrorKind::NonFiniteLogits
+        );
+        let bad_sequence = vec![obs(1, "prompt", 0, 10), obs(2, "continuation", 2, 10)];
+        assert_eq!(
+            validate_observation_progression(&bad_sequence, 1, Some(10))
+                .unwrap_err()
+                .kind,
+            GenerationObservationErrorKind::NonContiguousPosition
+        );
+        let good_sequence = vec![obs(1, "prompt", 0, 10), obs(2, "continuation", 1, 10)];
+        assert!(validate_observation_progression(&good_sequence, 1, Some(10)).is_ok());
+    }
+
+    #[test]
+    fn peak_metrics_preserve_anonymous_and_file_backed_separation() {
+        let baseline = GenerationResourceSnapshot {
+            process_rss_anon_bytes: Some(100),
+            process_swap_bytes: Some(10),
+            process_rss_file_bytes: Some(1_000),
+            host_mem_available_bytes: Some(5_000),
+            ..Default::default()
+        };
+        let observations = vec![
+            GenerationResourceObservation {
+                stage: "before".to_string(),
+                resource: baseline.clone(),
+                mapping_residency: Some(MappingResidency {
+                    mapping_count: 1,
+                    mapped_bytes: 1_000_000,
+                    rss_bytes: 0,
+                    pss_bytes: 0,
+                    ..Default::default()
+                }),
+                native_memory: None,
+            },
+            GenerationResourceObservation {
+                stage: "after".to_string(),
+                resource: GenerationResourceSnapshot {
+                    process_rss_anon_bytes: Some(120),
+                    process_swap_bytes: Some(30),
+                    process_rss_file_bytes: Some(9_000),
+                    host_mem_available_bytes: Some(4_000),
+                    ..Default::default()
+                },
+                mapping_residency: Some(MappingResidency {
+                    mapping_count: 1,
+                    mapped_bytes: 1_000_000,
+                    rss_bytes: 8_000,
+                    pss_bytes: 7_000,
+                    ..Default::default()
+                }),
+                native_memory: None,
+            },
+        ];
+        let metrics = GenerationPeakMetrics::from_execution(&baseline, Some(0), &observations, &[]);
+        assert_eq!(metrics.peak_anonymous_rss_bytes, Some(120));
+        assert_eq!(metrics.peak_anonymous_footprint_bytes, Some(150));
+        assert_eq!(metrics.anonymous_growth_bytes, Some(40));
+        assert_eq!(metrics.peak_file_backed_rss_bytes, Some(9_000));
+        assert_eq!(metrics.peak_mapping_resident_bytes, Some(8_000));
+        assert_eq!(metrics.min_host_available_bytes, Some(4_000));
+    }
+}
