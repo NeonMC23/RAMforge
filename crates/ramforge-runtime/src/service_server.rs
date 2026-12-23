@@ -124,6 +124,17 @@ pub fn serve_stdio(mut service: InferenceService) -> Result<(), ServiceServerErr
                     "status": service.status(),
                 }),
             )?,
+            "bounded_cpu" => write_event(
+                &mut output,
+                serde_json::json!({
+                    "id": id,
+                    "event": "result",
+                    "contract": service.bounded_cpu_service_contract(),
+                    "admission": service.bounded_cpu_admission(),
+                    "residency": service.bounded_cpu_residency(),
+                    "last_unload_report": service.last_unload_report(),
+                }),
+            )?,
             "memory" => match service.memory_observability() {
                 Ok(observability) => write_event(
                     &mut output,
@@ -245,6 +256,7 @@ pub fn serve_stdio(mut service: InferenceService) -> Result<(), ServiceServerErr
                         "id": id,
                         "event": "result",
                         "status": service.status(),
+                        "unload_report": service.last_unload_report(),
                     }),
                 )?;
             }

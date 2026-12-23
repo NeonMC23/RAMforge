@@ -62,6 +62,95 @@ impl BoundedCpuPolicy {
     }
 }
 
+/// Validate that a runtime plan may use the generic bounded CPU inference
+/// path. Decisions come from the architecture descriptor, model metadata
+/// validator and attached policy; no model name or target fingerprint bypass
+/// is consulted.
+pub fn validate_bounded_cpu_inference_plan(
+    plan: &RuntimePlan,
+    policy: Option<&BoundedCpuPolicy>,
+) -> Result<(), String> {
+    plan.validate()?;
+    let policy = policy.ok_or_else(|| {
+        "bounded CPU inference requires an attached BoundedCpuPolicy (serve --bounded-cpu or InferenceService::with_bounded_cpu)".to_string()
+    })?;
+    policy.validate()?;
+    let architecture = plan.architecture.as_ref().ok_or_else(|| {
+        "bounded CPU inference requires full architecture metadata in the runtime plan".to_string()
+    })?;
+    let architecture_name = architecture.architecture.as_deref().ok_or_else(|| {
+        "bounded CPU inference requires general.architecture metadata in the runtime plan"
+            .to_string()
+    })?;
+    crate::support::ensure_bounded_cpu_inference_supported(architecture_name)?;
+    let capability = crate::support::architecture_capability(architecture_name).ok_or_else(|| {
+        format!("architecture '{architecture_name}' is not registered in RAMforge's capability registry")
+    })?;
+    if !capability.metadata_validation.is_supported()
+        || !capability.forgecore_model_load.is_supported()
+        || !capability.forgecore_context.is_supported()
+        || !capability.forgecore_tokenizer.is_supported()
+    {
+        return Err(format!(
+            "bounded CPU inference requires validated metadata/model-load/context/tokenizer stages for architecture '{architecture_name}'"
+        ));
+    }
+    match crate::kv_intel::architecture::HybridStateLayout::from_architecture(architecture) {
+        Ok(Some(_)) => {}
+        Ok(None) => {}
+        Err(reason) => {
+            return Err(format!(
+                "bounded CPU inference rejected by architecture metadata validation: {reason}"
+            ))
+        }
+    }
+    let effective = &plan.effective;
+    if effective.execution_mode != ExecutionMode::Cpu
+        || effective.backend != "cpu"
+        || effective.device_id != "cpu"
+        || effective.gpu_layers != 0
+    {
+        return Err(
+            "bounded CPU inference requires CPU-only placement with zero GPU layers".to_string(),
+        );
+    }
+    if effective.load_mode != "mmap-no-prefetch" || effective.weight_repacking {
+        return Err(
+            "bounded CPU inference requires mmap-no-prefetch and CPU repacking disabled"
+                .to_string(),
+        );
+    }
+    if effective.offload_kqv || effective.op_offload {
+        return Err(
+            "bounded CPU inference requires offload_kqv=false and op_offload=false".to_string(),
+        );
+    }
+    if effective.sequence_max != 1 || effective.kv_unified {
+        return Err(format!(
+            "bounded CPU inference requires single-sequence non-unified KV (sequence_max=1, kv_unified=false); got sequence_max={} kv_unified={}",
+            effective.sequence_max, effective.kv_unified
+        ));
+    }
+    if effective.batch_tokens != 1 || effective.ubatch_tokens != 1 {
+        return Err(format!(
+            "bounded CPU inference requires batch_tokens=1 and ubatch_tokens=1; got batch={} ubatch={}",
+            effective.batch_tokens, effective.ubatch_tokens
+        ));
+    }
+    if effective.context_tokens > policy.max_context_tokens
+        || effective.sequence_max > policy.max_sequences
+    {
+        return Err(format!(
+            "bounded CPU plan exceeds policy limits: context={} max_context_tokens={} sequence_max={} max_sequences={}",
+            effective.context_tokens,
+            policy.max_context_tokens,
+            effective.sequence_max,
+            policy.max_sequences
+        ));
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BoundedCpuRequest {
     pub context_tokens: u32,

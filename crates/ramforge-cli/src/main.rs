@@ -12450,13 +12450,14 @@ fn print_sim_comparison(
 
 fn output_support() {
     use ramforge_runtime::support::{
-        execution_architectures, forgecore_execution_architectures, ARCHITECTURES, QUANTIZATIONS,
+        bounded_cpu_execution_architectures, execution_architectures,
+        forgecore_execution_architectures, ARCHITECTURES, QUANTIZATIONS,
     };
 
     println!("RAMforge capability registry");
     println!("Architecture support:");
     println!(
-        "  {:<10} {:<7} {:<7} {:<7} {:<7} {:<7} {:<9} {:<8} {:<14} Tokenizer",
+        "  {:<10} {:<7} {:<7} {:<7} {:<7} {:<7} {:<9} {:<8} {:<14} {:<11} Tokenizer",
         "Architecture",
         "Inspect",
         "Plan",
@@ -12465,11 +12466,12 @@ fn output_support() {
         "Context",
         "Tokenizer",
         "Legacy",
-        "ForgeCore inf"
+        "ForgeCore inf",
+        "BoundedCPU"
     );
     for capability in ARCHITECTURES {
         println!(
-            "  {:<10} {:<7} {:<7} {:<7} {:<7} {:<7} {:<9} {:<8} {:<14} {}",
+            "  {:<10} {:<7} {:<7} {:<7} {:<7} {:<7} {:<9} {:<8} {:<14} {:<11} {}",
             capability.name,
             yes_no(capability.inspect),
             yes_no(capability.plan),
@@ -12479,6 +12481,7 @@ fn output_support() {
             capability.forgecore_tokenizer.label(),
             capability.legacy_run.label(),
             capability.forgecore_run.label(),
+            capability.forgecore_bounded_cpu_run.label(),
             capability.tokenizer
         );
         println!("    {}", capability.notes);
@@ -12491,6 +12494,10 @@ fn output_support() {
     println!(
         "  Validated forgeCORE/libllama architectures: [{}]",
         forgecore_execution_architectures().join(", ")
+    );
+    println!(
+        "  Validated bounded CPU inference architectures: [{}]",
+        bounded_cpu_execution_architectures().join(", ")
     );
     println!();
     println!("Quantization support (RAMforge legacy executor):");
@@ -13931,11 +13938,12 @@ fn output_human(model: &GgufModel, max_tensors: usize, model_set: Option<&GgufMo
     println!("  Architecture: {}", architecture);
     if let Some(capability) = ramforge_runtime::support::architecture_capability(architecture) {
         println!(
-            "  Architecture support: inspect={} plan={} legacy-run={} forgecore-run={} ({})",
+            "  Architecture support: inspect={} plan={} legacy-run={} forgecore-run={} bounded-cpu-run={} ({})",
             yes_no(capability.inspect),
             yes_no(capability.plan),
             capability.legacy_run.label(),
             capability.forgecore_run.label(),
+            capability.forgecore_bounded_cpu_run.label(),
             capability.notes
         );
     } else {
@@ -13963,13 +13971,14 @@ fn output_human(model: &GgufModel, max_tensors: usize, model_set: Option<&GgufMo
         yes_no(capability.forgecore.model_preflight_available),
     );
     println!(
-        "  Runtime stages: metadata_validation={} forgecore_model_load={} forgecore_context={} tokenizer={} legacy_inference={} forgecore_inference={} tokenizer_kind={}",
+        "  Runtime stages: metadata_validation={} forgecore_model_load={} forgecore_context={} tokenizer={} legacy_inference={} forgecore_inference={} bounded_cpu_inference={} tokenizer_kind={}",
         yes_no(capability.stages.metadata_validation),
         yes_no(capability.stages.forgecore_model_load_eligible),
         yes_no(capability.stages.forgecore_context_construction_eligible),
         yes_no(capability.stages.tokenizer_available),
         yes_no(capability.stages.legacy_inference_execution_supported),
         yes_no(capability.stages.forgecore_inference_execution_supported),
+        yes_no(capability.stages.bounded_cpu_inference_execution_supported),
         capability.stages.tokenizer_kind.as_deref().unwrap_or("unknown"),
     );
     for reason in &capability.stages.metadata_validation_reasons {
@@ -14204,13 +14213,14 @@ fn output_plan_human(plan: &ramforge_runtime::plan::PlanResult, model: &GgufMode
         yes_no(capability.forgecore.model_preflight_available),
     );
     println!(
-        "  Runtime stages: metadata_validation={} forgecore_model_load={} forgecore_context={} tokenizer={} legacy_inference={} forgecore_inference={} tokenizer_kind={}",
+        "  Runtime stages: metadata_validation={} forgecore_model_load={} forgecore_context={} tokenizer={} legacy_inference={} forgecore_inference={} bounded_cpu_inference={} tokenizer_kind={}",
         yes_no(capability.stages.metadata_validation),
         yes_no(capability.stages.forgecore_model_load_eligible),
         yes_no(capability.stages.forgecore_context_construction_eligible),
         yes_no(capability.stages.tokenizer_available),
         yes_no(capability.stages.legacy_inference_execution_supported),
         yes_no(capability.stages.forgecore_inference_execution_supported),
+        yes_no(capability.stages.bounded_cpu_inference_execution_supported),
         capability.stages.tokenizer_kind.as_deref().unwrap_or("unknown"),
     );
     for reason in &capability.stages.metadata_validation_reasons {
@@ -14438,6 +14448,7 @@ fn output_json(
         "execution_supported": execution_supported,
         "execution_supported_scope": "legacy-ramforge-executor",
         "forgecore_execution_supported": model_support.is_forgecore_supported(),
+        "bounded_cpu_execution_supported": model_support.is_bounded_cpu_supported(),
         "unsupported_tensor_formats": model_support.unsupported_tensor_formats,
         "capability_assessment": capability_assessment,
         "tensor_storage": {
@@ -14522,6 +14533,7 @@ fn output_plan_json(
             "execution_supported": execution_supported,
             "execution_supported_scope": "legacy-ramforge-executor",
             "forgecore_execution_supported": model_support.is_forgecore_supported(),
+            "bounded_cpu_execution_supported": model_support.is_bounded_cpu_supported(),
             "unsupported_tensor_formats": model_support.unsupported_tensor_formats,
             "capability_assessment": capability_assessment,
         },

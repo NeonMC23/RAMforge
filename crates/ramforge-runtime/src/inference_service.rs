@@ -145,6 +145,12 @@ pub struct ServiceCapabilities {
     pub inference_execution_reason: Option<String>,
     #[serde(default)]
     pub tokenizer_contract: Option<String>,
+    /// Bounded CPU inference execution is available for this plan under the
+    /// attached BoundedCpuPolicy contract (CPU-only, file-backed, greedy).
+    #[serde(default)]
+    pub bounded_cpu_inference_supported: bool,
+    #[serde(default)]
+    pub bounded_cpu_inference_reason: Option<String>,
     /// Explicit target-scoped N3 experiment authorization active on this
     /// service; distinct from general inference capability.
     #[serde(default)]
@@ -154,11 +160,18 @@ pub struct ServiceCapabilities {
 
 impl ServiceCapabilities {
     pub fn for_plan(plan: &RuntimePlan) -> Self {
+        Self::for_plan_with_bounded_policy(plan, None)
+    }
+
+    pub fn for_plan_with_bounded_policy(
+        plan: &RuntimePlan,
+        bounded_cpu_policy: Option<&BoundedCpuPolicy>,
+    ) -> Self {
         let architecture = plan
             .architecture
             .as_ref()
             .and_then(|architecture| architecture.architecture.as_deref());
-        let (inference_execution_supported, inference_execution_reason) = match architecture {
+        let (general_supported, general_reason) = match architecture {
             Some(name) => match crate::support::ensure_forgecore_inference_supported(name) {
                 Ok(()) => (true, None),
                 Err(reason) => (false, Some(reason)),
@@ -170,6 +183,16 @@ impl ServiceCapabilities {
                         .to_string(),
                 ),
             ),
+        };
+        let bounded_result =
+            crate::bounded_cpu::validate_bounded_cpu_inference_plan(plan, bounded_cpu_policy);
+        let bounded_cpu_inference_supported = bounded_result.is_ok();
+        let bounded_cpu_inference_reason = bounded_result.err();
+        let inference_execution_supported = general_supported || bounded_cpu_inference_supported;
+        let inference_execution_reason = if inference_execution_supported {
+            None
+        } else {
+            general_reason
         };
         let tokenizer_contract = architecture
             .and_then(crate::support::architecture_capability)
@@ -219,6 +242,8 @@ impl ServiceCapabilities {
             inference_execution_supported,
             inference_execution_reason,
             tokenizer_contract,
+            bounded_cpu_inference_supported,
+            bounded_cpu_inference_reason,
             n3_experiment_authorization: None,
             notes: {
                 let mut notes = Vec::new();
@@ -227,6 +252,12 @@ impl ServiceCapabilities {
                         "One session at a time; cancellation is checked between token decodes."
                             .to_string(),
                     );
+                    if bounded_cpu_inference_supported && !general_supported {
+                        notes.push(
+                            "Inference execution is available only through the attached bounded CPU contract: CPU-only, mmap-no-prefetch, no repacking, single sequence, greedy requests and measured host-memory admission; general/GPU execution remains unavailable."
+                                .to_string(),
+                        );
+                    }
                 } else {
                     notes.push(
                         "Inference/decode/generation entry points are unavailable for this architecture; model load, context construction, tokenizer and lifecycle stages remain available at their own scope."
@@ -1577,7 +1608,10 @@ impl InferenceService {
     }
 
     pub fn capabilities(&self) -> ServiceCapabilities {
-        let mut capabilities = ServiceCapabilities::for_plan(&self.plan);
+        let mut capabilities = ServiceCapabilities::for_plan_with_bounded_policy(
+            &self.plan,
+            self.bounded_cpu_policy.as_ref(),
+        );
         capabilities.n3_experiment_authorization = self.n3_experiment_authorization.clone();
         if let Some(authorization) = self.n3_experiment_authorization.as_ref() {
             capabilities.notes.insert(
@@ -1695,51 +1729,100 @@ impl InferenceService {
         match crate::support::ensure_forgecore_inference_supported(architecture) {
             Ok(()) => Ok(()),
             Err(general_error) => {
-                let Some(authorization) = self.n3_experiment_authorization.as_ref() else {
-                    return Err(ServiceError::UnsupportedExecution(general_error));
-                };
-                crate::n3_experiment::validate_n3_activation(
-                    &self.plan,
-                    self.bounded_cpu_policy.as_ref(),
-                    authorization,
-                )
-                .map_err(ServiceError::UnsupportedExecution)?;
-                if authorization.input_mode != mode {
-                    return Err(ServiceError::UnsupportedExecution(format!(
-                        "N3 bounded experiment authorization input mode is {}, requested {}",
-                        authorization.input_mode.label(),
-                        mode.label()
-                    )));
-                }
-                if options.max_tokens == 0
-                    || options.max_tokens > authorization.max_generated_tokens
-                {
-                    return Err(ServiceError::Configuration(format!(
-                        "N3 bounded experiment allows at most {} generated tokens per request; requested {}",
-                        authorization.max_generated_tokens, options.max_tokens
-                    )));
-                }
-                if options.temperature != 0.0
-                    || !options.temperature.is_finite()
-                    || options.top_k.is_some()
-                    || options.top_p.is_some()
-                {
-                    return Err(ServiceError::Configuration(
-                        "N3 bounded experiment is greedy-only: temperature must be 0 and top-k/top-p unset"
-                            .to_string(),
-                    ));
-                }
-                if let Some(count) = prompt_token_count {
-                    if count == 0 || count > authorization.max_prompt_tokens as usize {
-                        return Err(ServiceError::Configuration(format!(
-                            "N3 bounded experiment prompt has {} tokens; authorization limit is 1..={}",
-                            count, authorization.max_prompt_tokens
+                if let Some(authorization) = self.n3_experiment_authorization.as_ref() {
+                    crate::n3_experiment::validate_n3_activation(
+                        &self.plan,
+                        self.bounded_cpu_policy.as_ref(),
+                        authorization,
+                    )
+                    .map_err(ServiceError::UnsupportedExecution)?;
+                    if authorization.input_mode != mode {
+                        return Err(ServiceError::UnsupportedExecution(format!(
+                            "N3 bounded experiment authorization input mode is {}, requested {}",
+                            authorization.input_mode.label(),
+                            mode.label()
                         )));
                     }
+                    if options.max_tokens == 0
+                        || options.max_tokens > authorization.max_generated_tokens
+                    {
+                        return Err(ServiceError::Configuration(format!(
+                            "N3 bounded experiment allows at most {} generated tokens per request; requested {}",
+                            authorization.max_generated_tokens, options.max_tokens
+                        )));
+                    }
+                    if options.temperature != 0.0
+                        || !options.temperature.is_finite()
+                        || options.top_k.is_some()
+                        || options.top_p.is_some()
+                    {
+                        return Err(ServiceError::Configuration(
+                            "N3 bounded experiment is greedy-only: temperature must be 0 and top-k/top-p unset"
+                                .to_string(),
+                        ));
+                    }
+                    if let Some(count) = prompt_token_count {
+                        if count == 0 || count > authorization.max_prompt_tokens as usize {
+                            return Err(ServiceError::Configuration(format!(
+                                "N3 bounded experiment prompt has {} tokens; authorization limit is 1..={}",
+                                count, authorization.max_prompt_tokens
+                            )));
+                        }
+                    }
+                    return Ok(());
                 }
-                Ok(())
+                self.validate_bounded_cpu_generation(options, prompt_token_count)
+                    .map_err(|error| match error {
+                        ServiceError::UnsupportedExecution(reason) => {
+                            ServiceError::UnsupportedExecution(format!(
+                                "{general_error}; bounded CPU inference: {reason}"
+                            ))
+                        }
+                        other => other,
+                    })
             }
         }
+    }
+
+    fn validate_bounded_cpu_generation(
+        &self,
+        options: &GenerationOptions,
+        prompt_token_count: Option<usize>,
+    ) -> Result<(), ServiceError> {
+        crate::bounded_cpu::validate_bounded_cpu_inference_plan(
+            &self.plan,
+            self.bounded_cpu_policy.as_ref(),
+        )
+        .map_err(ServiceError::UnsupportedExecution)?;
+        if options.max_tokens == 0 {
+            return Err(ServiceError::Configuration(
+                "bounded CPU inference requires max_tokens greater than zero".to_string(),
+            ));
+        }
+        if options.temperature != 0.0
+            || !options.temperature.is_finite()
+            || options.top_k.is_some()
+            || options.top_p.is_some()
+        {
+            return Err(ServiceError::Configuration(
+                "bounded CPU inference is greedy-only: temperature must be 0 and top-k/top-p unset"
+                    .to_string(),
+            ));
+        }
+        if let Some(count) = prompt_token_count {
+            if count == 0 {
+                return Err(ServiceError::Configuration(
+                    "bounded CPU inference prompt must contain at least one token".to_string(),
+                ));
+            }
+            if count >= self.plan.effective.context_tokens as usize {
+                return Err(ServiceError::Configuration(format!(
+                    "bounded CPU inference prompt has {} tokens but planned context is {}",
+                    count, self.plan.effective.context_tokens
+                )));
+            }
+        }
+        Ok(())
     }
 
     /// Reject execution entry points when the resolved architecture is not
@@ -1795,7 +1878,7 @@ impl InferenceService {
                 .is_some_and(|entry| entry.metadata_validation.is_supported()),
             None => false,
         };
-        let (inference_execution_supported, inference_execution_reason) = match architecture.as_deref() {
+        let (general_supported, general_reason) = match architecture.as_deref() {
             Some(name) => match crate::support::ensure_forgecore_inference_supported(name) {
                 Ok(()) => (true, None),
                 Err(reason) => (false, Some(reason)),
@@ -1808,11 +1891,24 @@ impl InferenceService {
                 ),
             ),
         };
+        let bounded_result = crate::bounded_cpu::validate_bounded_cpu_inference_plan(
+            &self.plan,
+            self.bounded_cpu_policy.as_ref(),
+        );
+        let bounded_cpu_inference_supported = bounded_result.is_ok();
+        let inference_execution_supported = general_supported || bounded_cpu_inference_supported;
+        let inference_execution_reason = if inference_execution_supported {
+            None
+        } else {
+            general_reason
+        };
         let tokenizer_contract = capability.map(|entry| entry.tokenizer.to_string());
         let tokenizer_available = capability
             .is_some_and(|entry| entry.forgecore_tokenizer.is_supported());
-        let capacity_stage = if inference_execution_supported {
+        let capacity_stage = if general_supported {
             "inference-execution-validated".to_string()
+        } else if bounded_cpu_inference_supported {
+            "bounded-cpu-inference-validated (greedy/single-sequence/file-backed)".to_string()
         } else if tokenizer_available {
             "metadata/load/context/tokenizer-validated; inference-execution-not-validated".to_string()
         } else if metadata_validation {
@@ -1824,8 +1920,18 @@ impl InferenceService {
             "CPU-only bounded contract: zero GPU layers, CPU device, mmap-no-prefetch, CPU repacking disabled, single sequence".to_string(),
             "model load/context/tokenizer availability does not imply inference/decode support".to_string(),
             "decode-time buffer delta, per-step logits copies and sampler workspace are unmeasured; admission compute/runtime allowances are static planning estimates, not decode measurements".to_string(),
-            "safe stop: reject on admission/effective-config/residency failure; during authorized N3, stop on any resource guard breach, non-finite logits, decoder/error failure or incomplete cleanup".to_string(),
+            "safe stop: reject on admission/effective-config/residency failure; during bounded CPU/N3 execution, stop on resource guard breach, non-finite logits, decoder/error failure or incomplete cleanup".to_string(),
         ];
+        if bounded_cpu_inference_supported && !general_supported {
+            notes.push(
+                "bounded CPU inference fallback is available only with an attached BoundedCpuPolicy: CPU-only, mmap-no-prefetch, no repack, single sequence, batch=1, greedy requests; general/GPU inference is not promoted".to_string(),
+            );
+        }
+        if let Some(reason) = bounded_result.err() {
+            if !general_supported && !bounded_cpu_inference_supported {
+                notes.push(format!("bounded CPU inference unavailable: {reason}"));
+            }
+        }
         if let Some(policy) = self.bounded_cpu_policy.as_ref() {
             notes.push(format!(
                 "bounded policy: max_context_tokens={} max_sequences={} max_host_utilization_bps={} safety_headroom_bytes={}",
@@ -1864,7 +1970,7 @@ impl InferenceService {
             tokenizer_contract: tokenizer_contract.clone(),
             tokenizer_available,
             explicit_token_input_available: true,
-            text_prompt_input_requires_validated_inference: true,
+            text_prompt_input_requires_validated_inference: !inference_execution_supported,
             cooperative_cancellation_available: inference_execution_supported,
             notes,
         }
@@ -9799,15 +9905,38 @@ mod tests {
             Err(ServiceError::Configuration(_))
         ));
 
-        // Missing authorization fails closed; supported architectures are
-        // unaffected and still pass the general gate.
+        // Missing N3 authorization falls back to the generic bounded CPU
+        // contract when the plan and attached policy are valid; non-greedy
+        // shapes still fail closed and general/multi-sequence entry points
+        // remain unavailable.
         let no_auth = n3_service();
+        assert!(no_auth
+            .generation_gate(
+                N3ExperimentInputMode::ExplicitTokens,
+                Some(1),
+                &explicit_options
+            )
+            .is_ok());
+        assert!(no_auth.n3_experiment_authorization().is_none());
+        let capabilities = no_auth.capabilities();
+        assert!(capabilities.inference_execution_supported);
+        assert!(capabilities.bounded_cpu_inference_supported);
+        assert!(capabilities
+            .notes
+            .iter()
+            .any(|note| note.contains("bounded CPU contract")));
+        let mut non_greedy_no_auth = explicit_options.clone();
+        non_greedy_no_auth.temperature = 0.25;
         assert!(matches!(
             no_auth.generation_gate(
                 N3ExperimentInputMode::ExplicitTokens,
                 Some(1),
-                &explicit_options
+                &non_greedy_no_auth
             ),
+            Err(ServiceError::Configuration(_))
+        ));
+        assert!(matches!(
+            no_auth.ensure_inference_execution_supported(),
             Err(ServiceError::UnsupportedExecution(_))
         ));
         let llama = InferenceService::new(plan()).expect("llama service");
@@ -9821,6 +9950,232 @@ mod tests {
                 }
             )
             .is_ok());
+    }
+
+    #[test]
+    fn generic_bounded_cpu_gate_uses_metadata_and_policy_not_target_identity() {
+        // Synthetic metadata with no N3 fingerprint and an unrelated model
+        // name must pass the generic bounded CPU contract.
+        let mut plan = n3_plan();
+        plan.model_fingerprint = Some("fnv:unrelated-synthetic-metadata".to_string());
+        let mut requirements_name = plan.model_path.clone();
+        requirements_name.push_str(".synthetic");
+        plan.model_path = requirements_name;
+        let service = InferenceService::new(plan)
+            .expect("service")
+            .with_bounded_cpu(BoundedCpuPolicy::default())
+            .expect("policy");
+        let capabilities = service.capabilities();
+        assert!(capabilities.inference_execution_supported);
+        assert!(capabilities.bounded_cpu_inference_supported);
+        assert!(capabilities.inference_execution_reason.is_none());
+        assert!(capabilities.n3_experiment_authorization.is_none());
+        assert_eq!(
+            capabilities.tokenizer_contract.as_deref(),
+            Some("provider-native tekken-num3")
+        );
+        let contract = service.bounded_cpu_service_contract();
+        assert!(contract.inference_execution_supported);
+        assert!(contract
+            .capacity_stage
+            .contains("bounded-cpu-inference-validated"));
+        assert!(contract
+            .notes
+            .iter()
+            .any(|note| note.contains("BoundedCpuPolicy")));
+        assert!(!contract.text_prompt_input_requires_validated_inference);
+        assert!(contract.cooperative_cancellation_available);
+        let options = GenerationOptions {
+            prompt: "hi".to_string(),
+            max_tokens: 2,
+            temperature: 0.0,
+            top_k: None,
+            top_p: None,
+        };
+        assert!(service
+            .generation_gate(
+                N3ExperimentInputMode::TextPromptStreaming,
+                Some(1),
+                &options
+            )
+            .is_ok());
+        let token_options = TokenGenerationOptions {
+            prompt_tokens: vec![1],
+            max_tokens: 2,
+            temperature: 0.0,
+            top_k: None,
+            top_p: None,
+        };
+        let explicit_options = GenerationOptions {
+            prompt: String::new(),
+            max_tokens: token_options.max_tokens,
+            temperature: token_options.temperature,
+            top_k: token_options.top_k,
+            top_p: token_options.top_p,
+        };
+        assert!(service
+            .generation_gate(
+                N3ExperimentInputMode::ExplicitTokens,
+                Some(token_options.prompt_tokens.len()),
+                &explicit_options
+            )
+            .is_ok());
+    }
+
+    #[test]
+    fn generic_bounded_cpu_gate_rejects_missing_policy_and_invalid_shapes() {
+        let mut plan = n3_plan();
+        plan.model_fingerprint = Some("fnv:synthetic-no-policy".to_string());
+        let no_policy = InferenceService::new(plan.clone()).expect("service");
+        assert!(!no_policy.capabilities().inference_execution_supported);
+        assert!(!no_policy.capabilities().bounded_cpu_inference_supported);
+        assert!(no_policy
+            .capabilities()
+            .bounded_cpu_inference_reason
+            .as_deref()
+            .is_some_and(|reason| reason.contains("BoundedCpuPolicy")));
+        let options = GenerationOptions {
+            prompt: "hi".to_string(),
+            max_tokens: 2,
+            temperature: 0.0,
+            top_k: None,
+            top_p: None,
+        };
+        assert!(matches!(
+            no_policy.generation_gate(
+                N3ExperimentInputMode::TextPromptStreaming,
+                Some(1),
+                &options
+            ),
+            Err(ServiceError::UnsupportedExecution(_))
+        ));
+
+        let service = InferenceService::new(plan.clone())
+            .expect("service")
+            .with_bounded_cpu(BoundedCpuPolicy::default())
+            .expect("policy");
+        // Non-greedy sampling and max_tokens=0 reject at the generic gate.
+        let mut non_greedy = options.clone();
+        non_greedy.temperature = 0.5;
+        assert!(matches!(
+            service.generation_gate(
+                N3ExperimentInputMode::TextPromptStreaming,
+                Some(1),
+                &non_greedy
+            ),
+            Err(ServiceError::Configuration(_))
+        ));
+        let mut top_k = options.clone();
+        top_k.top_k = Some(4);
+        assert!(matches!(
+            service.generation_gate(N3ExperimentInputMode::TextPromptStreaming, Some(1), &top_k),
+            Err(ServiceError::Configuration(_))
+        ));
+        let mut zero = options.clone();
+        zero.max_tokens = 0;
+        assert!(matches!(
+            service.generation_gate(N3ExperimentInputMode::TextPromptStreaming, Some(1), &zero),
+            Err(ServiceError::Configuration(_))
+        ));
+        // Prompt length must be non-zero and strictly below planned context.
+        assert!(matches!(
+            service.generation_gate(
+                N3ExperimentInputMode::TextPromptStreaming,
+                Some(0),
+                &options
+            ),
+            Err(ServiceError::Configuration(_))
+        ));
+        assert!(matches!(
+            service.generation_gate(
+                N3ExperimentInputMode::TextPromptStreaming,
+                Some(64),
+                &options
+            ),
+            Err(ServiceError::Configuration(_))
+        ));
+
+        // Plan-level violations fail the generic gate and capability.
+        let mut gpu_plan = n3_plan();
+        gpu_plan.effective.execution_mode = crate::runtime_plan::ExecutionMode::Gpu;
+        gpu_plan.effective.device_id = "cuda:0".to_string();
+        gpu_plan.effective.backend = "cuda".to_string();
+        gpu_plan.effective.gpu_layers = 1;
+        let gpu_service = InferenceService::new(gpu_plan)
+            .expect("service")
+            .with_bounded_cpu(BoundedCpuPolicy::default())
+            .expect("policy");
+        assert!(!gpu_service.capabilities().bounded_cpu_inference_supported);
+        assert!(matches!(
+            gpu_service.generation_gate(
+                N3ExperimentInputMode::TextPromptStreaming,
+                Some(1),
+                &options
+            ),
+            Err(ServiceError::UnsupportedExecution(_))
+        ));
+
+        let mut wide = n3_plan();
+        wide.effective.sequence_max = 2;
+        let wide_service = InferenceService::new(wide)
+            .expect("service")
+            .with_bounded_cpu(BoundedCpuPolicy::default())
+            .expect("policy");
+        assert!(!wide_service.capabilities().bounded_cpu_inference_supported);
+
+        let mut repacked = n3_plan();
+        repacked.effective.weight_repacking = true;
+        let repacked_service = InferenceService::new(repacked)
+            .expect("service")
+            .with_bounded_cpu(BoundedCpuPolicy::default())
+            .expect("policy");
+        assert!(
+            !repacked_service
+                .capabilities()
+                .bounded_cpu_inference_supported
+        );
+
+        // Policy context cap is enforced (context 64 > cap 32).
+        let capped = InferenceService::new(n3_plan())
+            .expect("service")
+            .with_bounded_cpu(BoundedCpuPolicy {
+                max_context_tokens: 32,
+                ..BoundedCpuPolicy::default()
+            })
+            .expect("policy");
+        assert!(!capped.capabilities().bounded_cpu_inference_supported);
+
+        // Invalid architecture metadata and unvalidated architectures reject.
+        let mut invalid_plan = n3_plan();
+        invalid_plan
+            .architecture
+            .as_mut()
+            .expect("architecture")
+            .non_kv_state[0]
+            .parameters
+            .insert("state_size".to_string(), 8);
+        let invalid = InferenceService::new(invalid_plan)
+            .expect("service")
+            .with_bounded_cpu(BoundedCpuPolicy::default())
+            .expect("policy");
+        assert!(!invalid.capabilities().bounded_cpu_inference_supported);
+        assert!(invalid
+            .capabilities()
+            .bounded_cpu_inference_reason
+            .as_deref()
+            .is_some_and(|reason| reason.contains("metadata validation")));
+
+        let mut mistral_plan = n3_plan();
+        mistral_plan
+            .architecture
+            .as_mut()
+            .expect("architecture")
+            .architecture = Some("mistral".to_string());
+        let mistral = InferenceService::new(mistral_plan)
+            .expect("service")
+            .with_bounded_cpu(BoundedCpuPolicy::default())
+            .expect("policy");
+        assert!(!mistral.capabilities().bounded_cpu_inference_supported);
     }
 
     #[test]
@@ -9918,7 +10273,6 @@ mod tests {
         assert!(output.prompt_digest.contains("len=3"));
     }
 }
-
 
 struct ForgeCoreContinuousEngine<'a> {
     session: &'a mut ForgeCoreSession,

@@ -504,6 +504,11 @@ mod tests {
                 } else {
                     RunSupport::NotYet
                 },
+                bounded_cpu_run: if supported {
+                    RunSupport::Supported
+                } else {
+                    RunSupport::NotYet
+                },
                 unsupported_tensor_formats: Vec::new(),
             },
             classification_reasons: Vec::new(),
