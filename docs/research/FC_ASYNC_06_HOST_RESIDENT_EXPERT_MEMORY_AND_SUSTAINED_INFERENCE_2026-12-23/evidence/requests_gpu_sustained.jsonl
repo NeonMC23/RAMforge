@@ -1,0 +1,13 @@
+{"id":1,"command":"capabilities"}
+{"id":2,"command":"status"}
+{"id":3,"command":"gpu_execution"}
+{"id":4,"command":"generate","prompt_tokens":[1],"max_tokens":8,"temperature":0.0}
+{"id":5,"command":"generate","prompt_tokens":[1],"max_tokens":8,"temperature":0.0}
+{"id":6,"command":"generate","prompt":"café naïve — résumé","max_tokens":16,"temperature":0.0}
+{"id":7,"command":"generate","prompt":"café naïve — résumé","max_tokens":8,"temperature":0.0}
+{"id":8,"command":"status"}
+{"id":9,"command":"gpu_execution"}
+{"id":10,"command":"memory"}
+{"id":11,"command":"unload"}
+{"id":12,"command":"gpu_execution"}
+{"id":13,"command":"status"}

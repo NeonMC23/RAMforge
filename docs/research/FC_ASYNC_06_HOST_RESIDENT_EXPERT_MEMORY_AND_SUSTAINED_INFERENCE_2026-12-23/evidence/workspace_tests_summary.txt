@@ -1,0 +1,7 @@
+RAMforge FC-ASYNC-06 validation summary (final rebased code state on N3.2 baseline bc17c919...):
+- Full CUDA-linked workspace (cargo test --workspace --offline --locked --no-fail-fast -- --test-threads=1, allocator trim env): 1361 passed / 0 failed / 151 ignored across 48 suites (exit 0).
+- Note: unrelated N3.2 runtime_measurement::tests::snapshot_keeps_unknown_distinct_from_zero expects VmSwap=0 and is sensitive to host-wide swap pressure; it passed in the recorded full run and isolated/lib runs.
+- cargo check --workspace --all-targets --offline --locked: exit 0.
+- cargo clippy --workspace --all-targets --offline --locked: exit 0 (pre-existing warning classes only; no new error).
+- cargo build -p ramforge-cli --offline --locked: exit 0; final binary SHA-256 in binary.sha256.
+- git diff --check: clean.

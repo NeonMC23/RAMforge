@@ -1,0 +1,5 @@
+forgeCORE FC-ASYNC-06 provider validation summary (commit fce6ffce74214aef90be996d4854395aaf85ca02):
+- Full CPU workspace (cargo test --workspace --offline, build/bin native): 578 passed / 0 failed / 86 ignored across 73 suites (exit 0).
+- cargo clippy --workspace --all-targets --offline: exit 0 (0 warnings).
+- cargo fmt --all -- --check: exit 0.
+- Hardware provider consumer regression: RAMforge target two-term and sustained runs and external-device strategy run are recorded in this evidence directory; native pin/manifest/CUDA digest unchanged.

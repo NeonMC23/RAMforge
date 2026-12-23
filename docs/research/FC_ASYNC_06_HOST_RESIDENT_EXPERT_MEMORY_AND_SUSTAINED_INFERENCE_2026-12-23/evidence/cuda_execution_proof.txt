@@ -1,0 +1,145 @@
+load_tensors: layer  27 assigned to device CPU, is_swa = 0
+load_tensors: layer  28 assigned to device CUDA0, is_swa = 0
+load_tensors: layer  29 assigned to device CUDA0, is_swa = 0
+load_tensors: layer  30 assigned to device CUDA0, is_swa = 0
+load_tensors: layer  31 assigned to device CUDA0, is_swa = 0
+load_tensors: layer  32 assigned to device CUDA0, is_swa = 0
+load_tensors: layer  33 assigned to device CUDA0, is_swa = 0
+load_tensors: layer  34 assigned to device CUDA0, is_swa = 0
+load_tensors: layer  35 assigned to device CUDA0, is_swa = 0
+load_tensors: layer  36 assigned to device CUDA0, is_swa = 0
+load_tensors: layer  37 assigned to device CUDA0, is_swa = 0
+load_tensors: layer  38 assigned to device CUDA0, is_swa = 0
+load_tensors: layer  39 assigned to device CUDA0, is_swa = 0
+load_tensors: layer  40 assigned to device CUDA0, is_swa = 0
+load_tensors: offloaded 13/41 layers to GPU
+load_tensors:        CUDA0 model buffer size =  1945.17 MiB
+llama_memory_recurrent, layer  28: dev = CUDA0
+llama_memory_recurrent, layer  29: dev = CUDA0
+llama_memory_recurrent, layer  30: dev = CUDA0
+llama_memory_recurrent, layer  31: dev = CUDA0
+llama_memory_recurrent, layer  33: dev = CUDA0
+llama_memory_recurrent, layer  34: dev = CUDA0
+llama_memory_recurrent, layer  35: dev = CUDA0
+llama_memory_recurrent, layer  37: dev = CUDA0
+llama_memory_recurrent, layer  38: dev = CUDA0
+llama_memory_recurrent, layer  39: dev = CUDA0
+impl: 12.75 GiB of mmap'd host experts, 7.81 GiB of memory available, direct I/O on
+impl: file '/mnt/ssd-2tb/models/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00001-of-00002.gguf' opened with direct I/O (alignment: 4096 bytes)
+impl: file '/mnt/ssd-2tb/models/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00002-of-00002.gguf' opened with direct I/O (alignment: 4096 bytes)
+moe_cache_reader: reading the uploaded experts with direct I/O, 8 threads, 32 pinned slots of 2 MiB per device
+impl:      CUDA0 MoE cache size =   255.00 MiB for 13056.00 MiB of host experts, 0% of the misses on the CPU
+node #348 (       MUL):   ffn_moe_weighted-3 (  30K) [CUDA0         ] use=10,c=1: CUDA0#ffn_moe_down-3 (  30K) [ NULL         ] CUDA0#ffn_moe_weight (   0K) [ NULL         ]
+node #367 (       ADD):        ffn_moe_out-3 (   3K) [CUDA0         ] use=1,c=1:             node_366 (   3K) [CUDA0         ] ffn_moe_weighted-3 ( (   3K) [CUDA0         ]
+node #487 (       MUL):   ffn_moe_weighted-4 (  30K) [CUDA0         ] use=10,c=1: CUDA0#ffn_moe_down-4 (  30K) [ NULL         ] CUDA0#ffn_moe_weight (   0K) [ NULL         ]
+node #506 (       ADD):        ffn_moe_out-4 (   3K) [CUDA0         ] use=1,c=1:             node_505 (   3K) [CUDA0         ] ffn_moe_weighted-4 ( (   3K) [CUDA0         ]
+node #636 (       MUL):   ffn_moe_weighted-5 (  30K) [CUDA0         ] use=10,c=1: CUDA0#ffn_moe_down-5 (  30K) [ NULL         ] CUDA0#ffn_moe_weight (   0K) [ NULL         ]
+node #655 (       ADD):        ffn_moe_out-5 (   3K) [CUDA0         ] use=1,c=1:             node_654 (   3K) [CUDA0         ] ffn_moe_weighted-5 ( (   3K) [CUDA0         ]
+node #835 (       MUL):   ffn_moe_weighted-7 (  30K) [CUDA0         ] use=10,c=1: CUDA0#ffn_moe_down-7 (  30K) [ NULL         ] CUDA0#ffn_moe_weight (   0K) [ NULL         ]
+node #854 (       ADD):        ffn_moe_out-7 (   3K) [CUDA0         ] use=1,c=1:             node_853 (   3K) [CUDA0         ] ffn_moe_weighted-7 ( (   3K) [CUDA0         ]
+node #974 (       MUL):   ffn_moe_weighted-8 (  30K) [CUDA0         ] use=10,c=1: CUDA0#ffn_moe_down-8 (  30K) [ NULL         ] CUDA0#ffn_moe_weight (   0K) [ NULL         ]
+node #993 (       ADD):        ffn_moe_out-8 (   3K) [CUDA0         ] use=1,c=1:             node_992 (   3K) [CUDA0         ] ffn_moe_weighted-8 ( (   3K) [CUDA0         ]
+node #1123 (       MUL):   ffn_moe_weighted-9 (  30K) [CUDA0         ] use=10,c=1: CUDA0#ffn_moe_down-9 (  30K) [ NULL         ] CUDA0#ffn_moe_weight (   0K) [ NULL         ]
+node #1142 (       ADD):        ffn_moe_out-9 (   3K) [CUDA0         ] use=1,c=1:            node_1141 (   3K) [CUDA0         ] ffn_moe_weighted-9 ( (   3K) [CUDA0         ]
+node #1272 (       MUL):  ffn_moe_weighted-10 (  30K) [CUDA0         ] use=10,c=1: CUDA0#ffn_moe_down-1 (  30K) [ NULL         ] CUDA0#ffn_moe_weight (   0K) [ NULL         ]
+node #1291 (       ADD):       ffn_moe_out-10 (   3K) [CUDA0         ] use=1,c=1:            node_1290 (   3K) [CUDA0         ] ffn_moe_weighted-10  (   3K) [CUDA0         ]
+node #1471 (       MUL):  ffn_moe_weighted-12 (  30K) [CUDA0         ] use=10,c=1: CUDA0#ffn_moe_down-1 (  30K) [ NULL         ] CUDA0#ffn_moe_weight (   0K) [ NULL         ]
+node #1490 (       ADD):       ffn_moe_out-12 (   3K) [CUDA0         ] use=1,c=1:            node_1489 (   3K) [CUDA0         ] ffn_moe_weighted-12  (   3K) [CUDA0         ]
+node #1610 (       MUL):  ffn_moe_weighted-13 (  30K) [CUDA0         ] use=10,c=1: CUDA0#ffn_moe_down-1 (  30K) [ NULL         ] CUDA0#ffn_moe_weight (   0K) [ NULL         ]
+node #1629 (       ADD):       ffn_moe_out-13 (   3K) [CUDA0         ] use=1,c=1:            node_1628 (   3K) [CUDA0         ] ffn_moe_weighted-13  (   3K) [CUDA0         ]
+node #1759 (       MUL):  ffn_moe_weighted-14 (  30K) [CUDA0         ] use=10,c=1: CUDA0#ffn_moe_down-1 (  30K) [ NULL         ] CUDA0#ffn_moe_weight (   0K) [ NULL         ]
+node #1778 (       ADD):       ffn_moe_out-14 (   3K) [CUDA0         ] use=1,c=1:            node_1777 (   3K) [CUDA0         ] ffn_moe_weighted-14  (   3K) [CUDA0         ]
+node #1908 (       MUL):  ffn_moe_weighted-15 (  30K) [CUDA0         ] use=10,c=1: CUDA0#ffn_moe_down-1 (  30K) [ NULL         ] CUDA0#ffn_moe_weight (   0K) [ NULL         ]
+node #1927 (       ADD):       ffn_moe_out-15 (   3K) [CUDA0         ] use=1,c=1:            node_1926 (   3K) [CUDA0         ] ffn_moe_weighted-15  (   3K) [CUDA0         ]
+node #2107 (       MUL):  ffn_moe_weighted-17 (  30K) [CUDA0         ] use=10,c=1: CUDA0#ffn_moe_down-1 (  30K) [ NULL         ] CUDA0#ffn_moe_weight (   0K) [ NULL         ]
+node #2126 (       ADD):       ffn_moe_out-17 (   3K) [CUDA0         ] use=1,c=1:            node_2125 (   3K) [CUDA0         ] ffn_moe_weighted-17  (   3K) [CUDA0         ]
+node #2246 (       MUL):  ffn_moe_weighted-18 (  30K) [CUDA0         ] use=10,c=1: CUDA0#ffn_moe_down-1 (  30K) [ NULL         ] CUDA0#ffn_moe_weight (   0K) [ NULL         ]
+node #2265 (       ADD):       ffn_moe_out-18 (   3K) [CUDA0         ] use=1,c=1:            node_2264 (   3K) [CUDA0         ] ffn_moe_weighted-18  (   3K) [CUDA0         ]
+node #2395 (       MUL):  ffn_moe_weighted-19 (  30K) [CUDA0         ] use=10,c=1: CUDA0#ffn_moe_down-1 (  30K) [ NULL         ] CUDA0#ffn_moe_weight (   0K) [ NULL         ]
+node #2414 (       ADD):       ffn_moe_out-19 (   3K) [CUDA0         ] use=1,c=1:            node_2413 (   3K) [CUDA0         ] ffn_moe_weighted-19  (   3K) [CUDA0         ]
+node #2544 (       MUL):  ffn_moe_weighted-20 (  30K) [CUDA0         ] use=10,c=1: CUDA0#ffn_moe_down-2 (  30K) [ NULL         ] CUDA0#ffn_moe_weight (   0K) [ NULL         ]
+node #2563 (       ADD):       ffn_moe_out-20 (   3K) [CUDA0         ] use=1,c=1:            node_2562 (   3K) [CUDA0         ] ffn_moe_weighted-20  (   3K) [CUDA0         ]
+node #2743 (       MUL):  ffn_moe_weighted-22 (  30K) [CUDA0         ] use=10,c=1: CUDA0#ffn_moe_down-2 (  30K) [ NULL         ] CUDA0#ffn_moe_weight (   0K) [ NULL         ]
+node #2762 (       ADD):       ffn_moe_out-22 (   3K) [CUDA0         ] use=1,c=1:            node_2761 (   3K) [CUDA0         ] ffn_moe_weighted-22  (   3K) [CUDA0         ]
+node #2882 (       MUL):  ffn_moe_weighted-23 (  30K) [CUDA0         ] use=10,c=1: CUDA0#ffn_moe_down-2 (  30K) [ NULL         ] CUDA0#ffn_moe_weight (   0K) [ NULL         ]
+node #2901 (       ADD):       ffn_moe_out-23 (   3K) [CUDA0         ] use=1,c=1:            node_2900 (   3K) [CUDA0         ] ffn_moe_weighted-23  (   3K) [CUDA0         ]
+node #3031 (       MUL):  ffn_moe_weighted-24 (  30K) [CUDA0         ] use=10,c=1: CUDA0#ffn_moe_down-2 (  30K) [ NULL         ] CUDA0#ffn_moe_weight (   0K) [ NULL         ]
+node #3050 (       ADD):       ffn_moe_out-24 (   3K) [CUDA0         ] use=1,c=1:            node_3049 (   3K) [CUDA0         ] ffn_moe_weighted-24  (   3K) [CUDA0         ]
+node #3180 (       MUL):  ffn_moe_weighted-25 (  30K) [CUDA0         ] use=10,c=1: CUDA0#ffn_moe_down-2 (  30K) [ NULL         ] CUDA0#ffn_moe_weight (   0K) [ NULL         ]
+node #3199 (       ADD):       ffn_moe_out-25 (   3K) [CUDA0         ] use=1,c=1:            node_3198 (   3K) [CUDA0         ] ffn_moe_weighted-25  (   3K) [CUDA0         ]
+node #3379 (       MUL):  ffn_moe_weighted-27 (  30K) [CUDA0         ] use=10,c=1: CUDA0#ffn_moe_down-2 (  30K) [ NULL         ] CUDA0#ffn_moe_weight (   0K) [ NULL         ]
+node #3398 (       ADD):       ffn_moe_out-27 (   3K) [CUDA0         ] use=1,c=1:            node_3397 (   3K) [CUDA0         ] ffn_moe_weighted-27  (   3K) [CUDA0         ]
+node #3500 (   ARGSORT):   ffn_moe_argsort-28 (   2K) [CUDA0         ] use=1,c=1: ffn_moe_probs_biased (   2K) [CUDA0         ]
+node #3502 (  GET_ROWS):   ffn_moe_weights-28 (   0K) [CUDA0         ] use=1,c=1: ffn_moe_probs-28 (re (   2K) [CUDA0         ]      ffn_moe_topk-28 (   0K) [CUDA0         ]
+node #3511 (  GET_ROWS):     ffn_moe_slots-28 (   0K) [CUDA0         ] use=1,c=1: s316#CUDA0#moe_cache (   2K) [ NULL         ] ffn_moe_topk-28 (res (   0K) [CUDA0         ]
+node #3516 (MUL_MAT_ID):        ffn_moe_up-28 ( 160K) [CUDA0         ] use=1,c=1: moe_cache.blk.28.ffn ( 125M) [CUDA0         ] node_3509 (reshaped) (   3K) [CUDA0         ] ffn_moe_slots-28 (re (   0K) [CUDA0         ]
+node #3517 (     SCALE):            node_3517 ( 160K) [CUDA0         ] use=1,c=1:        ffn_moe_up-28 ( 160K) [CUDA0         ]
+node #3522 (MUL_MAT_ID):      ffn_moe_down-28 (  30K) [CUDA0         ] use=1,c=1: moe_cache.blk.28.ffn ( 125M) [CUDA0         ]  ffn_moe_relu_sqr-28 ( 160K) [CUDA0         ] ffn_moe_slots-28 (re (   0K) [CUDA0         ]
+node #3523 (       MUL):  ffn_moe_weighted-28 (  30K) [CUDA0         ] use=10,c=1:      ffn_moe_down-28 (  30K) [CUDA0         ] ffn_moe_weights_scal (   0K) [CUDA0         ]
+node #3542 (       ADD):       ffn_moe_out-28 (   3K) [CUDA0         ] use=1,c=1:            node_3541 (   3K) [CUDA0         ] ffn_moe_weighted-28  (   3K) [CUDA0         ]
+node #3572 (  RMS_NORM):              norm-28 (   3K) [CUDA0         ] use=1,c=1:       ffn_moe_out-28 (   3K) [CUDA0         ]
+node #3654 (   ARGSORT):   ffn_moe_argsort-29 (   2K) [CUDA0         ] use=1,c=1: ffn_moe_probs_biased (   2K) [CUDA0         ]
+node #3656 (  GET_ROWS):   ffn_moe_weights-29 (   0K) [CUDA0         ] use=1,c=1: ffn_moe_probs-29 (re (   2K) [CUDA0         ]      ffn_moe_topk-29 (   0K) [CUDA0         ]
+node #3665 (  GET_ROWS):     ffn_moe_slots-29 (   0K) [CUDA0         ] use=1,c=1: s317#CUDA0#moe_cache (   2K) [ NULL         ] ffn_moe_topk-29 (res (   0K) [CUDA0         ]
+node #3670 (MUL_MAT_ID):        ffn_moe_up-29 ( 160K) [CUDA0         ] use=1,c=1: moe_cache.blk.29.ffn ( 125M) [CUDA0         ] node_3663 (reshaped) (   3K) [CUDA0         ] ffn_moe_slots-29 (re (   0K) [CUDA0         ]
+node #3671 (     SCALE):            node_3671 ( 160K) [CUDA0         ] use=1,c=1:        ffn_moe_up-29 ( 160K) [CUDA0         ]
+node #3676 (MUL_MAT_ID):      ffn_moe_down-29 (  30K) [CUDA0         ] use=1,c=1: moe_cache.blk.29.ffn ( 125M) [CUDA0         ]  ffn_moe_relu_sqr-29 ( 160K) [CUDA0         ] ffn_moe_slots-29 (re (   0K) [CUDA0         ]
+node #3677 (       MUL):  ffn_moe_weighted-29 (  30K) [CUDA0         ] use=10,c=1:      ffn_moe_down-29 (  30K) [CUDA0         ] ffn_moe_weights_scal (   0K) [CUDA0         ]
+node #3696 (       ADD):       ffn_moe_out-29 (   3K) [CUDA0         ] use=1,c=1:            node_3695 (   3K) [CUDA0         ] ffn_moe_weighted-29  (   3K) [CUDA0         ]
+node #3726 (  RMS_NORM):              norm-29 (   3K) [CUDA0         ] use=1,c=1:       ffn_moe_out-29 (   3K) [CUDA0         ]
+node #3808 (   ARGSORT):   ffn_moe_argsort-30 (   2K) [CUDA0         ] use=1,c=1: ffn_moe_probs_biased (   2K) [CUDA0         ]
+node #3810 (  GET_ROWS):   ffn_moe_weights-30 (   0K) [CUDA0         ] use=1,c=1: ffn_moe_probs-30 (re (   2K) [CUDA0         ]      ffn_moe_topk-30 (   0K) [CUDA0         ]
+node #3819 (  GET_ROWS):     ffn_moe_slots-30 (   0K) [CUDA0         ] use=1,c=1: s318#CUDA0#moe_cache (   2K) [ NULL         ] ffn_moe_topk-30 (res (   0K) [CUDA0         ]
+node #3824 (MUL_MAT_ID):        ffn_moe_up-30 ( 160K) [CUDA0         ] use=1,c=1: moe_cache.blk.30.ffn ( 125M) [CUDA0         ] node_3817 (reshaped) (   3K) [CUDA0         ] ffn_moe_slots-30 (re (   0K) [CUDA0         ]
+node #3825 (     SCALE):            node_3825 ( 160K) [CUDA0         ] use=1,c=1:        ffn_moe_up-30 ( 160K) [CUDA0         ]
+node #3830 (MUL_MAT_ID):      ffn_moe_down-30 (  30K) [CUDA0         ] use=1,c=1: moe_cache.blk.30.ffn ( 125M) [CUDA0         ]  ffn_moe_relu_sqr-30 ( 160K) [CUDA0         ] ffn_moe_slots-30 (re (   0K) [CUDA0         ]
+node #3831 (       MUL):  ffn_moe_weighted-30 (  30K) [CUDA0         ] use=10,c=1:      ffn_moe_down-30 (  30K) [CUDA0         ] ffn_moe_weights_scal (   0K) [CUDA0         ]
+node #3850 (       ADD):       ffn_moe_out-30 (   3K) [CUDA0         ] use=1,c=1:            node_3849 (   3K) [CUDA0         ] ffn_moe_weighted-30  (   3K) [CUDA0         ]
+node #3880 (  RMS_NORM):              norm-30 (   3K) [CUDA0         ] use=1,c=1:       ffn_moe_out-30 (   3K) [CUDA0         ]
+node #4012 (   ARGSORT):   ffn_moe_argsort-32 (   2K) [CUDA0         ] use=1,c=1: ffn_moe_probs_biased (   2K) [CUDA0         ]
+node #4014 (  GET_ROWS):   ffn_moe_weights-32 (   0K) [CUDA0         ] use=1,c=1: ffn_moe_probs-32 (re (   2K) [CUDA0         ]      ffn_moe_topk-32 (   0K) [CUDA0         ]
+node #4023 (  GET_ROWS):     ffn_moe_slots-32 (   0K) [CUDA0         ] use=1,c=1: s319#CUDA0#moe_cache (   2K) [ NULL         ] ffn_moe_topk-32 (res (   0K) [CUDA0         ]
+node #4028 (MUL_MAT_ID):        ffn_moe_up-32 ( 160K) [CUDA0         ] use=1,c=1: moe_cache.blk.32.ffn ( 125M) [CUDA0         ] node_4021 (reshaped) (   3K) [CUDA0         ] ffn_moe_slots-32 (re (   0K) [CUDA0         ]
+node #4029 (     SCALE):            node_4029 ( 160K) [CUDA0         ] use=1,c=1:        ffn_moe_up-32 ( 160K) [CUDA0         ]
+node #4034 (MUL_MAT_ID):      ffn_moe_down-32 (  30K) [CUDA0         ] use=1,c=1: moe_cache.blk.32.ffn ( 125M) [CUDA0         ]  ffn_moe_relu_sqr-32 ( 160K) [CUDA0         ] ffn_moe_slots-32 (re (   0K) [CUDA0         ]
+node #4035 (       MUL):  ffn_moe_weighted-32 (  30K) [CUDA0         ] use=10,c=1:      ffn_moe_down-32 (  30K) [CUDA0         ] ffn_moe_weights_scal (   0K) [CUDA0         ]
+node #4054 (       ADD):       ffn_moe_out-32 (   3K) [CUDA0         ] use=1,c=1:            node_4053 (   3K) [CUDA0         ] ffn_moe_weighted-32  (   3K) [CUDA0         ]
+node #4074 (  RMS_NORM):              norm-32 (   3K) [CUDA0         ] use=1,c=1:       ffn_moe_out-32 (   3K) [CUDA0         ]
+node #4156 (   ARGSORT):   ffn_moe_argsort-33 (   2K) [CUDA0         ] use=1,c=1: ffn_moe_probs_biased (   2K) [CUDA0         ]
+node #4158 (  GET_ROWS):   ffn_moe_weights-33 (   0K) [CUDA0         ] use=1,c=1: ffn_moe_probs-33 (re (   2K) [CUDA0         ]      ffn_moe_topk-33 (   0K) [CUDA0         ]
+node #4167 (  GET_ROWS):     ffn_moe_slots-33 (   0K) [CUDA0         ] use=1,c=1: s320#CUDA0#moe_cache (   2K) [ NULL         ] ffn_moe_topk-33 (res (   0K) [CUDA0         ]
+node #4172 (MUL_MAT_ID):        ffn_moe_up-33 ( 160K) [CUDA0         ] use=1,c=1: moe_cache.blk.33.ffn ( 125M) [CUDA0         ] node_4165 (reshaped) (   3K) [CUDA0         ] ffn_moe_slots-33 (re (   0K) [CUDA0         ]
+node #4173 (     SCALE):            node_4173 ( 160K) [CUDA0         ] use=1,c=1:        ffn_moe_up-33 ( 160K) [CUDA0         ]
+node #4178 (MUL_MAT_ID):      ffn_moe_down-33 (  30K) [CUDA0         ] use=1,c=1: moe_cache.blk.33.ffn ( 125M) [CUDA0         ]  ffn_moe_relu_sqr-33 ( 160K) [CUDA0         ] ffn_moe_slots-33 (re (   0K) [CUDA0         ]
+node #4179 (       MUL):  ffn_moe_weighted-33 (  30K) [CUDA0         ] use=10,c=1:      ffn_moe_down-33 (  30K) [CUDA0         ] ffn_moe_weights_scal (   0K) [CUDA0         ]
+node #4198 (       ADD):       ffn_moe_out-33 (   3K) [CUDA0         ] use=1,c=1:            node_4197 (   3K) [CUDA0         ] ffn_moe_weighted-33  (   3K) [CUDA0         ]
+node #4228 (  RMS_NORM):              norm-33 (   3K) [CUDA0         ] use=1,c=1:       ffn_moe_out-33 (   3K) [CUDA0         ]
+node #4310 (   ARGSORT):   ffn_moe_argsort-34 (   2K) [CUDA0         ] use=1,c=1: ffn_moe_probs_biased (   2K) [CUDA0         ]
+node #4312 (  GET_ROWS):   ffn_moe_weights-34 (   0K) [CUDA0         ] use=1,c=1: ffn_moe_probs-34 (re (   2K) [CUDA0         ]      ffn_moe_topk-34 (   0K) [CUDA0         ]
+node #4321 (  GET_ROWS):     ffn_moe_slots-34 (   0K) [CUDA0         ] use=1,c=1: s321#CUDA0#moe_cache (   2K) [ NULL         ] ffn_moe_topk-34 (res (   0K) [CUDA0         ]
+node #4326 (MUL_MAT_ID):        ffn_moe_up-34 ( 160K) [CUDA0         ] use=1,c=1: moe_cache.blk.34.ffn ( 125M) [CUDA0         ] node_4319 (reshaped) (   3K) [CUDA0         ] ffn_moe_slots-34 (re (   0K) [CUDA0         ]
+node #4327 (     SCALE):            node_4327 ( 160K) [CUDA0         ] use=1,c=1:        ffn_moe_up-34 ( 160K) [CUDA0         ]
+node #4332 (MUL_MAT_ID):      ffn_moe_down-34 (  30K) [CUDA0         ] use=1,c=1: moe_cache.blk.34.ffn ( 125M) [CUDA0         ]  ffn_moe_relu_sqr-34 ( 160K) [CUDA0         ] ffn_moe_slots-34 (re (   0K) [CUDA0         ]
+node #4333 (       MUL):  ffn_moe_weighted-34 (  30K) [CUDA0         ] use=10,c=1:      ffn_moe_down-34 (  30K) [CUDA0         ] ffn_moe_weights_scal (   0K) [CUDA0         ]
+node #4352 (       ADD):       ffn_moe_out-34 (   3K) [CUDA0         ] use=1,c=1:            node_4351 (   3K) [CUDA0         ] ffn_moe_weighted-34  (   3K) [CUDA0         ]
+node #4382 (  RMS_NORM):              norm-34 (   3K) [CUDA0         ] use=1,c=1:       ffn_moe_out-34 (   3K) [CUDA0         ]
+node #4514 (   ARGSORT):   ffn_moe_argsort-36 (   2K) [CUDA0         ] use=1,c=1: ffn_moe_probs_biased (   2K) [CUDA0         ]
+node #4516 (  GET_ROWS):   ffn_moe_weights-36 (   0K) [CUDA0         ] use=1,c=1: ffn_moe_probs-36 (re (   2K) [CUDA0         ]      ffn_moe_topk-36 (   0K) [CUDA0         ]
+node #4525 (  GET_ROWS):     ffn_moe_slots-36 (   0K) [CUDA0         ] use=1,c=1: s322#CUDA0#moe_cache (   2K) [ NULL         ] ffn_moe_topk-36 (res (   0K) [CUDA0         ]
+node #4530 (MUL_MAT_ID):        ffn_moe_up-36 ( 160K) [CUDA0         ] use=1,c=1: moe_cache.blk.36.ffn ( 125M) [CUDA0         ] node_4523 (reshaped) (   3K) [CUDA0         ] ffn_moe_slots-36 (re (   0K) [CUDA0         ]
+node #4531 (     SCALE):            node_4531 ( 160K) [CUDA0         ] use=1,c=1:        ffn_moe_up-36 ( 160K) [CUDA0         ]
+node #4536 (MUL_MAT_ID):      ffn_moe_down-36 (  30K) [CUDA0         ] use=1,c=1: moe_cache.blk.36.ffn ( 125M) [CUDA0         ]  ffn_moe_relu_sqr-36 ( 160K) [CUDA0         ] ffn_moe_slots-36 (re (   0K) [CUDA0         ]
+node #4537 (       MUL):  ffn_moe_weighted-36 (  30K) [CUDA0         ] use=10,c=1:      ffn_moe_down-36 (  30K) [CUDA0         ] ffn_moe_weights_scal (   0K) [CUDA0         ]
+node #4556 (       ADD):       ffn_moe_out-36 (   3K) [CUDA0         ] use=1,c=1:            node_4555 (   3K) [CUDA0         ] ffn_moe_weighted-36  (   3K) [CUDA0         ]
+node #4576 (  RMS_NORM):              norm-36 (   3K) [CUDA0         ] use=1,c=1:       ffn_moe_out-36 (   3K) [CUDA0         ]
+node #4658 (   ARGSORT):   ffn_moe_argsort-37 (   2K) [CUDA0         ] use=1,c=1: ffn_moe_probs_biased (   2K) [CUDA0         ]
+node #4660 (  GET_ROWS):   ffn_moe_weights-37 (   0K) [CUDA0         ] use=1,c=1: ffn_moe_probs-37 (re (   2K) [CUDA0         ]      ffn_moe_topk-37 (   0K) [CUDA0         ]
+node #4669 (  GET_ROWS):     ffn_moe_slots-37 (   0K) [CUDA0         ] use=1,c=1: s323#CUDA0#moe_cache (   2K) [ NULL         ] ffn_moe_topk-37 (res (   0K) [CUDA0         ]
+node #4674 (MUL_MAT_ID):        ffn_moe_up-37 ( 160K) [CUDA0         ] use=1,c=1: moe_cache.blk.37.ffn ( 125M) [CUDA0         ] node_4667 (reshaped) (   3K) [CUDA0         ] ffn_moe_slots-37 (re (   0K) [CUDA0         ]
+node #4675 (     SCALE):            node_4675 ( 160K) [CUDA0         ] use=1,c=1:        ffn_moe_up-37 ( 160K) [CUDA0         ]
+node #4680 (MUL_MAT_ID):      ffn_moe_down-37 (  30K) [CUDA0         ] use=1,c=1: moe_cache.blk.37.ffn ( 125M) [CUDA0         ]  ffn_moe_relu_sqr-37 ( 160K) [CUDA0         ] ffn_moe_slots-37 (re (   0K) [CUDA0         ]
+node #4681 (       MUL):  ffn_moe_weighted-37 (  30K) [CUDA0         ] use=10,c=1:      ffn_moe_down-37 (  30K) [CUDA0         ] ffn_moe_weights_scal (   0K) [CUDA0         ]
+node #4700 (       ADD):       ffn_moe_out-37 (   3K) [CUDA0         ] use=1,c=1:            node_4699 (   3K) [CUDA0         ] ffn_moe_weighted-37  (   3K) [CUDA0         ]
+node #4730 (  RMS_NORM):              norm-37 (   3K) [CUDA0         ] use=1,c=1:       ffn_moe_out-37 (   3K) [CUDA0         ]
+llama_moe_cache: ubatch <= 8: hits = 122, misses = 678 (0 on the CPU), hit rate = 15.25%, uploaded = 2161.12 MiB
+llama_moe_cache: direct I/O: 2161.12 MiB read

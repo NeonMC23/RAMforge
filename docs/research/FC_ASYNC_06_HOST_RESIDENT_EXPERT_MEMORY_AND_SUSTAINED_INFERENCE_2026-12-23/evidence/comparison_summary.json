@@ -1,0 +1,117 @@
+{
+  "checks": {
+    "deepseek_prefix_matches_fc_async05_reference": true,
+    "deepseek_sustained_explicit8_repeat_identical": true,
+    "target_explicit_prefix_matches_cpu_reference_[1035,1032]": true,
+    "target_external_strategy_matches_host_strategy_prefix2": true,
+    "target_sustained_explicit8_repeat_identical": true,
+    "target_sustained_text8_is_prefix_of_text16": true,
+    "target_text_prefix_matches_cpu_reference_[1266,1035]": true
+  },
+  "deepseek_gpu_id4": [
+    185,
+    300
+  ],
+  "deepseek_gpu_id5": [
+    315,
+    284
+  ],
+  "deepseek_gpu_sustained_id3_explicit8": [
+    185,
+    300,
+    17827,
+    185,
+    300,
+    440,
+    83,
+    5156
+  ],
+  "deepseek_gpu_sustained_id4_explicit8_repeat": [
+    185,
+    300,
+    17827,
+    185,
+    300,
+    440,
+    83,
+    5156
+  ],
+  "deepseek_gpu_sustained_id5_text8": [
+    315,
+    284,
+    6,
+    15722,
+    185,
+    185,
+    2,
+    47647
+  ],
+  "target_gpu_A_id4": [
+    1035,
+    1032
+  ],
+  "target_gpu_A_id5": [
+    1266,
+    1035
+  ],
+  "target_gpu_B_id4_explicit8": [
+    1035,
+    1032,
+    1050,
+    1046,
+    1344,
+    118969,
+    27530,
+    1268
+  ],
+  "target_gpu_B_id5_explicit8_repeat": [
+    1035,
+    1032,
+    1050,
+    1046,
+    1344,
+    118969,
+    27530,
+    1268
+  ],
+  "target_gpu_B_id6_text16": [
+    1266,
+    1035,
+    75185,
+    191875,
+    1651,
+    3206,
+    108958,
+    1266,
+    1377,
+    1032,
+    1049,
+    1046,
+    2296,
+    37862,
+    191875,
+    1651
+  ],
+  "target_gpu_B_id7_text8_repeat": [
+    1266,
+    1035,
+    75185,
+    191875,
+    1651,
+    3206,
+    108958,
+    1266
+  ],
+  "target_gpu_C_id4": [
+    1035,
+    1032
+  ],
+  "target_gpu_external_id4": [
+    1035,
+    1032
+  ],
+  "target_gpu_external_id5": [
+    1266,
+    1035
+  ]
+}

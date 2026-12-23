@@ -1,0 +1,3 @@
+GPU auto placement: selected gpu_layers=4 strategy=device-model-external-residency moe_cache_bytes=0 host_resident_routed_expert_bytes=0 (model_bytes=2962796800 model_bytes_before_host_residency=2962796800 projected_total_device_bytes=3626217728 free_device_bytes=3845718016 admitted=true)
+load_tensors: offloaded 4/41 layers to GPU
+load_tensors:        CUDA0 model buffer size =  2825.54 MiB
