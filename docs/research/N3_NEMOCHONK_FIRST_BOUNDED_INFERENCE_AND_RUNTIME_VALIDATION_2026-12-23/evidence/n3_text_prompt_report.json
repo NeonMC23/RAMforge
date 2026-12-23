@@ -1,0 +1,1659 @@
+{
+  "schema_version": 1,
+  "authorization": {
+    "schema_version": 1,
+    "experiment_id": "n3-text-prompt-streaming-001",
+    "target_model_fingerprint": "fnv1a64:55398542d5526abb:size=53382844864",
+    "input_mode": "text_prompt_streaming",
+    "max_generated_tokens": 2,
+    "max_prompt_tokens": 8
+  },
+  "request": {
+    "input_mode": "text_prompt_streaming",
+    "prompt": "caf\u00e9 na\u00efve \u2014 r\u00e9sum\u00e9",
+    "prompt_tokens": null,
+    "max_tokens": 2,
+    "repeat_determinism": true
+  },
+  "service_capabilities_before": {
+    "api_version": 8,
+    "backend": "cpu",
+    "device": "cpu",
+    "streaming": false,
+    "cooperative_cancellation": false,
+    "multiple_sessions": false,
+    "concurrent_generation": false,
+    "max_context_tokens": 64,
+    "execution_modes": [
+      "cpu"
+    ],
+    "gpu_execution": false,
+    "r12_native_artifact": "unavailable",
+    "r12_cuda_dense_standalone": "requires_probe",
+    "r12_cuda_experts": "requires_probe",
+    "r12_cuda_paged_kv": "requires_probe",
+    "r12_support_reason": "generic CUDA selection does not prove R12.2-R12.4 native procedures; use an explicit native probe or selected session",
+    "cuda_paged_kv_requested": false,
+    "inference_execution_supported": false,
+    "inference_execution_reason": "architecture 'nemochonk' is not validated for forgeCORE/libllama inference execution: metadata-validation=yes forgecore-model-load=yes forgecore-context=yes forgecore-tokenizer=yes forgecore-inference=not-yet (NemoChonk hybrid attention/SSM/indexer MoE architecture; metadata validation, bounded CPU native model load, context construction and provider-native tekken-num3 tokenizer are validated on the target; inference/decode execution is not validated and remains unsupported); model load/context/tokenizer support does not imply decode or generation support",
+    "tokenizer_contract": "provider-native tekken-num3",
+    "n3_experiment_authorization": {
+      "schema_version": 1,
+      "experiment_id": "n3-text-prompt-streaming-001",
+      "target_model_fingerprint": "fnv1a64:55398542d5526abb:size=53382844864",
+      "input_mode": "text_prompt_streaming",
+      "max_generated_tokens": 2,
+      "max_prompt_tokens": 8
+    },
+    "notes": [
+      "Explicit N3 bounded experiment authorization active: id=n3-text-prompt-streaming-001 mode=text_prompt_streaming max_generated_tokens=2 max_prompt_tokens=8 target=fnv1a64:55398542d5526abb:size=53382844864",
+      "Inference/decode/generation entry points are unavailable for this architecture; model load, context construction, tokenizer and lifecycle stages remain available at their own scope.",
+      "No ownership or eviction authorization is exposed.",
+      "max_context_tokens is the planned request; the native context rounds n_ctx up (GGML_PAD in llama-context.cpp) and status reports the effective value."
+    ]
+  },
+  "bounded_cpu_contract": {
+    "schema_version": 1,
+    "architecture": "nemochonk",
+    "architecture_registered": true,
+    "metadata_validation": true,
+    "inference_execution_supported": false,
+    "inference_execution_reason": "architecture 'nemochonk' is not validated for forgeCORE/libllama inference execution: metadata-validation=yes forgecore-model-load=yes forgecore-context=yes forgecore-tokenizer=yes forgecore-inference=not-yet (NemoChonk hybrid attention/SSM/indexer MoE architecture; metadata validation, bounded CPU native model load, context construction and provider-native tekken-num3 tokenizer are validated on the target; inference/decode execution is not validated and remains unsupported); model load/context/tokenizer support does not imply decode or generation support",
+    "capacity_stage": "metadata/load/context/tokenizer-validated; inference-execution-not-validated",
+    "policy": {
+      "safety_headroom_bytes": 268435456,
+      "max_host_utilization_bps": 8000,
+      "max_context_tokens": 4096,
+      "max_sequences": 1
+    },
+    "execution_mode": "Cpu",
+    "backend": "cpu",
+    "device_id": "cpu",
+    "gpu_layers": 0,
+    "load_mode": "mmap-no-prefetch",
+    "weight_repacking": false,
+    "context_tokens": 64,
+    "batch_tokens": 1,
+    "ubatch_tokens": 1,
+    "sequence_max": 1,
+    "threads": 2,
+    "threads_batch": 2,
+    "kv_type_k": "f16",
+    "kv_type_v": "f16",
+    "flash_attn": "auto",
+    "offload_kqv": false,
+    "op_offload": false,
+    "tokenizer_contract": "provider-native tekken-num3",
+    "tokenizer_available": true,
+    "explicit_token_input_available": true,
+    "text_prompt_input_requires_validated_inference": true,
+    "cooperative_cancellation_available": false,
+    "notes": [
+      "CPU-only bounded contract: zero GPU layers, CPU device, mmap-no-prefetch, CPU repacking disabled, single sequence",
+      "model load/context/tokenizer availability does not imply inference/decode support",
+      "decode-time buffer delta, per-step logits copies and sampler workspace are unmeasured; admission compute/runtime allowances are static planning estimates, not decode measurements",
+      "safe stop: reject on admission/effective-config/residency failure; during authorized N3, stop on any resource guard breach, non-finite logits, decoder/error failure or incomplete cleanup",
+      "bounded policy: max_context_tokens=4096 max_sequences=1 max_host_utilization_bps=8000 safety_headroom_bytes=268435456"
+    ]
+  },
+  "service_status_after_context": {
+    "api_version": 8,
+    "state": "ready",
+    "model_path": "/home/neon/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00001-of-00002.gguf",
+    "effective_context_tokens": 256,
+    "effective_batch_tokens": 1,
+    "effective_ubatch_tokens": 1,
+    "effective_threads": 2,
+    "effective_threads_batch": 2,
+    "effective_sequence_max": 1,
+    "requested_kv_type_k": "f16",
+    "requested_kv_type_v": "f16",
+    "requested_flash_attn": "auto",
+    "kv_types_native_readback": false,
+    "architecture": {
+      "kind": "mixture_of_experts",
+      "architecture": "nemochonk",
+      "layer_count": 40,
+      "head_count": 16,
+      "head_count_kv": null,
+      "head_count_kv_per_layer": [
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0
+      ],
+      "head_count_per_layer": null,
+      "key_length": 256,
+      "value_length": 256,
+      "sliding_window": null,
+      "non_kv_state": [
+        {
+          "kind": "ssm",
+          "parameters": {
+            "conv_kernel": 4,
+            "group_count": 24,
+            "inner_size": 1536,
+            "state_size": 128,
+            "time_step_rank": 24
+          }
+        },
+        {
+          "kind": "indexer",
+          "parameters": {
+            "head_count": 4,
+            "key_length": 128,
+            "top_k": 2048
+          }
+        }
+      ],
+      "embedding_length": 3072,
+      "context_max": 1048576,
+      "expert_count": 512,
+      "expert_used_count": 10,
+      "routed_expert_fraction_bps": 195,
+      "provenance": "GGUF metadata",
+      "notes": [
+        "routed expert fraction is not a complete active-parameter ratio; shared weights are unknown"
+      ],
+      "limitations": [
+        "per-layer attention.head_count_kv contains 32 zero entries; generic KV accounting refuses zero entries unless an architecture-specific validated layout accounts for them",
+        "non-KV state metadata present (ssm, indexer); these bytes are not included in generic KV/weight estimates unless an architecture-specific validated layout accounts for them"
+      ]
+    },
+    "execution_mode": "cpu",
+    "device_id": "cpu",
+    "requested_gpu_layers": 0,
+    "effective_gpu_layers": 0,
+    "gpu_transformer_layers": 0,
+    "cpu_transformer_layers": 40,
+    "output_device_type": "cpu",
+    "layer_devices": [
+      "cpu",
+      "cpu",
+      "cpu",
+      "cpu",
+      "cpu",
+      "cpu",
+      "cpu",
+      "cpu",
+      "cpu",
+      "cpu",
+      "cpu",
+      "cpu",
+      "cpu",
+      "cpu",
+      "cpu",
+      "cpu",
+      "cpu",
+      "cpu",
+      "cpu",
+      "cpu",
+      "cpu",
+      "cpu",
+      "cpu",
+      "cpu",
+      "cpu",
+      "cpu",
+      "cpu",
+      "cpu",
+      "cpu",
+      "cpu",
+      "cpu",
+      "cpu",
+      "cpu",
+      "cpu",
+      "cpu",
+      "cpu",
+      "cpu",
+      "cpu",
+      "cpu",
+      "cpu"
+    ],
+    "multi_device_ids": [],
+    "staged_layers": [],
+    "draft_model": null,
+    "draft_tokens": null,
+    "staging_plan": null,
+    "staging_lifecycle": {
+      "graph_phase": "idle",
+      "graph_invalidated": true,
+      "resident_layers": [],
+      "resident_bytes": 0,
+      "pending_layers": 0,
+      "pending_bytes": 0,
+      "pool_bytes": 0,
+      "pool_limit_bytes": 0,
+      "pool_buffers": 0,
+      "commit_count": 0,
+      "standby_bytes": 0,
+      "standby_limit_bytes": 0,
+      "standby_layers": 0,
+      "standby_hits": 0,
+      "allocation_count": 0,
+      "release_count": 0,
+      "reuse_count": 0,
+      "staging_failures": 0,
+      "graph_invalidation_count": 0,
+      "graph_rebuild_count": 0,
+      "scheduler_reset_count": 0,
+      "graph_build_ns": 0,
+      "last_graph_build_ns": 0,
+      "invalidation_failures": 0,
+      "quiescence_wait_ns": 0,
+      "last_quiescence_wait_ns": 0,
+      "eviction_supported": true,
+      "allocation_reuse_supported": true,
+      "transfer_compute_overlap_supported": false
+    },
+    "host_staging": {
+      "mode": "copy",
+      "batching": "coalesced",
+      "last": null,
+      "pool": {
+        "limit_bytes": 0,
+        "idle_bytes": 0,
+        "idle_buffers": 0,
+        "allocations": 0,
+        "reuses": 0,
+        "peak_in_use_bytes": 0
+      }
+    },
+    "prefetch": {
+      "prepared": 0,
+      "committed": 0,
+      "aborted": 0,
+      "bytes_prefetched": 0,
+      "bytes_committed": 0,
+      "bytes_wasted": 0,
+      "bytes_preserved": 0,
+      "bytes_from_standby": 0,
+      "hit_rate_permille": null
+    },
+    "pipeline_pending": false,
+    "cuda_paged_kv_requested": false,
+    "cuda_paged_kv_attached": false,
+    "cuda_paged_kv_device": null,
+    "cuda_paged_kv_budget": null,
+    "cuda_paged_kv_last_cleanup_complete": null,
+    "cuda_paged_kv_pool_counts": null,
+    "cuda_paged_kv_counters": null,
+    "cuda_paged_kv_pending_release_bytes": 0,
+    "cuda_paged_kv_clean": null,
+    "cuda_paged_kv_combined_budget": null,
+    "cuda_paged_kv_operational_state": null,
+    "cuda_paged_kv_operational_generation": null,
+    "cuda_paged_kv_operational": null,
+    "cuda_paged_kv_capability": null,
+    "cuda_paged_kv_admission_requests_total": 0,
+    "cuda_paged_kv_admission_accepted_total": 0,
+    "cuda_paged_kv_admission_rejected_total": 0,
+    "cuda_paged_kv_admission_boundary_rejections_total": 0,
+    "cuda_paged_kv_last_admission_rejection": null,
+    "cuda_paged_kv_operational_fault": null,
+    "cuda_paged_kv_last_operational_error": null,
+    "model_instance_id": 1,
+    "context_id": 1,
+    "rss_bytes": 714444800,
+    "n3_experiment_authorization": {
+      "schema_version": 1,
+      "experiment_id": "n3-text-prompt-streaming-001",
+      "target_model_fingerprint": "fnv1a64:55398542d5526abb:size=53382844864",
+      "input_mode": "text_prompt_streaming",
+      "max_generated_tokens": 2,
+      "max_prompt_tokens": 8
+    },
+    "errors": []
+  },
+  "provider_tokenizer": {
+    "n_vocab": 262144,
+    "vocab_type": "Bpe",
+    "adds_bos": true,
+    "adds_eos": false,
+    "bos_id": 1,
+    "eos_id": 2,
+    "eot_id": null,
+    "sep_id": null,
+    "nl_id": 1010,
+    "pad_id": 11,
+    "mask_id": null
+  },
+  "admission_load": {
+    "schema_version": 1,
+    "model_fingerprint": "fnv1a64:55398542d5526abb:size=53382844864",
+    "outcome": "admitted",
+    "rejection": null,
+    "policy": {
+      "safety_headroom_bytes": 268435456,
+      "max_host_utilization_bps": 8000,
+      "max_context_tokens": 4096,
+      "max_sequences": 1
+    },
+    "model_file_bytes": 53382844864,
+    "model_payload_bytes": 53363567164,
+    "file_backed_model_bytes": 53382844864,
+    "host_anonymous_required_bytes": 864749568,
+    "known_host_anonymous_lower_bound_bytes": 864749568,
+    "safety_headroom_bytes": 268435456,
+    "host_required_with_headroom_bytes": 1133185024,
+    "host_available_bytes": 7545069568,
+    "os_available_bytes": 7545069568,
+    "cgroup_limit_bytes": null,
+    "cgroup_current_bytes": 3134394368,
+    "cgroup_available_bytes": null,
+    "swap_total_bytes": 16524505088,
+    "swap_free_bytes": 725327872,
+    "host_remaining_after_admission_bytes": 6411884544,
+    "components": [
+      {
+        "name": "model-file",
+        "bytes": 53382844864,
+        "certainty": "exact",
+        "class": "file_backed_model",
+        "detail": "GGUF file mapping; file-backed pages are reclaimable and excluded from anonymous host requirement"
+      },
+      {
+        "name": "model-payload",
+        "bytes": 53363567164,
+        "certainty": "exact",
+        "class": "file_backed_model",
+        "detail": "GGUF tensor payload inside the file mapping; not added to anonymous host requirement"
+      },
+      {
+        "name": "kv-cache",
+        "bytes": 2097152,
+        "certainty": "estimated",
+        "class": "host_anonymous",
+        "detail": "attention KV cache component of architecture-derived hybrid state estimate; source-derived, not a native measured allocation"
+      },
+      {
+        "name": "indexer-cache",
+        "bytes": 524288,
+        "certainty": "estimated",
+        "class": "host_anonymous",
+        "detail": "indexer key-cache component of architecture-derived hybrid state estimate; source-derived, not a native measured allocation"
+      },
+      {
+        "name": "non-kv-state:ssm",
+        "bytes": 56819712,
+        "certainty": "estimated",
+        "class": "host_anonymous",
+        "detail": "recurrent/SSM F32 state component of architecture-derived hybrid state estimate; source-derived, not a native measured allocation"
+      },
+      {
+        "name": "compute-buffers",
+        "bytes": 268437504,
+        "certainty": "estimated",
+        "class": "host_anonymous",
+        "detail": "conservative planning estimate for native compute/graph buffers; not a measured allocation"
+      },
+      {
+        "name": "runtime-overhead",
+        "bytes": 536870912,
+        "certainty": "estimated",
+        "class": "host_anonymous",
+        "detail": "conservative planning allowance for backend/context/runtime buffers; not measured"
+      },
+      {
+        "name": "safety-headroom",
+        "bytes": 268435456,
+        "certainty": "estimated",
+        "class": "host_headroom",
+        "detail": "policy safety headroom kept free in available host memory"
+      }
+    ],
+    "assumptions": [
+      "file-backed mmap-no-prefetch weights are treated as reclaimable page cache and excluded from anonymous host requirements; this is not a residency guarantee",
+      "bounded CPU contract requires CPU-only placement, mmap-no-prefetch, and CPU repacking disabled",
+      "unknown KV or non-KV state requirements are preserved and reject admission rather than being replaced with zero",
+      "swap is reported for diagnostics but is not counted as available anonymous host memory",
+      "hybrid state components are derived from GGUF metadata and the adopted native layout; native context memory breakdown verification remains required after context creation"
+    ],
+    "unknowns": [],
+    "observed_at_unix_ms": 1798039294916,
+    "observation_sequence": 2
+  },
+  "admission_context": {
+    "schema_version": 1,
+    "model_fingerprint": "fnv1a64:55398542d5526abb:size=53382844864",
+    "outcome": "admitted",
+    "rejection": null,
+    "policy": {
+      "safety_headroom_bytes": 268435456,
+      "max_host_utilization_bps": 8000,
+      "max_context_tokens": 4096,
+      "max_sequences": 1
+    },
+    "model_file_bytes": 53382844864,
+    "model_payload_bytes": 53363567164,
+    "file_backed_model_bytes": 53382844864,
+    "host_anonymous_required_bytes": 864755712,
+    "known_host_anonymous_lower_bound_bytes": 864755712,
+    "safety_headroom_bytes": 268435456,
+    "host_required_with_headroom_bytes": 1133191168,
+    "host_available_bytes": 7161696256,
+    "os_available_bytes": 7161696256,
+    "cgroup_limit_bytes": null,
+    "cgroup_current_bytes": 1874296832,
+    "cgroup_available_bytes": null,
+    "swap_total_bytes": 16524505088,
+    "swap_free_bytes": 737230848,
+    "host_remaining_after_admission_bytes": 6028505088,
+    "components": [
+      {
+        "name": "model-file",
+        "bytes": 53382844864,
+        "certainty": "exact",
+        "class": "file_backed_model",
+        "detail": "GGUF file mapping; file-backed pages are reclaimable and excluded from anonymous host requirement"
+      },
+      {
+        "name": "model-payload",
+        "bytes": 53363567164,
+        "certainty": "exact",
+        "class": "file_backed_model",
+        "detail": "GGUF tensor payload inside the file mapping; not added to anonymous host requirement"
+      },
+      {
+        "name": "kv-cache",
+        "bytes": 2097152,
+        "certainty": "estimated",
+        "class": "host_anonymous",
+        "detail": "attention KV cache component of architecture-derived hybrid state estimate; source-derived, not a native measured allocation"
+      },
+      {
+        "name": "indexer-cache",
+        "bytes": 524288,
+        "certainty": "estimated",
+        "class": "host_anonymous",
+        "detail": "indexer key-cache component of architecture-derived hybrid state estimate; source-derived, not a native measured allocation"
+      },
+      {
+        "name": "non-kv-state:ssm",
+        "bytes": 56819712,
+        "certainty": "estimated",
+        "class": "host_anonymous",
+        "detail": "recurrent/SSM F32 state component of architecture-derived hybrid state estimate; source-derived, not a native measured allocation"
+      },
+      {
+        "name": "compute-buffers",
+        "bytes": 268443648,
+        "certainty": "estimated",
+        "class": "host_anonymous",
+        "detail": "conservative planning estimate for native compute/graph buffers; not a measured allocation"
+      },
+      {
+        "name": "runtime-overhead",
+        "bytes": 536870912,
+        "certainty": "estimated",
+        "class": "host_anonymous",
+        "detail": "conservative planning allowance for backend/context/runtime buffers; not measured"
+      },
+      {
+        "name": "safety-headroom",
+        "bytes": 268435456,
+        "certainty": "estimated",
+        "class": "host_headroom",
+        "detail": "policy safety headroom kept free in available host memory"
+      }
+    ],
+    "assumptions": [
+      "file-backed mmap-no-prefetch weights are treated as reclaimable page cache and excluded from anonymous host requirements; this is not a residency guarantee",
+      "bounded CPU contract requires CPU-only placement, mmap-no-prefetch, and CPU repacking disabled",
+      "unknown KV or non-KV state requirements are preserved and reject admission rather than being replaced with zero",
+      "swap is reported for diagnostics but is not counted as available anonymous host memory",
+      "hybrid state components are derived from GGUF metadata and the adopted native layout; native context memory breakdown verification remains required after context creation"
+    ],
+    "unknowns": [],
+    "observed_at_unix_ms": 1798039297404,
+    "observation_sequence": 4
+  },
+  "bounded_residency": {
+    "schema_version": 1,
+    "tensor_count": 1048,
+    "host_tensor_count": 1048,
+    "non_host_tensor_count": 0,
+    "file_backed_tensor_count": 1048,
+    "non_file_backed_tensor_count": 0,
+    "model_tensor_bytes": 53363567164,
+    "file_backed_tensor_bytes": 53363567164,
+    "non_file_backed_tensor_bytes": 0,
+    "file_backed_verified": true,
+    "host_only_verified": true,
+    "observed_host_context_bytes": 59441152,
+    "observed_host_compute_bytes": 2095840,
+    "observed_context_within_admission": true,
+    "post_context_sampled_at_unix_ms": 1798039297404,
+    "detail": [
+      "tensors=1048 host=1048 non_host=0 file_backed=1048 non_file_backed=0 model_bytes=53363567164 file_backed_bytes=53363567164 non_file_backed_bytes=0",
+      "effective context configuration: requested n_ctx=64 requested n_seq_max=1 effective n_ctx=256 effective n_ctx_seq=256 effective n_seq_max=1 effective n_batch=1 effective n_ubatch=1",
+      "post-context observed host context=59441152 compute=2095840 total=61536992 admitted_anonymous=Some(864755712) within=Some(true)"
+    ]
+  },
+  "runs": [
+    {
+      "run_index": 1,
+      "fresh_context": false,
+      "prompt_tokens": [
+        1,
+        2352,
+        61989,
+        191875,
+        1651,
+        3206,
+        108958
+      ],
+      "prompt_encoding_error": null,
+      "prompt_tokens_match_generation": true,
+      "generation": {
+        "text": "\n\n#",
+        "token_ids": [
+          1266,
+          1035
+        ],
+        "stats": {
+          "prompt_tokens": 7,
+          "prompt_reused_tokens": 0,
+          "generated_tokens": 2,
+          "prompt_processing_ns": 31707692211,
+          "time_to_first_token_ns": 31718161419,
+          "decode_ns": 5130938476,
+          "total_generation_ns": 36849097501,
+          "prompt_tokens_per_second": 0.22076661881975654,
+          "decode_tokens_per_second": 0.19489611981852967,
+          "generation_tokens_per_second": 0.054275413392301526,
+          "stop_reason": "max_tokens",
+          "rss_before_bytes": 714457088,
+          "rss_after_bytes": 5366398976,
+          "storage_read_bytes": 49364373504,
+          "rchar_bytes": 11113,
+          "read_syscalls": 114,
+          "major_faults": 21443,
+          "minor_faults": 381494,
+          "pss_bytes": 5365246976,
+          "pss_file_bytes": 5274815488,
+          "pss_anon_bytes": 90431488,
+          "anonymous_bytes": 90431488,
+          "swap_bytes": 590348288,
+          "token_io": [
+            {
+              "phase": "prompt",
+              "token_index": 0,
+              "elapsed_ns": 31707694046,
+              "storage_read_bytes": 43392733184,
+              "rchar_bytes": 1162,
+              "read_syscalls": 17,
+              "major_faults": 16751,
+              "minor_faults": 338246
+            },
+            {
+              "phase": "decode",
+              "token_index": 1,
+              "elapsed_ns": 4923499506,
+              "storage_read_bytes": 5969465344,
+              "rchar_bytes": 1173,
+              "read_syscalls": 17,
+              "major_faults": 4646,
+              "minor_faults": 43183
+            }
+          ]
+        },
+        "effective_context_tokens": 256,
+        "effective_batch_tokens": 1,
+        "effective_ubatch_tokens": 1,
+        "effective_threads": 2,
+        "effective_sequence_max": 1,
+        "speculative": null,
+        "n3_experiment_authorization": {
+          "schema_version": 1,
+          "experiment_id": "n3-text-prompt-streaming-001",
+          "target_model_fingerprint": "fnv1a64:55398542d5526abb:size=53382844864",
+          "input_mode": "text_prompt_streaming",
+          "max_generated_tokens": 2,
+          "max_prompt_tokens": 8
+        }
+      },
+      "generation_error": null,
+      "guard_stop_reason": null,
+      "streamed_text": "\n\n#",
+      "stream_sink_pieces": [
+        "\n\n",
+        "#"
+      ],
+      "streaming_matches_report_text": true,
+      "non_streaming_text": "\n\n#",
+      "non_streaming_text_error": null,
+      "non_streaming_matches_report_text": true,
+      "decode_observations": [
+        {
+          "schema_version": 1,
+          "step": 1,
+          "phase": "prompt",
+          "tokens_decoded": 7,
+          "start_position": 0,
+          "elapsed_ns": 31583859139,
+          "logits_len": 262144,
+          "logits_copy_bytes": 1048576,
+          "finite_logits_ok": true,
+          "finite_logits_check": "passed",
+          "argmax_token": 1266,
+          "logits_checksum_fnv1a64": "c0ae924624af0471",
+          "logits_min": -11.532559,
+          "logits_max": 13.041191,
+          "process_rss_bytes": 5604577280,
+          "process_pss_bytes": 5603595264,
+          "process_anonymous_bytes": 89092096,
+          "native_model_bytes": 53363567164,
+          "native_context_bytes": 59441152,
+          "native_compute_bytes": 2095840
+        },
+        {
+          "schema_version": 1,
+          "step": 2,
+          "phase": "continuation",
+          "tokens_decoded": 1,
+          "start_position": 7,
+          "elapsed_ns": 4782287233,
+          "logits_len": 262144,
+          "logits_copy_bytes": 1048576,
+          "finite_logits_ok": true,
+          "finite_logits_check": "passed",
+          "argmax_token": 1035,
+          "logits_checksum_fnv1a64": "99de11b3d0595f2d",
+          "logits_min": -10.840666,
+          "logits_max": 12.331598,
+          "process_rss_bytes": 5365710848,
+          "process_pss_bytes": 5364675584,
+          "process_anonymous_bytes": 90419200,
+          "native_model_bytes": 53363567164,
+          "native_context_bytes": 59441152,
+          "native_compute_bytes": 2095840
+        }
+      ],
+      "success": true
+    },
+    {
+      "run_index": 2,
+      "fresh_context": true,
+      "prompt_tokens": [
+        1,
+        2352,
+        61989,
+        191875,
+        1651,
+        3206,
+        108958
+      ],
+      "prompt_encoding_error": null,
+      "prompt_tokens_match_generation": true,
+      "generation": {
+        "text": "\n\n#",
+        "token_ids": [
+          1266,
+          1035
+        ],
+        "stats": {
+          "prompt_tokens": 7,
+          "prompt_reused_tokens": 0,
+          "generated_tokens": 2,
+          "prompt_processing_ns": 34891438900,
+          "time_to_first_token_ns": 34900227236,
+          "decode_ns": 4657485288,
+          "total_generation_ns": 39557710691,
+          "prompt_tokens_per_second": 0.2006222792949935,
+          "decode_tokens_per_second": 0.21470813929922605,
+          "generation_tokens_per_second": 0.05055904310597609,
+          "stop_reason": "max_tokens",
+          "rss_before_bytes": 5327716352,
+          "rss_after_bytes": 5783433216,
+          "storage_read_bytes": 49904828416,
+          "rchar_bytes": 11138,
+          "read_syscalls": 114,
+          "major_faults": 19515,
+          "minor_faults": 379081,
+          "pss_bytes": 5782404096,
+          "pss_file_bytes": 5694327808,
+          "pss_anon_bytes": 88076288,
+          "anonymous_bytes": 88076288,
+          "swap_bytes": 592703488,
+          "token_io": [
+            {
+              "phase": "prompt",
+              "token_index": 0,
+              "elapsed_ns": 34891441201,
+              "storage_read_bytes": 44287819776,
+              "rchar_bytes": 1173,
+              "read_syscalls": 17,
+              "major_faults": 17367,
+              "minor_faults": 339008
+            },
+            {
+              "phase": "decode",
+              "token_index": 1,
+              "elapsed_ns": 4501525393,
+              "storage_read_bytes": 5616160768,
+              "rchar_bytes": 1173,
+              "read_syscalls": 17,
+              "major_faults": 2135,
+              "minor_faults": 40013
+            }
+          ]
+        },
+        "effective_context_tokens": 256,
+        "effective_batch_tokens": 1,
+        "effective_ubatch_tokens": 1,
+        "effective_threads": 2,
+        "effective_sequence_max": 1,
+        "speculative": null,
+        "n3_experiment_authorization": {
+          "schema_version": 1,
+          "experiment_id": "n3-text-prompt-streaming-001",
+          "target_model_fingerprint": "fnv1a64:55398542d5526abb:size=53382844864",
+          "input_mode": "text_prompt_streaming",
+          "max_generated_tokens": 2,
+          "max_prompt_tokens": 8
+        }
+      },
+      "generation_error": null,
+      "guard_stop_reason": null,
+      "streamed_text": "\n\n#",
+      "stream_sink_pieces": [
+        "\n\n",
+        "#"
+      ],
+      "streaming_matches_report_text": true,
+      "non_streaming_text": "\n\n#",
+      "non_streaming_text_error": null,
+      "non_streaming_matches_report_text": true,
+      "decode_observations": [
+        {
+          "schema_version": 1,
+          "step": 3,
+          "phase": "prompt",
+          "tokens_decoded": 7,
+          "start_position": 0,
+          "elapsed_ns": 34751471349,
+          "logits_len": 262144,
+          "logits_copy_bytes": 1048576,
+          "finite_logits_ok": true,
+          "finite_logits_check": "passed",
+          "argmax_token": 1266,
+          "logits_checksum_fnv1a64": "c0ae924624af0471",
+          "logits_min": -11.532559,
+          "logits_max": 13.041191,
+          "process_rss_bytes": 4915294208,
+          "process_pss_bytes": 4914392064,
+          "process_anonymous_bytes": 88051712,
+          "native_model_bytes": 53363567164,
+          "native_context_bytes": 59441152,
+          "native_compute_bytes": 2095840
+        },
+        {
+          "schema_version": 1,
+          "step": 4,
+          "phase": "continuation",
+          "tokens_decoded": 1,
+          "start_position": 7,
+          "elapsed_ns": 4399475021,
+          "logits_len": 262144,
+          "logits_copy_bytes": 1048576,
+          "finite_logits_ok": true,
+          "finite_logits_check": "passed",
+          "argmax_token": 1035,
+          "logits_checksum_fnv1a64": "99de11b3d0595f2d",
+          "logits_min": -10.840666,
+          "logits_max": 12.331598,
+          "process_rss_bytes": 5780701184,
+          "process_pss_bytes": 5779803136,
+          "process_anonymous_bytes": 88076288,
+          "native_model_bytes": 53363567164,
+          "native_context_bytes": 59441152,
+          "native_compute_bytes": 2095840
+        }
+      ],
+      "success": true
+    }
+  ],
+  "determinism": {
+    "runs_compared": 2,
+    "token_ids_equal": true,
+    "logits_checksums_equal": true,
+    "first_run_token_ids": [
+      1266,
+      1035
+    ],
+    "second_run_token_ids": [
+      1266,
+      1035
+    ],
+    "first_run_logit_checksums": [
+      "c0ae924624af0471",
+      "99de11b3d0595f2d"
+    ],
+    "second_run_logit_checksums": [
+      "c0ae924624af0471",
+      "99de11b3d0595f2d"
+    ]
+  },
+  "stages": [
+    {
+      "stage": "before_load",
+      "resource": {
+        "process_vm_rss_bytes": 184795136,
+        "process_vm_hwm_bytes": 184795136,
+        "process_rss_anon_bytes": 154300416,
+        "process_rss_file_bytes": 30494720,
+        "process_rss_shmem_bytes": 0,
+        "process_pss_bytes": 182268928,
+        "process_pss_anon_bytes": 154300416,
+        "process_pss_file_bytes": 27968512,
+        "process_anonymous_bytes": 154300416,
+        "process_swap_bytes": 0,
+        "host_mem_total_bytes": 16525172736,
+        "host_mem_available_bytes": 7683391488,
+        "host_swap_total_bytes": 16524505088,
+        "host_swap_free_bytes": 722276352,
+        "loadavg": "4.47 5.76 6.18 5/1382 3903821"
+      },
+      "mapping_residency": {
+        "mapping_count": 0,
+        "mapped_bytes": 0,
+        "rss_bytes": 0,
+        "pss_bytes": 0,
+        "shared_clean_bytes": 0,
+        "private_clean_bytes": 0,
+        "private_dirty_bytes": 0,
+        "anonymous_bytes": 0
+      },
+      "native_memory": null
+    },
+    {
+      "stage": "after_load",
+      "resource": {
+        "process_vm_rss_bytes": 656285696,
+        "process_vm_hwm_bytes": 656285696,
+        "process_rss_anon_bytes": 623853568,
+        "process_rss_file_bytes": 32432128,
+        "process_rss_shmem_bytes": 0,
+        "process_pss_bytes": 653689856,
+        "process_pss_anon_bytes": 623853568,
+        "process_pss_file_bytes": 29836288,
+        "process_anonymous_bytes": 623853568,
+        "process_swap_bytes": 0,
+        "host_mem_total_bytes": 16525172736,
+        "host_mem_available_bytes": 7165153280,
+        "host_swap_total_bytes": 16524505088,
+        "host_swap_free_bytes": 739864576,
+        "loadavg": "4.47 5.76 6.18 3/1382 3903827"
+      },
+      "mapping_residency": {
+        "mapping_count": 2,
+        "mapped_bytes": 53363580928,
+        "rss_bytes": 0,
+        "pss_bytes": 0,
+        "shared_clean_bytes": 0,
+        "private_clean_bytes": 0,
+        "private_dirty_bytes": 0,
+        "anonymous_bytes": 0
+      },
+      "native_memory": {
+        "model_breakdown": [
+          {
+            "buffer_type": "CPU_Mapped",
+            "device_name": "",
+            "model_bytes": 53363567164,
+            "context_bytes": 0,
+            "compute_bytes": 0
+          }
+        ],
+        "context_breakdown": [],
+        "tensor_count": 1048,
+        "mapping_mapped_bytes": 53363580928,
+        "mapping_resident_bytes": 0,
+        "mapping_pss_bytes": 0,
+        "process_rss_bytes": 656285696,
+        "process_pss_bytes": 653689856,
+        "sampled_at_unix_ms": 1798039297238
+      }
+    },
+    {
+      "stage": "after_context",
+      "resource": {
+        "process_vm_rss_bytes": 714473472,
+        "process_vm_hwm_bytes": 714473472,
+        "process_rss_anon_bytes": 680771584,
+        "process_rss_file_bytes": 33701888,
+        "process_rss_shmem_bytes": 0,
+        "process_pss_bytes": 711877632,
+        "process_pss_anon_bytes": 680771584,
+        "process_pss_file_bytes": 31106048,
+        "process_anonymous_bytes": 680771584,
+        "process_swap_bytes": 0,
+        "host_mem_total_bytes": 16525172736,
+        "host_mem_available_bytes": 7157284864,
+        "host_swap_total_bytes": 16524505088,
+        "host_swap_free_bytes": 737333248,
+        "loadavg": "4.47 5.76 6.18 4/1381 3903833"
+      },
+      "mapping_residency": {
+        "mapping_count": 2,
+        "mapped_bytes": 53363580928,
+        "rss_bytes": 0,
+        "pss_bytes": 0,
+        "shared_clean_bytes": 0,
+        "private_clean_bytes": 0,
+        "private_dirty_bytes": 0,
+        "anonymous_bytes": 0
+      },
+      "native_memory": {
+        "model_breakdown": [
+          {
+            "buffer_type": "CPU_Mapped",
+            "device_name": "",
+            "model_bytes": 53363567164,
+            "context_bytes": 0,
+            "compute_bytes": 0
+          }
+        ],
+        "context_breakdown": [
+          {
+            "buffer_type": "CPU_Mapped",
+            "device_name": "",
+            "model_bytes": 53363567164,
+            "context_bytes": 0,
+            "compute_bytes": 0
+          },
+          {
+            "buffer_type": "CPU",
+            "device_name": "",
+            "model_bytes": 0,
+            "context_bytes": 59441152,
+            "compute_bytes": 2095840
+          }
+        ],
+        "tensor_count": 1048,
+        "mapping_mapped_bytes": 53363580928,
+        "mapping_resident_bytes": 0,
+        "mapping_pss_bytes": 0,
+        "process_rss_bytes": 714473472,
+        "process_pss_bytes": 711877632,
+        "sampled_at_unix_ms": 1798039297452
+      }
+    },
+    {
+      "stage": "before_decode_run1",
+      "resource": {
+        "process_vm_rss_bytes": 714309632,
+        "process_vm_hwm_bytes": 714309632,
+        "process_rss_anon_bytes": 680771584,
+        "process_rss_file_bytes": 33538048,
+        "process_rss_shmem_bytes": 0,
+        "process_pss_bytes": 711713792,
+        "process_pss_anon_bytes": 680771584,
+        "process_pss_file_bytes": 30942208,
+        "process_anonymous_bytes": 680771584,
+        "process_swap_bytes": 0,
+        "host_mem_total_bytes": 16525172736,
+        "host_mem_available_bytes": 7160295424,
+        "host_swap_total_bytes": 16524505088,
+        "host_swap_free_bytes": 737038336,
+        "loadavg": "4.35 5.71 6.16 10/1381 3903835"
+      },
+      "mapping_residency": {
+        "mapping_count": 2,
+        "mapped_bytes": 53363580928,
+        "rss_bytes": 0,
+        "pss_bytes": 0,
+        "shared_clean_bytes": 0,
+        "private_clean_bytes": 0,
+        "private_dirty_bytes": 0,
+        "anonymous_bytes": 0
+      },
+      "native_memory": {
+        "model_breakdown": [
+          {
+            "buffer_type": "CPU_Mapped",
+            "device_name": "",
+            "model_bytes": 53363567164,
+            "context_bytes": 0,
+            "compute_bytes": 0
+          }
+        ],
+        "context_breakdown": [
+          {
+            "buffer_type": "CPU_Mapped",
+            "device_name": "",
+            "model_bytes": 53363567164,
+            "context_bytes": 0,
+            "compute_bytes": 0
+          },
+          {
+            "buffer_type": "CPU",
+            "device_name": "",
+            "model_bytes": 0,
+            "context_bytes": 59441152,
+            "compute_bytes": 2095840
+          }
+        ],
+        "tensor_count": 1048,
+        "mapping_mapped_bytes": 53363580928,
+        "mapping_resident_bytes": 0,
+        "mapping_pss_bytes": 0,
+        "process_rss_bytes": 714309632,
+        "process_pss_bytes": 711713792,
+        "sampled_at_unix_ms": 1798039297521
+      }
+    },
+    {
+      "stage": "after_decode_run1",
+      "resource": {
+        "process_vm_rss_bytes": 5322645504,
+        "process_vm_hwm_bytes": 6086758400,
+        "process_rss_anon_bytes": 91361280,
+        "process_rss_file_bytes": 5231284224,
+        "process_rss_shmem_bytes": 0,
+        "process_pss_bytes": 5318657024,
+        "process_pss_anon_bytes": 91361280,
+        "process_pss_file_bytes": 5227295744,
+        "process_anonymous_bytes": 91361280,
+        "process_swap_bytes": 589418496,
+        "host_mem_total_bytes": 16525172736,
+        "host_mem_available_bytes": 7558361088,
+        "host_swap_total_bytes": 16524505088,
+        "host_swap_free_bytes": 159744,
+        "loadavg": "5.81 5.91 6.21 6/1393 3904371"
+      },
+      "mapping_residency": {
+        "mapping_count": 2,
+        "mapped_bytes": 53363580928,
+        "rss_bytes": 5214740480,
+        "pss_bytes": 5214740480,
+        "shared_clean_bytes": 0,
+        "private_clean_bytes": 5214740480,
+        "private_dirty_bytes": 0,
+        "anonymous_bytes": 0
+      },
+      "native_memory": {
+        "model_breakdown": [
+          {
+            "buffer_type": "CPU_Mapped",
+            "device_name": "",
+            "model_bytes": 53363567164,
+            "context_bytes": 0,
+            "compute_bytes": 0
+          }
+        ],
+        "context_breakdown": [
+          {
+            "buffer_type": "CPU_Mapped",
+            "device_name": "",
+            "model_bytes": 53363567164,
+            "context_bytes": 0,
+            "compute_bytes": 0
+          },
+          {
+            "buffer_type": "CPU",
+            "device_name": "",
+            "model_bytes": 0,
+            "context_bytes": 59441152,
+            "compute_bytes": 2095840
+          }
+        ],
+        "tensor_count": 1048,
+        "mapping_mapped_bytes": 53363580928,
+        "mapping_resident_bytes": 5265686528,
+        "mapping_pss_bytes": 5265686528,
+        "process_rss_bytes": 5368729600,
+        "process_pss_bytes": 5367694336,
+        "sampled_at_unix_ms": 1798039334712
+      }
+    },
+    {
+      "stage": "after_repeat_context_run2",
+      "resource": {
+        "process_vm_rss_bytes": 5327081472,
+        "process_vm_hwm_bytes": 6086758400,
+        "process_rss_anon_bytes": 110313472,
+        "process_rss_file_bytes": 5216768000,
+        "process_rss_shmem_bytes": 0,
+        "process_pss_bytes": 5325672448,
+        "process_pss_anon_bytes": 110313472,
+        "process_pss_file_bytes": 5215358976,
+        "process_anonymous_bytes": 110313472,
+        "process_swap_bytes": 570466304,
+        "host_mem_total_bytes": 16525172736,
+        "host_mem_available_bytes": 7478439936,
+        "host_swap_total_bytes": 16524505088,
+        "host_swap_free_bytes": 430080,
+        "loadavg": "5.81 5.91 6.21 5/1393 3904375"
+      },
+      "mapping_residency": {
+        "mapping_count": 2,
+        "mapped_bytes": 53363580928,
+        "rss_bytes": 5196083200,
+        "pss_bytes": 5196083200,
+        "shared_clean_bytes": 0,
+        "private_clean_bytes": 5196083200,
+        "private_dirty_bytes": 0,
+        "anonymous_bytes": 0
+      },
+      "native_memory": {
+        "model_breakdown": [
+          {
+            "buffer_type": "CPU_Mapped",
+            "device_name": "",
+            "model_bytes": 53363567164,
+            "context_bytes": 0,
+            "compute_bytes": 0
+          }
+        ],
+        "context_breakdown": [
+          {
+            "buffer_type": "CPU_Mapped",
+            "device_name": "",
+            "model_bytes": 53363567164,
+            "context_bytes": 0,
+            "compute_bytes": 0
+          },
+          {
+            "buffer_type": "CPU",
+            "device_name": "",
+            "model_bytes": 0,
+            "context_bytes": 59441152,
+            "compute_bytes": 2095840
+          }
+        ],
+        "tensor_count": 1048,
+        "mapping_mapped_bytes": 53363580928,
+        "mapping_resident_bytes": 5201547264,
+        "mapping_pss_bytes": 5201547264,
+        "process_rss_bytes": 5331185664,
+        "process_pss_bytes": 5330100224,
+        "sampled_at_unix_ms": 1798039335301
+      }
+    },
+    {
+      "stage": "before_decode_run2",
+      "resource": {
+        "process_vm_rss_bytes": 5326987264,
+        "process_vm_hwm_bytes": 6086758400,
+        "process_rss_anon_bytes": 110542848,
+        "process_rss_file_bytes": 5216444416,
+        "process_rss_shmem_bytes": 0,
+        "process_pss_bytes": 5325901824,
+        "process_pss_anon_bytes": 110542848,
+        "process_pss_file_bytes": 5215358976,
+        "process_anonymous_bytes": 110542848,
+        "process_swap_bytes": 570236928,
+        "host_mem_total_bytes": 16525172736,
+        "host_mem_available_bytes": 7448014848,
+        "host_swap_total_bytes": 16524505088,
+        "host_swap_free_bytes": 385024,
+        "loadavg": "5.81 5.91 6.21 5/1393 3904375"
+      },
+      "mapping_residency": {
+        "mapping_count": 2,
+        "mapped_bytes": 53363580928,
+        "rss_bytes": 5196083200,
+        "pss_bytes": 5196083200,
+        "shared_clean_bytes": 0,
+        "private_clean_bytes": 5196083200,
+        "private_dirty_bytes": 0,
+        "anonymous_bytes": 0
+      },
+      "native_memory": {
+        "model_breakdown": [
+          {
+            "buffer_type": "CPU_Mapped",
+            "device_name": "",
+            "model_bytes": 53363567164,
+            "context_bytes": 0,
+            "compute_bytes": 0
+          }
+        ],
+        "context_breakdown": [
+          {
+            "buffer_type": "CPU_Mapped",
+            "device_name": "",
+            "model_bytes": 53363567164,
+            "context_bytes": 0,
+            "compute_bytes": 0
+          },
+          {
+            "buffer_type": "CPU",
+            "device_name": "",
+            "model_bytes": 0,
+            "context_bytes": 59441152,
+            "compute_bytes": 2095840
+          }
+        ],
+        "tensor_count": 1048,
+        "mapping_mapped_bytes": 53363580928,
+        "mapping_resident_bytes": 5196083200,
+        "mapping_pss_bytes": 5196083200,
+        "process_rss_bytes": 5326987264,
+        "process_pss_bytes": 5325901824,
+        "sampled_at_unix_ms": 1798039335637
+      }
+    },
+    {
+      "stage": "after_decode_run2",
+      "resource": {
+        "process_vm_rss_bytes": 5778329600,
+        "process_vm_hwm_bytes": 6429753344,
+        "process_rss_anon_bytes": 88379392,
+        "process_rss_file_bytes": 5689950208,
+        "process_rss_shmem_bytes": 0,
+        "process_pss_bytes": 5776005120,
+        "process_pss_anon_bytes": 88379392,
+        "process_pss_file_bytes": 5687625728,
+        "process_anonymous_bytes": 88379392,
+        "process_swap_bytes": 592400384,
+        "host_mem_total_bytes": 16525172736,
+        "host_mem_available_bytes": 7642075136,
+        "host_swap_total_bytes": 16524505088,
+        "host_swap_free_bytes": 15609856,
+        "loadavg": "7.06 6.22 6.30 3/1400 3905158"
+      },
+      "mapping_residency": {
+        "mapping_count": 2,
+        "mapped_bytes": 53363580928,
+        "rss_bytes": 5654179840,
+        "pss_bytes": 5654179840,
+        "shared_clean_bytes": 0,
+        "private_clean_bytes": 5654179840,
+        "private_dirty_bytes": 0,
+        "anonymous_bytes": 0
+      },
+      "native_memory": {
+        "model_breakdown": [
+          {
+            "buffer_type": "CPU_Mapped",
+            "device_name": "",
+            "model_bytes": 53363567164,
+            "context_bytes": 0,
+            "compute_bytes": 0
+          }
+        ],
+        "context_breakdown": [
+          {
+            "buffer_type": "CPU_Mapped",
+            "device_name": "",
+            "model_bytes": 53363567164,
+            "context_bytes": 0,
+            "compute_bytes": 0
+          },
+          {
+            "buffer_type": "CPU",
+            "device_name": "",
+            "model_bytes": 0,
+            "context_bytes": 59441152,
+            "compute_bytes": 2095840
+          }
+        ],
+        "tensor_count": 1048,
+        "mapping_mapped_bytes": 53363580928,
+        "mapping_resident_bytes": 5684633600,
+        "mapping_pss_bytes": 5684633600,
+        "process_rss_bytes": 5786181632,
+        "process_pss_bytes": 5785282560,
+        "sampled_at_unix_ms": 1798039375629
+      }
+    },
+    {
+      "stage": "after_unload",
+      "resource": {
+        "process_vm_rss_bytes": 248668160,
+        "process_vm_hwm_bytes": 6429753344,
+        "process_rss_anon_bytes": 235307008,
+        "process_rss_file_bytes": 13361152,
+        "process_rss_shmem_bytes": 0,
+        "process_pss_bytes": 247721984,
+        "process_pss_anon_bytes": 235307008,
+        "process_pss_file_bytes": 12414976,
+        "process_anonymous_bytes": 235307008,
+        "process_swap_bytes": 311566336,
+        "host_mem_total_bytes": 16525172736,
+        "host_mem_available_bytes": 7456067584,
+        "host_swap_total_bytes": 16524505088,
+        "host_swap_free_bytes": 215695360,
+        "loadavg": "7.06 6.22 6.30 9/1400 3905162"
+      },
+      "mapping_residency": {
+        "mapping_count": 0,
+        "mapped_bytes": 0,
+        "rss_bytes": 0,
+        "pss_bytes": 0,
+        "shared_clean_bytes": 0,
+        "private_clean_bytes": 0,
+        "private_dirty_bytes": 0,
+        "anonymous_bytes": 0
+      },
+      "native_memory": null
+    },
+    {
+      "stage": "after_drop",
+      "resource": {
+        "process_vm_rss_bytes": 248913920,
+        "process_vm_hwm_bytes": 6429753344,
+        "process_rss_anon_bytes": 235339776,
+        "process_rss_file_bytes": 13574144,
+        "process_rss_shmem_bytes": 0,
+        "process_pss_bytes": 247967744,
+        "process_pss_anon_bytes": 235339776,
+        "process_pss_file_bytes": 12627968,
+        "process_anonymous_bytes": 235339776,
+        "process_swap_bytes": 311533568,
+        "host_mem_total_bytes": 16525172736,
+        "host_mem_available_bytes": 7462977536,
+        "host_swap_total_bytes": 16524505088,
+        "host_swap_free_bytes": 214806528,
+        "loadavg": "7.06 6.22 6.30 2/1400 3905162"
+      },
+      "mapping_residency": null,
+      "native_memory": null
+    }
+  ],
+  "unload_report": {
+    "schema_version": 1,
+    "previous_state": "ready",
+    "model_instance_id": 1,
+    "context_id": 2,
+    "model_lifetime": {
+      "instance_id": 1,
+      "active_contexts": 1,
+      "inflight_contexts": 0,
+      "quiescent": true
+    },
+    "context_lifetime": {
+      "context_id": 2,
+      "execution_generation": 8,
+      "inflight": false,
+      "synchronized": true
+    },
+    "mapping_paths": [
+      "/home/neon/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00001-of-00002.gguf",
+      "/home/neon/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00002-of-00002.gguf"
+    ],
+    "mapping_before": {
+      "mapping_count": 2,
+      "mapped_bytes": 53363580928,
+      "rss_bytes": 5411713024,
+      "pss_bytes": 5411713024,
+      "shared_clean_bytes": 32768,
+      "private_clean_bytes": 5411680256,
+      "private_dirty_bytes": 0,
+      "anonymous_bytes": 0
+    },
+    "mapping_after": {
+      "mapping_count": 0,
+      "mapped_bytes": 0,
+      "rss_bytes": 0,
+      "pss_bytes": 0,
+      "shared_clean_bytes": 0,
+      "private_clean_bytes": 0,
+      "private_dirty_bytes": 0,
+      "anonymous_bytes": 0
+    },
+    "process_rss_before_bytes": 5432160256,
+    "process_rss_after_bytes": 248057856,
+    "process_pss_before_bytes": 5431261184,
+    "process_pss_after_bytes": 247111680,
+    "process_anonymous_before_bytes": 88387584,
+    "process_anonymous_after_bytes": 235278336,
+    "model_present_after": false,
+    "session_present_after": false,
+    "tokenizer_present_after": false,
+    "state_after": "terminated",
+    "errors": [],
+    "notes": [
+      "service ownership clearing and mapping removal are native lifecycle facts; process RSS/PSS include allocator, heap and process metadata retention until process exit",
+      "no RSS baseline forcing or allocator trimming is performed"
+    ]
+  },
+  "service_status_after_unload": {
+    "api_version": 8,
+    "state": "terminated",
+    "model_path": "/home/neon/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00001-of-00002.gguf",
+    "effective_context_tokens": null,
+    "effective_batch_tokens": null,
+    "effective_ubatch_tokens": null,
+    "effective_threads": null,
+    "effective_threads_batch": null,
+    "effective_sequence_max": null,
+    "requested_kv_type_k": null,
+    "requested_kv_type_v": null,
+    "requested_flash_attn": null,
+    "kv_types_native_readback": null,
+    "architecture": {
+      "kind": "mixture_of_experts",
+      "architecture": "nemochonk",
+      "layer_count": 40,
+      "head_count": 16,
+      "head_count_kv": null,
+      "head_count_kv_per_layer": [
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0
+      ],
+      "head_count_per_layer": null,
+      "key_length": 256,
+      "value_length": 256,
+      "sliding_window": null,
+      "non_kv_state": [
+        {
+          "kind": "ssm",
+          "parameters": {
+            "conv_kernel": 4,
+            "group_count": 24,
+            "inner_size": 1536,
+            "state_size": 128,
+            "time_step_rank": 24
+          }
+        },
+        {
+          "kind": "indexer",
+          "parameters": {
+            "head_count": 4,
+            "key_length": 128,
+            "top_k": 2048
+          }
+        }
+      ],
+      "embedding_length": 3072,
+      "context_max": 1048576,
+      "expert_count": 512,
+      "expert_used_count": 10,
+      "routed_expert_fraction_bps": 195,
+      "provenance": "GGUF metadata",
+      "notes": [
+        "routed expert fraction is not a complete active-parameter ratio; shared weights are unknown"
+      ],
+      "limitations": [
+        "per-layer attention.head_count_kv contains 32 zero entries; generic KV accounting refuses zero entries unless an architecture-specific validated layout accounts for them",
+        "non-KV state metadata present (ssm, indexer); these bytes are not included in generic KV/weight estimates unless an architecture-specific validated layout accounts for them"
+      ]
+    },
+    "execution_mode": "cpu",
+    "device_id": "cpu",
+    "requested_gpu_layers": 0,
+    "effective_gpu_layers": null,
+    "gpu_transformer_layers": null,
+    "cpu_transformer_layers": null,
+    "output_device_type": null,
+    "layer_devices": [
+      "cpu",
+      "cpu",
+      "cpu",
+      "cpu",
+      "cpu",
+      "cpu",
+      "cpu",
+      "cpu",
+      "cpu",
+      "cpu",
+      "cpu",
+      "cpu",
+      "cpu",
+      "cpu",
+      "cpu",
+      "cpu",
+      "cpu",
+      "cpu",
+      "cpu",
+      "cpu",
+      "cpu",
+      "cpu",
+      "cpu",
+      "cpu",
+      "cpu",
+      "cpu",
+      "cpu",
+      "cpu",
+      "cpu",
+      "cpu",
+      "cpu",
+      "cpu",
+      "cpu",
+      "cpu",
+      "cpu",
+      "cpu",
+      "cpu",
+      "cpu",
+      "cpu",
+      "cpu"
+    ],
+    "multi_device_ids": [],
+    "staged_layers": [],
+    "draft_model": null,
+    "draft_tokens": null,
+    "staging_plan": null,
+    "staging_lifecycle": null,
+    "host_staging": {
+      "mode": "copy",
+      "batching": "coalesced",
+      "last": null,
+      "pool": {
+        "limit_bytes": 0,
+        "idle_bytes": 0,
+        "idle_buffers": 0,
+        "allocations": 0,
+        "reuses": 0,
+        "peak_in_use_bytes": 0
+      }
+    },
+    "prefetch": {
+      "prepared": 0,
+      "committed": 0,
+      "aborted": 0,
+      "bytes_prefetched": 0,
+      "bytes_committed": 0,
+      "bytes_wasted": 0,
+      "bytes_preserved": 0,
+      "bytes_from_standby": 0,
+      "hit_rate_permille": null
+    },
+    "pipeline_pending": false,
+    "cuda_paged_kv_requested": false,
+    "cuda_paged_kv_attached": false,
+    "cuda_paged_kv_device": null,
+    "cuda_paged_kv_budget": null,
+    "cuda_paged_kv_last_cleanup_complete": null,
+    "cuda_paged_kv_pool_counts": null,
+    "cuda_paged_kv_counters": null,
+    "cuda_paged_kv_pending_release_bytes": 0,
+    "cuda_paged_kv_clean": null,
+    "cuda_paged_kv_combined_budget": null,
+    "cuda_paged_kv_operational_state": null,
+    "cuda_paged_kv_operational_generation": null,
+    "cuda_paged_kv_operational": null,
+    "cuda_paged_kv_capability": null,
+    "cuda_paged_kv_admission_requests_total": 0,
+    "cuda_paged_kv_admission_accepted_total": 0,
+    "cuda_paged_kv_admission_rejected_total": 0,
+    "cuda_paged_kv_admission_boundary_rejections_total": 0,
+    "cuda_paged_kv_last_admission_rejection": null,
+    "cuda_paged_kv_operational_fault": null,
+    "cuda_paged_kv_last_operational_error": null,
+    "model_instance_id": null,
+    "context_id": null,
+    "rss_bytes": 248659968,
+    "n3_experiment_authorization": null,
+    "errors": []
+  },
+  "success": true,
+  "error": null,
+  "stop_reason": null
+}

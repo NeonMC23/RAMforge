@@ -1,0 +1,8 @@
+timestamp: 2026-12-23T16:21:33+01:00
+host_meminfo:
+MemTotal:       16137864 kB
+MemAvailable:    7649596 kB
+SwapTotal:      16137212 kB
+SwapFree:         703868 kB
+loadavg: 4.47 5.76 6.18 4/1382 3903814
+ramforge_processes: 0

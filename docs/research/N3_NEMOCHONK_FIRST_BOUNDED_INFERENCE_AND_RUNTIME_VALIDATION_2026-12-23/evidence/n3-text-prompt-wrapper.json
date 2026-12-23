@@ -1,0 +1,50 @@
+{
+  "args": [
+    "/home/neon/Documents/CODE LOCAL/forge/RAMforge/target/debug/ramforge",
+    "n3-experiment",
+    "/home/neon/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00001-of-00002.gguf",
+    "--experiment-id",
+    "n3-text-prompt-streaming-001",
+    "--target-model-fingerprint",
+    "fnv1a64:55398542d5526abb:size=53382844864",
+    "--input-mode",
+    "text-prompt",
+    "--max-tokens",
+    "2",
+    "--confirm-bounded-cpu-n3",
+    "--report-out",
+    "/home/neon/Documents/CODE LOCAL/forge/n3-evidence/n3-text-prompt-report.json",
+    "--prompt",
+    "caf\u00e9 na\u00efve \u2014 r\u00e9sum\u00e9",
+    "--repeat-determinism"
+  ],
+  "exit_code": 0,
+  "breach": null,
+  "elapsed_s": 84.321,
+  "samples": 466,
+  "baseline_meminfo": {
+    "MemTotal": 16525172736,
+    "MemAvailable": 7825973248,
+    "SwapTotal": 16524505088,
+    "SwapFree": 721408000
+  },
+  "final_meminfo": {
+    "MemTotal": 16525172736,
+    "MemAvailable": 7768109056,
+    "SwapTotal": 16524505088,
+    "SwapFree": 480698368
+  },
+  "peak_process_rss_bytes": 6415577088,
+  "peak_process_anon_bytes": 680783872,
+  "peak_process_file_bytes": 6309244928,
+  "peak_process_pss_bytes": 6428589056,
+  "min_available_bytes": 7138406400,
+  "guards": {
+    "timeout_s": 180.0,
+    "available_stop_bytes": 536870912,
+    "anon_stop_bytes": 778280140,
+    "rss_note": "process total RSS and file-backed mapped pages are observation-only; only anonymous RSS, host available memory and timeout stop the process"
+  },
+  "stdout_path": "/home/neon/Documents/CODE LOCAL/forge/n3-evidence/n3-text-prompt-report.json.stdout.log",
+  "stderr_path": "/home/neon/Documents/CODE LOCAL/forge/n3-evidence/n3-text-prompt-report.json.stderr.log"
+}

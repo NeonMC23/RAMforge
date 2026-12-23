@@ -1,0 +1,7 @@
+command: scripts/test.sh --workspace
+exit: 0
+suites: 47
+passed: 1334
+failed: 0
+ignored: 142
+log: /home/neon/Documents/CODE LOCAL/forge/n3-evidence/workspace-tests.log

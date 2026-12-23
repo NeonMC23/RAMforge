@@ -1,0 +1,28 @@
+timestamp: 2026-12-23T16:23:06+01:00
+repo_head: 554df8df682996537be3f46eca28b86979eca5d8
+provider_pin: forge-core = { git = "https://github.com/NeonMC23/forgeCORE.git", rev = "692d6003f1ef6461106a968399090fa7bff758fb", package = "forge-core" }
+native_verifier:
+native-pin: 517de4be6d22b2a9d6612a384d8d4520ba519cd5
+patch-series: 30 changed files; 14-patch series, patch 0014 checksum 66396433e5455f858524860b9ee643887a236533a7a7ca00475bb5bbc9bf7e5d
+source-hash: ggml/include/ggml-cuda.h 1b6ba110a89def673e2f7053d5828e012ee544e49048116b079debb725392301
+source-hash: ggml/src/ggml-cuda/ggml-cuda.cu 364cb4f63945a7dbbd745fed4b6ba46510f7d1565ff893f60f3ab38c82778e82
+source-hash: include/llama.h 5b72a91c382b93ebc655abe642415517add79385fdd74e9dd8f8c30617fcc714
+source-hash: src/llama-context.cpp 210707682e389e55701f4dc933f143e606a4b898b3807e0662c51dc03c020a79
+source-hash: src/llama-kv-cache.cpp c5b31f0cd049fa8839323c87c3868f0761f8867d8a3dcdcee0de8d841ba11426
+cpu-libraries: present
+verify-native-r124: CPU-only verification complete
+native_lib_sha256:
+1fa3292eeac6ffeb8f5e5d625f8aa34d3b8a1b404d816f6a2145dd49179f4bd5  /home/neon/Documents/CODE LOCAL/forge/native/build/bin/libllama.so.1.2.0
+b70af6204022d174ca2d9a7bc2602aeca9200034a63e2b84f5c2d20a1ab2b616  /home/neon/Documents/CODE LOCAL/forge/native/build/bin/libggml-cpu.so.1.3.0
+artifact_stat:
+49524185280 2026-12-19 22:54:26.424055346 +0100 /home/neon/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00001-of-00002.gguf
+3858659584 2026-12-19 22:47:23.885159254 +0100 /home/neon/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00002-of-00002.gguf
+artifact_sha256:
+acaa1922b5c5ec587179a7781ae1d144a985b7929406e9a21c4d59dc0a594c8d  /home/neon/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00001-of-00002.gguf
+c874ab8b2eac25887ac94889ef1bf966f91945e35f107f020d1f1b84b94ff5c4  /home/neon/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00002-of-00002.gguf
+ramforge_processes: 0
+host_meminfo:
+MemTotal:       16137864 kB
+MemAvailable:    7528008 kB
+SwapTotal:      16137212 kB
+SwapFree:         852460 kB
