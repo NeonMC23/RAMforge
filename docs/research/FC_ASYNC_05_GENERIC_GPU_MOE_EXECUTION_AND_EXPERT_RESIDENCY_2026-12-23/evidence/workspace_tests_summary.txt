@@ -1,0 +1,6 @@
+RAMforge FC-ASYNC-05 validation summary:
+- Full CUDA-linked workspace (implementation content before clean rebase onto N3.1 formatting/docs commit 4c8f931): 1354 passed / 0 failed / 148 ignored across 48 suites (exit 0).
+- Post-rebase targeted ramforge-runtime --lib gpu_execution suite: 7 passed / 0 failed (exit 0).
+- Post-rebase rebuilt CLI hardware runs: target NemoChonk runs A/B and DeepSeek regression exit 0 with expected tokens and clean unload.
+- A second full post-rebase workspace rerun was aborted after extended host-wide I/O/load thrash (load average >120, 15 GiB swap exhausted) and is not counted as final evidence.
+- cargo check --workspace --all-targets: exit 0; cargo clippy --workspace --all-targets: exit 0 (pre-existing warning classes); git diff --check: exit 0.

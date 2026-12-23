@@ -1,0 +1,4 @@
+   Compiling forge-sys v0.1.0 (/var/tmp/forge-n23/forgeCORE/crates/forge-sys)
+   Compiling forge-core v0.1.0 (/var/tmp/forge-n23/forgeCORE/crates/forge-core)
+   Compiling forge-staging v0.1.0 (/var/tmp/forge-n23/forgeCORE/crates/forge-staging)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 6.28s

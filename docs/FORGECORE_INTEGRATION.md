@@ -1,6 +1,6 @@
 # forgeCORE → RAMforge integration contract
 
-**Status:** current reference (2026-12-23; FC-ASYNC-03 bounded pipeline-foundation adoption: forgeCORE `666ffa94cb2043abd0a2c8a6b218227559b83c01` dependency pin with unchanged native `b13531` and manifest `c6a3ac772b6828d941c0095bb9c30700a15397338966987d911af40b3866aa9c`; existing public Rust API/C ABI/layouts/contract versions remain compatible and additive `GPU_EXPERT_TRANSFER_CONTRACT_VERSION = 1` async H2D job/publication-group semantics are consumed by RAMforge. Earlier FC-ASYNC-02 and N2.3 baselines remain historical; FC-ASYNC-03 validation scope is in `docs/research/FC_ASYNC_03_TRANSFER_PIPELINE_SEMANTICS_2026-12-23/README.md`.)
+**Status:** current reference (2026-12-23; FC-ASYNC-05 GPU/MoE provider adoption: forgeCORE `391c627ca38f6f36b7b7358f69924686a5809206` dependency pin with unchanged native `b13531` `517de4be6d22b2a9d6612a384d8d4520ba519cd5` and manifest `c6a3ac772b6828d941c0095bb9c30700a15397338966987d911af40b3866aa9c`; additive `DType::MXFP4` and provider-owned async expert-demand upload API (`GpuExpertDemandExecution::submit_provider_expert_upload` / `GpuExpertPendingUpload`) are consumed by RAMforge after FC-ASYNC-04 bounded CPU and earlier FC-ASYNC-01–03 async-transfer foundations. Existing public Rust API/C ABI/layouts/contract versions remain compatible/additive; no native change. FC-ASYNC-05 validation scope is in `docs/research/FC_ASYNC_05_GENERIC_GPU_MOE_EXECUTION_AND_EXPERT_RESIDENCY_2026-12-23/README.md`.)
 
 RAMforge consumes the safe Rust facade of the independent
 [forgeCORE](https://github.com/NeonMC23/forgeCORE) repository. This document
@@ -14,7 +14,7 @@ RAMforge declares one direct forgeCORE dependency in the workspace manifest:
 
 ```toml
 [workspace.dependencies]
-forge-core = { git = "https://github.com/NeonMC23/forgeCORE.git", rev = "666ffa94cb2043abd0a2c8a6b218227559b83c01", package = "forge-core" }
+forge-core = { git = "https://github.com/NeonMC23/forgeCORE.git", rev = "391c627ca38f6f36b7b7358f69924686a5809206", package = "forge-core" }
 ```
 
 - The revision is an **immutable full 40-character commit SHA**, not a branch
@@ -31,18 +31,22 @@ forge-core = { git = "https://github.com/NeonMC23/forgeCORE.git", rev = "666ffa9
 - R14 supplies the stable ownership extension used by M3:
   `NATIVE_STREAMING_RELEASE_COMPLETION_CONTRACT_VERSION = 1` and
   `CUDA_PAGED_KV_OWNERSHIP_CONTRACT_VERSION = 1`.
-- Public revision `666ffa94cb...` is the FC-ASYNC-03 provider candidate: it
-  keeps the additive FC-ASYNC-01 async expert-transfer job primitive
-  (`GPU_EXPERT_TRANSFER_CONTRACT_VERSION = 1`) and FC-N14/FC-N15 ExpertStreaming
-  hardening (native manifest `c6a3ac772b6828d941c0095bb9c30700a15397338966987d911af40b3866aa9c`,
-  14 patches / 30 files, including patch 0007 templated stream FFI guard and
-  patch 0010 CUDA expert pointer-table exception safety), and hardens
-  multi-job failure accounting (pre-submit identity allocation, coherent
-  post-submit fence/uncertain-submission `FailedRetained` stats/history,
-  checked timeout arithmetic). Existing public API/C ABI/layouts/contract
-  versions are unchanged; upstream pin remains `b13531`
-  `517de4be6d22b2a9d6612a384d8d4520ba519cd5`. Earlier FC-ASYNC-02
-  `692d600...`, N2.3 `8fe14e3...` / manifest `65a4b14b...` and `55166f98...`
+- Public revision `391c627ca3...` is the FC-ASYNC-05 provider revision: it is
+  additive on FC-ASYNC-03 (`666ffa94...`), adding `DType::MXFP4 = 39` /
+  `forge-sys::ggml_type::MXFP4`, accepting MXFP4 in the validated CUDA expert
+  descriptor matrix set, and exposing provider-owned asynchronous expert-demand
+  upload on `GpuExpertDemandExecution` (`submit_provider_expert_upload`,
+  `upload_host_bytes_provider_job`, `GpuExpertPendingUpload` /
+  `GpuExpertDemandTransferReport`) over the existing
+  `GPU_EXPERT_TRANSFER_CONTRACT_VERSION = 1` H2D job primitive. It preserves
+  the FC-ASYNC-01–03 async job/publication foundations and FC-N14/FC-N15
+  ExpertStreaming hardening (native manifest
+  `c6a3ac772b6828d941c0095bb9c30700a15397338966987d911af40b3866aa9c`,
+  14 patches / 30 files); existing public API/C ABI/layout/contract versions
+  are unchanged/additive; upstream pin remains `b13531`
+  `517de4be6d22b2a9d6612a384d8d4520ba519cd5`. Earlier FC-ASYNC-03
+  `666ffa94...`, FC-ASYNC-02 `692d600...`, N2.3 `8fe14e3...` / manifest
+  `65a4b14b...` and `55166f98...`
   are historical.
 - The pin is guarded by
   `crates/ramforge-runtime/tests/forgecore_dependency_contract.rs`.

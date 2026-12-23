@@ -1,0 +1,15 @@
+load_tensors: layer  37 assigned to device CUDA0, is_swa = 0
+load_tensors: layer  38 assigned to device CUDA0, is_swa = 0
+load_tensors: layer  39 assigned to device CUDA0, is_swa = 0
+load_tensors: layer  40 assigned to device CUDA0, is_swa = 0
+load_tensors: offloaded 4/41 layers to GPU
+load_tensors:        CUDA0 model buffer size =  2825.54 MiB
+llama_memory_recurrent, layer  37: dev = CUDA0
+node #4623 (   ARGSORT):   ffn_moe_argsort-37 (   2K) [CUDA0         ] use=1,c=1: ffn_moe_probs_biased (   2K) [CUDA0         ]
+node #4625 (  GET_ROWS):   ffn_moe_weights-37 (   0K) [CUDA0         ] use=1,c=1: ffn_moe_probs-37 (re (   2K) [CUDA0         ]      ffn_moe_topk-37 (   0K) [CUDA0         ]
+node #4625 (  GET_ROWS):   ffn_moe_weights-37 (   0K) [CUDA0         ] use=1,c=1: ffn_moe_probs-37 (re (   2K) [CUDA0         ]      ffn_moe_topk-37 (   0K) [CUDA0         ]
+node #4634 (MUL_MAT_ID):        ffn_moe_up-37 ( 160K) [CUDA0         ] use=1,c=1: blk.37.ffn_up_exps.w ( 816M) [CUDA0         ] node_4632 (reshaped) (   3K) [CUDA0         ]      ffn_moe_topk-37 (   0K) [CUDA0         ]
+node #4639 (       SQR):  ffn_moe_relu_sqr-37 ( 160K) [CUDA0         ] use=1,c=1:            node_4638 ( 160K) [CUDA0         ]
+node #4640 (MUL_MAT_ID):      ffn_moe_down-37 (  30K) [CUDA0         ] use=1,c=1: blk.37.ffn_down_exps ( 816M) [CUDA0         ]  ffn_moe_relu_sqr-37 ( 160K) [CUDA0         ]      ffn_moe_topk-37 (   0K) [CUDA0         ]
+node #4641 (       MUL):  ffn_moe_weighted-37 (  30K) [CUDA0         ] use=10,c=1:      ffn_moe_down-37 (  30K) [CUDA0         ] ffn_moe_weights_scal (   0K) [CUDA0         ]
+node #4660 (       ADD):       ffn_moe_out-37 (   3K) [CUDA0         ] use=1,c=1:            node_4659 (   3K) [CUDA0         ] ffn_moe_weighted-37  (   3K) [CUDA0         ]

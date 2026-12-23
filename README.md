@@ -7,12 +7,14 @@ RAMforge is the main local inference runtime product and central source of truth
 Dependency direction: `RAMforge Studio → RAMforge → forgeCORE → llama.cpp/ggml → hardware`.
 
 - **RAMforge** (this repository) owns inference orchestration and supervision, memory/resource/device management, model execution and lifecycle, the official `ramforge` CLI and `ramforge-tui`, runtime benchmarks/reliability/operational tooling, and stable integration interfaces.
-- **forgeCORE** (<https://github.com/NeonMC23/forgeCORE>) is the independent foundational native abstraction over llama.cpp/ggml. RAMforge consumes `forge-core` through a pinned immutable Git revision (`666ffa94cb2043abd0a2c8a6b218227559b83c01`) and does not call llama.cpp/ggml FFI directly. The consumption contract, fresh-checkout steps and deliberate upgrade procedure are in [docs/FORGECORE_INTEGRATION.md](docs/FORGECORE_INTEGRATION.md).
+- **forgeCORE** (<https://github.com/NeonMC23/forgeCORE>) is the independent foundational native abstraction over llama.cpp/ggml. RAMforge consumes `forge-core` through a pinned immutable Git revision (`391c627ca38f6f36b7b7358f69924686a5809206`) and does not call llama.cpp/ggml FFI directly. The consumption contract, fresh-checkout steps and deliberate upgrade procedure are in [docs/FORGECORE_INTEGRATION.md](docs/FORGECORE_INTEGRATION.md).
 - **RAMforge Studio** (<https://github.com/NeonMC23/RAMforge-Studio>, renamed from `NeonMC23/forge`) is the future model-engineering environment. Studio consumes RAMforge through stable interfaces; RAMforge does not depend on Studio.
 
 Integration surfaces available today are the official CLI (`--json` outputs), the local JSON-lines service (`ramforge serve --stdio`), and the Rust library crates. See the Studio foundation documentation for the ecosystem map and staged integration strategy: <https://github.com/NeonMC23/RAMforge-Studio/blob/main/docs/studio/INTEGRATION_CONTRACT.md>.
 
 > **Generic bounded CPU inference (2026-12-23):** `ramforge serve --bounded-cpu` now executes `nemochonk` (and existing forgeCORE-supported architectures) through a metadata/architecture-capability/policy-driven bounded CPU gate, without model-name or target-fingerprint special cases in the generic path. On the actual 53.38 GB NemoChonk MoE target, two fresh standard-path processes produced deterministic greedy outputs `[1] → [1035,1032]` (`"# "`) and `café naïve — résumé` → `[1266,1035]` (`"\n\n#"`), with bounded admission/residency within the 864.8 MB anonymous allowance, clean unload (two-shard mappings 2→0), and unchanged artifact/provider/native pins. General/GPU/unbounded `nemochonk` execution remains fail-closed (`NotYet`); no CUDA async-pipeline, long-context, sampling, quality, performance or production claim. Tested workspace 1,338/0/144. See [FC-ASYNC-04 evidence](docs/research/FC_ASYNC_04_MOE_RUNTIME_READINESS_AND_FIRST_REAL_INFERENCE_2026-12-23/README.md).
+
+> **Generic GPU/MoE execution and first CUDA NemoChonk inference (2026-12-23):** `ramforge serve --device gpu --gpu-auto-layers --gpu-expert-residency` executes NemoChonk through an architecture-capability/metadata/policy-driven partial-CUDA path with actual-device-memory admission and callback-scoped expert residency over forgeCORE provider async H2D jobs (MXFP4 added additively to forgeCORE; native pin/manifest unchanged). On the 53.38 GB target, auto placement selected 4/41 layers (37–39 + output) within observed free VRAM; native model/context/compute = 2.970 GB within admission; scheduler proof shows layer-37 `ffn_moe_up/down/topk/out` `MUL_MAT_ID` nodes on CUDA0; 200 provider async jobs (334,233,600 B), 10 publication groups, 200 native consumptions, `copied_bytes=0`, zero outstanding/pending at unload; outputs matched bounded CPU reference (`[1] → [1035,1032] "# "`, `café naïve — résumé` → `[1266,1035] "\n\n#"`) in two fresh RTX runs. DeepSeek-Coder-V2-Lite same-path regression passed (8/28 layers, 1,890 provider jobs, 0 failures, clean unload). Workspace 1,354/0/148 (CUDA-linked); **no full-GPU/long-context/multi-sequence/sampling/overlap/performance/production claim; manual validation NOT TESTED; general/unbounded `nemochonk` remains NotYet.** See [FC-ASYNC-05 evidence](docs/research/FC_ASYNC_05_GENERIC_GPU_MOE_EXECUTION_AND_EXPERT_RESIDENCY_2026-12-23/README.md).
 
 > **Night performance research (2026-11-27):** the outstanding 32B hybrid/staged/speculative plan now executes and verifies. Best measured 32B generation throughput is **0.7215 tok/s** (7B draft, K20, no-repack/no-prefetch, three runs) and 0.711 tok/s with a cache-stable 1.5B draft, up from 0.1087 tok/s ordinary under the current machine state. GPT-NeoX and DeepSeek2 inference were validated. The engine now measures whole-machine CPU, speculative position acceptance, target/draft forward time, and estimated-versus-observed memory. The 2 tok/s target is not reached: the measured ceiling is storage/cache bandwidth. See [NIGHT_PERFORMANCE_2026-11-27.md](docs/handoff/NIGHT_PERFORMANCE_2026-11-27.md).
 
@@ -87,7 +89,7 @@ Use `ramforge run ... --backend forgecore` to select it. The default
 `--backend legacy` path remains available as the comparison/reference
 `InferenceEngine`; ForgeCore failures never fall back to it implicitly. The
 adapter is pinned to verified forgeCORE commit
-`666ffa94cb2043abd0a2c8a6b218227559b83c01` through a Git dependency in the
+`391c627ca38f6f36b7b7358f69924686a5809206` through a Git dependency in the
 workspace manifest (no sibling checkout, no local `[patch]` override) and keeps
 direct `forge-sys` and llama.cpp/ggml FFI out of RAMforge. That forgeCORE
 revision exposes `ModelOptions::use_extra_bufts`, which RAMforge uses to
@@ -1001,7 +1003,7 @@ A Mistral 7B Q4_K_M GGUF (about 4.37 GB of weights, represented as llama-compati
 ## Build & Test
 
 Cargo resolves `forge-core` from its pinned forgeCORE Git revision
-`666ffa94cb2043abd0a2c8a6b218227559b83c01` and its lockfile; no sibling
+`391c627ca38f6f36b7b7358f69924686a5809206` and its lockfile; no sibling
 forgeCORE source checkout is required. The native shared libraries are
 supplied separately through `FORGE_LLAMA_DIR`, pointing at the pinned
 llama.cpp/ggml b13531 tree (`517de4be6d22b2a9d6612a384d8d4520ba519cd5`)

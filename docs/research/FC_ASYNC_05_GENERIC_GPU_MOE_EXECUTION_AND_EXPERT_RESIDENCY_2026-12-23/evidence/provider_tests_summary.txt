@@ -1,0 +1,2 @@
+Provider (forgeCORE) CPU workspace: 576 passed / 0 failed / 86 ignored across 73 suites (exit 0).
+Provider clippy --workspace --all-targets: exit 0, 0 warnings. Provider cargo fmt --all -- --check: exit 0.
