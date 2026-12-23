@@ -101,6 +101,34 @@ fn forgecore_native_tokenizer_round_trips_fixture_vocab() {
 }
 
 #[test]
+fn forgecore_tokenizer_contract_streaming_matches_non_streaming_on_fixture() {
+    let Some((model, metadata)) = load_fixture() else {
+        return;
+    };
+    let contract = ramforge_runtime::TokenizerContract::new(&model)
+        .expect("provider-native tokenizer contract");
+    assert_eq!(contract.info().n_vocab, metadata.vocab_size);
+    let tokens = contract
+        .encode_prompt("The capital of France is")
+        .expect("provider-native prompt encoding");
+    assert!(!tokens.is_empty());
+    let expected = contract
+        .decode(&tokens, false, false)
+        .expect("non-streaming provider decode");
+    let mut decoder = contract.streaming_decoder();
+    let mut streamed = String::new();
+    for token in &tokens {
+        streamed.push_str(&decoder.push(*token).expect("streaming provider decode"));
+    }
+    streamed.push_str(&decoder.finish().expect("streaming finish"));
+    assert_eq!(streamed, expected);
+    let error = contract
+        .decode(&[u32::MAX], false, false)
+        .expect_err("out-of-range token id must fail");
+    assert!(error.to_string().contains("out of range"));
+}
+
+#[test]
 fn forgecore_batch_decode_returns_owned_logits_for_last_position() {
     let Some((model, _)) = load_fixture() else {
         return;

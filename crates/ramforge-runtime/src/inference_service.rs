@@ -22,6 +22,9 @@ use crate::bounded_cpu::{
     BoundedCpuRejection, BoundedCpuRejectionCode, BoundedCpuResidencyReport,
 };
 use crate::context_config::{FlashAttentionMode, KvCacheType};
+use crate::tokenizer_contract::{
+    ProviderStreamingDecoder, TokenizerContract, TokenizerContractError,
+};
 use crate::budget_coordination::{
     BudgetCoordinationError, BudgetCoordinator, HostDeviceBudgetSnapshot,
 };
@@ -88,7 +91,6 @@ use crate::staging::{Engine, StagingError};
 use crate::staging_plan::{StagingLayerPlan, StagingPlan, StagingPlanState, StagingRequest};
 use crate::ExpertRoutingOptions;
 use forge_core::{ExpertBindingInfo, ExpertLifecycleState};
-use ramforge_core::tokenizer::TokenDecoder;
 use ramforge_core::{discover_model_set, Tokenizer};
 
 pub const INFERENCE_SERVICE_API_VERSION: u32 = 8;
@@ -131,17 +133,46 @@ pub struct ServiceCapabilities {
     pub r12_support_reason: Option<String>,
     #[serde(default)]
     pub cuda_paged_kv_requested: bool,
+    /// Whether the resolved architecture is validated for forgeCORE/libllama
+    /// inference execution. Model load/context/tokenizer availability does not
+    /// imply this stage.
+    #[serde(default)]
+    pub inference_execution_supported: bool,
+    #[serde(default)]
+    pub inference_execution_reason: Option<String>,
+    #[serde(default)]
+    pub tokenizer_contract: Option<String>,
     pub notes: Vec<String>,
 }
 
 impl ServiceCapabilities {
     pub fn for_plan(plan: &RuntimePlan) -> Self {
+        let architecture = plan
+            .architecture
+            .as_ref()
+            .and_then(|architecture| architecture.architecture.as_deref());
+        let (inference_execution_supported, inference_execution_reason) = match architecture {
+            Some(name) => match crate::support::ensure_forgecore_inference_supported(name) {
+                Ok(()) => (true, None),
+                Err(reason) => (false, Some(reason)),
+            },
+            None => (
+                false,
+                Some(
+                    "plan architecture metadata is unavailable; inference execution eligibility is unestablished"
+                        .to_string(),
+                ),
+            ),
+        };
+        let tokenizer_contract = architecture
+            .and_then(crate::support::architecture_capability)
+            .map(|capability| capability.tokenizer.to_string());
         Self {
             api_version: INFERENCE_SERVICE_API_VERSION,
             backend: plan.effective.backend.clone(),
             device: plan.effective.device_id.clone(),
-            streaming: true,
-            cooperative_cancellation: true,
+            streaming: inference_execution_supported,
+            cooperative_cancellation: inference_execution_supported,
             multiple_sessions: false,
             concurrent_generation: false,
             max_context_tokens: Some(plan.effective.context_tokens),
@@ -178,12 +209,29 @@ impl ServiceCapabilities {
                     .to_string(),
             ),
             cuda_paged_kv_requested: false,
-            notes: vec![
-                "One session at a time; cancellation is checked between token decodes.".to_string(),
-                "No ownership or eviction authorization is exposed.".to_string(),
-                "max_context_tokens is the planned request; the native context rounds n_ctx up (GGML_PAD in llama-context.cpp) and status reports the effective value."
-                    .to_string(),
-            ],
+            inference_execution_supported,
+            inference_execution_reason,
+            tokenizer_contract,
+            notes: {
+                let mut notes = Vec::new();
+                if inference_execution_supported {
+                    notes.push(
+                        "One session at a time; cancellation is checked between token decodes."
+                            .to_string(),
+                    );
+                } else {
+                    notes.push(
+                        "Inference/decode/generation entry points are unavailable for this architecture; model load, context construction, tokenizer and lifecycle stages remain available at their own scope."
+                            .to_string(),
+                    );
+                }
+                notes.push("No ownership or eviction authorization is exposed.".to_string());
+                notes.push(
+                    "max_context_tokens is the planned request; the native context rounds n_ctx up (GGML_PAD in llama-context.cpp) and status reports the effective value."
+                        .to_string(),
+                );
+                notes
+            },
         }
     }
 }
@@ -288,6 +336,86 @@ pub struct PrefetchStatus {
     pub bytes_preserved: u64,
     pub bytes_from_standby: u64,
     pub hit_rate_permille: Option<u32>,
+}
+
+/// Structured observation of the service-level unload boundary. It separates
+/// native mapping removal and service ownership clearing from process-level
+/// allocator/heap retention; RSS/PSS are diagnostics, not release guarantees.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServiceUnloadReport {
+    pub schema_version: u32,
+    pub previous_state: ServiceState,
+    pub model_instance_id: Option<u64>,
+    pub context_id: Option<u64>,
+    pub model_lifetime: Option<ServiceModelLifetime>,
+    pub context_lifetime: Option<ServiceContextLifetime>,
+    pub mapping_paths: Vec<String>,
+    pub mapping_before: Option<crate::page_residency::MappingResidency>,
+    pub mapping_after: Option<crate::page_residency::MappingResidency>,
+    pub process_rss_before_bytes: Option<u64>,
+    pub process_rss_after_bytes: Option<u64>,
+    pub process_pss_before_bytes: Option<u64>,
+    pub process_pss_after_bytes: Option<u64>,
+    pub process_anonymous_before_bytes: Option<u64>,
+    pub process_anonymous_after_bytes: Option<u64>,
+    pub model_present_after: bool,
+    pub session_present_after: bool,
+    pub tokenizer_present_after: bool,
+    pub state_after: ServiceState,
+    pub errors: Vec<String>,
+    pub notes: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServiceModelLifetime {
+    pub instance_id: u64,
+    pub active_contexts: u64,
+    pub inflight_contexts: u64,
+    pub quiescent: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServiceContextLifetime {
+    pub context_id: u64,
+    pub execution_generation: u64,
+    pub inflight: bool,
+    pub synchronized: bool,
+}
+
+/// Current service-level bounded CPU execution contract and stage eligibility.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BoundedCpuServiceContract {
+    pub schema_version: u32,
+    pub architecture: Option<String>,
+    pub architecture_registered: bool,
+    pub metadata_validation: bool,
+    pub inference_execution_supported: bool,
+    pub inference_execution_reason: Option<String>,
+    pub capacity_stage: String,
+    pub policy: Option<BoundedCpuPolicy>,
+    pub execution_mode: String,
+    pub backend: String,
+    pub device_id: String,
+    pub gpu_layers: u32,
+    pub load_mode: String,
+    pub weight_repacking: bool,
+    pub context_tokens: u32,
+    pub batch_tokens: u32,
+    pub ubatch_tokens: u32,
+    pub sequence_max: u32,
+    pub threads: u32,
+    pub threads_batch: u32,
+    pub kv_type_k: String,
+    pub kv_type_v: String,
+    pub flash_attn: String,
+    pub offload_kqv: bool,
+    pub op_offload: bool,
+    pub tokenizer_contract: Option<String>,
+    pub tokenizer_available: bool,
+    pub explicit_token_input_available: bool,
+    pub text_prompt_input_requires_validated_inference: bool,
+    pub cooperative_cancellation_available: bool,
+    pub notes: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1098,6 +1226,8 @@ pub struct InferenceService {
     model: Option<ForgeCoreModel>,
     session: Option<ForgeCoreSession>,
     tokenizer: Option<Tokenizer>,
+    provider_tokenizer_info: Option<crate::forgecore::ForgeCoreTokenizerInfo>,
+    last_unload_report: Option<ServiceUnloadReport>,
     errors: Vec<String>,
     staged_layers: Vec<u32>,
     staging_request: StagingRequest,
@@ -1256,106 +1386,25 @@ struct PrefixCache {
     tokens: Vec<u32>,
 }
 
-/// Decode token IDs with the loaded model's provider-native tokenizer when
-/// available, falling back to the pure-Rust metadata tokenizer otherwise.
+fn tokenizer_contract_error(error: TokenizerContractError) -> ServiceError {
+    ServiceError::Tokenizer(error.to_string())
+}
+
+/// Decode token IDs with the loaded model's authoritative provider-native
+/// tokenizer. Loaded generation paths never fall back to the pure-Rust
+/// metadata tokenizer.
 fn decode_token_text(
     model: Option<&ForgeCoreModel>,
-    tokenizer: Option<&Tokenizer>,
     tokens: &[u32],
 ) -> Result<String, ServiceError> {
-    if let Some(model) = model {
-        return model
-            .detokenize_text(tokens, false, false)
-            .map_err(|error| ServiceError::Tokenizer(error.to_string()));
-    }
-    let tokenizer = tokenizer.ok_or_else(|| ServiceError::InvalidState {
-        expected: "tokenizer loaded".to_string(),
+    let model = model.ok_or_else(|| ServiceError::InvalidState {
+        expected: "model loaded".to_string(),
         actual: ServiceState::Empty,
     })?;
-    Ok(tokenizer.decode(tokens))
-}
-
-/// Incremental text decoder for streaming generation. With a loaded model it
-/// re-decodes the generated token prefix through the provider's native
-/// tokenizer and emits only the newly completed suffix, holding incomplete
-/// UTF-8 byte sequences until later tokens complete them.
-enum StreamingTextDecoder<'a> {
-    Pure(TokenDecoder<'a>),
-    Native {
-        model: &'a ForgeCoreModel,
-        tokens: Vec<u32>,
-        emitted: String,
-    },
-}
-
-impl<'a> StreamingTextDecoder<'a> {
-    fn new(model: Option<&'a ForgeCoreModel>, tokenizer: &'a Tokenizer) -> Self {
-        match model {
-            Some(model) => Self::Native {
-                model,
-                tokens: Vec::new(),
-                emitted: String::new(),
-            },
-            None => Self::Pure(tokenizer.decoder()),
-        }
-    }
-
-    fn push(&mut self, token: u32) -> Result<String, ServiceError> {
-        match self {
-            Self::Pure(decoder) => Ok(decoder.push(token)),
-            Self::Native {
-                model,
-                tokens,
-                emitted,
-            } => {
-                tokens.push(token);
-                match model.detokenize_text(tokens, false, false) {
-                    Ok(full) if full.starts_with(emitted.as_str()) => {
-                        let piece = full[emitted.len()..].to_string();
-                        *emitted = full;
-                        Ok(piece)
-                    }
-                    Ok(_) => Err(ServiceError::Tokenizer(
-                        "native tokenizer decoding changed a previously emitted prefix"
-                            .to_string(),
-                    )),
-                    // A partial UTF-8 byte sequence is not a decoder error;
-                    // wait for the completing token(s).
-                    Err(error) if error.to_string().contains("UTF-8") => Ok(String::new()),
-                    Err(error) => Err(ServiceError::Tokenizer(error.to_string())),
-                }
-            }
-        }
-    }
-
-    fn finish(&mut self) -> Result<String, ServiceError> {
-        match self {
-            Self::Pure(decoder) => Ok(decoder.finish()),
-            Self::Native {
-                model,
-                tokens,
-                emitted,
-            } => {
-                if tokens.is_empty() {
-                    return Ok(String::new());
-                }
-                match model.detokenize_text(tokens, false, false) {
-                    Ok(full) if full.starts_with(emitted.as_str()) => {
-                        let piece = full[emitted.len()..].to_string();
-                        *emitted = full;
-                        Ok(piece)
-                    }
-                    Ok(_) => Ok(String::new()),
-                    // An incomplete trailing UTF-8 sequence cannot be rendered
-                    // losslessly; emit one replacement marker like lossy decode.
-                    Err(error) if error.to_string().contains("UTF-8") => {
-                        Ok("\u{FFFD}".to_string())
-                    }
-                    Err(error) => Err(ServiceError::Tokenizer(error.to_string())),
-                }
-            }
-        }
-    }
+    let contract = TokenizerContract::new(model).map_err(tokenizer_contract_error)?;
+    contract
+        .decode(tokens, false, false)
+        .map_err(tokenizer_contract_error)
 }
 
 impl InferenceService {
@@ -1367,6 +1416,8 @@ impl InferenceService {
             model: None,
             session: None,
             tokenizer: None,
+            provider_tokenizer_info: None,
+            last_unload_report: None,
             errors: Vec::new(),
             staged_layers: Vec::new(),
             staging_request: StagingRequest::default(),
@@ -1445,6 +1496,138 @@ impl InferenceService {
             );
         }
         capabilities
+    }
+
+    /// Reject execution entry points when the resolved architecture is not
+    /// validated for inference/decode. Model load, context construction and
+    /// tokenizer availability remain usable at their own stages.
+    fn ensure_inference_execution_supported(&self) -> Result<(), ServiceError> {
+        let architecture = self
+            .plan
+            .architecture
+            .as_ref()
+            .and_then(|architecture| architecture.architecture.as_deref())
+            .ok_or_else(|| {
+                ServiceError::UnsupportedExecution(
+                    "plan architecture metadata is unavailable; inference execution eligibility is unestablished"
+                        .to_string(),
+                )
+            })?;
+        crate::support::ensure_forgecore_inference_supported(architecture)
+            .map_err(ServiceError::UnsupportedExecution)
+    }
+
+    fn eos_token_id(&self) -> Option<u32> {
+        self.provider_tokenizer_info
+            .as_ref()
+            .and_then(|info| info.eos_id)
+            .or_else(|| self.tokenizer.as_ref().and_then(|tokenizer| tokenizer.eos_id))
+    }
+
+    /// Structured bounded CPU execution contract derived from the resolved
+    /// plan and the staged architecture capability registry. It states what is
+    /// validated and what remains unavailable; it does not authorize inference.
+    pub fn bounded_cpu_service_contract(&self) -> BoundedCpuServiceContract {
+        let architecture = self
+            .plan
+            .architecture
+            .as_ref()
+            .and_then(|architecture| architecture.architecture.clone());
+        let capability = architecture
+            .as_deref()
+            .and_then(crate::support::architecture_capability);
+        let metadata_validation = match architecture.as_deref() {
+            Some("nemochonk") => self
+                .plan
+                .architecture
+                .as_ref()
+                .and_then(|metadata| {
+                    crate::kv_intel::architecture::HybridStateLayout::from_architecture(metadata)
+                        .ok()
+                        .flatten()
+                })
+                .is_some(),
+            Some(_) => capability
+                .is_some_and(|entry| entry.metadata_validation.is_supported()),
+            None => false,
+        };
+        let (inference_execution_supported, inference_execution_reason) = match architecture.as_deref() {
+            Some(name) => match crate::support::ensure_forgecore_inference_supported(name) {
+                Ok(()) => (true, None),
+                Err(reason) => (false, Some(reason)),
+            },
+            None => (
+                false,
+                Some(
+                    "plan architecture metadata is unavailable; inference execution eligibility is unestablished"
+                        .to_string(),
+                ),
+            ),
+        };
+        let tokenizer_contract = capability.map(|entry| entry.tokenizer.to_string());
+        let tokenizer_available = capability
+            .is_some_and(|entry| entry.forgecore_tokenizer.is_supported());
+        let capacity_stage = if inference_execution_supported {
+            "inference-execution-validated".to_string()
+        } else if tokenizer_available {
+            "metadata/load/context/tokenizer-validated; inference-execution-not-validated".to_string()
+        } else if metadata_validation {
+            "metadata-validated; load/context/tokenizer/inference-not-validated".to_string()
+        } else {
+            "metadata-validation-unestablished; execution-not-validated".to_string()
+        };
+        let mut notes = vec![
+            "CPU-only bounded contract: zero GPU layers, CPU device, mmap-no-prefetch, CPU repacking disabled, single sequence".to_string(),
+            "model load/context/tokenizer availability does not imply inference/decode support".to_string(),
+            "decode-time buffer delta, per-step logits copies and sampler workspace are unmeasured; admission compute/runtime allowances are static planning estimates, not decode measurements".to_string(),
+            "safe stop: reject on admission/effective-config/residency failure; during authorized N3, stop on any resource guard breach, non-finite logits, decoder/error failure or incomplete cleanup".to_string(),
+        ];
+        if let Some(policy) = self.bounded_cpu_policy.as_ref() {
+            notes.push(format!(
+                "bounded policy: max_context_tokens={} max_sequences={} max_host_utilization_bps={} safety_headroom_bytes={}",
+                policy.max_context_tokens,
+                policy.max_sequences,
+                policy.max_host_utilization_bps,
+                policy.safety_headroom_bytes
+            ));
+        }
+        BoundedCpuServiceContract {
+            schema_version: 1,
+            architecture,
+            architecture_registered: capability.is_some(),
+            metadata_validation,
+            inference_execution_supported,
+            inference_execution_reason,
+            capacity_stage,
+            policy: self.bounded_cpu_policy.clone(),
+            execution_mode: format!("{:?}", self.plan.effective.execution_mode),
+            backend: self.plan.effective.backend.clone(),
+            device_id: self.plan.effective.device_id.clone(),
+            gpu_layers: self.plan.effective.gpu_layers,
+            load_mode: self.plan.effective.load_mode.clone(),
+            weight_repacking: self.plan.effective.weight_repacking,
+            context_tokens: self.plan.effective.context_tokens,
+            batch_tokens: self.plan.effective.batch_tokens,
+            ubatch_tokens: self.plan.effective.ubatch_tokens,
+            sequence_max: self.plan.effective.sequence_max,
+            threads: self.plan.effective.threads,
+            threads_batch: self.plan.effective.threads_batch,
+            kv_type_k: self.plan.effective.kv_type_k.clone(),
+            kv_type_v: self.plan.effective.kv_type_v.clone(),
+            flash_attn: self.plan.effective.flash_attn.clone(),
+            offload_kqv: self.plan.effective.offload_kqv,
+            op_offload: self.plan.effective.op_offload,
+            tokenizer_contract: tokenizer_contract.clone(),
+            tokenizer_available,
+            explicit_token_input_available: true,
+            text_prompt_input_requires_validated_inference: true,
+            cooperative_cancellation_available: inference_execution_supported,
+            notes,
+        }
+    }
+
+    pub fn last_unload_report(&self) -> Option<&ServiceUnloadReport> {
+        self.last_unload_report.as_ref()
     }
 
     pub fn state(&self) -> ServiceState {
@@ -1903,6 +2086,7 @@ impl InferenceService {
                 actual: self.state,
             });
         }
+        self.ensure_inference_execution_supported()?;
         if prompt_tokens.is_empty() {
             return Err(ServiceError::Configuration(
                 "CUDA paged-KV prompt tokens are empty".to_string(),
@@ -2025,6 +2209,7 @@ impl InferenceService {
         if prompt.is_empty() {
             return Err(ServiceError::Configuration("prompt is empty".to_string()));
         }
+        self.ensure_inference_execution_supported()?;
         let tokens = self.encode_prompt_text(prompt)?;
         if tokens.is_empty() {
             return Err(ServiceError::Tokenizer(
@@ -2055,6 +2240,7 @@ impl InferenceService {
                 "CUDA paged-KV decode tokens are empty".to_string(),
             ));
         }
+        self.ensure_inference_execution_supported()?;
         let token_count = u32::try_from(tokens.len())
             .map_err(|_| ServiceError::Configuration("token count exceeds u32".to_string()))?;
         let request = GpuPagedKvAdmissionRequest::DecodeSequence {
@@ -3292,10 +3478,11 @@ impl InferenceService {
                 "sequence probe requires at least one prompt".to_string(),
             ));
         }
+        self.ensure_inference_execution_supported()?;
         self.ensure_session()?;
-        if self.tokenizer.is_none() {
+        if self.model.is_none() {
             return Err(ServiceError::Configuration(
-                "sequence probe requires a loaded tokenizer".to_string(),
+                "sequence probe requires a loaded model".to_string(),
             ));
         }
         let tokenized = prompts
@@ -3406,13 +3593,13 @@ impl InferenceService {
                 "sequence generation max_tokens must be in 1..=128".to_string(),
             ));
         }
+        self.ensure_inference_execution_supported()?;
         self.ensure_session()?;
-        let tokenizer = self.tokenizer.as_ref().ok_or_else(|| {
+        let native_model = self.model.as_ref().ok_or_else(|| {
             ServiceError::Configuration(
-                "sequence generation probe requires a loaded tokenizer".to_string(),
+                "sequence generation probe requires a loaded model".to_string(),
             )
         })?;
-        let native_model = self.model.as_ref();
         let tokenized = prompts
             .iter()
             .map(|prompt| self.encode_prompt_text(prompt))
@@ -3527,7 +3714,7 @@ impl InferenceService {
             .into_iter()
             .enumerate()
             .map(|(index, tokens)| {
-                let text = decode_token_text(native_model, Some(tokenizer), &tokens)?;
+                let text = decode_token_text(Some(native_model), &tokens)?;
                 Ok(SequenceGenerationOutput {
                     sequence: u32::try_from(index).unwrap_or(u32::MAX),
                     prompt_index: index,
@@ -3599,14 +3786,14 @@ impl InferenceService {
                 }
             }
         }
+        self.ensure_inference_execution_supported()?;
         self.ensure_session()?;
-        let tokenizer = self.tokenizer.as_ref().ok_or_else(|| {
+        let native_model = self.model.as_ref().ok_or_else(|| {
             ServiceError::Configuration(
-                "batched generation requires a loaded tokenizer".to_string(),
+                "batched generation requires a loaded model".to_string(),
             )
         })?;
-        let native_model = self.model.as_ref();
-        let eos = tokenizer.eos_id;
+        let eos = self.eos_token_id();
         let tokenized = requests
             .iter()
             .map(|request| self.encode_prompt_text(&request.prompt))
@@ -3797,7 +3984,7 @@ impl InferenceService {
             .into_iter()
             .enumerate()
             .map(|(index, tokens)| {
-                let text = decode_token_text(native_model, Some(tokenizer), &tokens)?;
+                let text = decode_token_text(Some(native_model), &tokens)?;
                 Ok(BatchedGenerationOutput {
                     request_index: index,
                     prompt_tokens: tokenized[index].len() as u64,
@@ -3848,18 +4035,19 @@ impl InferenceService {
                 "continuous generation requires at least one request".to_string(),
             ));
         }
+        self.ensure_inference_execution_supported()?;
         self.ensure_session()?;
-        let tokenizer = self.tokenizer.as_ref().ok_or_else(|| {
+        let native_model = self.model.as_ref().ok_or_else(|| {
             ServiceError::Configuration(
-                "continuous generation requires a loaded tokenizer".to_string(),
+                "continuous generation requires a loaded model".to_string(),
             )
         })?;
-        let native_model = self.model.as_ref();
         let prompt_tokens_list = input
             .requests
             .iter()
             .map(|request| self.encode_prompt_text(&request.prompt))
             .collect::<Result<Vec<_>, _>>()?;
+        let eos = self.eos_token_id();
         let session = self.session.as_mut().ok_or_else(|| {
             ServiceError::Configuration(
                 "continuous generation requires a created session".to_string(),
@@ -3875,7 +4063,6 @@ impl InferenceService {
                 session.effective_sequence_max()
             )));
         }
-        let eos = tokenizer.eos_id;
         let context_length = session.context_length_per_sequence();
         let mut config = input.config;
         config.max_batch_tokens = config.max_batch_tokens.min(session.effective_batch_tokens()).max(1);
@@ -3953,8 +4140,7 @@ impl InferenceService {
         for outcome in &mut report.outcomes {
             if !outcome.generated_tokens.is_empty() {
                 outcome.text = Some(decode_token_text(
-                    native_model,
-                    Some(tokenizer),
+                    Some(native_model),
                     &outcome.generated_tokens,
                 )?);
             }
@@ -4338,7 +4524,7 @@ impl InferenceService {
         let gguf = model_set.merged_model();
         if let Some(policy) = self.bounded_cpu_policy.clone() {
             let profile = model_profile(&gguf);
-            let requirements = model_requirements(
+            let mut requirements = model_requirements(
                 &gguf,
                 ModelRequirementConfig {
                     context_tokens: self.plan.effective.context_tokens,
@@ -4346,6 +4532,13 @@ impl InferenceService {
                     kv_bytes_per_element: 2,
                 },
             );
+            let kv_type_k = KvCacheType::parse(&self.plan.effective.kv_type_k)
+                .map_err(ServiceError::Configuration)?;
+            let kv_type_v = KvCacheType::parse(&self.plan.effective.kv_type_v)
+                .map_err(ServiceError::Configuration)?;
+            requirements
+                .apply_kv_cache_types(kv_type_k, kv_type_v)
+                .map_err(ServiceError::Configuration)?;
             let machine = collect_machine_profile(&MachineProfileConfig::default());
             let decision =
                 evaluate_bounded_cpu_admission(&machine, &profile, &requirements, &self.plan, &policy);
@@ -4691,7 +4884,26 @@ impl InferenceService {
                 ))
             })?;
         }
+        let architecture_name = gguf
+            .info()
+            .architecture
+            .unwrap_or_else(|| "unknown".to_string());
+        let provider_tokenizer_info = match TokenizerContract::new(&model) {
+            Ok(contract) => Some(contract.info().clone()),
+            Err(error) => {
+                let tokenizer_required = crate::support::architecture_capability(&architecture_name)
+                    .is_some_and(|capability| capability.forgecore_tokenizer.is_supported());
+                if tokenizer_required {
+                    return Err(ServiceError::Tokenizer(error.to_string()));
+                }
+                self.errors.push(format!(
+                    "provider-native tokenizer unavailable during load: {error}"
+                ));
+                None
+            }
+        };
         self.tokenizer = Some(tokenizer);
+        self.provider_tokenizer_info = provider_tokenizer_info;
         self.model = Some(model);
         let model_bytes = self
             .model
@@ -4728,9 +4940,10 @@ impl InferenceService {
     /// required for model-specific pre-tokenizers such as `tekken-num3`.
     fn encode_prompt_text(&self, prompt: &str) -> Result<Vec<u32>, ServiceError> {
         if let Some(model) = self.model.as_ref() {
-            return model
-                .tokenize_text(prompt, true, false)
-                .map_err(|error| ServiceError::Tokenizer(error.to_string()));
+            let contract = TokenizerContract::new(model).map_err(tokenizer_contract_error)?;
+            return contract
+                .encode_prompt(prompt)
+                .map_err(tokenizer_contract_error);
         }
         let tokenizer = self.tokenizer.as_ref().ok_or_else(|| ServiceError::InvalidState {
             expected: "tokenizer loaded".to_string(),
@@ -4978,7 +5191,7 @@ impl InferenceService {
                     }));
                 }
             };
-            let effective_requirements = match effective_bounded_cpu_requirements(
+            let mut effective_requirements = match effective_bounded_cpu_requirements(
                 &requirements,
                 effective_configuration.effective_context_tokens,
                 effective_configuration.effective_batch_tokens,
@@ -4989,6 +5202,23 @@ impl InferenceService {
                     return Err(self.reject_bounded_cpu_with_rejection(rejection));
                 }
             };
+            let kv_type_k = KvCacheType::parse(&self.plan.effective.kv_type_k)
+                .map_err(ServiceError::Configuration)?;
+            let kv_type_v = KvCacheType::parse(&self.plan.effective.kv_type_v)
+                .map_err(ServiceError::Configuration)?;
+            if let Err(error) =
+                effective_requirements.apply_kv_cache_types(kv_type_k, kv_type_v)
+            {
+                drop(session);
+                return Err(self.reject_bounded_cpu_with_rejection(BoundedCpuRejection {
+                    code: BoundedCpuRejectionCode::InvalidKvConfiguration,
+                    detail: format!(
+                        "effective bounded CPU KV accounting failed ({} / {}): {error}",
+                        kv_type_k.label(),
+                        kv_type_v.label()
+                    ),
+                }));
+            }
             let profile = match self.bounded_cpu_model_profile.as_ref().cloned() {
                 Some(profile) => profile,
                 None => {
@@ -6524,6 +6754,7 @@ impl InferenceService {
         if options.prompt.is_empty() {
             return Err(ServiceError::Configuration("prompt is empty".to_string()));
         }
+        self.ensure_inference_execution_supported()?;
         let prompt_tokens = self.encode_prompt_text(&options.prompt)?;
         if prompt_tokens.is_empty() {
             return Err(ServiceError::Tokenizer(
@@ -6563,14 +6794,17 @@ impl InferenceService {
                 "prompt token IDs are empty".to_string(),
             ));
         }
+        self.ensure_inference_execution_supported()?;
         let vocab_size = self
-            .tokenizer
+            .model
             .as_ref()
+            .map(|model| model.metadata().vocab_size as usize)
+            .or_else(|| self.tokenizer.as_ref().map(Tokenizer::vocab_size))
+            .filter(|size| *size > 0)
             .ok_or_else(|| ServiceError::InvalidState {
-                expected: "tokenizer loaded".to_string(),
+                expected: "loaded model vocabulary".to_string(),
                 actual: self.state,
-            })?
-            .vocab_size();
+            })?;
         validate_prompt_token_ids(&options.prompt_tokens, vocab_size)?;
         let generation = GenerationOptions {
             prompt: String::new(),
@@ -6603,14 +6837,15 @@ impl InferenceService {
                 actual: self.state,
             });
         }
-        let tokenizer = self
-            .tokenizer
+        self.ensure_inference_execution_supported()?;
+        let native_model = self
+            .model
             .as_ref()
             .ok_or_else(|| ServiceError::InvalidState {
-                expected: "tokenizer loaded".to_string(),
+                expected: "model loaded".to_string(),
                 actual: self.state,
             })?;
-        let native_model = self.model.as_ref();
+        let eos = self.eos_token_id();
         // Decide prefix reuse before borrowing the session mutably.
         let mut reused = self.reusable_prefix(&prompt_tokens);
         // No cached prefix can remain valid once this generation mutates KV.
@@ -6757,8 +6992,8 @@ impl InferenceService {
             process_faults(),
         ));
         let sampler = Sampler::new(options.temperature, options.top_k, options.top_p);
-        let eos = tokenizer.eos_id;
-        let mut decoder = StreamingTextDecoder::new(native_model, tokenizer);
+        let mut decoder =
+            ProviderStreamingDecoder::new(native_model).map_err(tokenizer_contract_error)?;
         let mut token_ids = Vec::new();
         let mut text = String::new();
         let mut first_token: Option<Duration> = None;
@@ -6799,7 +7034,7 @@ impl InferenceService {
                 Ok(piece) => piece,
                 Err(error) => {
                     self.state = ServiceState::Ready;
-                    return Err(error);
+                    return Err(tokenizer_contract_error(error));
                 }
             };
             if !piece.is_empty() {
@@ -6849,7 +7084,7 @@ impl InferenceService {
             Ok(trailing) => trailing,
             Err(error) => {
                 self.state = ServiceState::Ready;
-                return Err(error);
+                return Err(tokenizer_contract_error(error));
             }
         };
         text.push_str(&trailing);
@@ -6944,6 +7179,7 @@ impl InferenceService {
                 actual: self.state,
             });
         }
+        self.ensure_inference_execution_supported()?;
         if prompt.is_empty() {
             return Err(ServiceError::Configuration("prompt is empty".to_string()));
         }
@@ -7033,6 +7269,7 @@ impl InferenceService {
             });
         }
         self.require_cuda_paged_kv_ready("logit_probe")?;
+        self.ensure_inference_execution_supported()?;
         if prompt.is_empty() {
             return Err(ServiceError::Configuration("prompt is empty".to_string()));
         }
@@ -7293,6 +7530,7 @@ impl InferenceService {
             });
         }
         self.require_cuda_paged_kv_ready("generate")?;
+        self.ensure_inference_execution_supported()?;
         self.prefix_cache = None;
         if options.prompt.is_empty() {
             return Err(ServiceError::Configuration("prompt is empty".to_string()));
@@ -7325,16 +7563,16 @@ impl InferenceService {
             device_selector: None,
         };
         self.admit_cuda_paged_kv_request(&begin_request)?;
-        let tokenizer = self
-            .tokenizer
+        let native_model = self
+            .model
             .as_ref()
             .ok_or_else(|| ServiceError::InvalidState {
-                expected: "tokenizer loaded".to_string(),
+                expected: "model loaded".to_string(),
                 actual: self.state,
             })?;
-        let native_model = self.model.as_ref();
-        let eos = tokenizer.eos_id;
-        let mut decoder = StreamingTextDecoder::new(native_model, tokenizer);
+        let eos = self.eos_token_id();
+        let mut decoder =
+            ProviderStreamingDecoder::new(native_model).map_err(tokenizer_contract_error)?;
         let session = self
             .session
             .as_mut()
@@ -7485,7 +7723,8 @@ impl InferenceService {
             }
             let piece = match decoder.push(next) {
                 Ok(piece) => piece,
-                Err(original) => {
+                Err(error) => {
+                    let original = tokenizer_contract_error(error);
                     let (error, report) = cleanup_pool_after_generate_error(
                         &mut self.cuda_paged_kv_operational,
                         session,
@@ -7735,7 +7974,8 @@ impl InferenceService {
         }
         let trailing = match decoder.finish() {
             Ok(trailing) => trailing,
-            Err(original) => {
+            Err(error) => {
+                let original = tokenizer_contract_error(error);
                 let (error, report) = cleanup_pool_after_generate_error(
                     &mut self.cuda_paged_kv_operational,
                     session,
@@ -7847,22 +8087,23 @@ impl InferenceService {
                 "no speculative draft session is loaded".to_string(),
             ));
         }
-        let tokenizer = self
-            .tokenizer
-            .as_ref()
-            .ok_or_else(|| ServiceError::InvalidState {
-                expected: "tokenizer loaded".to_string(),
-                actual: self.state,
-            })?;
+        self.ensure_inference_execution_supported()?;
         let prompt_tokens = self.encode_prompt_text(&options.prompt)?;
         if prompt_tokens.is_empty() {
             return Err(ServiceError::Tokenizer(
                 "prompt tokenization produced no tokens".to_string(),
             ));
         }
-        let native_model = self.model.as_ref();
-        let eos = tokenizer.eos_id;
-        let mut decoder = StreamingTextDecoder::new(native_model, tokenizer);
+        let native_model = self
+            .model
+            .as_ref()
+            .ok_or_else(|| ServiceError::InvalidState {
+                expected: "model loaded".to_string(),
+                actual: self.state,
+            })?;
+        let eos = self.eos_token_id();
+        let mut decoder =
+            ProviderStreamingDecoder::new(native_model).map_err(tokenizer_contract_error)?;
         if prompt_tokens.len() >= self.plan.effective.context_tokens as usize {
             return Err(ServiceError::Configuration(format!(
                 "prompt has {} tokens but context length is {}",
@@ -7943,8 +8184,9 @@ impl InferenceService {
                 let piece = match decoder.push(token) {
                     Ok(piece) => piece,
                     Err(error) => {
-                        decode_error = Some(error.to_string());
-                        return Err(crate::ForgeCoreAdapterError::Decode(error.to_string()));
+                        let mapped = tokenizer_contract_error(error);
+                        decode_error = Some(mapped.to_string());
+                        return Err(crate::ForgeCoreAdapterError::Decode(mapped.to_string()));
                     }
                 };
                 if !piece.is_empty() {
@@ -7981,7 +8223,7 @@ impl InferenceService {
                 return Err(ServiceError::Execution(error.to_string()));
             }
         };
-        trailing_result?;
+        trailing_result.map_err(tokenizer_contract_error)?;
         let io_after = process_io();
         let (minor_after, major_after) = process_faults();
         let memory_split = process_memory_split();
@@ -8106,8 +8348,73 @@ impl InferenceService {
         }
     }
 
-    /// Drop the context and model; the service can be loaded again.
-    pub fn unload(&mut self) {
+    fn unload_mapping_paths(&self) -> Vec<PathBuf> {
+        let mut paths: Vec<PathBuf> = self
+            .model
+            .as_ref()
+            .and_then(|model| model.tensor_mappings().ok())
+            .map(|mappings| {
+                mappings
+                    .into_iter()
+                    .filter_map(|mapping| mapping.file_path.map(PathBuf::from))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if paths.is_empty() {
+            paths.push(PathBuf::from(&self.plan.model_path));
+        }
+        paths.sort();
+        paths.dedup();
+        paths
+    }
+
+    /// Drop the context and model, returning an observation of the unload
+    /// boundary that separates service ownership clearing and mapping removal
+    /// from process-level allocator/heap retention.
+    pub fn unload_with_report(&mut self) -> ServiceUnloadReport {
+        let previous_state = self.state;
+        let errors_before = self.errors.len();
+        let context_lifetime = self
+            .session
+            .as_ref()
+            .and_then(|session| session.lifetime_state().ok())
+            .map(|state| ServiceContextLifetime {
+                context_id: state.context_id,
+                execution_generation: state.execution_generation,
+                inflight: state.inflight,
+                synchronized: state.synchronized,
+            });
+        let model_lifetime = self
+            .model
+            .as_ref()
+            .and_then(|model| model.lifetime_state().ok())
+            .or_else(|| {
+                self.session
+                    .as_ref()
+                    .and_then(|session| session.model_lifetime_state().ok())
+            })
+            .map(|state| ServiceModelLifetime {
+                instance_id: state.instance_id,
+                active_contexts: state.active_contexts,
+                inflight_contexts: state.inflight_contexts,
+                quiescent: state.quiescent,
+            });
+        let mapping_paths = self.unload_mapping_paths();
+        let mapping_before = if mapping_paths.is_empty() {
+            None
+        } else {
+            crate::page_residency::model_mapping_residency_paths(
+                mapping_paths.iter().map(PathBuf::as_path),
+            )
+        };
+        let process_before = process_memory_split();
+        let rss_before = process_before
+            .as_ref()
+            .map(|split| split.rss_bytes)
+            .or_else(process_rss);
+        let pss_before = process_before.as_ref().map(|split| split.pss_bytes);
+        let anonymous_before = process_before.as_ref().map(|split| split.anonymous_bytes);
+
         self.prefix_cache = None;
         let _ = self.abort_staged_pipeline();
         if let Err(error) = self.cleanup_cuda_paged_kv_attachment() {
@@ -8120,6 +8427,7 @@ impl InferenceService {
         self.model = None;
         self.draft_model = None;
         self.tokenizer = None;
+        self.provider_tokenizer_info = None;
         self.staging_status.clear();
         self.staging_plan = None;
         self.bounded_cpu_admission = None;
@@ -8127,6 +8435,59 @@ impl InferenceService {
         self.bounded_cpu_requirements = None;
         self.bounded_cpu_model_profile = None;
         self.state = ServiceState::Terminated;
+
+        let mapping_after = if mapping_paths.is_empty() {
+            None
+        } else {
+            crate::page_residency::model_mapping_residency_paths(
+                mapping_paths.iter().map(PathBuf::as_path),
+            )
+        };
+        let process_after = process_memory_split();
+        let rss_after = process_after
+            .as_ref()
+            .map(|split| split.rss_bytes)
+            .or_else(process_rss);
+        let pss_after = process_after.as_ref().map(|split| split.pss_bytes);
+        let anonymous_after = process_after.as_ref().map(|split| split.anonymous_bytes);
+        let errors = self.errors[errors_before..].to_vec();
+        let report = ServiceUnloadReport {
+            schema_version: 1,
+            previous_state,
+            model_instance_id: model_lifetime.as_ref().map(|state| state.instance_id),
+            context_id: context_lifetime.as_ref().map(|state| state.context_id),
+            model_lifetime,
+            context_lifetime,
+            mapping_paths: mapping_paths
+                .iter()
+                .map(|path| path.to_string_lossy().to_string())
+                .collect(),
+            mapping_before,
+            mapping_after,
+            process_rss_before_bytes: rss_before,
+            process_rss_after_bytes: rss_after,
+            process_pss_before_bytes: pss_before,
+            process_pss_after_bytes: pss_after,
+            process_anonymous_before_bytes: anonymous_before,
+            process_anonymous_after_bytes: anonymous_after,
+            model_present_after: self.model.is_some(),
+            session_present_after: self.session.is_some(),
+            tokenizer_present_after: self.tokenizer.is_some()
+                || self.provider_tokenizer_info.is_some(),
+            state_after: self.state,
+            errors,
+            notes: vec![
+                "service ownership clearing and mapping removal are native lifecycle facts; process RSS/PSS include allocator, heap and process metadata retention until process exit".to_string(),
+                "no RSS baseline forcing or allocator trimming is performed".to_string(),
+            ],
+        };
+        self.last_unload_report = Some(report.clone());
+        report
+    }
+
+    /// Drop the context and model; the service can be loaded again.
+    pub fn unload(&mut self) {
+        let _ = self.unload_with_report();
     }
 }
 
@@ -8432,11 +8793,99 @@ fn rate(tokens: u64, ns: u64) -> f64 {
 }
 
 #[cfg(test)]
+mod nemochonk_probe;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::machine_profile::{collect_machine_profile, MachineProfileConfig};
     use crate::model_requirements::RequirementBytes;
     use crate::runtime_plan::{CustomRuntimeRequest, RuntimeProfileKind};
+
+    fn llama_architecture() -> crate::model_architecture::ModelArchitecture {
+        crate::model_architecture::ModelArchitecture {
+            kind: crate::model_architecture::ArchitectureKind::Dense,
+            architecture: Some("llama".to_string()),
+            layer_count: Some(1),
+            nextn_predict_layers: None,
+            head_count: Some(4),
+            head_count_kv: Some(4),
+            head_count_kv_per_layer: None,
+            head_count_per_layer: None,
+            key_length: Some(16),
+            value_length: Some(16),
+            sliding_window: None,
+            non_kv_state: Vec::new(),
+            embedding_length: Some(64),
+            context_max: Some(128),
+            expert_count: None,
+            expert_used_count: None,
+            routed_expert_fraction_bps: None,
+            provenance: "test".to_string(),
+            notes: Vec::new(),
+            limitations: Vec::new(),
+        }
+    }
+
+    fn nemochonk_architecture() -> crate::model_architecture::ModelArchitecture {
+        crate::model_architecture::ModelArchitecture {
+            kind: crate::model_architecture::ArchitectureKind::MixtureOfExperts,
+            architecture: Some("nemochonk".to_string()),
+            layer_count: Some(40),
+            nextn_predict_layers: None,
+            head_count: Some(16),
+            head_count_kv: None,
+            head_count_kv_per_layer: Some(
+                (0..40)
+                    .map(|layer| {
+                        if matches!(layer, 3 | 7 | 12 | 17 | 22 | 27 | 32 | 36) {
+                            1
+                        } else {
+                            0
+                        }
+                    })
+                    .collect(),
+            ),
+            head_count_per_layer: None,
+            key_length: Some(256),
+            value_length: Some(256),
+            sliding_window: None,
+            non_kv_state: vec![
+                crate::model_architecture::NonKvStateMetadata {
+                    kind: "ssm".to_string(),
+                    parameters: [
+                        ("conv_kernel", 4u64),
+                        ("group_count", 24),
+                        ("inner_size", 1536),
+                        ("state_size", 128),
+                        ("time_step_rank", 24),
+                    ]
+                    .into_iter()
+                    .map(|(key, value)| (key.to_string(), value))
+                    .collect(),
+                },
+                crate::model_architecture::NonKvStateMetadata {
+                    kind: "indexer".to_string(),
+                    parameters: [
+                        ("head_count", 4u64),
+                        ("key_length", 128),
+                        ("top_k", 2048),
+                    ]
+                    .into_iter()
+                    .map(|(key, value)| (key.to_string(), value))
+                    .collect(),
+                },
+            ],
+            embedding_length: Some(3072),
+            context_max: Some(1_048_576),
+            expert_count: Some(512),
+            expert_used_count: Some(10),
+            routed_expert_fraction_bps: Some(195),
+            provenance: "test".to_string(),
+            notes: Vec::new(),
+            limitations: Vec::new(),
+        }
+    }
 
     fn plan() -> RuntimePlan {
         let machine = collect_machine_profile(&MachineProfileConfig::default());
@@ -8445,7 +8894,7 @@ mod tests {
             model_fingerprint: Some("fnv:test".to_string()),
             model_name: Some("test".to_string()),
             architecture: Some("llama".to_string()),
-            architecture_info: None,
+            architecture_info: Some(llama_architecture()),
             quantization: Some("q4".to_string()),
             tensor_count: 1,
             file_bytes: RequirementBytes::exact(100, "test"),
@@ -8478,8 +8927,108 @@ mod tests {
         let capabilities = service.capabilities();
         assert_eq!(capabilities.api_version, INFERENCE_SERVICE_API_VERSION);
         assert!(capabilities.streaming);
+        assert!(capabilities.inference_execution_supported);
+        assert_eq!(
+            capabilities.tokenizer_contract.as_deref(),
+            Some("sentencepiece/bpe")
+        );
         assert!(!capabilities.concurrent_generation);
         assert_eq!(service.status().state, ServiceState::Empty);
+        let contract = service.bounded_cpu_service_contract();
+        assert!(contract.architecture_registered);
+        assert!(contract.metadata_validation);
+        assert!(contract.inference_execution_supported);
+        assert_eq!(contract.capacity_stage, "inference-execution-validated");
+    }
+
+    #[test]
+    fn nemochonk_service_capabilities_keep_load_and_inference_stages_separate() {
+        let mut plan = plan();
+        plan.architecture = Some(nemochonk_architecture());
+        let service = InferenceService::new(plan).expect("service");
+        let capabilities = service.capabilities();
+        assert!(!capabilities.streaming);
+        assert!(!capabilities.cooperative_cancellation);
+        assert!(!capabilities.inference_execution_supported);
+        assert!(capabilities
+            .inference_execution_reason
+            .as_deref()
+            .is_some_and(|reason| reason.contains("forgecore-model-load=yes")
+                && reason.contains("forgecore-inference=not-yet")));
+        assert_eq!(
+            capabilities.tokenizer_contract.as_deref(),
+            Some("provider-native tekken-num3")
+        );
+        let contract = service.bounded_cpu_service_contract();
+        assert!(contract.architecture_registered);
+        assert!(contract.metadata_validation);
+        assert!(!contract.inference_execution_supported);
+        assert_eq!(
+            contract.capacity_stage,
+            "metadata/load/context/tokenizer-validated; inference-execution-not-validated"
+        );
+        assert!(!contract.cooperative_cancellation_available);
+        assert!(contract.explicit_token_input_available);
+    }
+
+    #[test]
+    fn inference_entry_points_reject_unvalidated_nemochonk_execution() {
+        let mut plan = plan();
+        plan.architecture = Some(nemochonk_architecture());
+        let mut service = InferenceService::new(plan).expect("service");
+        service.state = ServiceState::Ready;
+        let cancel = AtomicBool::new(false);
+        let error = service
+            .generate(
+                &GenerationOptions {
+                    prompt: "hi".to_string(),
+                    ..GenerationOptions::default()
+                },
+                &cancel,
+                |_| Ok(()),
+            )
+            .unwrap_err();
+        assert!(matches!(error, ServiceError::UnsupportedExecution(_)));
+
+        let error = service
+            .generate_from_tokens(
+                &TokenGenerationOptions {
+                    prompt_tokens: vec![1],
+                    ..TokenGenerationOptions::default()
+                },
+                &cancel,
+                |_| Ok(()),
+            )
+            .unwrap_err();
+        assert!(matches!(error, ServiceError::UnsupportedExecution(_)));
+
+        let error = service.sequence_probe(&["hi"], false).unwrap_err();
+        assert!(matches!(error, ServiceError::UnsupportedExecution(_)));
+        let error = service
+            .sequence_generation_probe(&["hi"], 1, false)
+            .unwrap_err();
+        assert!(matches!(error, ServiceError::UnsupportedExecution(_)));
+        let error = service
+            .contiguous_logit_probe("hi", &[1])
+            .unwrap_err();
+        assert!(matches!(error, ServiceError::UnsupportedExecution(_)));
+    }
+
+    #[test]
+    fn unload_report_separates_service_state_from_process_residue() {
+        let mut service = InferenceService::new(plan()).expect("service");
+        let report = service.unload_with_report();
+        assert_eq!(report.previous_state, ServiceState::Empty);
+        assert_eq!(report.state_after, ServiceState::Terminated);
+        assert!(!report.model_present_after);
+        assert!(!report.session_present_after);
+        assert!(!report.tokenizer_present_after);
+        assert!(report.errors.is_empty());
+        assert!(report.mapping_before.is_none());
+        assert!(report.process_rss_before_bytes.is_some());
+        assert!(report.process_rss_after_bytes.is_some());
+        assert!(!report.notes.is_empty());
+        assert_eq!(service.last_unload_report(), Some(&report));
     }
 
     #[test]
@@ -8516,7 +9065,7 @@ mod tests {
             .encode_prompt_text("hello")
             .expect_err("unloaded service cannot tokenize");
         assert!(matches!(error, ServiceError::InvalidState { .. }));
-        let error = decode_token_text(None, None, &[1])
+        let error = decode_token_text(None, &[1])
             .expect_err("unloaded decoder has no tokenizer source");
         assert!(matches!(error, ServiceError::InvalidState { .. }));
     }

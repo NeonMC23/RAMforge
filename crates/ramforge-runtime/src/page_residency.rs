@@ -3,11 +3,12 @@
 //! This is observation only. It does not evict pages or claim that RSS is
 //! capped. The kernel owns reclaim for clean file-backed mappings.
 
+use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 /// Resident accounting for mappings whose backing path matches the model file.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MappingResidency {
     pub mapping_count: u64,
     /// Virtual bytes in the matching mappings.

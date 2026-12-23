@@ -334,6 +334,18 @@ pub fn run_benchmark(
     config: BenchmarkConfig,
 ) -> Result<BenchmarkReport, ServiceError> {
     config.validate().map_err(ServiceError::Configuration)?;
+    let architecture = plan
+        .architecture
+        .as_ref()
+        .and_then(|architecture| architecture.architecture.as_deref())
+        .ok_or_else(|| {
+            ServiceError::UnsupportedExecution(
+                "benchmark plan has no architecture metadata; inference execution eligibility is unestablished"
+                    .to_string(),
+            )
+        })?;
+    crate::support::ensure_forgecore_inference_supported(architecture)
+        .map_err(ServiceError::UnsupportedExecution)?;
     let profile = format!("{:?}", plan.profile).to_ascii_lowercase();
     let model_path = plan.model_path.clone();
     let plan_snapshot = plan.clone();

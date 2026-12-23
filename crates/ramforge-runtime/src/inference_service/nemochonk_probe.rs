@@ -108,6 +108,9 @@ fn mapping_residency(paths: &[PathBuf]) -> Value {
     })
 }
 
+type TensorGroupKey = (String, String, String, bool, bool);
+type TensorGroupTotals = (u64, u64, u64);
+
 fn tensor_summary(tensors: &[crate::memory_intel::TensorStorageRecord]) -> Value {
     let mut host = 0u64;
     let mut non_host = 0u64;
@@ -115,8 +118,7 @@ fn tensor_summary(tensors: &[crate::memory_intel::TensorStorageRecord]) -> Value
     let mut non_file_backed = 0u64;
     let mut tensor_bytes = 0u64;
     let mut non_file_backed_bytes = 0u64;
-    let mut groups: BTreeMap<(String, String, String, bool, bool), (u64, u64, u64)> =
-        BTreeMap::new();
+    let mut groups: BTreeMap<TensorGroupKey, TensorGroupTotals> = BTreeMap::new();
     for tensor in tensors {
         if tensor.is_host {
             host += 1;
@@ -215,12 +217,8 @@ fn provider_bits_value(result: &Result<forge_core::TokenAttr, forge_core::Error>
 }
 
 fn tokenizer_report(service: &InferenceService, gguf: &ramforge_core::GgufModel) -> Value {
-    let pure = match service.tokenizer.as_ref() {
-        Some(tokenizer) => Some(tokenizer),
-        None => None,
-    };
     let pure_owned;
-    let pure = match pure {
+    let pure = match service.tokenizer.as_ref() {
         Some(tokenizer) => tokenizer,
         None => match ramforge_core::Tokenizer::from_gguf(gguf) {
             Ok(tokenizer) => {
@@ -616,10 +614,15 @@ fn nemochonk_bounded_cpu_m3b_probe() {
         write_report(&Value::Object(report));
         return;
     }
-    let mut service = match InferenceService::new(plan)
-        .and_then(|service| service.with_bounded_cpu(BoundedCpuPolicy::default()))
-    {
-        Ok(service) => service,
+    let mut service = match InferenceService::new(plan) {
+        Ok(service) => match service.with_bounded_cpu(BoundedCpuPolicy::default()) {
+            Ok(service) => service,
+            Err(error) => {
+                report.insert("service_error".to_string(), error_json(&error));
+                write_report(&Value::Object(report));
+                return;
+            }
+        },
         Err(error) => {
             report.insert("service_error".to_string(), error_json(&error));
             write_report(&Value::Object(report));
@@ -774,4 +777,543 @@ fn nemochonk_bounded_cpu_m3b_probe() {
         }),
     );
     write_report(&Value::Object(report));
+}
+
+fn write_n4_report(report: &Value) {
+    if let Some(path) = std::env::var_os("N4_REPORT_PATH") {
+        let path = PathBuf::from(path);
+        if let Some(parent) = path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        if let Err(error) = fs::write(
+            &path,
+            serde_json::to_string_pretty(report).unwrap_or_else(|_| "{}".to_string()),
+        ) {
+            eprintln!("N4_PROBE_WRITE_ERROR {}: {error}", path.display());
+        } else {
+            eprintln!("N4_PROBE_REPORT_WRITTEN {}", path.display());
+        }
+    }
+    eprintln!(
+        "N4_PROBE_SUMMARY {}",
+        serde_json::to_string(&json!({
+            "probe": report.get("probe"),
+            "cycles_requested": report.get("cycles_requested"),
+            "cycles_completed": report.pointer("/trend/cycles_completed"),
+            "stopped_early": report.pointer("/trend/stopped_early"),
+            "stop_reason": report.pointer("/trend/stop_reason"),
+            "inference_execution_supported": report.pointer("/contract_before/inference_execution_supported"),
+            "capacity_stage": report.pointer("/contract_before/capacity_stage"),
+            "tokenizer_all_streaming_equal": report.pointer("/tokenizer_contract/all_streaming_equal"),
+        }))
+        .unwrap_or_default()
+    );
+}
+
+#[test]
+#[ignore = "requires FORGE_NEMOCHONK_GGUF=<local NemoChonk first shard>; runs bounded CPU load/context/unload cycles and provider tokenizer contract checks without inference"]
+fn nemochonk_n4_lifecycle_and_tokenizer_probe() {
+    let Some(path) = std::env::var_os("FORGE_NEMOCHONK_GGUF").map(PathBuf::from) else {
+        eprintln!("SKIP: FORGE_NEMOCHONK_GGUF not set");
+        return;
+    };
+    if !path.is_file() {
+        eprintln!("SKIP: FORGE_NEMOCHONK_GGUF path is not a file");
+        return;
+    }
+    let cycles_requested = std::env::var("N4_CYCLES")
+        .ok()
+        .and_then(|value| value.parse::<u32>().ok())
+        .unwrap_or(3)
+        .clamp(1, 5);
+    let context_tokens = std::env::var("N4_CONTEXT")
+        .ok()
+        .and_then(|value| value.parse::<u32>().ok())
+        .unwrap_or(64);
+    let kv_type_k = std::env::var("N4_KV_K")
+        .ok()
+        .and_then(|value| KvCacheType::parse(&value).ok())
+        .unwrap_or(KvCacheType::F16);
+    let kv_type_v = std::env::var("N4_KV_V")
+        .ok()
+        .and_then(|value| KvCacheType::parse(&value).ok())
+        .unwrap_or(KvCacheType::F16);
+    let mut report = Map::new();
+    report.insert(
+        "probe".to_string(),
+        json!("nemochonk_n4_lifecycle_and_tokenizer_probe"),
+    );
+    report.insert("cycles_requested".to_string(), json!(cycles_requested));
+    report.insert(
+        "requested".to_string(),
+        json!({
+            "context_tokens": context_tokens,
+            "batch_tokens": 1,
+            "ubatch_tokens": 1,
+            "sequence_max": 1,
+            "threads": 2,
+            "kv_type_k": kv_type_k.label(),
+            "kv_type_v": kv_type_v.label(),
+            "load_mode": "mmap-no-prefetch",
+            "weight_repacking": false,
+            "device": "cpu",
+            "gpu_layers": 0,
+        }),
+    );
+    report.insert(
+        "baseline_process".to_string(),
+        json!({"status": proc_status(), "smaps_rollup": smaps_rollup()}),
+    );
+
+    // Build the plan once, then release all parsed GGUF metadata before cycles
+    // begin so residual RSS is not misattributed to the probe harness.
+    let service_template = {
+        let model_set = match ramforge_core::discover_model_set(&path) {
+            Ok(set) => set,
+            Err(error) => {
+                report.insert("setup_error".to_string(), json!(error.to_string()));
+                write_n4_report(&Value::Object(report));
+                return;
+            }
+        };
+        let shard_paths: Vec<PathBuf> = model_set
+            .shards
+            .iter()
+            .map(|shard| shard.path.clone())
+            .collect();
+        report.insert(
+            "shards".to_string(),
+            json!(shard_paths
+                .iter()
+                .map(|shard| {
+                    let metadata = fs::metadata(shard).ok();
+                    json!({
+                        "file": shard.to_string_lossy(),
+                        "size_bytes": metadata.as_ref().map(|value| value.len()),
+                    })
+                })
+                .collect::<Vec<_>>()),
+        );
+        let gguf = model_set.merged_model();
+        let requirements = {
+            let mut requirements = model_requirements(
+                &gguf,
+                ModelRequirementConfig {
+                    context_tokens,
+                    batch_tokens: 1,
+                    kv_bytes_per_element: 2,
+                },
+            );
+            if let Err(error) = requirements.apply_kv_cache_types(kv_type_k, kv_type_v) {
+                report.insert("requirements_error".to_string(), json!(error));
+                write_n4_report(&Value::Object(report));
+                return;
+            }
+            requirements
+        };
+        let machine = collect_machine_profile(&MachineProfileConfig {
+            model_path: Some(path.clone()),
+            ram_budget_bytes: None,
+            cpu: CpuRuntimeSettings {
+                selected_threads: Some(2),
+                user_thread_limit: None,
+            },
+            ..MachineProfileConfig::default()
+        });
+        let plan = match RuntimePlan::resolve_bounded_cpu(
+            &machine,
+            &requirements,
+            path.to_string_lossy().as_ref(),
+            &BoundedCpuRequest {
+                context_tokens,
+                batch_tokens: 1,
+                ubatch_tokens: Some(1),
+                threads: 2,
+                kv_type_k: Some(kv_type_k),
+                kv_type_v: Some(kv_type_v),
+            },
+        ) {
+            Ok(plan) => plan,
+            Err(error) => {
+                report.insert("plan_error".to_string(), json!(error));
+                write_n4_report(&Value::Object(report));
+                return;
+            }
+        };
+        plan
+    };
+    report.insert(
+        "plan".to_string(),
+        serde_json::to_value(&service_template).unwrap_or(Value::Null),
+    );
+    report.insert(
+        "post_plan_process".to_string(),
+        json!({"status": proc_status(), "smaps_rollup": smaps_rollup()}),
+    );
+
+    let contract_before = InferenceService::new(service_template.clone())
+        .expect("service contract preview")
+        .bounded_cpu_service_contract();
+    report.insert(
+        "contract_before".to_string(),
+        serde_json::to_value(&contract_before).unwrap_or(Value::Null),
+    );
+    if contract_before.inference_execution_supported {
+        report.insert(
+            "setup_error".to_string(),
+            json!("N4 probe refuses to run: inference_execution_supported unexpectedly true; N3 is unauthorized"),
+        );
+        write_n4_report(&Value::Object(report));
+        return;
+    }
+
+    let mut cycles = Vec::new();
+    let mut stopped_early = false;
+    let mut stop_reason: Option<String> = None;
+    let mut tokenizer_contract = None;
+    for cycle_index in 1..=cycles_requested {
+        let baseline_rss = crate::memory_report::process_rss();
+        let service = match InferenceService::new(service_template.clone()) {
+            Ok(service) => match service.with_bounded_cpu(BoundedCpuPolicy::default()) {
+                Ok(service) => service,
+                Err(error) => {
+                    stopped_early = true;
+                    stop_reason = Some(format!("service construction failed: {error}"));
+                    break;
+                }
+            },
+            Err(error) => {
+                stopped_early = true;
+                stop_reason = Some(format!("service construction failed: {error}"));
+                break;
+            }
+        };
+        let mut service = service;
+        let capabilities = service.capabilities();
+        let contract = service.bounded_cpu_service_contract();
+        let load_started = Instant::now();
+        let load_result = service.load();
+        let load_json = match &load_result {
+            Ok(()) => json!({
+                "status": "ok",
+                "elapsed_ms": load_started.elapsed().as_millis() as u64,
+                "service_status": service.status(),
+                "admission": service.bounded_cpu_admission(),
+                "residency": service.bounded_cpu_residency(),
+                "model_metadata": service.model.as_ref().map(model_metadata_json),
+                "memory_observation": service.memory_observation().ok().as_ref().map(summarize_observation),
+                "process": {"status": proc_status(), "smaps_rollup": smaps_rollup()},
+            }),
+            Err(error) => json!({
+                "status": "error",
+                "elapsed_ms": load_started.elapsed().as_millis() as u64,
+                "error": error_json(error),
+                "service_state": service.state(),
+                "service_status": service.status(),
+                "admission": service.bounded_cpu_admission(),
+                "residency": service.bounded_cpu_residency(),
+                "process": {"status": proc_status(), "smaps_rollup": smaps_rollup()},
+            }),
+        };
+        let mut cycle = Map::new();
+        cycle.insert("cycle".to_string(), json!(cycle_index));
+        cycle.insert("baseline_rss_bytes".to_string(), json!(baseline_rss));
+        cycle.insert(
+            "capabilities".to_string(),
+            serde_json::to_value(&capabilities).unwrap_or(Value::Null),
+        );
+        cycle.insert(
+            "contract".to_string(),
+            serde_json::to_value(&contract).unwrap_or(Value::Null),
+        );
+        cycle.insert("load".to_string(), load_json);
+        if load_result.is_err() {
+            let unload = service.unload_with_report();
+            cycle.insert(
+                "unload".to_string(),
+                serde_json::to_value(&unload).unwrap_or(Value::Null),
+            );
+            cycle.insert(
+                "process_after_drop".to_string(),
+                json!({"status": proc_status(), "smaps_rollup": smaps_rollup()}),
+            );
+            cycles.push(Value::Object(cycle));
+            stopped_early = true;
+            stop_reason = Some(format!("load failed at cycle {cycle_index}"));
+            break;
+        }
+
+        let session_started = Instant::now();
+        let session_result = service.create_session();
+        let context_json = match &session_result {
+            Ok(()) => json!({
+                "status": "ok",
+                "elapsed_ms": session_started.elapsed().as_millis() as u64,
+                "service_status": service.status(),
+                "admission": service.bounded_cpu_admission(),
+                "residency": service.bounded_cpu_residency(),
+                "memory_observation": service.memory_observation().ok().as_ref().map(summarize_observation),
+                "process": {"status": proc_status(), "smaps_rollup": smaps_rollup()},
+            }),
+            Err(error) => json!({
+                "status": "error",
+                "elapsed_ms": session_started.elapsed().as_millis() as u64,
+                "error": error_json(error),
+                "service_state": service.state(),
+                "service_status": service.status(),
+                "process": {"status": proc_status(), "smaps_rollup": smaps_rollup()},
+            }),
+        };
+        cycle.insert("context".to_string(), context_json);
+        if session_result.is_err() {
+            let unload = service.unload_with_report();
+            cycle.insert(
+                "unload".to_string(),
+                serde_json::to_value(&unload).unwrap_or(Value::Null),
+            );
+            cycle.insert(
+                "process_after_drop".to_string(),
+                json!({"status": proc_status(), "smaps_rollup": smaps_rollup()}),
+            );
+            cycles.push(Value::Object(cycle));
+            stopped_early = true;
+            stop_reason = Some(format!("context creation failed at cycle {cycle_index}"));
+            break;
+        }
+
+        if cycle_index == 1 && tokenizer_contract.is_none() {
+            let model = service
+                .model
+                .as_ref()
+                .expect("loaded model after successful load");
+            let contract = match crate::tokenizer_contract::TokenizerContract::new(model) {
+                Ok(contract) => Some(contract),
+                Err(error) => {
+                    cycle.insert(
+                        "tokenizer_contract_error".to_string(),
+                        json!(error.to_string()),
+                    );
+                    tokenizer_contract = Some(json!({"error": error.to_string()}));
+                    None
+                }
+            };
+            if let Some(contract) = contract {
+                let info = contract.info();
+                let cases = [
+                    "The capital of France is",
+                    "Hello, world!",
+                    "hello   world\nnext",
+                    "2+2=4; 1234567",
+                    "café naïve — résumé",
+                    "日本語のテスト",
+                    "emoji 😀 test",
+                    "<s>[INST] hi [/INST]",
+                    " leading space",
+                    "trailing space ",
+                    "",
+                ];
+                let mut results = Vec::new();
+                let mut all_equal = true;
+                for text in cases {
+                    let ids = contract.encode_prompt(text);
+                    let (ids_json, non_streaming, streaming, equal) = match ids {
+                        Ok(ids) => {
+                            let non_streaming = contract.decode(&ids, false, false);
+                            let streaming = (|| {
+                                let mut decoder = contract.streaming_decoder();
+                                let mut output = String::new();
+                                for token in &ids {
+                                    output.push_str(
+                                        &decoder.push(*token).map_err(|error| error.to_string())?,
+                                    );
+                                }
+                                output.push_str(
+                                    &decoder.finish().map_err(|error| error.to_string())?,
+                                );
+                                Ok::<String, String>(output)
+                            })();
+                            let equal = match (&non_streaming, &streaming) {
+                                (Ok(left), Ok(right)) => left == right,
+                                _ => false,
+                            };
+                            all_equal &= equal;
+                            (
+                                json!({"ok": ids}),
+                                non_streaming.map_err(|error| error.to_string()),
+                                streaming,
+                                equal,
+                            )
+                        }
+                        Err(error) => (
+                            json!({"error": error.to_string()}),
+                            Err(error.to_string()),
+                            Err(error.to_string()),
+                            false,
+                        ),
+                    };
+                    results.push(json!({
+                        "text": text,
+                        "ids": ids_json,
+                        "non_streaming": non_streaming,
+                        "streaming": streaming,
+                        "streaming_equal": equal,
+                    }));
+                }
+                let service_prompt = service
+                    .encode_prompt_text("2+2=4; 1234567 café 😀")
+                    .map_err(|error| error.to_string());
+                let provider_prompt = contract
+                    .encode_prompt("2+2=4; 1234567 café 😀")
+                    .map_err(|error| error.to_string());
+                let service_matches_provider = match (&service_prompt, &provider_prompt) {
+                    (Ok(left), Ok(right)) => left == right,
+                    _ => false,
+                };
+                let out_of_range = contract
+                    .decode(&[u32::MAX], false, false)
+                    .err()
+                    .map(|error| error.to_string());
+                let special_unparse = contract
+                    .decode(&[1], false, true)
+                    .map_err(|error| error.to_string());
+                let special_default = contract
+                    .decode(&[1], false, false)
+                    .map_err(|error| error.to_string());
+                let contract_json = json!({
+                    "n_vocab": info.n_vocab,
+                    "vocab_type": info.vocab_type,
+                    "adds_bos": info.adds_bos,
+                    "adds_eos": info.adds_eos,
+                    "bos_id": info.bos_id,
+                    "eos_id": info.eos_id,
+                    "pad_id": info.pad_id,
+                    "nl_id": info.nl_id,
+                    "cases": results,
+                    "all_streaming_equal": all_equal,
+                    "service_prompt": service_prompt,
+                    "provider_prompt": provider_prompt,
+                    "service_matches_provider": service_matches_provider,
+                    "out_of_range_error": out_of_range,
+                    "special_unparse": special_unparse,
+                    "special_default": special_default,
+                });
+                assert_eq!(
+                    info.n_vocab, 262_144,
+                    "target provider tokenizer vocabulary"
+                );
+                assert_eq!(info.bos_id, Some(1));
+                assert_eq!(info.eos_id, Some(2));
+                assert_eq!(info.pad_id, Some(11));
+                assert!(
+                    all_equal,
+                    "streaming and non-streaming provider decode must match for every case"
+                );
+                assert!(
+                    service_matches_provider,
+                    "service prompt encoding must equal provider contract"
+                );
+                assert!(out_of_range
+                    .as_deref()
+                    .is_some_and(|error| error.contains("out of range")));
+                assert_eq!(special_unparse.as_deref(), Ok("<s>"));
+                assert_eq!(special_default.as_deref(), Ok(""));
+                cycle.insert("tokenizer_contract".to_string(), contract_json.clone());
+                tokenizer_contract = Some(contract_json);
+            }
+        }
+
+        let unload = service.unload_with_report();
+        assert_eq!(unload.state_after, ServiceState::Terminated);
+        assert!(!unload.model_present_after);
+        assert!(!unload.session_present_after);
+        assert!(!unload.tokenizer_present_after);
+        assert!(
+            unload.errors.is_empty(),
+            "unexpected unload errors: {:?}",
+            unload.errors
+        );
+        assert_eq!(
+            unload
+                .mapping_after
+                .as_ref()
+                .map(|mapping| mapping.mapping_count),
+            Some(0),
+            "both model shard mappings must be removed by unload"
+        );
+        cycle.insert(
+            "unload".to_string(),
+            serde_json::to_value(&unload).unwrap_or(Value::Null),
+        );
+        cycle.insert(
+            "last_unload_report_matches".to_string(),
+            json!(service.last_unload_report() == Some(&unload)),
+        );
+        cycle.insert(
+            "service_state_after_unload".to_string(),
+            json!(service.state()),
+        );
+        drop(service);
+        let after_drop = json!({"status": proc_status(), "smaps_rollup": smaps_rollup()});
+        cycle.insert("process_after_drop".to_string(), after_drop);
+        let rss_after = crate::memory_report::process_rss().unwrap_or(0);
+        cycles.push(Value::Object(cycle));
+
+        let available = crate::machine_profile::collect_memory_profile(None, 0)
+            .os_available_bytes
+            .as_ref()
+            .copied();
+        let baseline = report
+            .get("baseline_process")
+            .and_then(|value| value.pointer("/status/VmRSS"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        if rss_after > baseline.saturating_add(1_500_000_000) {
+            stopped_early = true;
+            stop_reason = Some(format!(
+                "RSS after cycle {cycle_index} exceeded baseline + 1.5 GB (rss={rss_after}, baseline={baseline})"
+            ));
+            break;
+        }
+        if available.is_some_and(|bytes| bytes < 512 * 1024 * 1024) {
+            stopped_early = true;
+            stop_reason = Some(format!(
+                "available host memory below 512 MiB after cycle {cycle_index}"
+            ));
+            break;
+        }
+    }
+    report.insert("cycles".to_string(), Value::Array(cycles));
+    let completed = report
+        .get("cycles")
+        .and_then(Value::as_array)
+        .map(Vec::len)
+        .unwrap_or(0);
+    report.insert(
+        "trend".to_string(),
+        json!({
+            "cycles_completed": completed,
+            "stopped_early": stopped_early,
+            "stop_reason": stop_reason,
+        }),
+    );
+    assert_eq!(
+        completed, cycles_requested as usize,
+        "all requested bounded cycles must complete"
+    );
+    assert!(
+        !stopped_early,
+        "bounded cycle trend guard stopped early: {stop_reason:?}"
+    );
+    assert!(
+        tokenizer_contract.is_some(),
+        "target tokenizer contract checks must run"
+    );
+    if let Some(tokenizer) = tokenizer_contract {
+        report.insert("tokenizer_contract".to_string(), tokenizer);
+    }
+    report.insert(
+        "final_process".to_string(),
+        json!({"status": proc_status(), "smaps_rollup": smaps_rollup()}),
+    );
+    write_n4_report(&Value::Object(report));
 }

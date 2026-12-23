@@ -5616,6 +5616,7 @@ fn run_optimization(
         .map(parse_memory_size)
         .transpose()
         .map_err(|error| anyhow::anyhow!("invalid --ram: {error}"))?;
+    ensure_cli_inference_path_supported(&model_path)?;
     let model_set = discover_model_set(&model_path).map_err(|error| anyhow::anyhow!(error))?;
     let gguf = model_set.merged_model();
     let requirements = model_requirements(
@@ -7096,6 +7097,29 @@ fn run_staging_probe(model_path: PathBuf, layer: u32, json_output: bool) -> anyh
     Ok(())
 }
 
+fn reject_registered_unvalidated_inference(architecture: &str) -> anyhow::Result<()> {
+    if let Some(reason) =
+        ramforge_runtime::support::registered_forgecore_inference_reason(architecture)
+    {
+        return Err(anyhow::anyhow!(
+            "{reason}; refusing CLI inference/decode command before model load/context because model load/context/tokenizer support does not imply inference execution support"
+        ));
+    }
+    Ok(())
+}
+
+fn ensure_cli_inference_path_supported(model_path: &std::path::Path) -> anyhow::Result<()> {
+    let model_set = discover_model_set(model_path).map_err(|error| anyhow::anyhow!(error))?;
+    let architecture = model_set
+        .shards
+        .first()
+        .and_then(|shard| shard.info().architecture.clone());
+    if let Some(architecture) = architecture.as_deref() {
+        reject_registered_unvalidated_inference(architecture)?;
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_calibration(
     model_path: PathBuf,
@@ -7117,13 +7141,9 @@ fn run_calibration(
     if threads == 0 {
         return Err(anyhow::anyhow!("--threads must be greater than zero"));
     }
+    ensure_cli_inference_path_supported(&model_path)?;
     let model_set = discover_model_set(&model_path).map_err(|error| anyhow::anyhow!(error))?;
     let gguf = model_set.merged_model();
-    let tokenizer = Tokenizer::from_gguf(&gguf).map_err(|error| anyhow::anyhow!(error))?;
-    let tokens = tokenizer.encode(&prompt, true);
-    if tokens.is_empty() {
-        return Err(anyhow::anyhow!("prompt tokenization produced no tokens"));
-    }
     let requirements = model_requirements(
         &gguf,
         ModelRequirementConfig {
@@ -7165,6 +7185,15 @@ fn run_calibration(
             .instance_id,
     );
     recorder.record(LifecycleStage::ModelLoaded);
+    let tokenizer_contract = ramforge_runtime::TokenizerContract::new(&model)
+        .map_err(|error| anyhow::anyhow!(error))?;
+    let tokens = tokenizer_contract
+        .encode_prompt(&prompt)
+        .map_err(|error| anyhow::anyhow!(error))?;
+    if tokens.is_empty() {
+        return Err(anyhow::anyhow!("prompt tokenization produced no tokens"));
+    }
+    drop(tokenizer_contract);
 
     let mut session = model
         .open_context(ForgeCoreContextOptions {
@@ -10135,7 +10164,6 @@ fn decode_with_residency(
 fn run_speculative_inference(
     target_model: &ramforge_runtime::ForgeCoreModel,
     target_gguf: &GgufModel,
-    tokenizer: &Tokenizer,
     prompt_tokens: &[u32],
     draft_path: &std::path::Path,
     draft_tokens: u32,
@@ -10220,17 +10248,22 @@ fn run_speculative_inference(
             paged_kv: false,
         })
         .map_err(|error| anyhow::anyhow!(error))?;
-    if tokenizer.vocab_size() != target_model.metadata().vocab_size as usize {
+    let tokenizer_contract = ramforge_runtime::TokenizerContract::new(target_model)
+        .map_err(|error| anyhow::anyhow!(error))?;
+    if tokenizer_contract.info().n_vocab != target_model.metadata().vocab_size {
         return Err(anyhow::anyhow!(
-            "target tokenizer vocabulary {} does not match native vocabulary {}",
-            tokenizer.vocab_size(),
+            "provider tokenizer vocabulary {} does not match native vocabulary {}",
+            tokenizer_contract.info().n_vocab,
             target_model.metadata().vocab_size
         ));
     }
+    let eos_id = tokenizer_contract.eos_id();
+    drop(tokenizer_contract);
     let io_before = ramforge_runtime::memory_report::process_io();
     let faults_before = process_faults();
     let generation_started = Instant::now();
-    let mut decoder = tokenizer.decoder();
+    let mut decoder = ramforge_runtime::ProviderStreamingDecoder::new(target_model)
+        .map_err(|error| anyhow::anyhow!(error))?;
     let mut stdout = io::stdout().lock();
     write!(stdout, "Assistant: ")?;
     stdout.flush()?;
@@ -10247,9 +10280,11 @@ fn run_speculative_inference(
             storage_bound: false,
             prefix_reused_tokens: 0,
         },
-        tokenizer.eos_id,
+        eos_id,
         |token| {
-            let piece = decoder.push(token);
+            let piece = decoder.push(token).map_err(|error| {
+                ramforge_runtime::ForgeCoreAdapterError::Decode(error.to_string())
+            })?;
             if !piece.is_empty() {
                 text.push_str(&piece);
                 write!(stdout, "{piece}")
@@ -10262,7 +10297,9 @@ fn run_speculative_inference(
         },
     )
     .map_err(|error| anyhow::anyhow!(error))?;
-    let trailing = decoder.finish();
+    let trailing = decoder
+        .finish()
+        .map_err(|error| anyhow::anyhow!(error))?;
     if !trailing.is_empty() {
         text.push_str(&trailing);
         write!(stdout, "{trailing}")?;
@@ -10434,6 +10471,13 @@ fn run_forgecore_inference(
     let execution = ExecutionConfig::new(device, threads as usize, None, false)
         .map_err(|error| anyhow::anyhow!(error))?;
     let model_set = discover_model_set(&model_path).map_err(|error| anyhow::anyhow!(error))?;
+    let architecture = model_set
+        .shards
+        .first()
+        .and_then(|shard| shard.info().architecture.clone());
+    if let Some(architecture) = architecture.as_deref() {
+        reject_registered_unvalidated_inference(architecture)?;
+    }
     let primary_path = model_set.primary_path().to_path_buf();
     let shard_paths: Vec<PathBuf> = model_set
         .shards
@@ -10956,10 +11000,13 @@ fn run_forgecore_inference(
     let architecture_support = ramforge_runtime::support::model_execution_support(&gguf);
     let raw_prompt = prompt;
     let prompt = prepare_prompt(&gguf, raw_prompt.clone(), chat, system)?;
-    let tokenizer = Tokenizer::from_gguf(&gguf).map_err(|error| anyhow::anyhow!(error))?;
-    let mut prompt_tokens = tokenizer.encode(&prompt, true);
+    let tokenizer_contract = ramforge_runtime::TokenizerContract::new(&model)
+        .map_err(|error| anyhow::anyhow!(error))?;
+    let mut prompt_tokens = tokenizer_contract
+        .encode_prompt(&prompt)
+        .map_err(|error| anyhow::anyhow!(error))?;
     if prompt_tokens.is_empty() {
-        if let Some(bos) = tokenizer.bos_id {
+        if let Some(bos) = tokenizer_contract.info().bos_id {
             prompt_tokens.push(bos);
         } else {
             return Err(anyhow::anyhow!(
@@ -10967,13 +11014,15 @@ fn run_forgecore_inference(
             ));
         }
     }
-    if tokenizer.vocab_size() != metadata.vocab_size as usize {
+    if tokenizer_contract.info().n_vocab != metadata.vocab_size {
         return Err(anyhow::anyhow!(
-            "RAMforge tokenizer vocabulary {} does not match ForgeCore vocabulary {}",
-            tokenizer.vocab_size(),
+            "provider tokenizer vocabulary {} does not match native vocabulary {}",
+            tokenizer_contract.info().n_vocab,
             metadata.vocab_size
         ));
     }
+    let eos_id = tokenizer_contract.eos_id();
+    drop(tokenizer_contract);
 
     let requested_ctx = ctx.unwrap_or_else(|| {
         let training = model.metadata().context_length;
@@ -11005,7 +11054,6 @@ fn run_forgecore_inference(
         return run_speculative_inference(
             &model,
             &gguf,
-            &tokenizer,
             &prompt_tokens,
             draft_path,
             draft_tokens,
@@ -11092,8 +11140,8 @@ fn run_forgecore_inference(
         decode_with_residency(&mut session, &prompt_tokens, 0, residency_manager.as_mut())?;
     let prompt_elapsed = prompt_started.elapsed();
     let sampler = ramforge_runtime::sampling::Sampler::new(temperature, top_k, top_p);
-    let eos_id = tokenizer.eos_id;
-    let mut decoder = tokenizer.decoder();
+    let mut decoder = ramforge_runtime::ProviderStreamingDecoder::new(&model)
+        .map_err(|error| anyhow::anyhow!(error))?;
     let mut generated_token_ids = Vec::new();
     let mut first_token_elapsed = None;
     let mut decode_started = None;
@@ -11240,7 +11288,9 @@ fn run_forgecore_inference(
             first_token_elapsed = Some(prompt_started.elapsed());
             decode_started = Some(Instant::now());
         }
-        let piece = decoder.push(next_token);
+        let piece = decoder
+            .push(next_token)
+            .map_err(|error| anyhow::anyhow!(error))?;
         if !piece.is_empty() {
             write!(stdout, "{piece}")?;
             stdout.flush()?;
@@ -11266,7 +11316,9 @@ fn run_forgecore_inference(
     }
 
     let rss_after_decode = process_rss();
-    let trailing = decoder.finish();
+    let trailing = decoder
+        .finish()
+        .map_err(|error| anyhow::anyhow!(error))?;
     if !trailing.is_empty() {
         write!(stdout, "{trailing}")?;
     }
@@ -12177,15 +12229,27 @@ fn output_support() {
     println!("RAMforge capability registry");
     println!("Architecture support:");
     println!(
-        "  {:<10} {:<9} {:<9} {:<12} {:<24} Tokenizer",
-        "Architecture", "Inspect", "Plan", "Legacy run", "ForgeCore/libllama run"
+        "  {:<10} {:<7} {:<7} {:<7} {:<7} {:<7} {:<9} {:<8} {:<14} Tokenizer",
+        "Architecture",
+        "Inspect",
+        "Plan",
+        "MetaVal",
+        "Load",
+        "Context",
+        "Tokenizer",
+        "Legacy",
+        "ForgeCore inf"
     );
     for capability in ARCHITECTURES {
         println!(
-            "  {:<10} {:<9} {:<9} {:<12} {:<24} {}",
+            "  {:<10} {:<7} {:<7} {:<7} {:<7} {:<7} {:<9} {:<8} {:<14} {}",
             capability.name,
             yes_no(capability.inspect),
             yes_no(capability.plan),
+            capability.metadata_validation.label(),
+            capability.forgecore_model_load.label(),
+            capability.forgecore_context.label(),
+            capability.forgecore_tokenizer.label(),
             capability.legacy_run.label(),
             capability.forgecore_run.label(),
             capability.tokenizer
@@ -13671,6 +13735,19 @@ fn output_human(model: &GgufModel, max_tensors: usize, model_set: Option<&GgufMo
         yes_no(capability.forgecore.validated),
         yes_no(capability.forgecore.model_preflight_available),
     );
+    println!(
+        "  Runtime stages: metadata_validation={} forgecore_model_load={} forgecore_context={} tokenizer={} legacy_inference={} forgecore_inference={} tokenizer_kind={}",
+        yes_no(capability.stages.metadata_validation),
+        yes_no(capability.stages.forgecore_model_load_eligible),
+        yes_no(capability.stages.forgecore_context_construction_eligible),
+        yes_no(capability.stages.tokenizer_available),
+        yes_no(capability.stages.legacy_inference_execution_supported),
+        yes_no(capability.stages.forgecore_inference_execution_supported),
+        capability.stages.tokenizer_kind.as_deref().unwrap_or("unknown"),
+    );
+    for reason in &capability.stages.metadata_validation_reasons {
+        println!("    metadata-validation reason: {reason}");
+    }
     for reason in capability
         .legacy
         .model_preflight_reasons
@@ -13899,6 +13976,19 @@ fn output_plan_human(plan: &ramforge_runtime::plan::PlanResult, model: &GgufMode
         yes_no(capability.forgecore.validated),
         yes_no(capability.forgecore.model_preflight_available),
     );
+    println!(
+        "  Runtime stages: metadata_validation={} forgecore_model_load={} forgecore_context={} tokenizer={} legacy_inference={} forgecore_inference={} tokenizer_kind={}",
+        yes_no(capability.stages.metadata_validation),
+        yes_no(capability.stages.forgecore_model_load_eligible),
+        yes_no(capability.stages.forgecore_context_construction_eligible),
+        yes_no(capability.stages.tokenizer_available),
+        yes_no(capability.stages.legacy_inference_execution_supported),
+        yes_no(capability.stages.forgecore_inference_execution_supported),
+        capability.stages.tokenizer_kind.as_deref().unwrap_or("unknown"),
+    );
+    for reason in &capability.stages.metadata_validation_reasons {
+        println!("    metadata-validation reason: {reason}");
+    }
     if !model_support.unsupported_tensor_formats.is_empty() {
         println!(
             "  Unsupported tensor formats for legacy execution: {}",
@@ -19562,6 +19652,7 @@ fn run_schedule_continuous(
             "schedule continuous requires --confirm to authorize a real session"
         ));
     }
+    ensure_cli_inference_path_supported(&model)?;
     if duration_seconds == Some(0) {
         return Err(anyhow::anyhow!("--duration-seconds must be positive"));
     }
@@ -20555,6 +20646,7 @@ fn run_optimize_monitor(
             "monitor requires --confirm to authorize real measurement and possible recovery"
         ));
     }
+    ensure_cli_inference_path_supported(&model)?;
     if trials == 0 {
         return Err(anyhow::anyhow!("--trials must be positive"));
     }
@@ -27980,6 +28072,7 @@ fn run_schedule_batch(command: ScheduleCommands) -> anyhow::Result<()> {
             "provide at least one --request or --requests-json"
         ));
     }
+    ensure_cli_inference_path_supported(&model)?;
     let policy = ramforge_runtime::runtime_intel::SchedulerPolicy::parse(&policy)
         .ok_or_else(|| anyhow::anyhow!("unknown scheduler policy {policy:?}"))?;
     let headroom_bytes = parse_memory_size(&headroom)

@@ -10,7 +10,7 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use ramforge_core::{discover_model_set, Tokenizer};
+use ramforge_core::discover_model_set;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -227,20 +227,9 @@ pub fn run_native_kv_state_benchmark(
     let model_set = discover_model_set(&path)
         .map_err(|error| NativeKvStateBenchError::Model(error.to_string()))?;
     let gguf = model_set.merged_model();
-    let tokenizer = Tokenizer::from_gguf(&gguf)
-        .map_err(|error| NativeKvStateBenchError::Model(format!("tokenizer: {error}")))?;
-    let prompt_tokens = tokenizer.encode(&input.prompt, true);
-    if prompt_tokens.len() < 2 {
-        return Err(NativeKvStateBenchError::InvalidInput(
-            "prompt must tokenize to at least 2 tokens so a prefix can be cached".to_string(),
-        ));
-    }
-    let prefix_len = prompt_tokens.len() - 1;
-    if prefix_len < input.cache.min_prefix_tokens as usize {
-        return Err(NativeKvStateBenchError::InvalidInput(format!(
-            "prompt prefix has {prefix_len} token(s), below min_prefix_tokens {}",
-            input.cache.min_prefix_tokens
-        )));
+    if let Some(architecture) = gguf.info().architecture.as_deref() {
+        crate::support::ensure_forgecore_inference_supported(architecture)
+            .map_err(NativeKvStateBenchError::Model)?;
     }
 
     let wall_started = Instant::now();
@@ -253,6 +242,24 @@ pub fn run_native_kv_state_benchmark(
         model_options = model_options.with_no_prefetch();
     }
     let model = ForgeCoreModel::load_with_options(model_set.primary_path(), model_options)?;
+    let tokenizer_contract = crate::tokenizer_contract::TokenizerContract::new(&model)
+        .map_err(|error| NativeKvStateBenchError::Model(format!("tokenizer: {error}")))?;
+    let prompt_tokens = tokenizer_contract
+        .encode_prompt(&input.prompt)
+        .map_err(|error| NativeKvStateBenchError::Model(format!("tokenizer: {error}")))?;
+    if prompt_tokens.len() < 2 {
+        return Err(NativeKvStateBenchError::InvalidInput(
+            "prompt must tokenize to at least 2 tokens so a prefix can be cached".to_string(),
+        ));
+    }
+    let prefix_len = prompt_tokens.len() - 1;
+    if prefix_len < input.cache.min_prefix_tokens as usize {
+        return Err(NativeKvStateBenchError::InvalidInput(format!(
+            "prompt prefix has {prefix_len} token(s), below min_prefix_tokens {}",
+            input.cache.min_prefix_tokens
+        )));
+    }
+    drop(tokenizer_contract);
     let metadata = model.metadata().clone();
     let budget = Arc::new(SharedMemoryBudget::new(input.cache.max_bytes)?);
     let cache = NativeKvStateCache::new(input.cache.clone(), Arc::clone(&budget))?;

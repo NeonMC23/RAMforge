@@ -195,8 +195,15 @@ fn synthetic_hybrid_moe_metadata_foundations_are_generic_and_nonexecutable() {
         .any(|note| note.contains("metadata limitation")));
     let capability = capability_assessment(&model);
     assert!(capability.metadata_recognized);
-    assert!(!capability.architecture_registered);
+    assert!(capability.architecture_registered);
     assert!(capability.generic_planning_supported);
+    assert!(capability.stages.architecture_recognition);
+    assert!(!capability.stages.metadata_validation);
+    assert!(!capability.stages.forgecore_model_load_eligible);
+    assert!(!capability.stages.forgecore_context_construction_eligible);
+    assert!(!capability.stages.tokenizer_available);
+    assert!(!capability.stages.legacy_inference_execution_supported);
+    assert!(!capability.stages.forgecore_inference_execution_supported);
     assert!(!capability.legacy.implemented);
     assert!(!capability.legacy.validated);
     assert!(!capability.legacy.model_preflight_available);
@@ -206,7 +213,7 @@ fn synthetic_hybrid_moe_metadata_foundations_are_generic_and_nonexecutable() {
     assert!(capability
         .limitations
         .iter()
-        .any(|note| note.contains("not registered")));
+        .any(|note| note.contains("metadata validation failed")));
     let support = model_execution_support(&model);
     assert!(!support.is_legacy_supported());
     assert!(!support.is_forgecore_supported());

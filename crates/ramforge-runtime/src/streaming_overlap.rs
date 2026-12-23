@@ -86,6 +86,10 @@ pub fn run_forward_overlap(
     };
     let data_source = GgufDataSource::open(path)
         .map_err(|error| format!("open {}: {error}", path.display()))?;
+    // This legacy overlap path uses the pure-Rust tokenizer below; it is valid
+    // only for legacy-executable architectures (llama/qwen2). Reject
+    // architecture-specific models such as NemoChonk before tokenization.
+    crate::support::ensure_model_execution_supported(data_source.model())?;
     data_source.set_profiling(true);
     let tokenizer = Tokenizer::from_gguf(data_source.model())
         .map_err(|error| format!("load tokenizer: {error}"))?;

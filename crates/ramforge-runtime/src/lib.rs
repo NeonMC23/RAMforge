@@ -139,6 +139,8 @@ pub mod streaming_overlap;
 pub mod shared_budget;
 pub mod weight_streaming;
 pub mod support;
+pub mod tokenizer_contract;
+pub use tokenizer_contract::{ProviderStreamingDecoder, TokenizerContract, TokenizerContractError};
 pub mod telemetry;
 pub mod validation;
 
@@ -431,11 +433,12 @@ pub use runtime_measurement::{
 };
 pub use inference_service::{
     BatchedGenerationOutput, BatchedGenerationReport, BatchedGenerationRequest,
-    ContinuousGenerationInput, ContinuousGenerationRequest, CudaPagedKvDiagnosticsSnapshot,
-    CudaPagedKvRecoveryReport, CudaPagedKvSequenceReply, GenerationOptions, GenerationReport,
-    GenerationStats, InferenceService, PipelineCommitReport, SequenceGenerationOutput,
-    SequenceGenerationReport, SequenceProbeOutput, SequenceProbeReport, ServiceCapabilities,
-    ServiceError, ServiceState, ServiceStatus, StagedLayerStatus, StagingLifecycleStatus,
+    BoundedCpuServiceContract, ContinuousGenerationInput, ContinuousGenerationRequest,
+    CudaPagedKvDiagnosticsSnapshot, CudaPagedKvRecoveryReport, CudaPagedKvSequenceReply,
+    GenerationOptions, GenerationReport, GenerationStats, InferenceService, PipelineCommitReport,
+    SequenceGenerationOutput, SequenceGenerationReport, SequenceProbeOutput, SequenceProbeReport,
+    ServiceCapabilities, ServiceContextLifetime, ServiceError, ServiceModelLifetime, ServiceState,
+    ServiceStatus, ServiceUnloadReport, StagedLayerStatus, StagingLifecycleStatus,
     TokenGenerationOptions, INFERENCE_SERVICE_API_VERSION,
 };
 pub use service_server::{serve_stdio, ServiceServerError};
