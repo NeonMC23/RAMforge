@@ -1,6 +1,6 @@
 # forgeCORE → RAMforge integration contract
 
-**Status:** current reference (2026-12-23; FC-ASYNC-02 consumer candidate adoption: forgeCORE `692d6003f1ef6461106a968399090fa7bff758fb` dependency pin with native `b13531` and the 14-patch / 30-file manifest `c6a3ac772b6828d941c0095bb9c30700a15397338966987d911af40b3866aa9c`; existing public Rust API/C ABI/layouts/contract versions remain compatible and additive `GPU_EXPERT_TRANSFER_CONTRACT_VERSION = 1` async expert H2D jobs are now consumed by RAMforge. Earlier N2.3 production adoption verification at `8fe14e3...` / manifest `65a4b14b...` remains historical; FC-ASYNC-02 validation scope is in `docs/research/FC_ASYNC_02_CONSUMER_INTEGRATION_AND_VALIDATION_2026-12-23/README.md`.)
+**Status:** current reference (2026-12-23; FC-ASYNC-03 bounded pipeline-foundation adoption: forgeCORE `666ffa94cb2043abd0a2c8a6b218227559b83c01` dependency pin with unchanged native `b13531` and manifest `c6a3ac772b6828d941c0095bb9c30700a15397338966987d911af40b3866aa9c`; existing public Rust API/C ABI/layouts/contract versions remain compatible and additive `GPU_EXPERT_TRANSFER_CONTRACT_VERSION = 1` async H2D job/publication-group semantics are consumed by RAMforge. Earlier FC-ASYNC-02 and N2.3 baselines remain historical; FC-ASYNC-03 validation scope is in `docs/research/FC_ASYNC_03_TRANSFER_PIPELINE_SEMANTICS_2026-12-23/README.md`.)
 
 RAMforge consumes the safe Rust facade of the independent
 [forgeCORE](https://github.com/NeonMC23/forgeCORE) repository. This document
@@ -14,7 +14,7 @@ RAMforge declares one direct forgeCORE dependency in the workspace manifest:
 
 ```toml
 [workspace.dependencies]
-forge-core = { git = "https://github.com/NeonMC23/forgeCORE.git", rev = "692d6003f1ef6461106a968399090fa7bff758fb", package = "forge-core" }
+forge-core = { git = "https://github.com/NeonMC23/forgeCORE.git", rev = "666ffa94cb2043abd0a2c8a6b218227559b83c01", package = "forge-core" }
 ```
 
 - The revision is an **immutable full 40-character commit SHA**, not a branch
@@ -31,17 +31,19 @@ forge-core = { git = "https://github.com/NeonMC23/forgeCORE.git", rev = "692d600
 - R14 supplies the stable ownership extension used by M3:
   `NATIVE_STREAMING_RELEASE_COMPLETION_CONTRACT_VERSION = 1` and
   `CUDA_PAGED_KV_OWNERSHIP_CONTRACT_VERSION = 1`.
-- Public revision `692d6003f1...` is the FC-ASYNC-02 provider candidate: it
-  contains FC-N14/FC-N15 ExpertStreaming registration/lifecycle hardening
-  (native manifest `c6a3ac772b6828d941c0095bb9c30700a15397338966987d911af40b3866aa9c`,
+- Public revision `666ffa94cb...` is the FC-ASYNC-03 provider candidate: it
+  keeps the additive FC-ASYNC-01 async expert-transfer job primitive
+  (`GPU_EXPERT_TRANSFER_CONTRACT_VERSION = 1`) and FC-N14/FC-N15 ExpertStreaming
+  hardening (native manifest `c6a3ac772b6828d941c0095bb9c30700a15397338966987d911af40b3866aa9c`,
   14 patches / 30 files, including patch 0007 templated stream FFI guard and
-  patch 0010 CUDA expert pointer-table exception safety) and the additive
-  FC-ASYNC-01 async expert-transfer job primitive
-  (`GPU_EXPERT_TRANSFER_CONTRACT_VERSION = 1`). It preserves existing public
-  Rust API, C ABI, layouts and existing contract versions; upstream pin remains
-  `b13531` `517de4be6d22b2a9d6612a384d8d4520ba519cd5`. The previous N2.3
-  production baseline `8fe14e3...` / manifest `65a4b14b...` and earlier
-  `55166f98...` are historical.
+  patch 0010 CUDA expert pointer-table exception safety), and hardens
+  multi-job failure accounting (pre-submit identity allocation, coherent
+  post-submit fence/uncertain-submission `FailedRetained` stats/history,
+  checked timeout arithmetic). Existing public API/C ABI/layouts/contract
+  versions are unchanged; upstream pin remains `b13531`
+  `517de4be6d22b2a9d6612a384d8d4520ba519cd5`. Earlier FC-ASYNC-02
+  `692d600...`, N2.3 `8fe14e3...` / manifest `65a4b14b...` and `55166f98...`
+  are historical.
 - The pin is guarded by
   `crates/ramforge-runtime/tests/forgecore_dependency_contract.rs`.
 
@@ -80,7 +82,7 @@ generated ABI constants, or raw `forge_sys` symbols.
 | Callback-scoped CUDA external-expert demand (public `55166f9`, contract version 1) | `GpuExpertDemandHandler`, `GpuExpertDemandExecution<'_>`, `GpuExpertUploadReport`, `GpuExpertBufferDescriptor`, `Context::{set,clear}_gpu_expert_demand_handler`, native `EXPERT_FALLBACK_CONTRACT_VERSION = 1` observations via `Context::expert_fallback_observation` / `ExpertFallbackObservation`. RAMforge `CudaDynamicExpertBridge` owns demand/cache/admission policy, validated dtype/layout checks (`F32`, `Q4_K`, `Q5_0`, `Q8_0` with exact ggml row-size validation), host staging and separate per-device budgets, GPU/CPU placement-aware callback orchestration, diagnostics and fallback presentation; forgeCORE owns native callback dispatch/handle lifetime, device allocation/views, targeted H2D upload, resource identity/generations/leases, atomic bind/unbind/release-with-completion, native `MUL_MAT_ID` consumption and fallback counters. Validated on F32 `tiny-qwen2moe` and real local DeepSeek-Coder-V2-Lite Q4_K_M partial offload (3 GPU MoE layers, CPU fallback layers, 141 external consumptions, copied bytes 0, parity/fallback/corruption/cleanup evidence); Qwen3.8-177B `IQ2_S`/`IQ4_NL` rejected metadata-only before budget/device work — see `docs/research/REAL_MOE_CUDA_VALIDATION_2026-12-19/`. |
 | CUDA staging (advanced/backend-specific) | `Context` staged-layer/pending/standby/pool/invalidation methods and `forge_core::staging`; requires a matching CUDA native build and returns explicit errors when unsupported |
 | R12.0 GPU runtime adapter | `forge_core::{GpuRuntime, GpuDeviceInfo, GpuBuffer, GpuStreamKind, GpuMemoryAccess, GpuError}` via `ramforge-runtime::gpu_runtime::R12GpuRuntime`; safe owner-thread runtime/device selection, reports, loaded-library inspection and explicit paged-KV procedure probing |
-| Async expert-transfer H2D consumer (contract version 1) | `forge_core::{GpuRuntime, GpuBuffer, GpuExpertTransferJob, GpuExpertTransferState, GpuExpertTransferSnapshot, GpuTransferAccounting, GPU_EXPERT_TRANSFER_CONTRACT_VERSION}` via `ramforge-runtime::CudaExternalExpertManager` async methods and `CudaAsyncExpertTransfer*` reports/snapshots. RAMforge owns bounded pending/staging admission, separate `DeviceMemoryBudget` charge, policy ids, pinned staging/device owner lifetime, completion polling/registration orchestration, explicit quiescent-boundary bind and fail-closed retention; forgeCORE owns provider identity, explicit native retention, provider stream/fence, completion proof, shutdown gating and completion-time accounting. Scope is owned runtime-minted `HostPinned` → owned writable `DeviceLocal` H2D on one runtime/device/owner thread for validated F32 routed expert slices; no borrowed host, views, D2H/D2D/H2H, in-flight cancellation, automatic publication, scheduler/prefetch/overlap, device-loss recovery or performance claim. Validated on RTX 3050 `tiny-qwen2moe` F32 fixture; see `docs/research/FC_ASYNC_02_CONSUMER_INTEGRATION_AND_VALIDATION_2026-12-23/README.md`. |
+| Async expert-transfer H2D consumer (contract version 1) | `forge_core::{GpuRuntime, GpuBuffer, GpuExpertTransferJob, GpuExpertTransferState, GpuExpertTransferSnapshot, GpuTransferAccounting, GPU_EXPERT_TRANSFER_CONTRACT_VERSION}` via `ramforge-runtime::CudaExternalExpertManager` async methods and `CudaAsyncExpertTransfer*` reports/snapshots. RAMforge owns bounded pending/staging admission, separate `DeviceMemoryBudget` charge, policy ids, pinned staging/device owner lifetime, completion polling/registration orchestration, explicit quiescent-boundary bind and fail-closed retention; forgeCORE owns provider identity, explicit native retention, provider stream/fence, completion proof, shutdown gating and completion-time accounting. Scope is owned runtime-minted `HostPinned` → owned writable `DeviceLocal` H2D on one runtime/device/owner thread for validated F32 routed expert slices; no borrowed host, views, D2H/D2D/H2H, in-flight cancellation, automatic publication, scheduler/prefetch/overlap, device-loss recovery or performance claim. FC-ASYNC-03 adds bounded all-or-nothing publication groups over this contract: explicit provider completion -> native registration -> explicit `publish_async_expert_group` binding separation, group/member progress reports, refusal of generic binding for unpublished group resources, cleanup barrier until publish/discard, partial-group `FailedRetained` plus safe-member discard, lifecycle/cancellation-stage reports, fail-closed refusal of new sync/async registration/binding/overwrite after async failure, and release/drain metadata hardening. Validated on RTX 3050 `tiny-qwen2moe` F32 fixture including group publish parity and real post-submit registration-failure injection; see `docs/research/FC_ASYNC_03_TRANSFER_PIPELINE_SEMANTICS_2026-12-23/README.md` (FC-ASYNC-02 report remains historical). |
 | R12.4 CUDA paged-KV (model-level, M1/M2/R15/M3) | `forge_core::{GpuPagedKvLayout, GpuPagedKvBlockDescriptor, GpuPagedKvCowDestination, GpuPagedKvCopyOperation, NativeStreamingReleaseCompletion}` and `Context::gpu_paged_kv_*` via `ForgeCoreContextOptions::paged_kv` and `ForgeCoreSession` forwarding methods; RAMforge `CudaPagedKvManager` owns block-pool policy, reuse/eviction, shared-owner tracking, assignment generations, VRAM reservations and cleanup while forgeCORE owns native resources/generations/leases/observations. M3 consumes R14 `gpu_paged_kv_release_block_with_completion`, `gpu_paged_kv_release_completion`, `gpu_paged_kv_copy_block`, `gpu_paged_kv_fork_sequence`, `gpu_paged_kv_cow_prepare_write` and `gpu_paged_kv_shared_blocks`; release finalization requires exact completion `Destroyed` plus owner-buffer quiescence. Model-level fork/COW synchronize the unchanged sequence table via public `gpu_paged_kv_bind_sequence` and clone native cell metadata for fork via public `Context::memory()`/`Memory::copy_seq` (no K/V payload copy) to satisfy R14 native committed-token invariants. M3.1 admission planning separately estimates logical page growth and deduplicated COW spare-block demand from live shared/immutable ownership, reports both in admission decisions/rejections and adds `cow_spare_capacity_insufficient`; manager/budget allocation remains authoritative. No direct `forge-sys`/ggml access or host-staged copy fallback. |
 | R15 GPU operational orchestration | RAMforge `gpu_runtime::discover_r12_gpu` (read-only forgeCORE device/driver discovery, no initialize/probe), `gpu_operational` (operational state model, bounded transitions/faults/recovery outcomes, capability/readiness assessment, cleanup orchestration), `gpu_admission` (pure typed preflight/admission and counters), `inference_service` operational status/preflight/recovery APIs and CLI `kv cuda-paged-status`. Uses only public forgeCORE device/runtime/paged-KV observations; forgeCORE retains device init, native registry/leases/generations/synchronization/cleanup ownership. M3 adds pending-release completion, shared-block and COW diagnostics without changing R15 state/admission policy. |
 | Error translation | forgeCORE `Error` and `ResidencyError` are translated into RAMforge's `ForgeCoreAdapterError` domain at the adapter boundary; RAMforge does not parse native internals or depend on private error strings |
@@ -206,24 +208,28 @@ GGUF path (`FORGE_TEST_MODEL`, `FORGE_GPTNEOX_MODEL`,
 
 ## 7. Current limits
 
-- FC-ASYNC-02 adoption verification (2026-12-23) establishes source/API
-  compatibility for the additive provider contract, clean candidate native
-  CPU/CUDA builds, verifier success, relinking and non-model workspace tests on
-  forgeCORE `692d600...` / native `b13531` manifest `c6a3ac77...`, plus RTX
-  3050 provider-consumer async H2D lifecycle/rejection/parity validation on the
-  F32 `tiny-qwen2moe` fixture. It does not establish pipeline/overlap/
-  scheduler/prefetch/performance, device-loss recovery, in-flight cancellation,
-  real-model/NemoChonk compatibility, quantized expert uploads or manual
-  validation; those remain out of scope/NO-GO. The previous N2.3 adoption
-  verification at `8fe14e3...` / manifest `65a4b14b...` is historical; see
-  `docs/research/M1_N2_3_PRODUCTION_ADOPTION_AND_NEMOCHONK_READINESS_2026-12-23/README.md`.
+- FC-ASYNC-03 adoption/validation (2026-12-23) establishes the provider pin
+  `666ffa94...` and the bounded RAMforge multi-transfer/publication-group
+  foundation on the unchanged native `b13531` + manifest `c6a3ac77...` tree:
+  explicit completion -> registration -> publication separation, bounded
+  pending/staging/group capacity, partial-group failure retention and safe
+  discard, cleanup barrier, lifecycle/cancellation-stage reports, fail-closed
+  refusal of new registration/publication after async failure, RTX 3050 group
+  publish logit parity (`max |Δlogit| = 0.0`) and real post-submit native
+  registration-failure injection. It does **not** establish scheduler/overlap/
+  prefetch/performance, automatic publication, in-flight cancellation, device-
+  loss recovery, real-model/NemoChonk compatibility, quantized/F16/BF16 async
+  experts or manual validation; those remain unsupported/untested/NO-GO.
+  Previous FC-ASYNC-02 and N2.3 validation records remain historical; see
+  `docs/research/FC_ASYNC_03_TRANSFER_PIPELINE_SEMANTICS_2026-12-23/README.md`.
   The validation evidence below was recorded at earlier pins (including
   `55166f9`) and is historical where it names that pin.
-- Async expert-transfer consumer scope (FC-ASYNC-02) is limited to bounded
-  owner-thread F32 H2D uploads on RTX 3050 `tiny-qwen2moe`, explicit
-  quiescent-boundary binding after polling/wait, and admission/budget/cleanup
-  diagnostics. It is not a pipeline and does not run transfer and compute
-  concurrently; no throughput/latency improvement is claimed.
+- Async expert-transfer consumer scope (FC-ASYNC-02/03) is limited to bounded
+  owner-thread F32 H2D uploads and publication groups on RTX 3050
+  `tiny-qwen2moe`, explicit quiescent-boundary publication after polling/wait,
+  and admission/budget/cleanup/failure diagnostics. It is not a pipeline
+  scheduler and does not run transfer and compute concurrently; no throughput/
+  latency improvement is claimed.
 - Expert streaming has four distinct validated scopes: R11.8 CPU
   callback-scoped dynamic expert execution (including real
   DeepSeek-Coder-V2-Lite Q4_K_M CPU evidence); R12.3 quiescent-boundary CUDA

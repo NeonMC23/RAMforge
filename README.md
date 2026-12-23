@@ -7,7 +7,7 @@ RAMforge is the main local inference runtime product and central source of truth
 Dependency direction: `RAMforge Studio → RAMforge → forgeCORE → llama.cpp/ggml → hardware`.
 
 - **RAMforge** (this repository) owns inference orchestration and supervision, memory/resource/device management, model execution and lifecycle, the official `ramforge` CLI and `ramforge-tui`, runtime benchmarks/reliability/operational tooling, and stable integration interfaces.
-- **forgeCORE** (<https://github.com/NeonMC23/forgeCORE>) is the independent foundational native abstraction over llama.cpp/ggml. RAMforge consumes `forge-core` through a pinned immutable Git revision (`692d6003f1ef6461106a968399090fa7bff758fb`) and does not call llama.cpp/ggml FFI directly. The consumption contract, fresh-checkout steps and deliberate upgrade procedure are in [docs/FORGECORE_INTEGRATION.md](docs/FORGECORE_INTEGRATION.md).
+- **forgeCORE** (<https://github.com/NeonMC23/forgeCORE>) is the independent foundational native abstraction over llama.cpp/ggml. RAMforge consumes `forge-core` through a pinned immutable Git revision (`666ffa94cb2043abd0a2c8a6b218227559b83c01`) and does not call llama.cpp/ggml FFI directly. The consumption contract, fresh-checkout steps and deliberate upgrade procedure are in [docs/FORGECORE_INTEGRATION.md](docs/FORGECORE_INTEGRATION.md).
 - **RAMforge Studio** (<https://github.com/NeonMC23/RAMforge-Studio>, renamed from `NeonMC23/forge`) is the future model-engineering environment. Studio consumes RAMforge through stable interfaces; RAMforge does not depend on Studio.
 
 Integration surfaces available today are the official CLI (`--json` outputs), the local JSON-lines service (`ramforge serve --stdio`), and the Rust library crates. See the Studio foundation documentation for the ecosystem map and staged integration strategy: <https://github.com/NeonMC23/RAMforge-Studio/blob/main/docs/studio/INTEGRATION_CONTRACT.md>.
@@ -85,7 +85,7 @@ Use `ramforge run ... --backend forgecore` to select it. The default
 `--backend legacy` path remains available as the comparison/reference
 `InferenceEngine`; ForgeCore failures never fall back to it implicitly. The
 adapter is pinned to verified forgeCORE commit
-`692d6003f1ef6461106a968399090fa7bff758fb` through a Git dependency in the
+`666ffa94cb2043abd0a2c8a6b218227559b83c01` through a Git dependency in the
 workspace manifest (no sibling checkout, no local `[patch]` override) and keeps
 direct `forge-sys` and llama.cpp/ggml FFI out of RAMforge. That forgeCORE
 revision exposes `ModelOptions::use_extra_bufts`, which RAMforge uses to
@@ -999,7 +999,7 @@ A Mistral 7B Q4_K_M GGUF (about 4.37 GB of weights, represented as llama-compati
 ## Build & Test
 
 Cargo resolves `forge-core` from its pinned forgeCORE Git revision
-`692d6003f1ef6461106a968399090fa7bff758fb` and its lockfile; no sibling
+`666ffa94cb2043abd0a2c8a6b218227559b83c01` and its lockfile; no sibling
 forgeCORE source checkout is required. The native shared libraries are
 supplied separately through `FORGE_LLAMA_DIR`, pointing at the pinned
 llama.cpp/ggml b13531 tree (`517de4be6d22b2a9d6612a384d8d4520ba519cd5`)

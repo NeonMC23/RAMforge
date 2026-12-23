@@ -1,0 +1,1 @@
+scoped changed-file rustfmt --check exit 0

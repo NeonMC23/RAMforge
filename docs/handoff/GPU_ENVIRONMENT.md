@@ -2,14 +2,15 @@
 
 > **Historical snapshot (2026-11-21):** this document records the v0.5.0-era
 > native environment and `libggml-cuda.so.0.25.1` observations. Current
-> FC-ASYNC-02 candidate baseline (2026-12-23) is forgeCORE `692d600...` /
-> native `b13531` (`517de4be...`) with the 14-patch / 30-file manifest
-> `c6a3ac77...` and `libggml-cuda.so.1.3.0` (fresh candidate CUDA digest
+> FC-ASYNC-03 candidate baseline (2026-12-23) is forgeCORE `666ffa94...` /
+> native `b13531` (`517de4be...`) with the unchanged 14-patch / 30-file manifest
+> `c6a3ac77...` and `libggml-cuda.so.1.3.0` (CUDA digest
 > `a64c20eb71d93dd57a819c28012ffc70cf1105bf2b6dbcda8703fa705a07676f`); see
-> `docs/research/FC_ASYNC_02_CONSUMER_INTEGRATION_AND_VALIDATION_2026-12-23/README.md`
-> for FC-ASYNC-02 build digests and verification scope. The earlier N2.3
-> baseline `8fe14e3...` / manifest `65a4b14b...` remains recorded in
-> `docs/research/M1_N2_3_PRODUCTION_ADOPTION_AND_NEMOCHONK_READINESS_2026-12-23/README.md`.
+> `docs/research/FC_ASYNC_03_TRANSFER_PIPELINE_SEMANTICS_2026-12-23/README.md`
+> for FC-ASYNC-03 validation scope. The earlier FC-ASYNC-02 and N2.3 baselines
+> remain recorded in their dated research reports
+> (`docs/research/FC_ASYNC_02_CONSUMER_INTEGRATION_AND_VALIDATION_2026-12-23/README.md`,
+> `docs/research/M1_N2_3_PRODUCTION_ADOPTION_AND_NEMOCHONK_READINESS_2026-12-23/README.md`).
 
 This document records the resolved NVIDIA environment and the physical CUDA
 validation. The previous blocker (module 595 vs userspace 620, no toolkit) was
