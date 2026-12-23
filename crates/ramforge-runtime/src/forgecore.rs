@@ -53,6 +53,7 @@ pub enum ForgeCoreAdapterError {
     Residency(String),
     State(String),
     Gpu(String),
+    Tokenizer(String),
 }
 
 impl fmt::Display for ForgeCoreAdapterError {
@@ -73,6 +74,7 @@ impl fmt::Display for ForgeCoreAdapterError {
             Self::Residency(message) => write!(formatter, "ForgeCore residency: {message}"),
             Self::State(message) => write!(formatter, "ForgeCore state: {message}"),
             Self::Gpu(message) => write!(formatter, "ForgeCore GPU: {message}"),
+            Self::Tokenizer(message) => write!(formatter, "ForgeCore tokenizer: {message}"),
         }
     }
 }
@@ -89,6 +91,27 @@ fn map_expert_error(error: forge_core::Error) -> ForgeCoreAdapterError {
 
 fn map_gpu_error(error: GpuError) -> ForgeCoreAdapterError {
     ForgeCoreAdapterError::Gpu(error.to_string())
+}
+
+fn map_tokenizer_error(error: forge_core::Error) -> ForgeCoreAdapterError {
+    ForgeCoreAdapterError::Tokenizer(error.to_string())
+}
+
+/// Read-only metadata observed from the provider's native tokenizer for one
+/// loaded model.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ForgeCoreTokenizerInfo {
+    pub n_vocab: u32,
+    pub vocab_type: String,
+    pub adds_bos: bool,
+    pub adds_eos: bool,
+    pub bos_id: Option<u32>,
+    pub eos_id: Option<u32>,
+    pub eot_id: Option<u32>,
+    pub sep_id: Option<u32>,
+    pub nl_id: Option<u32>,
+    pub pad_id: Option<u32>,
+    pub mask_id: Option<u32>,
 }
 
 /// Model-loading options exposed by the RAMforge adapter.
@@ -669,6 +692,65 @@ impl ForgeCoreModel {
 
     pub fn instance_id(&self) -> u64 {
         self.model.instance_id()
+    }
+
+    /// Borrow ForgeCore's native tokenizer over the loaded model.
+    ///
+    /// This is a read-only view of the immutable vocabulary/tokenizer state;
+    /// it never executes model graphs or changes context state.
+    pub fn open_tokenizer(&self) -> Result<forge_core::Tokenizer<'_>, ForgeCoreAdapterError> {
+        forge_core::Tokenizer::open(&self.model).map_err(map_tokenizer_error)
+    }
+
+    /// Read-only metadata from the provider's native tokenizer.
+    pub fn tokenizer_info(&self) -> Result<ForgeCoreTokenizerInfo, ForgeCoreAdapterError> {
+        let tokenizer = self.open_tokenizer()?;
+        let special = tokenizer.special_tokens();
+        Ok(ForgeCoreTokenizerInfo {
+            n_vocab: tokenizer.n_vocab(),
+            vocab_type: format!("{:?}", tokenizer.vocab_type()),
+            adds_bos: tokenizer.adds_bos(),
+            adds_eos: tokenizer.adds_eos(),
+            bos_id: special.bos,
+            eos_id: special.eos,
+            eot_id: special.eot,
+            sep_id: special.sep,
+            nl_id: special.nl,
+            pad_id: special.pad,
+            mask_id: special.mask,
+        })
+    }
+
+    /// Encode text through the provider's native tokenizer.
+    pub fn tokenize_text(
+        &self,
+        text: &str,
+        add_special: bool,
+        parse_special: bool,
+    ) -> Result<Vec<u32>, ForgeCoreAdapterError> {
+        let tokenizer = self.open_tokenizer()?;
+        let mut options = forge_core::EncodeOptions::default();
+        options.add_special = add_special;
+        options.parse_special = parse_special;
+        tokenizer
+            .encode(text, &options)
+            .map_err(map_tokenizer_error)
+    }
+
+    /// Decode token IDs through the provider's native tokenizer.
+    pub fn detokenize_text(
+        &self,
+        tokens: &[u32],
+        remove_special: bool,
+        unparse_special: bool,
+    ) -> Result<String, ForgeCoreAdapterError> {
+        let tokenizer = self.open_tokenizer()?;
+        let mut options = forge_core::DecodeOptions::default();
+        options.remove_special = remove_special;
+        options.unparse_special = unparse_special;
+        tokenizer
+            .decode(tokens, &options)
+            .map_err(map_tokenizer_error)
     }
 
     /// Read-only MoE expert metadata and static binding generation.

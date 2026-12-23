@@ -88,6 +88,7 @@ use crate::staging::{Engine, StagingError};
 use crate::staging_plan::{StagingLayerPlan, StagingPlan, StagingPlanState, StagingRequest};
 use crate::ExpertRoutingOptions;
 use forge_core::{ExpertBindingInfo, ExpertLifecycleState};
+use ramforge_core::tokenizer::TokenDecoder;
 use ramforge_core::{discover_model_set, Tokenizer};
 
 pub const INFERENCE_SERVICE_API_VERSION: u32 = 8;
@@ -1255,6 +1256,108 @@ struct PrefixCache {
     tokens: Vec<u32>,
 }
 
+/// Decode token IDs with the loaded model's provider-native tokenizer when
+/// available, falling back to the pure-Rust metadata tokenizer otherwise.
+fn decode_token_text(
+    model: Option<&ForgeCoreModel>,
+    tokenizer: Option<&Tokenizer>,
+    tokens: &[u32],
+) -> Result<String, ServiceError> {
+    if let Some(model) = model {
+        return model
+            .detokenize_text(tokens, false, false)
+            .map_err(|error| ServiceError::Tokenizer(error.to_string()));
+    }
+    let tokenizer = tokenizer.ok_or_else(|| ServiceError::InvalidState {
+        expected: "tokenizer loaded".to_string(),
+        actual: ServiceState::Empty,
+    })?;
+    Ok(tokenizer.decode(tokens))
+}
+
+/// Incremental text decoder for streaming generation. With a loaded model it
+/// re-decodes the generated token prefix through the provider's native
+/// tokenizer and emits only the newly completed suffix, holding incomplete
+/// UTF-8 byte sequences until later tokens complete them.
+enum StreamingTextDecoder<'a> {
+    Pure(TokenDecoder<'a>),
+    Native {
+        model: &'a ForgeCoreModel,
+        tokens: Vec<u32>,
+        emitted: String,
+    },
+}
+
+impl<'a> StreamingTextDecoder<'a> {
+    fn new(model: Option<&'a ForgeCoreModel>, tokenizer: &'a Tokenizer) -> Self {
+        match model {
+            Some(model) => Self::Native {
+                model,
+                tokens: Vec::new(),
+                emitted: String::new(),
+            },
+            None => Self::Pure(tokenizer.decoder()),
+        }
+    }
+
+    fn push(&mut self, token: u32) -> Result<String, ServiceError> {
+        match self {
+            Self::Pure(decoder) => Ok(decoder.push(token)),
+            Self::Native {
+                model,
+                tokens,
+                emitted,
+            } => {
+                tokens.push(token);
+                match model.detokenize_text(tokens, false, false) {
+                    Ok(full) if full.starts_with(emitted.as_str()) => {
+                        let piece = full[emitted.len()..].to_string();
+                        *emitted = full;
+                        Ok(piece)
+                    }
+                    Ok(_) => Err(ServiceError::Tokenizer(
+                        "native tokenizer decoding changed a previously emitted prefix"
+                            .to_string(),
+                    )),
+                    // A partial UTF-8 byte sequence is not a decoder error;
+                    // wait for the completing token(s).
+                    Err(error) if error.to_string().contains("UTF-8") => Ok(String::new()),
+                    Err(error) => Err(ServiceError::Tokenizer(error.to_string())),
+                }
+            }
+        }
+    }
+
+    fn finish(&mut self) -> Result<String, ServiceError> {
+        match self {
+            Self::Pure(decoder) => Ok(decoder.finish()),
+            Self::Native {
+                model,
+                tokens,
+                emitted,
+            } => {
+                if tokens.is_empty() {
+                    return Ok(String::new());
+                }
+                match model.detokenize_text(tokens, false, false) {
+                    Ok(full) if full.starts_with(emitted.as_str()) => {
+                        let piece = full[emitted.len()..].to_string();
+                        *emitted = full;
+                        Ok(piece)
+                    }
+                    Ok(_) => Ok(String::new()),
+                    // An incomplete trailing UTF-8 sequence cannot be rendered
+                    // losslessly; emit one replacement marker like lossy decode.
+                    Err(error) if error.to_string().contains("UTF-8") => {
+                        Ok("\u{FFFD}".to_string())
+                    }
+                    Err(error) => Err(ServiceError::Tokenizer(error.to_string())),
+                }
+            }
+        }
+    }
+}
+
 impl InferenceService {
     pub fn new(plan: RuntimePlan) -> Result<Self, ServiceError> {
         plan.validate().map_err(ServiceError::Configuration)?;
@@ -1922,15 +2025,7 @@ impl InferenceService {
         if prompt.is_empty() {
             return Err(ServiceError::Configuration("prompt is empty".to_string()));
         }
-        let tokens = {
-            let tokenizer = self.tokenizer.as_ref().ok_or_else(|| {
-                ServiceError::InvalidState {
-                    expected: "tokenizer loaded".to_string(),
-                    actual: self.state,
-                }
-            })?;
-            tokenizer.encode(prompt, true)
-        };
+        let tokens = self.encode_prompt_text(prompt)?;
         if tokens.is_empty() {
             return Err(ServiceError::Tokenizer(
                 "prompt tokenization produced no tokens".to_string(),
@@ -3198,13 +3293,15 @@ impl InferenceService {
             ));
         }
         self.ensure_session()?;
-        let tokenizer = self.tokenizer.as_ref().ok_or_else(|| {
-            ServiceError::Configuration("sequence probe requires a loaded tokenizer".to_string())
-        })?;
+        if self.tokenizer.is_none() {
+            return Err(ServiceError::Configuration(
+                "sequence probe requires a loaded tokenizer".to_string(),
+            ));
+        }
         let tokenized = prompts
             .iter()
-            .map(|prompt| tokenizer.encode(prompt, true))
-            .collect::<Vec<_>>();
+            .map(|prompt| self.encode_prompt_text(prompt))
+            .collect::<Result<Vec<_>, _>>()?;
         if tokenized.iter().any(|tokens| tokens.is_empty()) {
             return Err(ServiceError::Configuration(
                 "sequence probe prompt tokenized to zero tokens".to_string(),
@@ -3315,10 +3412,11 @@ impl InferenceService {
                 "sequence generation probe requires a loaded tokenizer".to_string(),
             )
         })?;
+        let native_model = self.model.as_ref();
         let tokenized = prompts
             .iter()
-            .map(|prompt| tokenizer.encode(prompt, true))
-            .collect::<Vec<_>>();
+            .map(|prompt| self.encode_prompt_text(prompt))
+            .collect::<Result<Vec<_>, _>>()?;
         if tokenized.iter().any(|tokens| tokens.is_empty()) {
             return Err(ServiceError::Configuration(
                 "sequence generation prompt tokenized to zero tokens".to_string(),
@@ -3429,12 +3527,8 @@ impl InferenceService {
             .into_iter()
             .enumerate()
             .map(|(index, tokens)| {
-                let mut decoder = tokenizer.decoder();
-                let text = tokens
-                    .iter()
-                    .map(|token| decoder.push(*token))
-                    .collect::<String>();
-                SequenceGenerationOutput {
+                let text = decode_token_text(native_model, Some(tokenizer), &tokens)?;
+                Ok(SequenceGenerationOutput {
                     sequence: u32::try_from(index).unwrap_or(u32::MAX),
                     prompt_index: index,
                     prompt_digest: format!(
@@ -3445,9 +3539,9 @@ impl InferenceService {
                     prompt_tokens: tokenized[index].len() as u64,
                     tokens,
                     text: Some(text),
-                }
+                })
             })
-            .collect();
+            .collect::<Result<Vec<_>, ServiceError>>()?;
         Ok(SequenceGenerationReport {
             schema_version: 1,
             batched,
@@ -3511,11 +3605,12 @@ impl InferenceService {
                 "batched generation requires a loaded tokenizer".to_string(),
             )
         })?;
+        let native_model = self.model.as_ref();
         let eos = tokenizer.eos_id;
         let tokenized = requests
             .iter()
-            .map(|request| tokenizer.encode(&request.prompt, true))
-            .collect::<Vec<_>>();
+            .map(|request| self.encode_prompt_text(&request.prompt))
+            .collect::<Result<Vec<_>, _>>()?;
         if tokenized.iter().any(|tokens| tokens.is_empty()) {
             return Err(ServiceError::Configuration(
                 "batched generation prompt tokenized to zero tokens".to_string(),
@@ -3702,12 +3797,8 @@ impl InferenceService {
             .into_iter()
             .enumerate()
             .map(|(index, tokens)| {
-                let mut decoder = tokenizer.decoder();
-                let text = tokens
-                    .iter()
-                    .map(|token| decoder.push(*token))
-                    .collect::<String>();
-                BatchedGenerationOutput {
+                let text = decode_token_text(native_model, Some(tokenizer), &tokens)?;
+                Ok(BatchedGenerationOutput {
                     request_index: index,
                     prompt_tokens: tokenized[index].len() as u64,
                     tokens,
@@ -3716,9 +3807,9 @@ impl InferenceService {
                     context_limited: context_limited[index],
                     first_token_ns: first_token_ns[index],
                     completion_ns: completion_ns[index],
-                }
+                })
             })
-            .collect();
+            .collect::<Result<Vec<_>, ServiceError>>()?;
         Ok(BatchedGenerationReport {
             schema_version: 1,
             batched_prefill,
@@ -3763,6 +3854,12 @@ impl InferenceService {
                 "continuous generation requires a loaded tokenizer".to_string(),
             )
         })?;
+        let native_model = self.model.as_ref();
+        let prompt_tokens_list = input
+            .requests
+            .iter()
+            .map(|request| self.encode_prompt_text(&request.prompt))
+            .collect::<Result<Vec<_>, _>>()?;
         let session = self.session.as_mut().ok_or_else(|| {
             ServiceError::Configuration(
                 "continuous generation requires a created session".to_string(),
@@ -3787,8 +3884,12 @@ impl InferenceService {
             .min(config.max_batch_tokens)
             .max(1);
         let mut requests = Vec::with_capacity(input.requests.len());
-        for (index, request) in input.requests.iter().enumerate() {
-            let prompt_tokens = tokenizer.encode(&request.prompt, true);
+        for (index, (request, prompt_tokens)) in input
+            .requests
+            .iter()
+            .zip(prompt_tokens_list.into_iter())
+            .enumerate()
+        {
             if prompt_tokens.is_empty() {
                 return Err(ServiceError::Configuration(format!(
                     "continuous request {index} tokenized to zero tokens"
@@ -3851,14 +3952,11 @@ impl InferenceService {
             .map_err(ServiceError::Execution)?;
         for outcome in &mut report.outcomes {
             if !outcome.generated_tokens.is_empty() {
-                let mut decoder = tokenizer.decoder();
-                outcome.text = Some(
-                    outcome
-                        .generated_tokens
-                        .iter()
-                        .map(|token| decoder.push(*token))
-                        .collect(),
-                );
+                outcome.text = Some(decode_token_text(
+                    native_model,
+                    Some(tokenizer),
+                    &outcome.generated_tokens,
+                )?);
             }
         }
         Ok(report)
@@ -4088,9 +4186,24 @@ impl InferenceService {
                 buffer_bytes: tensor.buffer_bytes,
             })
             .collect::<Vec<_>>();
-        let mapping = crate::page_residency::model_mapping_residency(std::path::Path::new(
-            &self.plan.model_path,
-        ));
+        let mapping_paths: Vec<PathBuf> = model
+            .tensor_mappings()
+            .map_err(|error| ServiceError::Execution(error.to_string()))?
+            .into_iter()
+            .filter_map(|mapping| mapping.file_path.map(PathBuf::from))
+            .collect();
+        let mut mapping_paths = mapping_paths;
+        mapping_paths.sort();
+        mapping_paths.dedup();
+        let mapping = if mapping_paths.is_empty() {
+            crate::page_residency::model_mapping_residency(std::path::Path::new(
+                &self.plan.model_path,
+            ))
+        } else {
+            crate::page_residency::model_mapping_residency_paths(
+                mapping_paths.iter().map(PathBuf::as_path),
+            )
+        };
         let process = crate::memory_report::process_memory_split();
         Ok(crate::memory_intel::RuntimeMemoryObservation {
             model_breakdown,
@@ -4607,6 +4720,23 @@ impl InferenceService {
         self.staging_status.clear();
         self.state = ServiceState::ModelLoaded;
         Ok(())
+    }
+
+    /// Encode a text prompt using the loaded model's provider-native tokenizer
+    /// when available. The pure-Rust metadata tokenizer remains a pre-load
+    /// fallback and vocabulary/decoder source; provider-native tokenization is
+    /// required for model-specific pre-tokenizers such as `tekken-num3`.
+    fn encode_prompt_text(&self, prompt: &str) -> Result<Vec<u32>, ServiceError> {
+        if let Some(model) = self.model.as_ref() {
+            return model
+                .tokenize_text(prompt, true, false)
+                .map_err(|error| ServiceError::Tokenizer(error.to_string()));
+        }
+        let tokenizer = self.tokenizer.as_ref().ok_or_else(|| ServiceError::InvalidState {
+            expected: "tokenizer loaded".to_string(),
+            actual: self.state,
+        })?;
+        Ok(tokenizer.encode(prompt, true))
     }
 
     /// Reuse the current context when it is already ready. Context creation
@@ -6394,16 +6524,7 @@ impl InferenceService {
         if options.prompt.is_empty() {
             return Err(ServiceError::Configuration("prompt is empty".to_string()));
         }
-        let prompt_tokens = {
-            let tokenizer = self
-                .tokenizer
-                .as_ref()
-                .ok_or_else(|| ServiceError::InvalidState {
-                    expected: "tokenizer loaded".to_string(),
-                    actual: self.state,
-                })?;
-            tokenizer.encode(&options.prompt, true)
-        };
+        let prompt_tokens = self.encode_prompt_text(&options.prompt)?;
         if prompt_tokens.is_empty() {
             return Err(ServiceError::Tokenizer(
                 "prompt tokenization produced no tokens".to_string(),
@@ -6489,6 +6610,7 @@ impl InferenceService {
                 expected: "tokenizer loaded".to_string(),
                 actual: self.state,
             })?;
+        let native_model = self.model.as_ref();
         // Decide prefix reuse before borrowing the session mutably.
         let mut reused = self.reusable_prefix(&prompt_tokens);
         // No cached prefix can remain valid once this generation mutates KV.
@@ -6636,7 +6758,7 @@ impl InferenceService {
         ));
         let sampler = Sampler::new(options.temperature, options.top_k, options.top_p);
         let eos = tokenizer.eos_id;
-        let mut decoder = tokenizer.decoder();
+        let mut decoder = StreamingTextDecoder::new(native_model, tokenizer);
         let mut token_ids = Vec::new();
         let mut text = String::new();
         let mut first_token: Option<Duration> = None;
@@ -6673,7 +6795,13 @@ impl InferenceService {
                 first_token = Some(prompt_started.elapsed());
                 decode_started = Some(Instant::now());
             }
-            let piece = decoder.push(next);
+            let piece = match decoder.push(next) {
+                Ok(piece) => piece,
+                Err(error) => {
+                    self.state = ServiceState::Ready;
+                    return Err(error);
+                }
+            };
             if !piece.is_empty() {
                 text.push_str(&piece);
                 if let Err(error) = sink(&piece) {
@@ -6717,7 +6845,14 @@ impl InferenceService {
                 process_faults(),
             ));
         }
-        text.push_str(&decoder.finish());
+        let trailing = match decoder.finish() {
+            Ok(trailing) => trailing,
+            Err(error) => {
+                self.state = ServiceState::Ready;
+                return Err(error);
+            }
+        };
+        text.push_str(&trailing);
         let total_ns = duration_ns(prompt_started.elapsed());
         let decode_ns = decode_started.map(|started| duration_ns(started.elapsed()));
         let generated = token_ids.len() as u64;
@@ -6812,15 +6947,7 @@ impl InferenceService {
         if prompt.is_empty() {
             return Err(ServiceError::Configuration("prompt is empty".to_string()));
         }
-        let prompt_tokens = {
-            let tokenizer = self.tokenizer.as_ref().ok_or_else(|| {
-                ServiceError::InvalidState {
-                    expected: "tokenizer loaded".to_string(),
-                    actual: self.state,
-                }
-            })?;
-            tokenizer.encode(prompt, true)
-        };
+        let prompt_tokens = self.encode_prompt_text(prompt)?;
         if prompt_tokens.is_empty() {
             return Err(ServiceError::Tokenizer(
                 "prompt tokenization produced no tokens".to_string(),
@@ -6914,15 +7041,7 @@ impl InferenceService {
                 "corrupt_before_last requires at least one continuation token".to_string(),
             ));
         }
-        let prompt_tokens = {
-            let tokenizer = self.tokenizer.as_ref().ok_or_else(|| {
-                ServiceError::InvalidState {
-                    expected: "tokenizer loaded".to_string(),
-                    actual: self.state,
-                }
-            })?;
-            tokenizer.encode(prompt, true)
-        };
+        let prompt_tokens = self.encode_prompt_text(prompt)?;
         if prompt_tokens.is_empty() {
             return Err(ServiceError::Tokenizer(
                 "prompt tokenization produced no tokens".to_string(),
@@ -7178,15 +7297,7 @@ impl InferenceService {
         if options.prompt.is_empty() {
             return Err(ServiceError::Configuration("prompt is empty".to_string()));
         }
-        let prompt_tokens = {
-            let tokenizer = self.tokenizer.as_ref().ok_or_else(|| {
-                ServiceError::InvalidState {
-                    expected: "tokenizer loaded".to_string(),
-                    actual: self.state,
-                }
-            })?;
-            tokenizer.encode(&options.prompt, true)
-        };
+        let prompt_tokens = self.encode_prompt_text(&options.prompt)?;
         if prompt_tokens.is_empty() {
             return Err(ServiceError::Tokenizer(
                 "prompt tokenization produced no tokens".to_string(),
@@ -7221,8 +7332,9 @@ impl InferenceService {
                 expected: "tokenizer loaded".to_string(),
                 actual: self.state,
             })?;
+        let native_model = self.model.as_ref();
         let eos = tokenizer.eos_id;
-        let mut decoder = tokenizer.decoder();
+        let mut decoder = StreamingTextDecoder::new(native_model, tokenizer);
         let session = self
             .session
             .as_mut()
@@ -7371,7 +7483,23 @@ impl InferenceService {
                 first_token = Some(prompt_started.elapsed());
                 decode_started = Some(Instant::now());
             }
-            let piece = decoder.push(next);
+            let piece = match decoder.push(next) {
+                Ok(piece) => piece,
+                Err(original) => {
+                    let (error, report) = cleanup_pool_after_generate_error(
+                        &mut self.cuda_paged_kv_operational,
+                        session,
+                        attachment,
+                        "generate.decode_text",
+                        original,
+                    );
+                    if let Some(report) = report {
+                        self.last_cuda_paged_kv_cleanup = Some(report);
+                    }
+                    self.state = ServiceState::Ready;
+                    return Err(error);
+                }
+            };
             if !piece.is_empty() {
                 text.push_str(&piece);
                 if let Err(error) = sink(&piece) {
@@ -7605,7 +7733,24 @@ impl InferenceService {
                 }
             }
         }
-        text.push_str(&decoder.finish());
+        let trailing = match decoder.finish() {
+            Ok(trailing) => trailing,
+            Err(original) => {
+                let (error, report) = cleanup_pool_after_generate_error(
+                    &mut self.cuda_paged_kv_operational,
+                    session,
+                    attachment,
+                    "generate.decode_text_finish",
+                    original,
+                );
+                if let Some(report) = report {
+                    self.last_cuda_paged_kv_cleanup = Some(report);
+                }
+                self.state = ServiceState::Ready;
+                return Err(error);
+            }
+        };
+        text.push_str(&trailing);
         let total_ns = duration_ns(prompt_started.elapsed());
         let decode_ns = decode_started.map(|started| duration_ns(started.elapsed()));
         let generated = token_ids.len() as u64;
@@ -7709,14 +7854,15 @@ impl InferenceService {
                 expected: "tokenizer loaded".to_string(),
                 actual: self.state,
             })?;
-        let prompt_tokens = tokenizer.encode(&options.prompt, true);
+        let prompt_tokens = self.encode_prompt_text(&options.prompt)?;
         if prompt_tokens.is_empty() {
             return Err(ServiceError::Tokenizer(
                 "prompt tokenization produced no tokens".to_string(),
             ));
         }
+        let native_model = self.model.as_ref();
         let eos = tokenizer.eos_id;
-        let mut decoder = tokenizer.decoder();
+        let mut decoder = StreamingTextDecoder::new(native_model, tokenizer);
         if prompt_tokens.len() >= self.plan.effective.context_tokens as usize {
             return Err(ServiceError::Configuration(format!(
                 "prompt has {} tokens but context length is {}",
@@ -7772,6 +7918,7 @@ impl InferenceService {
         let started = Instant::now();
         let mut text = String::new();
         let mut sink_error: Option<String> = None;
+        let mut decode_error: Option<String> = None;
         let mut cancelled = false;
         let result = crate::speculative::generate_speculative(
             target,
@@ -7793,7 +7940,13 @@ impl InferenceService {
                         "cancelled".to_string(),
                     ));
                 }
-                let piece = decoder.push(token);
+                let piece = match decoder.push(token) {
+                    Ok(piece) => piece,
+                    Err(error) => {
+                        decode_error = Some(error.to_string());
+                        return Err(crate::ForgeCoreAdapterError::Decode(error.to_string()));
+                    }
+                };
                 if !piece.is_empty() {
                     text.push_str(&piece);
                     if let Err(error) = sink(&piece) {
@@ -7804,10 +7957,12 @@ impl InferenceService {
                 Ok(())
             },
         );
-        let trailing = decoder.finish();
-        if !trailing.is_empty() {
-            text.push_str(&trailing);
-            let _ = sink(&trailing);
+        let trailing_result = decoder.finish();
+        if let Ok(trailing) = &trailing_result {
+            if !trailing.is_empty() {
+                text.push_str(trailing);
+                let _ = sink(trailing);
+            }
         }
         let total_ns = started.elapsed().as_nanos() as u64;
         self.state = ServiceState::Ready;
@@ -7817,12 +7972,16 @@ impl InferenceService {
                 if cancelled {
                     return Err(ServiceError::Cancelled);
                 }
+                if let Some(error) = decode_error {
+                    return Err(ServiceError::Tokenizer(error));
+                }
                 if let Some(error) = sink_error {
                     return Err(ServiceError::Sink(error));
                 }
                 return Err(ServiceError::Execution(error.to_string()));
             }
         };
+        trailing_result?;
         let io_after = process_io();
         let (minor_after, major_after) = process_faults();
         let memory_split = process_memory_split();
@@ -8348,6 +8507,18 @@ mod tests {
             service.prefix_cache.is_none(),
             "create_session clears cached prefix before context replacement"
         );
+    }
+
+    #[test]
+    fn text_tokenization_and_decoding_require_loaded_state() {
+        let service = InferenceService::new(plan()).expect("service");
+        let error = service
+            .encode_prompt_text("hello")
+            .expect_err("unloaded service cannot tokenize");
+        assert!(matches!(error, ServiceError::InvalidState { .. }));
+        let error = decode_token_text(None, None, &[1])
+            .expect_err("unloaded decoder has no tokenizer source");
+        assert!(matches!(error, ServiceError::InvalidState { .. }));
     }
 
     #[test]

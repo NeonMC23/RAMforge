@@ -78,6 +78,29 @@ fn forgecore_model_and_context_use_native_metadata() {
 }
 
 #[test]
+fn forgecore_native_tokenizer_round_trips_fixture_vocab() {
+    let Some((model, metadata)) = load_fixture() else {
+        return;
+    };
+    let info = model.tokenizer_info().expect("native tokenizer info");
+    assert_eq!(info.n_vocab, metadata.vocab_size);
+    assert!(!info.vocab_type.is_empty());
+    let tokens = model
+        .tokenize_text("hello world", true, false)
+        .expect("native tokenizer encode");
+    assert!(!tokens.is_empty());
+    assert!(tokens.iter().all(|token| *token < info.n_vocab));
+    let text = model
+        .detokenize_text(&tokens, false, false)
+        .expect("native tokenizer decode");
+    assert!(!text.is_empty());
+    let error = model
+        .detokenize_text(&[u32::MAX], false, false)
+        .unwrap_err();
+    assert!(matches!(error, ForgeCoreAdapterError::Tokenizer(_)));
+}
+
+#[test]
 fn forgecore_batch_decode_returns_owned_logits_for_last_position() {
     let Some((model, _)) = load_fixture() else {
         return;

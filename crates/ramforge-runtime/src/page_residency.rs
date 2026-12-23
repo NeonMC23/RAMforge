@@ -3,6 +3,7 @@
 //! This is observation only. It does not evict pages or claim that RSS is
 //! capped. The kernel owns reclaim for clean file-backed mappings.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 /// Resident accounting for mappings whose backing path matches the model file.
@@ -45,6 +46,37 @@ pub fn model_mapping_residency(_model_path: &Path) -> Option<MappingResidency> {
     None
 }
 
+/// Measure current resident pages for all mappings backed by any of `paths`
+/// (for example every shard of a split model). One `/proc/self/smaps` snapshot
+/// is parsed and paths are canonicalized before matching.
+#[cfg(target_os = "linux")]
+pub fn model_mapping_residency_paths<'a, I>(paths: I) -> Option<MappingResidency>
+where
+    I: IntoIterator<Item = &'a Path>,
+{
+    let smaps = std::fs::read_to_string("/proc/self/smaps").ok()?;
+    let mut targets = HashSet::new();
+    for path in paths {
+        if let Ok(canonical) = std::fs::canonicalize(path) {
+            if let Some(text) = canonical.to_str() {
+                targets.insert(text.to_string());
+            }
+        }
+    }
+    if targets.is_empty() {
+        return None;
+    }
+    Some(parse_smaps_targets(&smaps, &targets))
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn model_mapping_residency_paths<'a, I>(_paths: I) -> Option<MappingResidency>
+where
+    I: IntoIterator<Item = &'a Path>,
+{
+    None
+}
+
 /// Drop clean page-cache pages for a file so a subsequent cold run is charged
 /// for the pages it faults. This is a hint, not a guarantee: mapped or dirty
 /// pages may remain.
@@ -66,12 +98,17 @@ pub fn evict_file_cache(_path: &Path) -> std::io::Result<()> {
 
 /// Parse smaps text and sum mappings backed by `target`.
 pub fn parse_smaps(input: &str, target: &str) -> MappingResidency {
+    let targets = HashSet::from([target.to_string()]);
+    parse_smaps_targets(input, &targets)
+}
+
+fn parse_smaps_targets(input: &str, targets: &HashSet<String>) -> MappingResidency {
     let mut residency = MappingResidency::default();
     let mut in_target = false;
 
     for line in input.lines() {
         if is_mapping_header(line) {
-            in_target = mapping_path(line).is_some_and(|path| path == target);
+            in_target = mapping_path(line).is_some_and(|path| targets.contains(path));
             if in_target {
                 residency.mapping_count += 1;
             }
@@ -169,6 +206,36 @@ Pss:               128 kB
         let residency = parse_smaps(SAMPLE, "/models/other.gguf");
         assert!(!residency.is_present());
         assert_eq!(residency.resident_fraction(), None);
+    }
+
+    #[test]
+    fn multiple_targets_are_aggregated_separately_from_anonymous_mappings() {
+        let input = "\
+7f0000000000-7f0000100000 r--p 00000000 08:01 42 /models/a.gguf
+Size:             1024 kB
+Rss:               256 kB
+Pss:               256 kB
+Anonymous:           0 kB
+
+7f0000100000-7f0000200000 rw-p 00000000 00:00 0
+Size:             4096 kB
+Rss:              4096 kB
+Pss:              4096 kB
+Anonymous:        4096 kB
+
+7f0000200000-7f0000300000 r--p 00000000 08:01 43 /models/b.gguf
+Size:              512 kB
+Rss:                64 kB
+Pss:                64 kB
+Anonymous:           0 kB
+";
+        let targets = HashSet::from(["/models/a.gguf".to_string(), "/models/b.gguf".to_string()]);
+        let residency = parse_smaps_targets(input, &targets);
+        assert_eq!(residency.mapping_count, 2);
+        assert_eq!(residency.mapped_bytes, (1024 + 512) * 1024);
+        assert_eq!(residency.rss_bytes, (256 + 64) * 1024);
+        assert_eq!(residency.pss_bytes, (256 + 64) * 1024);
+        assert_eq!(residency.anonymous_bytes, 0);
     }
 
     #[test]

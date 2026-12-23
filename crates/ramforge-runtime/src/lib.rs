@@ -319,7 +319,7 @@ pub use crate::weight_streaming::{
 pub use crate::forgecore::{
     ForgeCoreAdapterError, ForgeCoreContextConfiguration, ForgeCoreContextOptions,
     ForgeCoreContinuousStep, ForgeCoreLogits, ForgeCoreModel, ForgeCoreModelMetadata,
-    ForgeCoreModelOptions, ForgeCoreSession,
+    ForgeCoreModelOptions, ForgeCoreSession, ForgeCoreTokenizerInfo,
 };
 pub use forge_core::{
     ExpertBindOutcome, ExpertBindingInfo, ExpertBoundaryEvent, ExpertBoundaryEventKind,
