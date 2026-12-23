@@ -1,0 +1,14 @@
+Fixture tests (FORGE_TEST_MODEL=/home/neon/Documents/CODE LOCAL/forge/target/fixtures/pythia-70m.Q8_0.gguf, SHA-256 94788a58bb81431b7058837ec2371c303edb20384b615f0afabfa81539294e0d; ignored by default, run explicitly on the final rebased tree).
+
+== execution_session_fixture* ==
+test execution_session_fixture_session_time_limit_exhaustion ... ok
+test execution_session_fixture_budgets_reuse_rejection_and_open_failures ... ok
+test execution_session_fixture_sustained_lifecycle_and_context_reuse ... ok
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 10 filtered out; finished in 1.90s
+
+== bounded_generation_fixture* ==
+test bounded_generation_fixture_mid_decode_resource_guard_and_invalid_input ... ok
+test bounded_generation_fixture_contract ... ok
+test bounded_generation_fixture_context_length_stop ... ok
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 10 filtered out; finished in 6.65s
+

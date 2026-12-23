@@ -1,0 +1,12 @@
+Exploratory / pre-final run log (excluded from official acceptance evidence):
+
+1. session-timeout-contention (2026-12-23 18:38-18:43, /home/neon/Documents/CODE LOCAL/forge/n3-2-evidence/exploratory-runs/session-timeout-contention-official-session-report.json):
+   First target session attempt ran while another concurrent session was building CUDA/target work on the same host (load ~100+, swap pressure). ExecutionSession open/load/context and first two requests succeeded (warm/repeat 8 tokens matched exactly), then request #3 extend-explicit-24 generated 16 tokens before the unchanged 240 s per-request timeout; wrapper exit 0 with session timeout accounting. Not a runtime safety failure; external contention was the cause. Plan limits were not changed.
+
+2. session-pre-final-formatting (2026-12-23 19:28-19:34, /home/neon/Documents/CODE LOCAL/forge/n3-2-evidence/exploratory-runs/session-pre-final-formatting/):
+   Successful full 20-request session run on a binary built before final rustfmt-only formatting of touched source files and before the test-only addition of execution_session_fixture_session_time_limit_exhaustion. Runtime logic was identical; all 20 expectations passed. Preserved as pre-final-binary evidence only.
+
+3. session-pre-rebase-provider-666ffa94 (2026-12-23 19:41-19:47, /home/neon/Documents/CODE LOCAL/forge/n3-2-evidence/exploratory-runs/session-pre-rebase-provider-666ffa94/):
+   Complete 20/20 target session run on public baseline 4c8f931 with original N3.2 code commit 24e2d0247e435fa8dfa7225920a3e5750c5f43e2, provider pin 666ffa94cb2043abd0a2c8a6b218227559b83c01, native pin 517de4be.../manifest c6a3ac77..., final binary SHA-256 bd936f34a51329ba35740d249acda01300d78679f6205d2ab537d627859c037f. Report elapsed 351.9 s / wrapper 353.0 s. All expectations passed. Before publication, concurrent FC-ASYNC-05 (d1e32d0 code + a1b5046 docs) advanced public main and changed the forgeCORE pin to 391c627ca38f6f36b7b7358f69924686a5809206 (native pin/manifest unchanged). N3.2 was rebased cleanly and official acceptance evidence was rerun on the rebased provider baseline (final binary SHA-256 e947b607.../see official-binary.sha256). This run is preserved as pre-rebase explanatory evidence only.
+
+Only the final rebased run in evidence/ is official acceptance evidence. None of the exploratory runs is used for acceptance claims.
