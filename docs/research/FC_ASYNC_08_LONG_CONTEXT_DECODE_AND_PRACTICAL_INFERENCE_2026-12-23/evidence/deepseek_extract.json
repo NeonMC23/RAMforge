@@ -1,0 +1,379 @@
+{
+  "generated": [
+    {
+      "effective_batch_tokens": 1,
+      "effective_context_tokens": 256,
+      "effective_sequence_max": 1,
+      "effective_ubatch_tokens": 1,
+      "id": 3,
+      "stats": {
+        "anonymous_bytes": 246480896,
+        "decode_ns": 2620168032,
+        "decode_tokens_per_second": 1.1449647363684803,
+        "generated_tokens": 4,
+        "generation_tokens_per_second": 0.7013508782563012,
+        "major_faults": 2083,
+        "minor_faults": 81231,
+        "prompt_processing_ns": 3080829070,
+        "prompt_tokens": 1,
+        "rchar_bytes": 4171,
+        "read_syscalls": 91,
+        "rss_bytes": null,
+        "stop_reason": "max_tokens",
+        "storage_read_bytes": 9309315072
+      },
+      "text": "\n    ],\n",
+      "token_ids": [
+        185,
+        300,
+        17827,
+        185
+      ]
+    },
+    {
+      "effective_batch_tokens": 1,
+      "effective_context_tokens": 256,
+      "effective_sequence_max": 1,
+      "effective_ubatch_tokens": 1,
+      "id": 4,
+      "stats": {
+        "anonymous_bytes": 246489088,
+        "decode_ns": 477068535,
+        "decode_tokens_per_second": 6.288404662864634,
+        "generated_tokens": 4,
+        "generation_tokens_per_second": 5.637722193131889,
+        "major_faults": 34,
+        "minor_faults": 396,
+        "prompt_processing_ns": 230478446,
+        "prompt_tokens": 1,
+        "rchar_bytes": 4176,
+        "read_syscalls": 90,
+        "rss_bytes": null,
+        "stop_reason": "max_tokens",
+        "storage_read_bytes": 112869376
+      },
+      "text": "\n    ],\n",
+      "token_ids": [
+        185,
+        300,
+        17827,
+        185
+      ]
+    }
+  ],
+  "gpu_execution": [
+    {
+      "admission": {
+        "context_state_placement": "full_model_conservative",
+        "device_free_bytes": 3845718016,
+        "device_remaining_after_admission_bytes": 2865362944,
+        "device_total_bytes": 3974103040,
+        "expert_count": 64,
+        "expert_device_budget_bytes": 0,
+        "expert_residency_strategy": "host_resident_moe_cache",
+        "expert_used_count": 6,
+        "host_available_bytes": 8606851072,
+        "host_cache_workspace_bytes": 0,
+        "host_expert_cache_bytes": 0,
+        "host_expert_staging_bytes": 67108864,
+        "host_remaining_after_admission_bytes": 7466000384,
+        "host_required_bytes": 1140850688,
+        "host_resident_routed_expert_bytes": 2687500288,
+        "host_resident_routed_layer_count": 7,
+        "host_runtime_allowance_bytes": 805306368,
+        "max_layer_per_expert_bytes": 6307840,
+        "max_prefill_ubatch_tokens": 6,
+        "moe_cache_cpu_share": 0.0,
+        "moe_cache_required_bytes": 264929280,
+        "offloaded_layers": [
+          {
+            "admitted_bytes": 423205888,
+            "is_output_layer": false,
+            "layer": 20,
+            "routed_expert_aligned_bytes": 403701760,
+            "routed_expert_bytes": 403701760,
+            "routed_expert_tensor_count": 3,
+            "tensor_bytes": 423204864,
+            "tensor_count": 14
+          },
+          {
+            "admitted_bytes": 352513024,
+            "is_output_layer": false,
+            "layer": 21,
+            "routed_expert_aligned_bytes": 334495744,
+            "routed_expert_bytes": 334495744,
+            "routed_expert_tensor_count": 3,
+            "tensor_bytes": 352512000,
+            "tensor_count": 14
+          },
+          {
+            "admitted_bytes": 352513024,
+            "is_output_layer": false,
+            "layer": 22,
+            "routed_expert_aligned_bytes": 334495744,
+            "routed_expert_bytes": 334495744,
+            "routed_expert_tensor_count": 3,
+            "tensor_bytes": 352512000,
+            "tensor_count": 14
+          },
+          {
+            "admitted_bytes": 423205888,
+            "is_output_layer": false,
+            "layer": 23,
+            "routed_expert_aligned_bytes": 403701760,
+            "routed_expert_bytes": 403701760,
+            "routed_expert_tensor_count": 3,
+            "tensor_bytes": 423204864,
+            "tensor_count": 14
+          },
+          {
+            "admitted_bytes": 423205888,
+            "is_output_layer": false,
+            "layer": 24,
+            "routed_expert_aligned_bytes": 403701760,
+            "routed_expert_bytes": 403701760,
+            "routed_expert_tensor_count": 3,
+            "tensor_bytes": 423204864,
+            "tensor_count": 14
+          },
+          {
+            "admitted_bytes": 423205888,
+            "is_output_layer": false,
+            "layer": 25,
+            "routed_expert_aligned_bytes": 403701760,
+            "routed_expert_bytes": 403701760,
+            "routed_expert_tensor_count": 3,
+            "tensor_bytes": 423204864,
+            "tensor_count": 14
+          },
+          {
+            "admitted_bytes": 423205888,
+            "is_output_layer": false,
+            "layer": 26,
+            "routed_expert_aligned_bytes": 403701760,
+            "routed_expert_bytes": 403701760,
+            "routed_expert_tensor_count": 3,
+            "tensor_bytes": 423204864,
+            "tensor_count": 14
+          },
+          {
+            "admitted_bytes": 172041216,
+            "is_output_layer": true,
+            "layer": 27,
+            "routed_expert_aligned_bytes": 0,
+            "routed_expert_bytes": 0,
+            "routed_expert_tensor_count": 0,
+            "tensor_bytes": 172040192,
+            "tensor_count": 2
+          }
+        ],
+        "offloaded_transformer_layers": [
+          20,
+          21,
+          22,
+          23,
+          24,
+          25,
+          26
+        ],
+        "outcome": "admitted",
+        "output_layer_on_gpu": true,
+        "projected_compute_bytes": 67108864,
+        "projected_context_state_bytes": 70778880,
+        "projected_device_context_state_bytes": 70778880,
+        "projected_host_context_state_bytes": 0,
+        "projected_model_bytes": 305596416,
+        "projected_model_bytes_before_host_residency": 2993096704,
+        "projected_moe_cache_bytes": 268435456,
+        "projected_total_device_bytes": 980355072,
+        "rejection": null,
+        "requested_gpu_layers": 8,
+        "routed_layer_count": 26,
+        "safety_headroom_bytes": 268435456
+      },
+      "contract": {
+        "batch_tokens": 1,
+        "capacity_stage": "inference-execution-validated",
+        "context_tokens": 256,
+        "execution_mode": "Hybrid",
+        "gpu_layers": 8,
+        "inference_execution_supported": true,
+        "notes": [
+          "GPU contract: partial CUDA layer offload with explicit actual-device-memory admission; CPU-resident layers remain file-backed",
+          "routed expert tensors of GPU-offloaded layers are placed in host file-backed memory via generic tensor buffer overrides; the native context runs a bounded device MoE cache (moe_cache_size) and no full routed-expert copy is materialized in device model memory; no transfer/compute overlap is claimed",
+          "single sequence with batch/ubatch bounded by host-resident MoE cache geometry, greedy or temperature/top-k/top-p sampled generation; measured host/device residency and native placement readback are recorded after load/context",
+          "safe stop: reject on admission, placement mismatch, exceeded observed native device/host memory, expert residency verification/setup failure, non-finite logits or incomplete cleanup",
+          "GPU policy: safety_headroom_bytes=268435456 expert_device_budget_bytes=268435456 expert_host_cache_bytes=536870912 expert_host_staging_bytes=67108864 host_runtime_allowance_bytes=805306368 context_compute_allowance_bytes=67108864 max_pending_expert_transfers=4 require_expert_residency=true expert_residency_strategy=host-resident-moe-cache moe_cache_bytes=268435456 moe_cache_cpu_share=0"
+        ],
+        "ubatch_tokens": 1
+      },
+      "id": 2,
+      "residency": {
+        "admitted_projected_device_bytes": 980355072,
+        "cpu_transformer_layers": 20,
+        "dynamic_expert_stats": null,
+        "effective_gpu_layers": 8,
+        "expert_residency_strategy": "host_resident_moe_cache",
+        "gpu_transformer_layers": 7,
+        "host_resident_experts": {
+          "all_file_backed": true,
+          "all_host_resident": true,
+          "all_not_cuda_device": true,
+          "detail": [
+            "host-resident routed expert verification: tensors=21 expected=21 bytes=2687500288 host=true file_backed=true not_cuda_device=true verified=true"
+          ],
+          "offloaded_routed_layers": [
+            20,
+            21,
+            22,
+            23,
+            24,
+            25,
+            26
+          ],
+          "schema_version": 1,
+          "tensor_bytes": 2687500288,
+          "tensor_count": 21,
+          "verified": true
+        },
+        "host_resident_routed_expert_bytes": 2687500288,
+        "native_moe_cache_configured_bytes": 268435456,
+        "observed_gpu_compute_bytes": 532864,
+        "observed_gpu_context_bytes": 276611456,
+        "observed_gpu_host_compute_bytes": 189888,
+        "observed_gpu_host_context_bytes": 0,
+        "observed_gpu_model_bytes": 305590016,
+        "observed_gpu_total_bytes": 582734336,
+        "requested_gpu_layers": 8,
+        "within_admission": true
+      }
+    }
+  ],
+  "memory_buffers": null,
+  "statuses": [
+    {
+      "effective_batch_tokens": null,
+      "effective_context_tokens": null,
+      "effective_gpu_layers": null,
+      "effective_sequence_max": null,
+      "effective_ubatch_tokens": null,
+      "errors": [],
+      "id": 5,
+      "state": "terminated"
+    }
+  ],
+  "stdout": "/var/tmp/fc-async08-evidence/deepseek_stdout.log",
+  "unload": {
+    "errors": [],
+    "gpu_execution_residency_before_unload": {
+      "admitted_projected_device_bytes": 980355072,
+      "cpu_transformer_layers": 20,
+      "detail": [
+        "post-load native buffer observation; context/compute buffers and host-pinned allowances are verified again after context creation",
+        "admitted operational allowance 711919616 bytes (model=305596416 context_state=70778880 compute=67108864 moe_cache=268435456) plus expert_device_budget=0 and safety_headroom=268435456; strategy=host-resident-moe-cache",
+        "host-resident routed expert verification: tensors=21 expected=21 bytes=2687500288 host=true file_backed=true not_cuda_device=true verified=true",
+        "post-context native GPU buffers: model=305590016 context=276611456 compute=532864 total=582734336 admitted_operational=711919616 within=true host_context=0 host_context_limit=67108864 host_compute=189888 host_compute_limit=805306368 strategy=host-resident-moe-cache moe_cache_configured=268435456"
+      ],
+      "device_id": "forgecore/gpu/0/cuda0",
+      "dynamic_expert_stats": null,
+      "effective_gpu_layers": 8,
+      "expert_residency_strategy": "host_resident_moe_cache",
+      "gpu_transformer_layers": 7,
+      "host_resident_experts": {
+        "all_file_backed": true,
+        "all_host_resident": true,
+        "all_not_cuda_device": true,
+        "detail": [
+          "host-resident routed expert verification: tensors=21 expected=21 bytes=2687500288 host=true file_backed=true not_cuda_device=true verified=true"
+        ],
+        "offloaded_routed_layers": [
+          20,
+          21,
+          22,
+          23,
+          24,
+          25,
+          26
+        ],
+        "schema_version": 1,
+        "tensor_bytes": 2687500288,
+        "tensor_count": 21,
+        "verified": true
+      },
+      "host_resident_routed_expert_bytes": 2687500288,
+      "layer_devices": [
+        "cpu",
+        "cpu",
+        "cpu",
+        "cpu",
+        "cpu",
+        "cpu",
+        "cpu",
+        "cpu",
+        "cpu",
+        "cpu",
+        "cpu",
+        "cpu",
+        "cpu",
+        "cpu",
+        "cpu",
+        "cpu",
+        "cpu",
+        "cpu",
+        "cpu",
+        "cpu",
+        "gpu",
+        "gpu",
+        "gpu",
+        "gpu",
+        "gpu",
+        "gpu",
+        "gpu"
+      ],
+      "native_moe_cache_configured_bytes": 268435456,
+      "observed_gpu_compute_bytes": 532864,
+      "observed_gpu_context_bytes": 276611456,
+      "observed_gpu_host_compute_bytes": 189888,
+      "observed_gpu_host_context_bytes": 0,
+      "observed_gpu_model_bytes": 305590016,
+      "observed_gpu_total_bytes": 582734336,
+      "output_device_type": "gpu",
+      "requested_gpu_layers": 8,
+      "sampled_at_unix_ms": 1798065614327,
+      "schema_version": 1,
+      "within_admission": true
+    },
+    "mapping_after": {
+      "anonymous_bytes": 0,
+      "mapped_bytes": 0,
+      "mapping_count": 0,
+      "private_clean_bytes": 0,
+      "private_dirty_bytes": 0,
+      "pss_bytes": 0,
+      "rss_bytes": 0,
+      "shared_clean_bytes": 0
+    },
+    "mapping_before": {
+      "anonymous_bytes": 0,
+      "mapped_bytes": 10168901632,
+      "mapping_count": 2,
+      "private_clean_bytes": 3162210304,
+      "private_dirty_bytes": 0,
+      "pss_bytes": 3162210304,
+      "rss_bytes": 3162210304,
+      "shared_clean_bytes": 0
+    },
+    "mapping_paths": [
+      "/mnt/ssd-2tb/models/DeepSeek-Coder-V2-Lite-Instruct-Q4_K_M/DeepSeek-Coder-V2-Lite-Instruct-Q4_K_M.gguf"
+    ],
+    "model_present_after": false,
+    "previous_state": "ready",
+    "process_anonymous_after_bytes": 178249728,
+    "process_anonymous_before_bytes": 246489088,
+    "process_rss_after_bytes": 308961280,
+    "process_rss_before_bytes": 3539738624,
+    "session_present_after": false,
+    "state_after": "terminated",
+    "tokenizer_present_after": false
+  }
+}

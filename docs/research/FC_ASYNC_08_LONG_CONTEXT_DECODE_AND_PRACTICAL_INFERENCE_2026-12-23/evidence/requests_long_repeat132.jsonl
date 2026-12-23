@@ -1,0 +1,9 @@
+{"id": 1, "command": "capabilities"}
+{"id": 2, "command": "gpu_execution"}
+{"id": 3, "command": "generate", "prompt": "The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. ", "max_tokens": 8, "temperature": 0.0}
+{"id": 4, "command": "generate", "prompt": "The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. The quick brown fox jumps over the lazy dog. ", "max_tokens": 8, "temperature": 0.0}
+{"id": 5, "command": "generate", "prompt_tokens": [1], "max_tokens": 8, "temperature": 0.0}
+{"id": 6, "command": "gpu_execution"}
+{"id": 7, "command": "memory"}
+{"id": 8, "command": "unload"}
+{"id": 9, "command": "status"}

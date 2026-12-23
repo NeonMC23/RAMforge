@@ -1,0 +1,119 @@
+=== final_long_ctx8192 ===
+GPU auto placement: selected gpu_layers=17 strategy=host-resident-moe-cache moe_cache_bytes=1073741824 host_resident_routed_expert_bytes=18824036352 (model_bytes=2381814400 model_bytes_before_host_residency=21205850752 projected_total_device_bytes=3845640832 free_device_bytes=3845718016 admitted=true)
+load_tensors: offloaded 17/41 layers to GPU
+load_tensors:        CUDA0 model buffer size =  2271.46 MiB
+llama_kv_cache:        CPU KV buffer size =    40.00 MiB
+llama_kv_cache:      CUDA0 KV buffer size =    24.00 MiB
+llama_kv_cache:        CPU KV buffer size =    10.00 MiB
+llama_kv_cache:      CUDA0 KV buffer size =     6.00 MiB
+impl:      CUDA0 MoE cache size =  1023.19 MiB for 17952.00 MiB of host experts, 0% of the misses on the CPU
+impl: 11 layers, mxfp4:   320 slots (5.7%, 2.9 tokens worth)
+sched_reserve:      CUDA0 compute buffer size =    11.49 MiB
+sched_reserve:  CUDA_Host compute buffer size =     5.16 MiB
+llama_moe_cache: ubatch <= 8: hits = 10719, misses = 21733 (0 on the CPU), hit rate = 33.03%, uploaded = 69273.94 MiB
+llama_moe_cache: direct I/O: 69273.94 MiB read
+=== long_ctx8192 ===
+GPU auto placement: selected gpu_layers=17 strategy=host-resident-moe-cache moe_cache_bytes=1073741824 host_resident_routed_expert_bytes=18824036352 (model_bytes=2381814400 model_bytes_before_host_residency=21205850752 projected_total_device_bytes=3845640832 free_device_bytes=3845718016 admitted=true)
+load_tensors: offloaded 17/41 layers to GPU
+load_tensors:        CUDA0 model buffer size =  2271.46 MiB
+llama_kv_cache:        CPU KV buffer size =    40.00 MiB
+llama_kv_cache:      CUDA0 KV buffer size =    24.00 MiB
+llama_kv_cache:        CPU KV buffer size =    10.00 MiB
+llama_kv_cache:      CUDA0 KV buffer size =     6.00 MiB
+impl:      CUDA0 MoE cache size =  1023.19 MiB for 17952.00 MiB of host experts, 0% of the misses on the CPU
+impl: 11 layers, mxfp4:   320 slots (5.7%, 2.9 tokens worth)
+sched_reserve:      CUDA0 compute buffer size =    11.49 MiB
+sched_reserve:  CUDA_Host compute buffer size =     5.16 MiB
+llama_moe_cache: ubatch <= 8: hits = 10719, misses = 21733 (0 on the CPU), hit rate = 33.03%, uploaded = 69273.94 MiB
+llama_moe_cache: direct I/O: 69273.94 MiB read
+=== long_repeat132 ===
+GPU auto placement: selected gpu_layers=17 strategy=host-resident-moe-cache moe_cache_bytes=1073741824 host_resident_routed_expert_bytes=18824036352 (model_bytes=2381814400 model_bytes_before_host_residency=21205850752 projected_total_device_bytes=3845640832 free_device_bytes=3845718016 admitted=true)
+load_tensors: offloaded 17/41 layers to GPU
+load_tensors:        CUDA0 model buffer size =  2271.46 MiB
+llama_kv_cache:        CPU KV buffer size =    40.00 MiB
+llama_kv_cache:      CUDA0 KV buffer size =    24.00 MiB
+llama_kv_cache:        CPU KV buffer size =    10.00 MiB
+llama_kv_cache:      CUDA0 KV buffer size =     6.00 MiB
+impl:      CUDA0 MoE cache size =  1023.19 MiB for 17952.00 MiB of host experts, 0% of the misses on the CPU
+impl: 11 layers, mxfp4:   320 slots (5.7%, 2.9 tokens worth)
+sched_reserve:      CUDA0 compute buffer size =    11.49 MiB
+sched_reserve:  CUDA_Host compute buffer size =     5.16 MiB
+llama_moe_cache: ubatch <= 8: hits = 7285, misses = 9683 (0 on the CPU), hit rate = 42.93%, uploaded = 30864.56 MiB
+llama_moe_cache: direct I/O: 30864.56 MiB read
+=== long132_fresh ===
+GPU auto placement: selected gpu_layers=17 strategy=host-resident-moe-cache moe_cache_bytes=1073741824 host_resident_routed_expert_bytes=18824036352 (model_bytes=2381814400 model_bytes_before_host_residency=21205850752 projected_total_device_bytes=3845640832 free_device_bytes=3845718016 admitted=true)
+load_tensors: offloaded 17/41 layers to GPU
+load_tensors:        CUDA0 model buffer size =  2271.46 MiB
+llama_kv_cache:        CPU KV buffer size =    40.00 MiB
+llama_kv_cache:      CUDA0 KV buffer size =    24.00 MiB
+llama_kv_cache:        CPU KV buffer size =    10.00 MiB
+llama_kv_cache:      CUDA0 KV buffer size =     6.00 MiB
+impl:      CUDA0 MoE cache size =  1023.19 MiB for 17952.00 MiB of host experts, 0% of the misses on the CPU
+impl: 11 layers, mxfp4:   320 slots (5.7%, 2.9 tokens worth)
+sched_reserve:      CUDA0 compute buffer size =    11.49 MiB
+sched_reserve:  CUDA_Host compute buffer size =     5.16 MiB
+llama_moe_cache: ubatch <= 8: hits = 3159, misses = 4885 (0 on the CPU), hit rate = 39.27%, uploaded = 15570.94 MiB
+llama_moe_cache: direct I/O: 15570.94 MiB read
+=== sampling ===
+GPU auto placement: selected gpu_layers=17 strategy=host-resident-moe-cache moe_cache_bytes=1073741824 host_resident_routed_expert_bytes=18824036352 (model_bytes=2381814400 model_bytes_before_host_residency=21205850752 projected_total_device_bytes=3822047872 free_device_bytes=3845718016 admitted=true)
+load_tensors: offloaded 17/41 layers to GPU
+load_tensors:        CUDA0 model buffer size =  2271.46 MiB
+llama_kv_cache:        CPU KV buffer size =    10.00 MiB
+llama_kv_cache:      CUDA0 KV buffer size =     6.00 MiB
+llama_kv_cache:        CPU KV buffer size =     2.50 MiB
+llama_kv_cache:      CUDA0 KV buffer size =     1.50 MiB
+impl:      CUDA0 MoE cache size =  1023.19 MiB for 17952.00 MiB of host experts, 0% of the misses on the CPU
+impl: 11 layers, mxfp4:   320 slots (5.7%, 2.9 tokens worth)
+sched_reserve:      CUDA0 compute buffer size =     8.19 MiB
+sched_reserve:  CUDA_Host compute buffer size =     3.93 MiB
+llama_moe_cache: ubatch <= 8: hits = 2463, misses = 1937 (0 on the CPU), hit rate = 55.98%, uploaded = 6174.19 MiB
+llama_moe_cache: direct I/O: 6174.19 MiB read
+=== context_exhaustion2 ===
+GPU auto placement: selected gpu_layers=17 strategy=host-resident-moe-cache moe_cache_bytes=1073741824 host_resident_routed_expert_bytes=18824036352 (model_bytes=2381814400 model_bytes_before_host_residency=21205850752 projected_total_device_bytes=3815166592 free_device_bytes=3845718016 admitted=true)
+load_tensors: offloaded 17/41 layers to GPU
+load_tensors:        CUDA0 model buffer size =  2271.46 MiB
+llama_kv_cache:        CPU KV buffer size =     1.25 MiB
+llama_kv_cache:      CUDA0 KV buffer size =     0.75 MiB
+llama_kv_cache:        CPU KV buffer size =     0.31 MiB
+llama_kv_cache:      CUDA0 KV buffer size =     0.19 MiB
+impl:      CUDA0 MoE cache size =  1023.19 MiB for 17952.00 MiB of host experts, 0% of the misses on the CPU
+impl: 11 layers, mxfp4:   320 slots (5.7%, 2.9 tokens worth)
+sched_reserve:      CUDA0 compute buffer size =     8.19 MiB
+sched_reserve:  CUDA_Host compute buffer size =     3.87 MiB
+llama_moe_cache: ubatch <= 8: hits = 6433, misses = 7380 (0 on the CPU), hit rate = 46.57%, uploaded = 23523.75 MiB
+llama_moe_cache: direct I/O: 23523.75 MiB read
+=== deepseek ===
+GPU auto placement: selected gpu_layers=8 strategy=host-resident-moe-cache moe_cache_bytes=268435456 host_resident_routed_expert_bytes=2687500288 (model_bytes=305596416 model_bytes_before_host_residency=2993096704 projected_total_device_bytes=980355072 free_device_bytes=3845718016 admitted=true)
+load_tensors: offloaded 8/28 layers to GPU
+load_tensors:        CUDA0 model buffer size =   291.43 MiB
+llama_kv_cache:        CPU KV buffer size =    50.00 MiB
+llama_kv_cache:      CUDA0 KV buffer size =    17.50 MiB
+impl:      CUDA0 MoE cache size =   246.30 MiB for 2563.00 MiB of host experts, 0% of the misses on the CPU
+impl:  5 layers, q8_0:    30 slots (9.4%, 1.0 tokens worth)
+impl:  2 layers, q5_0:    11 slots (8.6%, 0.9 tokens worth)
+sched_reserve:      CUDA0 compute buffer size =     0.51 MiB
+sched_reserve:  CUDA_Host compute buffer size =     0.18 MiB
+llama_moe_cache: ubatch <= 8: hits = 81, misses = 255 (0 on the CPU), hit rate = 24.11%, uploaded = 1462.83 MiB
+=== external ===
+GPU auto placement: selected gpu_layers=4 strategy=device-model-external-residency moe_cache_bytes=0 host_resident_routed_expert_bytes=0 (model_bytes=2962796800 model_bytes_before_host_residency=2962796800 projected_total_device_bytes=3572103424 free_device_bytes=3845718016 admitted=true)
+load_tensors: offloaded 4/41 layers to GPU
+load_tensors:        CUDA0 model buffer size =  2825.54 MiB
+llama_kv_cache:        CPU KV buffer size =     2.00 MiB
+llama_kv_cache:        CPU KV buffer size =     0.50 MiB
+sched_reserve:      CUDA0 compute buffer size =     1.95 MiB
+sched_reserve:  CUDA_Host compute buffer size =     1.97 MiB
+=== default_host ===
+GPU auto placement: selected gpu_layers=13 strategy=host-resident-moe-cache moe_cache_bytes=268435456 host_resident_routed_expert_bytes=13690208256 (model_bytes=2039667584 model_bytes_before_host_residency=15729875840 projected_total_device_bytes=2662058880 free_device_bytes=3845718016 admitted=true)
+load_tensors: offloaded 13/41 layers to GPU
+load_tensors:        CUDA0 model buffer size =  1945.17 MiB
+llama_kv_cache:        CPU KV buffer size =     1.50 MiB
+llama_kv_cache:      CUDA0 KV buffer size =     0.50 MiB
+llama_kv_cache:        CPU KV buffer size =     0.38 MiB
+llama_kv_cache:      CUDA0 KV buffer size =     0.12 MiB
+impl:      CUDA0 MoE cache size =   255.00 MiB for 13056.00 MiB of host experts, 0% of the misses on the CPU
+impl:  8 layers, mxfp4:    79 slots (1.9%, 1.0 tokens worth)
+sched_reserve:      CUDA0 compute buffer size =     1.95 MiB
+sched_reserve:  CUDA_Host compute buffer size =     1.97 MiB
+llama_moe_cache: ubatch <= 8: hits = 362, misses = 1158 (0 on the CPU), hit rate = 23.82%, uploaded = 3691.12 MiB
+llama_moe_cache: direct I/O: 3691.12 MiB read
+=== prefill_only_eos697 ===

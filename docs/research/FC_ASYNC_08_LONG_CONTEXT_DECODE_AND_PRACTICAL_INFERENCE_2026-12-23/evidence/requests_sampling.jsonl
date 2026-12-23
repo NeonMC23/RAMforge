@@ -1,0 +1,10 @@
+{"id": 1, "command": "capabilities"}
+{"id": 2, "command": "generate", "prompt_tokens": [1], "max_tokens": 8, "temperature": 0.0}
+{"id": 3, "command": "generate", "prompt_tokens": [1], "max_tokens": 8, "temperature": 1.0, "top_k": 1}
+{"id": 4, "command": "generate", "prompt_tokens": [1], "max_tokens": 8, "temperature": 0.8, "top_k": 32, "top_p": 0.95}
+{"id": 5, "command": "generate", "prompt_tokens": [1], "max_tokens": 8, "temperature": 0.8, "top_k": 32, "top_p": 0.95}
+{"id": 6, "command": "generate", "prompt_tokens": [1], "max_tokens": 1, "temperature": -1.0}
+{"id": 7, "command": "generate", "prompt_tokens": [1], "max_tokens": 8, "temperature": 0.0}
+{"id": 8, "command": "memory"}
+{"id": 9, "command": "unload"}
+{"id": 10, "command": "status"}

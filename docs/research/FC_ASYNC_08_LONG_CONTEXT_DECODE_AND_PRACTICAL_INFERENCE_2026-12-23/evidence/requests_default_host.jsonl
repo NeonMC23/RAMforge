@@ -1,0 +1,6 @@
+{"id": 1, "command": "capabilities"}
+{"id": 2, "command": "gpu_execution"}
+{"id": 3, "command": "generate", "prompt_tokens": [1], "max_tokens": 2, "temperature": 0.0}
+{"id": 4, "command": "generate", "prompt": "The quick brown fox jumps over the lazy dog. ", "max_tokens": 6, "temperature": 0.8, "top_k": 16, "top_p": 0.95}
+{"id": 5, "command": "unload"}
+{"id": 6, "command": "status"}
