@@ -2261,15 +2261,23 @@ impl InferenceService {
                 "GPU MoE inference requires max_tokens greater than zero".to_string(),
             ));
         }
-        if options.temperature != 0.0
-            || !options.temperature.is_finite()
-            || options.top_k.is_some()
-            || options.top_p.is_some()
-        {
+        if !options.temperature.is_finite() || options.temperature < 0.0 {
+            return Err(ServiceError::Configuration(format!(
+                "GPU MoE inference temperature must be finite and non-negative; got {}",
+                options.temperature
+            )));
+        }
+        if options.top_k == Some(0) {
             return Err(ServiceError::Configuration(
-                "GPU MoE inference is greedy-only: temperature must be 0 and top-k/top-p unset"
-                    .to_string(),
+                "GPU MoE inference top_k must be at least 1 when supplied".to_string(),
             ));
+        }
+        if let Some(top_p) = options.top_p {
+            if !top_p.is_finite() || top_p <= 0.0 || top_p > 1.0 {
+                return Err(ServiceError::Configuration(format!(
+                    "GPU MoE inference top_p must be finite and in (0, 1]; got {top_p}"
+                )));
+            }
         }
         if let Some(count) = prompt_token_count {
             if count == 0 {
@@ -2568,7 +2576,7 @@ impl InferenceService {
         };
         let mut notes = vec![
             "GPU contract: partial CUDA layer offload with explicit actual-device-memory admission; CPU-resident layers remain file-backed".to_string(),
-            "single sequence, batch=1, ubatch=1, greedy generation; measured host/device residency and native placement readback are recorded after load/context".to_string(),
+            "single sequence with batch/ubatch bounded by host-resident MoE cache geometry, greedy or temperature/top-k/top-p sampled generation; measured host/device residency and native placement readback are recorded after load/context".to_string(),
             "safe stop: reject on admission, placement mismatch, exceeded observed native device/host memory, expert residency verification/setup failure, non-finite logits or incomplete cleanup".to_string(),
         ];
         match self
@@ -12249,16 +12257,51 @@ mod tests {
                 &options
             )
             .is_ok());
-        let mut non_greedy = options.clone();
-        non_greedy.temperature = 0.5;
-        assert!(matches!(
-            service.generation_gate(
+        // Generic GPU sampling parameters are validated and accepted; the
+        // sampler path performs finite-logit checking and preserves greedy at
+        // temperature 0.
+        let mut sampled = options.clone();
+        sampled.temperature = 0.5;
+        sampled.top_k = Some(8);
+        sampled.top_p = Some(0.9);
+        assert!(service
+            .generation_gate(
                 N3ExperimentInputMode::TextPromptStreaming,
                 Some(1),
-                &non_greedy
-            ),
-            Err(ServiceError::Configuration(_))
-        ));
+                &sampled
+            )
+            .is_ok());
+        for invalid in [
+            GenerationOptions {
+                temperature: -0.5,
+                ..sampled.clone()
+            },
+            GenerationOptions {
+                temperature: f32::NAN,
+                ..sampled.clone()
+            },
+            GenerationOptions {
+                top_k: Some(0),
+                ..sampled.clone()
+            },
+            GenerationOptions {
+                top_p: Some(0.0),
+                ..sampled.clone()
+            },
+            GenerationOptions {
+                top_p: Some(1.5),
+                ..sampled.clone()
+            },
+        ] {
+            assert!(matches!(
+                service.generation_gate(
+                    N3ExperimentInputMode::TextPromptStreaming,
+                    Some(1),
+                    &invalid
+                ),
+                Err(ServiceError::Configuration(_))
+            ));
+        }
         assert!(matches!(
             service.generation_gate(
                 N3ExperimentInputMode::TextPromptStreaming,

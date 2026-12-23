@@ -554,12 +554,12 @@ pub fn build_execution_policy_report(service: &InferenceService) -> ExecutionPol
                 ExecutionStrategyKind::GpuPartialHostResidentMoeCache => vec![
                     "partial CUDA layer offload; no full-GPU placement assumed".to_string(),
                     "routed experts of GPU layers stay host file-backed; native bounded MoE cache on device".to_string(),
-                    "single sequence, batch=ubatch=1, greedy; explicit device/host admission required".to_string(),
+                    "single sequence, batch/ubatch bounded by host-resident MoE cache geometry, greedy or temperature/top-k/top-p sampled generation; explicit device/host admission required".to_string(),
                 ],
                 ExecutionStrategyKind::GpuPartialExternalExpertResidency => vec![
                     "partial CUDA layer offload; no full-GPU placement assumed".to_string(),
                     "callback-scoped external-device expert residency via provider async H2D jobs; no transfer/compute overlap".to_string(),
-                    "single sequence, batch=ubatch=1, greedy; explicit device/host admission required".to_string(),
+                    "single sequence, batch=ubatch=1, greedy or temperature/top-k/top-p sampled generation; explicit device/host admission required".to_string(),
                 ],
                 ExecutionStrategyKind::CpuBounded => Vec::new(),
             },
