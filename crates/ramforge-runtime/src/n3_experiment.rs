@@ -299,12 +299,7 @@ pub fn check_n3_resource_guard(
     };
     let baseline = N3ResourceSnapshot::default();
     crate::bounded_generation::check_generation_resource_limits(
-        &baseline,
-        None,
-        snapshot,
-        None,
-        &limits,
-        stage,
+        &baseline, None, snapshot, None, &limits, stage,
     )
     .map_err(|breach| breach.detail)
 }

@@ -5133,12 +5133,9 @@ fn main() {
             confirm_bounded_cpu_n3,
             report_out,
         } => {
-            if let Err(error) = run_n3_campaign_cli(
-                model,
-                plan_file,
-                confirm_bounded_cpu_n3,
-                report_out,
-            ) {
+            if let Err(error) =
+                run_n3_campaign_cli(model, plan_file, confirm_bounded_cpu_n3, report_out)
+            {
                 eprintln!("Error: {error}");
                 std::process::exit(1);
             }
@@ -6504,10 +6501,13 @@ fn run_n3_campaign_cli(
             "--confirm-bounded-cpu-n3 is required for the explicitly authorized N3.1 campaign"
         ));
     }
-    let plan_text = std::fs::read_to_string(&plan_file)
-        .map_err(|error| anyhow::anyhow!("read N3 campaign plan {}: {error}", plan_file.display()))?;
-    let plan: ramforge_runtime::N3CampaignPlan = serde_json::from_str(&plan_text)
-        .map_err(|error| anyhow::anyhow!("parse N3 campaign plan {}: {error}", plan_file.display()))?;
+    let plan_text = std::fs::read_to_string(&plan_file).map_err(|error| {
+        anyhow::anyhow!("read N3 campaign plan {}: {error}", plan_file.display())
+    })?;
+    let plan: ramforge_runtime::N3CampaignPlan =
+        serde_json::from_str(&plan_text).map_err(|error| {
+            anyhow::anyhow!("parse N3 campaign plan {}: {error}", plan_file.display())
+        })?;
     plan.validate().map_err(|error| anyhow::anyhow!(error))?;
 
     let model_set = discover_model_set(&model_path).map_err(|error| anyhow::anyhow!(error))?;
@@ -6555,8 +6555,9 @@ fn run_n3_campaign_cli(
     let report = ramforge_runtime::run_n3_bounded_generation_campaign(service, plan);
     let json = serde_json::to_string_pretty(&report)?;
     if let Some(path) = report_out {
-        std::fs::write(&path, format!("{json}\n"))
-            .map_err(|error| anyhow::anyhow!("write N3.1 campaign report {}: {error}", path.display()))?;
+        std::fs::write(&path, format!("{json}\n")).map_err(|error| {
+            anyhow::anyhow!("write N3.1 campaign report {}: {error}", path.display())
+        })?;
         eprintln!("N3.1 campaign report written to {}", path.display());
     } else {
         println!("{json}");

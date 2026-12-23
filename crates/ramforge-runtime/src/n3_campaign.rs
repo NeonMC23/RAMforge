@@ -11,12 +11,12 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
-use crate::bounded_generation::{
-    check_generation_resource_limits, GenerationContextDisposition, GenerationOutcome,
-    GenerationPeakMetrics, GenerationResourceLimits, GenerationResourceObservation,
-    GenerationStopReason, BoundedGenerationRequest, BoundedGenerationReport,
-};
 use crate::bounded_generation::capture_generation_resource_snapshot;
+use crate::bounded_generation::{
+    check_generation_resource_limits, BoundedGenerationReport, BoundedGenerationRequest,
+    GenerationContextDisposition, GenerationOutcome, GenerationPeakMetrics,
+    GenerationResourceLimits, GenerationResourceObservation, GenerationStopReason,
+};
 use crate::forgecore::ForgeCoreTokenizerInfo;
 use crate::inference_service::{
     BoundedCpuServiceContract, InferenceService, ServiceCapabilities, ServiceState, ServiceStatus,
@@ -227,7 +227,10 @@ impl N3CampaignRequestSpec {
         }
         if let Some(compare) = self.compare_to.as_deref() {
             if compare == self.id {
-                return Err(format!("request '{}' compare_to references itself", self.id));
+                return Err(format!(
+                    "request '{}' compare_to references itself",
+                    self.id
+                ));
             }
             if self.expectation != N3CampaignExpectation::Completed {
                 return Err(format!(
@@ -432,8 +435,7 @@ fn check_campaign_global_guard(
     stage: &str,
     admitted_anonymous_bytes: Option<u64>,
 ) -> Result<GenerationResourceObservation, String> {
-    let observation =
-        crate::bounded_generation::capture_generation_resource_snapshot();
+    let observation = crate::bounded_generation::capture_generation_resource_snapshot();
     let staging = GenerationResourceObservation {
         stage: stage.to_string(),
         resource: observation,
@@ -463,10 +465,9 @@ fn finish_campaign_report(
     }
     report.unload_report = Some(service.unload_with_report());
     report.service_status_after_unload = Some(service.status());
-    report.stages.push(service.generation_resource_observation(
-        "after_unload",
-        false,
-    ));
+    report
+        .stages
+        .push(service.generation_resource_observation("after_unload", false));
     let unload_ok = report.unload_report.as_ref().is_some_and(|unload| {
         unload.state_after == ServiceState::Terminated
             && unload.errors.is_empty()
@@ -633,10 +634,9 @@ pub fn run_n3_bounded_generation_campaign(
         stop_reason: None,
         global_peak: GenerationPeakMetrics::default(),
     };
-    report.stages.push(service.generation_resource_observation(
-        "before_load",
-        true,
-    ));
+    report
+        .stages
+        .push(service.generation_resource_observation("before_load", true));
     if let Err(error) = plan.validate() {
         return finish_campaign_report(service, report, Some(error));
     }
@@ -653,18 +653,20 @@ pub fn run_n3_bounded_generation_campaign(
 
     if let Err(error) = service.load() {
         report.admission_load = service.bounded_cpu_admission().cloned();
-        report.stages.push(service.generation_resource_observation(
-            "after_load_error",
-            false,
-        ));
-        return finish_campaign_report(service, report, Some(format!("model load failed: {error}")));
+        report
+            .stages
+            .push(service.generation_resource_observation("after_load_error", false));
+        return finish_campaign_report(
+            service,
+            report,
+            Some(format!("model load failed: {error}")),
+        );
     }
     report.admission_load = service.bounded_cpu_admission().cloned();
     report.provider_tokenizer = service.provider_tokenizer_info().cloned();
-    report.stages.push(service.generation_resource_observation(
-        "after_load",
-        true,
-    ));
+    report
+        .stages
+        .push(service.generation_resource_observation("after_load", true));
     let load_admitted = report
         .admission_load
         .as_ref()
@@ -676,10 +678,9 @@ pub fn run_n3_bounded_generation_campaign(
     if let Err(error) = service.create_session() {
         report.admission_context = service.bounded_cpu_admission().cloned();
         report.bounded_residency = service.bounded_cpu_residency().cloned();
-        report.stages.push(service.generation_resource_observation(
-            "after_context_error",
-            false,
-        ));
+        report
+            .stages
+            .push(service.generation_resource_observation("after_context_error", false));
         return finish_campaign_report(
             service,
             report,
@@ -690,10 +691,9 @@ pub fn run_n3_bounded_generation_campaign(
     report.bounded_residency = service.bounded_cpu_residency().cloned();
     report.service_status_after_context = Some(service.status());
     report.provider_tokenizer = service.provider_tokenizer_info().cloned();
-    report.stages.push(service.generation_resource_observation(
-        "after_context",
-        true,
-    ));
+    report
+        .stages
+        .push(service.generation_resource_observation("after_context", true));
     let admitted_anonymous = report
         .admission_context
         .as_ref()
@@ -723,7 +723,8 @@ pub fn run_n3_bounded_generation_campaign(
                     ));
                 }
                 Err(error) => {
-                    context_prepare_error = Some(format!("fresh context preparation failed: {error}"));
+                    context_prepare_error =
+                        Some(format!("fresh context preparation failed: {error}"));
                 }
             }
         }
@@ -741,7 +742,8 @@ pub fn run_n3_bounded_generation_campaign(
                 non_streaming_matches_report_text: None,
                 prompt_tokens_match_generation: None,
                 comparison: None,
-                elapsed_ms: u64::try_from(request_started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                elapsed_ms: u64::try_from(request_started.elapsed().as_millis())
+                    .unwrap_or(u64::MAX),
                 expectation_met: false,
                 expectation_detail: Some(error.clone()),
                 success: false,
@@ -757,7 +759,12 @@ pub fn run_n3_bounded_generation_campaign(
             .generation
             .as_ref()
             .map(|generation| capture.text == generation.text)
-            .or_else(|| bounded.partial_text.as_ref().map(|partial| capture.text == *partial));
+            .or_else(|| {
+                bounded
+                    .partial_text
+                    .as_ref()
+                    .map(|partial| capture.text == *partial)
+            });
         let (non_streaming_text, non_streaming_text_error) = if tokens.is_empty() {
             (None, None)
         } else {
@@ -766,9 +773,8 @@ pub fn run_n3_bounded_generation_campaign(
                 Err(error) => (None, Some(error.to_string())),
             }
         };
-        let non_streaming_matches_report_text = non_streaming_text
-            .as_ref()
-            .map(|decoded| *decoded == text);
+        let non_streaming_matches_report_text =
+            non_streaming_text.as_ref().map(|decoded| *decoded == text);
         let prompt_tokens_match_generation = bounded
             .prompt_tokens
             .as_ref()
@@ -828,10 +834,8 @@ pub fn run_n3_bounded_generation_campaign(
         match spec.expectation {
             N3CampaignExpectation::Completed => {
                 if bounded.outcome != GenerationOutcome::Completed {
-                    expectation_failures.push(format!(
-                        "expected completed, got {:?}",
-                        bounded.outcome
-                    ));
+                    expectation_failures
+                        .push(format!("expected completed, got {:?}", bounded.outcome));
                 }
                 if bounded.generation.is_none() {
                     expectation_failures.push("missing completed GenerationReport".to_string());
@@ -894,8 +898,10 @@ pub fn run_n3_bounded_generation_campaign(
                     ));
                 }
                 if bounded.state_after != ServiceState::Ready {
-                    expectation_failures
-                        .push(format!("timed-out request left state {:?}", bounded.state_after));
+                    expectation_failures.push(format!(
+                        "timed-out request left state {:?}",
+                        bounded.state_after
+                    ));
                 }
             }
             N3CampaignExpectation::ResourceLimit => {
@@ -937,8 +943,7 @@ pub fn run_n3_bounded_generation_campaign(
                     ));
                 }
                 if bounded.outcome == GenerationOutcome::Completed {
-                    expectation_failures
-                        .push("expected rejection, got completed".to_string());
+                    expectation_failures.push("expected rejection, got completed".to_string());
                 }
             }
         };
@@ -964,11 +969,7 @@ pub fn run_n3_bounded_generation_campaign(
             }
         }
         if spec.require_partial_prompt_decode {
-            let prompt_len = bounded
-                .prompt_tokens
-                .as_ref()
-                .map(Vec::len)
-                .unwrap_or(0) as u32;
+            let prompt_len = bounded.prompt_tokens.as_ref().map(Vec::len).unwrap_or(0) as u32;
             if bounded.prompt_tokens_decoded == 0 || bounded.prompt_tokens_decoded >= prompt_len {
                 expectation_failures.push(format!(
                     "expected partial prompt decode, decoded {} of {prompt_len}",
@@ -995,10 +996,9 @@ pub fn run_n3_bounded_generation_campaign(
             Some(expectation_failures.join("; "))
         };
         let state_after = service.state();
-        report.stages.push(service.generation_resource_observation(
-            &format!("after_request_{}", spec.id),
-            true,
-        ));
+        report.stages.push(
+            service.generation_resource_observation(&format!("after_request_{}", spec.id), true),
+        );
         let result = N3CampaignRequestResult {
             spec: spec.clone(),
             fresh_context_prepared,
@@ -1019,10 +1019,9 @@ pub fn run_n3_bounded_generation_campaign(
             state_after,
         };
         report.requests.push(result);
-        if let Err(reason) = check_campaign_global_guard(
-            &format!("after_request_{}", spec.id),
-            admitted_anonymous,
-        ) {
+        if let Err(reason) =
+            check_campaign_global_guard(&format!("after_request_{}", spec.id), admitted_anonymous)
+        {
             report.stop_reason = Some(reason.clone());
             campaign_error = Some(format!("campaign resource guard: {reason}"));
             break;

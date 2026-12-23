@@ -214,11 +214,21 @@ fn bounded_generation_fixture_contract() {
     assert_eq!(first.outcome, GenerationOutcome::Completed);
     assert_eq!(first.stop_reason, GenerationStopReason::MaxTokens);
     assert_eq!(first.state_after, ServiceState::Ready);
-    assert_eq!(first.context_disposition, GenerationContextDisposition::Reusable);
-    assert!(first.observation_errors.is_empty(), "observation errors: {:?}", first.observation_errors);
+    assert_eq!(
+        first.context_disposition,
+        GenerationContextDisposition::Reusable
+    );
+    assert!(
+        first.observation_errors.is_empty(),
+        "observation errors: {:?}",
+        first.observation_errors
+    );
     let generation = first.generation.as_ref().expect("generation report");
     let prompt_len = first.prompt_tokens.as_ref().expect("prompt tokens").len() as u32;
-    assert!(prompt_len >= 2, "fixture prompt should tokenize to at least two tokens");
+    assert!(
+        prompt_len >= 2,
+        "fixture prompt should tokenize to at least two tokens"
+    );
     assert_eq!(first.prompt_tokens_decoded, prompt_len);
     assert_eq!(first.continuation_tokens_decoded, 3);
     assert_eq!(first.observations.len() as u32, prompt_len + 3);
@@ -260,7 +270,10 @@ fn bounded_generation_fixture_contract() {
     assert_eq!(repeat_generation.token_ids, first_tokens);
     assert_eq!(repeat_generation.text, first_text);
     assert_eq!(repeat_generation.text, streamed_repeat);
-    assert_eq!(repeat.context_disposition, GenerationContextDisposition::Reusable);
+    assert_eq!(
+        repeat.context_disposition,
+        GenerationContextDisposition::Reusable
+    );
     let tail = first_checksums.len().min(repeat.observations.len());
     let first_tail = &first_checksums[first_checksums.len() - tail..];
     let repeat_tail: Vec<String> = repeat
@@ -275,8 +288,18 @@ fn bounded_generation_fixture_contract() {
     service.create_session().expect("fresh context");
     let fresh = service.generate_bounded(&request, &cancel, |_| Ok(()));
     assert!(fresh.successful, "fresh failure: {:?}", fresh.error);
-    assert_eq!(fresh.generation.as_ref().expect("fresh generation").token_ids, first_tokens);
-    assert_eq!(fresh.generation.as_ref().expect("fresh generation").text, first_text);
+    assert_eq!(
+        fresh
+            .generation
+            .as_ref()
+            .expect("fresh generation")
+            .token_ids,
+        first_tokens
+    );
+    assert_eq!(
+        fresh.generation.as_ref().expect("fresh generation").text,
+        first_text
+    );
     assert_eq!(
         fresh
             .observations
@@ -295,7 +318,11 @@ fn bounded_generation_fixture_contract() {
     assert_eq!(stopped.outcome, GenerationOutcome::Completed);
     assert_eq!(stopped.stop_reason, GenerationStopReason::StopToken);
     assert_eq!(
-        stopped.generation.as_ref().expect("stopped generation").token_ids,
+        stopped
+            .generation
+            .as_ref()
+            .expect("stopped generation")
+            .token_ids,
         first_tokens[..1]
     );
 
@@ -307,7 +334,10 @@ fn bounded_generation_fixture_contract() {
     assert_eq!(cancelled.stop_reason, GenerationStopReason::Cancelled);
     assert_eq!(cancelled.prompt_tokens_decoded, 0);
     assert!(cancelled.observations.is_empty());
-    assert_eq!(cancelled.context_disposition, GenerationContextDisposition::Unchanged);
+    assert_eq!(
+        cancelled.context_disposition,
+        GenerationContextDisposition::Unchanged
+    );
     assert_eq!(cancelled.state_after, ServiceState::Ready);
     let after_pre_cancel = service.generate_bounded(&request, &cancel, |_| Ok(()));
     assert!(after_pre_cancel.successful);
@@ -326,12 +356,19 @@ fn bounded_generation_fixture_contract() {
     });
     assert_eq!(cancelled_gen.outcome, GenerationOutcome::Cancelled);
     assert_eq!(cancelled_gen.stop_reason, GenerationStopReason::Cancelled);
-    assert_eq!(cancelled_gen.context_disposition, GenerationContextDisposition::ReusableAfterKvClear);
+    assert_eq!(
+        cancelled_gen.context_disposition,
+        GenerationContextDisposition::ReusableAfterKvClear
+    );
     assert_eq!(cancelled_gen.state_after, ServiceState::Ready);
     assert_eq!(pieces, 1);
     assert_eq!(cancelled_gen.partial_token_ids, first_tokens[..1]);
     let after_cancel = service.generate_bounded(&request, &cancel, |_| Ok(()));
-    assert!(after_cancel.successful, "post-cancel failure: {:?}", after_cancel.error);
+    assert!(
+        after_cancel.successful,
+        "post-cancel failure: {:?}",
+        after_cancel.error
+    );
 
     // Sink failure: partial token is reported, KV is cleared, context reusable.
     let mut sink_pieces = 0usize;
@@ -341,11 +378,18 @@ fn bounded_generation_fixture_contract() {
     });
     assert_eq!(sink_failed.outcome, GenerationOutcome::Failed);
     assert_eq!(sink_failed.stop_reason, GenerationStopReason::SinkError);
-    assert_eq!(sink_failed.context_disposition, GenerationContextDisposition::ReusableAfterKvClear);
+    assert_eq!(
+        sink_failed.context_disposition,
+        GenerationContextDisposition::ReusableAfterKvClear
+    );
     assert_eq!(sink_failed.partial_token_ids, first_tokens[..1]);
     assert_eq!(sink_pieces, 1);
     let after_sink = service.generate_bounded(&request, &cancel, |_| Ok(()));
-    assert!(after_sink.successful, "post-sink failure: {:?}", after_sink.error);
+    assert!(
+        after_sink.successful,
+        "post-sink failure: {:?}",
+        after_sink.error
+    );
 
     // Immediate resource-limit rejection before native decode; next request
     // succeeds with normal limits.
@@ -353,12 +397,22 @@ fn bounded_generation_fixture_contract() {
     guard_request.resource_limits.min_host_available_bytes = Some(u64::MAX / 2);
     let resource_stop = service.generate_bounded(&guard_request, &cancel, |_| Ok(()));
     assert_eq!(resource_stop.outcome, GenerationOutcome::ResourceLimit);
-    assert_eq!(resource_stop.stop_reason, GenerationStopReason::ResourceLimit);
+    assert_eq!(
+        resource_stop.stop_reason,
+        GenerationStopReason::ResourceLimit
+    );
     assert_eq!(resource_stop.prompt_tokens_decoded, 0);
-    assert_eq!(resource_stop.context_disposition, GenerationContextDisposition::Unchanged);
+    assert_eq!(
+        resource_stop.context_disposition,
+        GenerationContextDisposition::Unchanged
+    );
     assert_eq!(resource_stop.state_after, ServiceState::Ready);
     let after_guard = service.generate_bounded(&request, &cancel, |_| Ok(()));
-    assert!(after_guard.successful, "post-guard failure: {:?}", after_guard.error);
+    assert!(
+        after_guard.successful,
+        "post-guard failure: {:?}",
+        after_guard.error
+    );
 
     // Prompt-processing timeout: a 200-token explicit prompt with a 1 ms
     // timeout must stop during prompt processing, clear KV and remain reusable.
@@ -385,14 +439,27 @@ fn bounded_generation_fixture_contract() {
     assert_eq!(timed_out.stop_reason, GenerationStopReason::Timeout);
     assert!(timed_out.prompt_tokens_decoded < 200);
     if timed_out.prompt_tokens_decoded == 0 {
-        assert_eq!(timed_out.context_disposition, GenerationContextDisposition::Unchanged);
+        assert_eq!(
+            timed_out.context_disposition,
+            GenerationContextDisposition::Unchanged
+        );
     } else {
-        assert_eq!(timed_out.context_disposition, GenerationContextDisposition::ReusableAfterKvClear);
-        assert_eq!(timed_out.observations.len() as u32, timed_out.prompt_tokens_decoded);
+        assert_eq!(
+            timed_out.context_disposition,
+            GenerationContextDisposition::ReusableAfterKvClear
+        );
+        assert_eq!(
+            timed_out.observations.len() as u32,
+            timed_out.prompt_tokens_decoded
+        );
     }
     assert_eq!(timed_out.state_after, ServiceState::Ready);
     let after_timeout = service.generate_bounded(&request, &cancel, |_| Ok(()));
-    assert!(after_timeout.successful, "post-timeout failure: {:?}", after_timeout.error);
+    assert!(
+        after_timeout.successful,
+        "post-timeout failure: {:?}",
+        after_timeout.error
+    );
 
     let unload = service.unload_with_report();
     assert_eq!(unload.state_after, ServiceState::Terminated);
@@ -439,7 +506,6 @@ fn bounded_generation_fixture_context_length_stop() {
     service.unload();
 }
 
-
 #[test]
 #[ignore = "requires FORGE_TEST_MODEL and a native build"]
 fn bounded_generation_fixture_mid_decode_resource_guard_and_invalid_input() {
@@ -471,7 +537,10 @@ fn bounded_generation_fixture_mid_decode_resource_guard_and_invalid_input() {
     let rejected = service.generate_bounded(&invalid, &cancel, |_| Ok(()));
     assert_eq!(rejected.outcome, GenerationOutcome::Failed);
     assert_eq!(rejected.stop_reason, GenerationStopReason::InvalidRequest);
-    assert_eq!(rejected.context_disposition, GenerationContextDisposition::Unchanged);
+    assert_eq!(
+        rejected.context_disposition,
+        GenerationContextDisposition::Unchanged
+    );
     assert_eq!(rejected.prompt_tokens_decoded, 0);
     assert!(rejected.observations.is_empty());
     assert_eq!(rejected.state_after, ServiceState::Ready);
@@ -486,7 +555,10 @@ fn bounded_generation_fixture_mid_decode_resource_guard_and_invalid_input() {
     assert_eq!(limited.stop_reason, GenerationStopReason::ResourceLimit);
     assert_eq!(limited.prompt_tokens_decoded, 0);
     assert_eq!(limited.state_after, ServiceState::Ready);
-    assert_eq!(limited.context_disposition, GenerationContextDisposition::Unchanged);
+    assert_eq!(
+        limited.context_disposition,
+        GenerationContextDisposition::Unchanged
+    );
     assert!(limited.observations.is_empty());
     assert!(limited.peaks.peak_anonymous_footprint_bytes.unwrap_or(0) > 1);
 

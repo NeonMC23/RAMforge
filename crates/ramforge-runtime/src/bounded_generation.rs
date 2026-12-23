@@ -210,7 +210,10 @@ impl GenerationResourceLimits {
         for (name, value) in [
             ("min_host_available_bytes", self.min_host_available_bytes),
             ("max_anonymous_bytes", self.max_anonymous_bytes),
-            ("max_anonymous_growth_bytes", self.max_anonymous_growth_bytes),
+            (
+                "max_anonymous_growth_bytes",
+                self.max_anonymous_growth_bytes,
+            ),
             (
                 "max_file_backed_resident_bytes",
                 self.max_file_backed_resident_bytes,
@@ -430,9 +433,10 @@ pub fn check_generation_resource_limits(
             });
         }
     }
-    if let (Some(limit), Some(observed)) =
-        (limits.max_anonymous_bytes, current.anonymous_footprint_bytes())
-    {
+    if let (Some(limit), Some(observed)) = (
+        limits.max_anonymous_bytes,
+        current.anonymous_footprint_bytes(),
+    ) {
         if observed > limit {
             return Err(GenerationResourceLimitBreach {
                 kind: GenerationResourceLimitBreachKind::AnonymousAbsolute,
@@ -538,7 +542,9 @@ impl GenerationCheckpointAbort {
             GenerationCheckpointAbortKind::Timeout {
                 elapsed_ms,
                 limit_ms,
-            } => format!("generation timeout: elapsed {elapsed_ms} ms exceeded limit {limit_ms} ms"),
+            } => {
+                format!("generation timeout: elapsed {elapsed_ms} ms exceeded limit {limit_ms} ms")
+            }
             GenerationCheckpointAbortKind::ResourceLimit(breach) => breach.detail.clone(),
         }
     }
@@ -585,7 +591,7 @@ impl GenerationExecutionMonitor {
         &mut self,
         stage: &str,
         cancel: &AtomicBool,
-    ) -> Result<GenerationResourceObservation, GenerationCheckpointAbort> {
+    ) -> Result<GenerationResourceObservation, Box<GenerationCheckpointAbort>> {
         let resource = capture_generation_resource_snapshot();
         let mapping = if self.mapping_paths.is_empty() {
             None
@@ -599,21 +605,21 @@ impl GenerationExecutionMonitor {
             native_memory: None,
         };
         if cancel.load(Ordering::Relaxed) {
-            return Err(GenerationCheckpointAbort {
+            return Err(Box::new(GenerationCheckpointAbort {
                 kind: GenerationCheckpointAbortKind::Cancelled,
                 observation,
-            });
+            }));
         }
         if let Some(limit_ms) = self.timeout_ms {
             let elapsed_ms = u64::try_from(self.elapsed().as_millis()).unwrap_or(u64::MAX);
             if elapsed_ms >= limit_ms {
-                return Err(GenerationCheckpointAbort {
+                return Err(Box::new(GenerationCheckpointAbort {
                     kind: GenerationCheckpointAbortKind::Timeout {
                         elapsed_ms,
                         limit_ms,
                     },
                     observation,
-                });
+                }));
             }
         }
         let mapping_resident = mapping.as_ref().map(|mapping| mapping.rss_bytes);
@@ -625,10 +631,10 @@ impl GenerationExecutionMonitor {
             &self.limits,
             stage,
         ) {
-            return Err(GenerationCheckpointAbort {
+            return Err(Box::new(GenerationCheckpointAbort {
                 kind: GenerationCheckpointAbortKind::ResourceLimit(breach),
                 observation,
-            });
+            }));
         }
         Ok(observation)
     }
@@ -665,8 +671,10 @@ impl GenerationPeakMetrics {
         };
         for observation in resource_observations {
             let resource = &observation.resource;
-            metrics.peak_process_rss_bytes =
-                max_opt(metrics.peak_process_rss_bytes, resource.process_vm_rss_bytes);
+            metrics.peak_process_rss_bytes = max_opt(
+                metrics.peak_process_rss_bytes,
+                resource.process_vm_rss_bytes,
+            );
             metrics.peak_anonymous_rss_bytes = max_opt(
                 metrics.peak_anonymous_rss_bytes,
                 resource.process_rss_anon_bytes,
@@ -693,28 +701,46 @@ impl GenerationPeakMetrics {
             }
         }
         for observation in decode_observations {
-            metrics.peak_process_rss_bytes =
-                max_opt(metrics.peak_process_rss_bytes, observation.process_rss_bytes);
-            metrics.peak_anonymous_rss_bytes =
-                max_opt(metrics.peak_anonymous_rss_bytes, observation.process_anonymous_bytes);
-            metrics.peak_file_backed_rss_bytes =
-                max_opt(metrics.peak_file_backed_rss_bytes, observation.process_rss_file_bytes);
-            metrics.peak_process_pss_bytes =
-                max_opt(metrics.peak_process_pss_bytes, observation.process_pss_bytes);
-            metrics.peak_mapping_resident_bytes =
-                max_opt(metrics.peak_mapping_resident_bytes, observation.mapping_resident_bytes);
-            metrics.peak_mapping_pss_bytes =
-                max_opt(metrics.peak_mapping_pss_bytes, observation.mapping_pss_bytes);
+            metrics.peak_process_rss_bytes = max_opt(
+                metrics.peak_process_rss_bytes,
+                observation.process_rss_bytes,
+            );
+            metrics.peak_anonymous_rss_bytes = max_opt(
+                metrics.peak_anonymous_rss_bytes,
+                observation.process_anonymous_bytes,
+            );
+            metrics.peak_file_backed_rss_bytes = max_opt(
+                metrics.peak_file_backed_rss_bytes,
+                observation.process_rss_file_bytes,
+            );
+            metrics.peak_process_pss_bytes = max_opt(
+                metrics.peak_process_pss_bytes,
+                observation.process_pss_bytes,
+            );
+            metrics.peak_mapping_resident_bytes = max_opt(
+                metrics.peak_mapping_resident_bytes,
+                observation.mapping_resident_bytes,
+            );
+            metrics.peak_mapping_pss_bytes = max_opt(
+                metrics.peak_mapping_pss_bytes,
+                observation.mapping_pss_bytes,
+            );
             metrics.min_host_available_bytes = min_opt(
                 metrics.min_host_available_bytes,
                 observation.host_mem_available_bytes,
             );
-            metrics.peak_native_model_bytes =
-                max_opt(metrics.peak_native_model_bytes, observation.native_model_bytes);
-            metrics.peak_native_context_bytes =
-                max_opt(metrics.peak_native_context_bytes, observation.native_context_bytes);
-            metrics.peak_native_compute_bytes =
-                max_opt(metrics.peak_native_compute_bytes, observation.native_compute_bytes);
+            metrics.peak_native_model_bytes = max_opt(
+                metrics.peak_native_model_bytes,
+                observation.native_model_bytes,
+            );
+            metrics.peak_native_context_bytes = max_opt(
+                metrics.peak_native_context_bytes,
+                observation.native_context_bytes,
+            );
+            metrics.peak_native_compute_bytes = max_opt(
+                metrics.peak_native_compute_bytes,
+                observation.native_compute_bytes,
+            );
         }
         if let (Some(base), Some(peak)) = (
             metrics.baseline_anonymous_footprint_bytes,
@@ -722,8 +748,10 @@ impl GenerationPeakMetrics {
         ) {
             metrics.anonymous_growth_bytes = Some(peak.saturating_sub(base));
         }
-        if let (Some(base), Some(peak)) = (baseline_mapping_resident, metrics.peak_mapping_resident_bytes)
-        {
+        if let (Some(base), Some(peak)) = (
+            baseline_mapping_resident,
+            metrics.peak_mapping_resident_bytes,
+        ) {
             metrics.file_backed_resident_growth_bytes = Some(peak.saturating_sub(base));
         }
         metrics
@@ -1043,9 +1071,16 @@ mod tests {
         let mut low_host = baseline.clone();
         low_host.host_mem_available_bytes = Some(999);
         assert_eq!(
-            check_generation_resource_limits(&baseline, Some(0), &low_host, Some(0), &limits, "host")
-                .unwrap_err()
-                .kind,
+            check_generation_resource_limits(
+                &baseline,
+                Some(0),
+                &low_host,
+                Some(0),
+                &limits,
+                "host"
+            )
+            .unwrap_err()
+            .kind,
             GenerationResourceLimitBreachKind::HostAvailable
         );
 
@@ -1122,13 +1157,8 @@ mod tests {
         assert_eq!(abort.stop_reason(), GenerationStopReason::Cancelled);
         assert_eq!(abort.outcome(), GenerationOutcome::Cancelled);
 
-        let mut expired = GenerationExecutionMonitor::new(
-            limits,
-            baseline,
-            Some(0),
-            Vec::new(),
-            Some(1),
-        );
+        let mut expired =
+            GenerationExecutionMonitor::new(limits, baseline, Some(0), Vec::new(), Some(1));
         std::thread::sleep(Duration::from_millis(2));
         let abort = expired
             .checkpoint("expired", &AtomicBool::new(false))

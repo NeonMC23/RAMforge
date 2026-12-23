@@ -26,8 +26,7 @@ use crate::bounded_generation::{
     capture_generation_resource_snapshot, validate_decode_observation, BoundedGenerationReport,
     BoundedGenerationRequest, GenerationCheckpointAbort, GenerationContextDisposition,
     GenerationDecodeObservation, GenerationExecutionMonitor, GenerationObservationErrorKind,
-    GenerationOutcome, GenerationPeakMetrics, GenerationResourceObservation,
-    GenerationStopReason,
+    GenerationOutcome, GenerationPeakMetrics, GenerationResourceObservation, GenerationStopReason,
 };
 use crate::n3_experiment::{
     N3DecodeObservation, N3ExperimentAuthorization, N3ExperimentInputMode,
@@ -1516,9 +1515,8 @@ fn build_generation_decode_observation(
         )
     };
     if !mapping_paths.is_empty() && mapping.is_none() {
-        observation_error = Some(
-            "mapping residency observation unavailable for decode observation".to_string(),
-        );
+        observation_error =
+            Some("mapping residency observation unavailable for decode observation".to_string());
     }
     let split = process_memory_split();
     let observation = GenerationDecodeObservation {
@@ -1584,7 +1582,7 @@ fn bounded_checkpoint(
     report: &mut BoundedGenerationReport,
     stage: &str,
     cancel: &AtomicBool,
-) -> Result<(), GenerationCheckpointAbort> {
+) -> Result<(), Box<GenerationCheckpointAbort>> {
     match monitor.checkpoint(stage, cancel) {
         Ok(observation) => {
             report.resource_observations.push(observation);
@@ -5929,7 +5927,6 @@ impl InferenceService {
         self.create_session()
     }
 
-
     /// Prepare a double-buffered pipeline replacement. Allocates the complete
     /// next selection in the native pending slot and submits one asynchronous
     /// H2D batch on the staging stream. Returns before any transfer completes;
@@ -7317,11 +7314,13 @@ impl InferenceService {
                 report.successful = false;
                 report.state_after = self.state;
                 report.context_disposition = GenerationContextDisposition::Unchanged;
-                report.resource_observations.push(capture_generation_resource_observation(
-                    "after_rejection",
-                    &mapping_paths,
-                    None,
-                ));
+                report
+                    .resource_observations
+                    .push(capture_generation_resource_observation(
+                        "after_rejection",
+                        &mapping_paths,
+                        None,
+                    ));
                 update_bounded_peaks(&mut report);
                 return report;
             }};
@@ -7513,11 +7512,13 @@ impl InferenceService {
                     report.stop_detail = Some(message);
                     report.state_after = self.state;
                     report.context_disposition = GenerationContextDisposition::ReusableAfterKvClear;
-                    report.resource_observations.push(capture_generation_resource_observation(
-                        "after_stop",
-                        &mapping_paths,
-                        None,
-                    ));
+                    report
+                        .resource_observations
+                        .push(capture_generation_resource_observation(
+                            "after_stop",
+                            &mapping_paths,
+                            None,
+                        ));
                     update_bounded_peaks(&mut report);
                     return report;
                 }
@@ -7539,8 +7540,7 @@ impl InferenceService {
                             self.state = ServiceState::Ready;
                             report.stop_reason = GenerationStopReason::NativeDecodeError;
                             report.outcome = GenerationOutcome::Failed;
-                            let message =
-                                format!("native KV restore accounting failed: {error}");
+                            let message = format!("native KV restore accounting failed: {error}");
                             report.error = Some(message.clone());
                             report.stop_detail = Some(message);
                             report.state_after = self.state;
@@ -7571,9 +7571,7 @@ impl InferenceService {
                 drop(lease);
                 if reused == 0 {
                     session.clear_kv();
-                } else if let Err(error) =
-                    session.remove_kv_range(0, reused as u32, None)
-                {
+                } else if let Err(error) = session.remove_kv_range(0, reused as u32, None) {
                     session.clear_kv();
                     reused = 0;
                     self.prefix_cache = None;
@@ -7627,11 +7625,13 @@ impl InferenceService {
                 } else {
                     GenerationContextDisposition::ReusableAfterKvClear
                 };
-                report.resource_observations.push(capture_generation_resource_observation(
-                    "after_stop",
-                    &mapping_paths,
-                    None,
-                ));
+                report
+                    .resource_observations
+                    .push(capture_generation_resource_observation(
+                        "after_stop",
+                        &mapping_paths,
+                        None,
+                    ));
                 update_bounded_peaks(&mut report);
                 return report;
             }};
@@ -7656,11 +7656,13 @@ impl InferenceService {
                 report.partial_text = Some(text.clone());
                 report.state_after = self.state;
                 report.context_disposition = GenerationContextDisposition::ReusableAfterKvClear;
-                report.resource_observations.push(capture_generation_resource_observation(
-                    "after_stop",
-                    &mapping_paths,
-                    None,
-                ));
+                report
+                    .resource_observations
+                    .push(capture_generation_resource_observation(
+                        "after_stop",
+                        &mapping_paths,
+                        None,
+                    ));
                 update_bounded_peaks(&mut report);
                 return report;
             }};
@@ -8020,11 +8022,13 @@ impl InferenceService {
         report.prefix_reused_tokens = reused as u64;
         report.state_after = self.state;
         report.context_disposition = GenerationContextDisposition::Reusable;
-        report.resource_observations.push(capture_generation_resource_observation(
-            "after_completion",
-            &mapping_paths,
-            None,
-        ));
+        report
+            .resource_observations
+            .push(capture_generation_resource_observation(
+                "after_completion",
+                &mapping_paths,
+                None,
+            ));
         update_bounded_peaks(&mut report);
         report
     }
@@ -11213,16 +11217,10 @@ mod tests {
     fn recover_failed_context_requires_failed_state_and_loaded_model() {
         let mut service = InferenceService::new(plan()).expect("service");
         let error = service.recover_failed_context().unwrap_err();
-        assert!(matches!(
-            error,
-            ServiceError::InvalidState { .. }
-        ));
+        assert!(matches!(error, ServiceError::InvalidState { .. }));
         service.state = ServiceState::Failed;
         let error = service.recover_failed_context().unwrap_err();
-        assert!(matches!(
-            error,
-            ServiceError::InvalidState { .. }
-        ));
+        assert!(matches!(error, ServiceError::InvalidState { .. }));
         assert_eq!(service.state(), ServiceState::Failed);
     }
 
