@@ -544,10 +544,8 @@ fn cuda_external_experts_tiny_qwen2moe_quiescent_boundary_consumption() {
         .snapshot()
         .expect("budget before double release")
         .used_bytes;
-    let duplicate_release = manager.release_expert_resource(
-        &mut session,
-        released_tensor.resources[0].1,
-    );
+    let duplicate_release =
+        manager.release_expert_resource(&mut session, released_tensor.resources[0].1);
     assert!(matches!(
         duplicate_release,
         Err(CudaExternalExpertError::NotFound(_))
@@ -927,10 +925,12 @@ fn cuda_external_experts_budget_rejection_and_validation_rollback() {
         .gpu_expert_resources()
         .expect("final native resources")
         .is_empty());
-    assert!(budget
-        .verify_accounting()
-        .expect("final budget accounting")
-        .ok);
+    assert!(
+        budget
+            .verify_accounting()
+            .expect("final budget accounting")
+            .ok
+    );
     eprintln!(
         "{}",
         serde_json::to_string(&serde_json::json!({
@@ -963,5 +963,655 @@ fn cuda_external_experts_budget_rejection_and_validation_rollback() {
             ]
         }))
         .expect("serialize budget evidence")
+    );
+}
+
+#[test]
+#[ignore = "requires FORGE_TINY_QWEN2MOE=<tiny-qwen2moe GGUF>, CUDA R12.3 native build and RTX 3050"]
+fn cuda_async_expert_transfer_tiny_qwen2moe_upload_lifecycle() {
+    let Some(path) = std::env::var_os("FORGE_TINY_QWEN2MOE").map(PathBuf::from) else {
+        eprintln!("SKIP: FORGE_TINY_QWEN2MOE not set");
+        return;
+    };
+    if !path.is_file() {
+        eprintln!("SKIP: FORGE_TINY_QWEN2MOE fixture missing");
+        return;
+    }
+    forge_core::model::set_log_quiet(true);
+    let started = Instant::now();
+    let runtime = R12GpuRuntime::open(Some("cuda:0")).expect("R12 GPU runtime");
+    let (gpu_model, _selection) = load_gpu_model(&path, &runtime);
+    let mut normal_context = gpu_model
+        .open_context(context_options())
+        .expect("normal GPU context");
+    let normal_logits = decode(&mut normal_context);
+    let normal_argmax = argmax(&normal_logits);
+    drop(normal_context);
+
+    let mut session = gpu_model
+        .open_context(context_options())
+        .expect("streaming GPU context");
+    let tensor = gpu_model
+        .expert_tensors()
+        .expect("expert tensors")
+        .into_iter()
+        .find(|tensor| {
+            tensor.kind == forge_core::ExpertTensorKind::Routed
+                && tensor.layer.is_some()
+                && tensor.n_expert > 1
+        })
+        .expect("routed expert tensor");
+    let layer = tensor.layer.expect("routed tensor layer");
+    let dtype = forge_core::DType::from_ggml(tensor.tensor_type).expect("dtype");
+    assert_eq!(dtype, forge_core::DType::F32);
+    let shape = [tensor.ne[0] as usize, tensor.ne[1] as usize];
+    let slice_bytes_usize = tensor.slice_bytes as usize;
+    let slice_bytes = slice_bytes_usize as u64;
+    let mut slice = vec![0u8; slice_bytes_usize];
+    gpu_model
+        .read_tensor_bytes(&tensor.name, 0, &mut slice)
+        .expect("read routed expert slice");
+
+    let observed = runtime.device_memory().expect("device memory snapshot");
+    let budget = Arc::new(
+        DeviceMemoryBudget::new(
+            format!(
+                "cuda:{} {}",
+                runtime.device().ordinal,
+                runtime.device().name
+            ),
+            observed.free_bytes.min(slice_bytes.saturating_mul(16)),
+            0,
+        )
+        .expect("device budget"),
+    );
+    let mut manager = CudaExternalExpertManager::from_r12_runtime(&runtime, Arc::clone(&budget));
+    manager
+        .configure_async_expert_transfer_limits(2, slice_bytes.saturating_mul(2))
+        .expect("configure async limits");
+    manager
+        .open_on_session(&mut session)
+        .expect("open R12.3 model GPU expert streaming");
+
+    let baseline_accounting = manager
+        .async_transfer_snapshot()
+        .expect("baseline async snapshot")
+        .provider_accounting;
+
+    // Request validation must reject before any budget, allocation or provider
+    // job mutation.
+    let invalid = manager.begin_async_register_expert_slice(CudaExternalExpertSlice {
+        tensor_name: &tensor.name,
+        layer: layer + 1,
+        expert: 0,
+        n_expert: tensor.n_expert,
+        dtype,
+        shape,
+        bytes: &slice,
+    });
+    assert!(matches!(
+        invalid,
+        Err(CudaExternalExpertError::InvalidConfiguration(_))
+    ));
+    let untouched = manager
+        .async_transfer_snapshot()
+        .expect("snapshot after validation reject");
+    assert_eq!(untouched.stats.submitted_jobs, 0);
+    assert_eq!(untouched.stats.admission_rejections, 0);
+    assert_eq!(untouched.stats.staging_bytes_outstanding, 0);
+    assert_eq!(untouched.device_budget.used_bytes, 0);
+    assert_eq!(untouched.device_budget.reservation_count, 0);
+
+    let submission = manager
+        .begin_async_register_expert_slice(CudaExternalExpertSlice {
+            tensor_name: &tensor.name,
+            layer,
+            expert: 0,
+            n_expert: tensor.n_expert,
+            dtype,
+            shape,
+            bytes: &slice,
+        })
+        .expect("submit async expert upload");
+    assert_eq!(submission.schema_version, 1);
+    assert_eq!(submission.policy_job_id, 1);
+    assert_eq!(submission.pending_jobs, 1);
+    assert_eq!(submission.staging_bytes_outstanding, slice_bytes);
+    assert_eq!(submission.device_budget_used_bytes, slice_bytes);
+    let pending_report = &submission.report;
+    assert_eq!(
+        pending_report.state,
+        ramforge_runtime::CudaAsyncExpertTransferState::Pending
+    );
+    assert_eq!(
+        pending_report.provider_contract_version,
+        forge_core::GPU_EXPERT_TRANSFER_CONTRACT_VERSION
+    );
+    assert_eq!(pending_report.provider_job_id, 1);
+    assert!(pending_report.provider_job_generation > 0);
+    assert_ne!(pending_report.provider_stream_id, 0);
+    assert_ne!(pending_report.provider_completion_event_id, 0);
+    assert!(pending_report.submitted_ns > 1_600_000_000_000_000_000);
+    assert_eq!(pending_report.terminal_ns, None);
+    assert_eq!(pending_report.byte_size, slice_bytes);
+    assert_eq!(pending_report.submitted_bytes, slice_bytes);
+    assert_eq!(pending_report.completed_bytes, 0);
+    assert_eq!(pending_report.failed_bytes, 0);
+    assert_eq!(pending_report.unknown_bytes, 0);
+    assert_eq!(pending_report.inflight_bytes, slice_bytes);
+    assert!(pending_report.provider_source_retained);
+    assert!(pending_report.provider_destination_retained);
+    assert!(!pending_report.provider_retentions_released);
+    assert!(!pending_report.staging_released);
+    assert!(pending_report.device_budget_committed);
+    assert_eq!(pending_report.failure, None);
+
+    let pending_snapshot = manager
+        .async_transfer_snapshot()
+        .expect("pending async snapshot");
+    assert_eq!(pending_snapshot.stats.submitted_jobs, 1);
+    assert_eq!(pending_snapshot.stats.completed_jobs, 0);
+    assert_eq!(pending_snapshot.stats.pending_jobs, 1);
+    assert_eq!(
+        pending_snapshot.stats.staging_bytes_outstanding,
+        slice_bytes
+    );
+    assert_eq!(pending_snapshot.stats.staging_bytes_peak, slice_bytes);
+    assert_eq!(pending_snapshot.pending.len(), 1);
+    assert!(pending_snapshot.history.is_empty());
+    assert_eq!(
+        pending_snapshot.provider_accounting.submitted_operations
+            - baseline_accounting.submitted_operations,
+        1
+    );
+    assert_eq!(
+        pending_snapshot.provider_accounting.submitted_bytes - baseline_accounting.submitted_bytes,
+        slice_bytes
+    );
+    assert_eq!(
+        pending_snapshot.provider_accounting.inflight_operations
+            - baseline_accounting.inflight_operations,
+        1
+    );
+    assert_eq!(
+        pending_snapshot.provider_accounting.completed_operations,
+        baseline_accounting.completed_operations
+    );
+
+    let duplicate = manager.begin_async_register_expert_slice(CudaExternalExpertSlice {
+        tensor_name: &tensor.name,
+        layer,
+        expert: 0,
+        n_expert: tensor.n_expert,
+        dtype,
+        shape,
+        bytes: &slice,
+    });
+    assert!(matches!(
+        duplicate,
+        Err(CudaExternalExpertError::Duplicate(_))
+    ));
+
+    // Cleanup must refuse while the upload is unresolved and must not bypass
+    // the device-budget charge.
+    let blocked_cleanup = manager.cleanup(&mut session).expect("cleanup refusal");
+    assert!(!blocked_cleanup.complete);
+    assert!(blocked_cleanup
+        .errors
+        .iter()
+        .any(|error| error.contains("asynchronous expert transfer job")));
+    assert_eq!(blocked_cleanup.resources_remaining, 0);
+    assert_eq!(blocked_cleanup.budget_after.used_bytes, slice_bytes);
+    assert_eq!(blocked_cleanup.budget_after.reservation_count, 1);
+
+    let cancellation = manager
+        .request_async_expert_transfer_cancellation(1)
+        .expect("cancellation report");
+    assert_eq!(cancellation.policy_job_id, 1);
+    assert!(!cancellation.in_flight_cancellation_supported);
+    assert!(cancellation.state_unchanged);
+    assert_eq!(
+        cancellation.state,
+        ramforge_runtime::CudaAsyncExpertTransferState::Pending
+    );
+    assert_eq!(cancellation.staging_bytes_outstanding, slice_bytes);
+    assert_eq!(cancellation.device_budget_used_bytes, slice_bytes);
+
+    let drain = manager
+        .wait_async_expert_transfers(&mut session, Duration::from_secs(10))
+        .expect("wait async expert upload");
+    assert_eq!(drain.pending_jobs, 0);
+    assert_eq!(drain.completed_now, 1);
+    assert_eq!(drain.failed_now, 0);
+    assert!(!drain.timed_out);
+    assert!(!drain.failed_closed);
+    assert_eq!(drain.staging_bytes_outstanding, 0);
+    assert_eq!(drain.device_budget_used_bytes, slice_bytes);
+    assert_eq!(drain.history_entries, 1);
+    assert_eq!(drain.history_evictions, 0);
+    assert_eq!(drain.last_error, None);
+
+    let completed_snapshot = manager
+        .async_transfer_snapshot()
+        .expect("completed async snapshot");
+    assert_eq!(completed_snapshot.stats.submitted_jobs, 1);
+    assert_eq!(completed_snapshot.stats.completed_jobs, 1);
+    assert_eq!(completed_snapshot.stats.failed_jobs, 0);
+    assert_eq!(completed_snapshot.stats.pending_jobs, 0);
+    assert_eq!(completed_snapshot.stats.retained_failed_jobs, 0);
+    assert_eq!(completed_snapshot.stats.submitted_bytes, slice_bytes);
+    assert_eq!(completed_snapshot.stats.completed_bytes, slice_bytes);
+    assert_eq!(completed_snapshot.stats.failed_bytes, 0);
+    assert_eq!(completed_snapshot.stats.unknown_bytes, 0);
+    assert_eq!(completed_snapshot.stats.staging_bytes_outstanding, 0);
+    assert_eq!(completed_snapshot.stats.staging_bytes_peak, slice_bytes);
+    assert_eq!(completed_snapshot.stats.cancellation_requests, 1);
+    assert_eq!(completed_snapshot.stats.cancellation_unsupported, 1);
+    assert_eq!(completed_snapshot.stats.admission_rejections, 0);
+    assert_eq!(completed_snapshot.stats.completed_resource_registrations, 1);
+    assert_eq!(completed_snapshot.failed_closed_reason, None);
+    assert!(completed_snapshot.pending.is_empty());
+    assert_eq!(completed_snapshot.history.len(), 1);
+    let report = completed_snapshot.history[0].clone();
+    assert_eq!(report.policy_job_id, 1);
+    assert_eq!(
+        report.state,
+        ramforge_runtime::CudaAsyncExpertTransferState::Completed
+    );
+    assert_eq!(report.resource_id, pending_report.resource_id);
+    assert_eq!(report.tensor_name, tensor.name);
+    assert_eq!(report.layer, layer);
+    assert_eq!(report.expert, 0);
+    assert_eq!(report.byte_size, slice_bytes);
+    assert_eq!(report.submitted_bytes, slice_bytes);
+    assert_eq!(report.completed_bytes, slice_bytes);
+    assert_eq!(report.failed_bytes, 0);
+    assert_eq!(report.unknown_bytes, 0);
+    assert_eq!(report.inflight_bytes, 0);
+    assert!(report.provider_retentions_released);
+    assert!(!report.provider_source_retained);
+    assert!(!report.provider_destination_retained);
+    assert!(report.staging_released);
+    assert!(report.device_budget_committed);
+    assert_eq!(report.failure, None);
+    let terminal_ns = report.terminal_ns.expect("terminal timestamp");
+    assert!(terminal_ns >= report.submitted_ns);
+    assert_eq!(
+        completed_snapshot.provider_accounting.submitted_operations
+            - baseline_accounting.submitted_operations,
+        1
+    );
+    assert_eq!(
+        completed_snapshot.provider_accounting.submitted_bytes
+            - baseline_accounting.submitted_bytes,
+        slice_bytes
+    );
+    assert_eq!(
+        completed_snapshot.provider_accounting.completed_operations
+            - baseline_accounting.completed_operations,
+        1
+    );
+    assert_eq!(
+        completed_snapshot.provider_accounting.completed_bytes
+            - baseline_accounting.completed_bytes,
+        slice_bytes
+    );
+    assert_eq!(
+        completed_snapshot.provider_accounting.inflight_operations,
+        baseline_accounting.inflight_operations
+    );
+    assert_eq!(
+        completed_snapshot.provider_accounting.failed_operations,
+        baseline_accounting.failed_operations
+    );
+    assert_eq!(
+        completed_snapshot.provider_accounting.unknown_bytes,
+        baseline_accounting.unknown_bytes
+    );
+    assert_eq!(completed_snapshot.device_budget.used_bytes, slice_bytes);
+    assert_eq!(completed_snapshot.device_budget.reservation_count, 1);
+    assert_eq!(completed_snapshot.device_budget.committed_count, 1);
+    assert!(
+        budget
+            .verify_accounting()
+            .expect("async budget accounting")
+            .ok
+    );
+
+    // Successful async upload is registered as ordinary native external expert
+    // state with no copy at registration/binding time.
+    let registered = manager
+        .snapshot(Some(&session))
+        .expect("snapshot after async registration");
+    assert_eq!(registered.resources.len(), 1);
+    let resource = &registered.resources[0];
+    assert_eq!(resource.resource_id, report.resource_id);
+    assert_eq!(resource.resource_generation, report.resource_generation);
+    assert_eq!(resource.state, "registered");
+    assert!(!resource.bound);
+    assert_eq!(resource.placement.as_deref(), Some("external_device"));
+    assert!(resource.direct_pointer_binding_verified);
+    assert_eq!(resource.copied_bytes, 0);
+    assert_eq!(registered.stats.resources_registered_total, 1);
+    let native = registered.native_state.as_ref().expect("native state");
+    assert_eq!(native.live_resources, 1);
+    assert_eq!(native.bound_resources, 0);
+    assert_eq!(native.copied_bytes, 0);
+
+    let bind = manager
+        .bind_expert_group(&mut session, &tensor.name, &[0], None)
+        .expect("bind asynchronously uploaded expert");
+    assert_eq!(bind.bound_count, 1);
+    assert!(bind.bound_experts.contains(&0));
+    assert_eq!(bind.copied_bytes, 0);
+    let streamed_logits = decode(&mut session);
+    let parity_diff = max_abs_diff(&streamed_logits, &normal_logits);
+    assert!(
+        parity_diff <= LOGIT_PARITY_GPU_TOLERANCE,
+        "async uploaded external expert logits differ from normal GPU baseline: {parity_diff}"
+    );
+    assert_eq!(argmax(&streamed_logits), normal_argmax);
+    session.synchronize();
+
+    let cleanup = manager.cleanup(&mut session).expect("async cleanup");
+    assert!(cleanup.complete, "cleanup incomplete: {:?}", cleanup.errors);
+    assert_eq!(cleanup.resources_remaining, 0);
+    assert_eq!(cleanup.bound_tensors_remaining, 0);
+    assert_eq!(cleanup.pending_releases_remaining, 0);
+    assert_eq!(cleanup.budget_after.used_bytes, 0);
+    assert_eq!(cleanup.budget_after.reservation_count, 0);
+    assert!(
+        budget
+            .verify_accounting()
+            .expect("cleanup budget accounting")
+            .ok
+    );
+    let final_async = manager
+        .async_transfer_snapshot()
+        .expect("final async snapshot");
+    assert_eq!(final_async.stats.completed_jobs, 1);
+    assert_eq!(final_async.stats.pending_jobs, 0);
+    assert_eq!(final_async.stats.history_entries, 1);
+    assert!(final_async.pending.is_empty());
+    assert_eq!(final_async.history.len(), 1);
+    assert_eq!(final_async.device_budget.used_bytes, 0);
+    assert_eq!(
+        final_async.provider_accounting.inflight_operations,
+        baseline_accounting.inflight_operations
+    );
+    let final_native = manager
+        .snapshot(Some(&session))
+        .expect("final native snapshot");
+    assert!(final_native.resources.is_empty());
+    assert_eq!(final_native.budget.used_bytes, 0);
+    assert_eq!(final_native.native_state.expect("native").live_resources, 0);
+    drop(session);
+    drop(runtime);
+
+    eprintln!(
+        "{}",
+        serde_json::to_string(&serde_json::json!({
+            "schema": "ramforge.fc_async_02.rtx3050.lifecycle.v1",
+            "model_architecture": gpu_model.metadata().description,
+            "tensor": tensor.name,
+            "expert": 0,
+            "slice_bytes": slice_bytes,
+            "policy_job_id": report.policy_job_id,
+            "provider_runtime_epoch": report.provider_runtime_epoch,
+            "provider_job_id": report.provider_job_id,
+            "provider_job_generation": report.provider_job_generation,
+            "provider_contract_version": report.provider_contract_version,
+            "provider_stream_id": report.provider_stream_id,
+            "provider_completion_event_id": report.provider_completion_event_id,
+            "submitted_ns": report.submitted_ns,
+            "terminal_ns": report.terminal_ns,
+            "completed_bytes": report.completed_bytes,
+            "parity_gpu_max_logit_diff": parity_diff,
+            "token_argmax": normal_argmax,
+            "cleanup_complete": cleanup.complete,
+            "elapsed_ms": started.elapsed().as_millis() as u64,
+            "notes": [
+                "FC-ASYNC-02 RAMforge async H2D expert-upload lifecycle on RTX 3050 tiny-qwen2moe F32 fixture",
+                "one runtime/device/owner thread; provider-owned stream/fence; explicit native retention and completion-time accounting",
+                "no in-flight cancellation (request is explicitly unsupported and leaves state unchanged)",
+                "no pipeline overlap/scheduler/performance claim; manual validation NOT TESTED"
+            ]
+        }))
+        .expect("serialize async evidence")
+    );
+}
+
+#[test]
+#[ignore = "requires FORGE_TINY_QWEN2MOE=<tiny-qwen2moe GGUF>, CUDA R12.3 native build and RTX 3050"]
+fn cuda_async_expert_transfer_admission_and_budget_rejections() {
+    let Some(path) = std::env::var_os("FORGE_TINY_QWEN2MOE").map(PathBuf::from) else {
+        eprintln!("SKIP: FORGE_TINY_QWEN2MOE not set");
+        return;
+    };
+    if !path.is_file() {
+        eprintln!("SKIP: FORGE_TINY_QWEN2MOE fixture missing");
+        return;
+    }
+    forge_core::model::set_log_quiet(true);
+    let started = Instant::now();
+    let runtime = R12GpuRuntime::open(Some("cuda:0")).expect("R12 GPU runtime");
+    let (gpu_model, _selection) = load_gpu_model(&path, &runtime);
+    let mut session = gpu_model
+        .open_context(context_options())
+        .expect("streaming GPU context");
+    let tensor = gpu_model
+        .expert_tensors()
+        .expect("expert tensors")
+        .into_iter()
+        .find(|tensor| {
+            tensor.kind == forge_core::ExpertTensorKind::Routed
+                && tensor.layer.is_some()
+                && tensor.n_expert > 1
+        })
+        .expect("routed expert tensor");
+    let layer = tensor.layer.expect("routed tensor layer");
+    let dtype = forge_core::DType::from_ggml(tensor.tensor_type).expect("dtype");
+    assert_eq!(dtype, forge_core::DType::F32);
+    let shape = [tensor.ne[0] as usize, tensor.ne[1] as usize];
+    let slice_bytes_usize = tensor.slice_bytes as usize;
+    let slice_bytes = slice_bytes_usize as u64;
+    let mut slice0 = vec![0u8; slice_bytes_usize];
+    let mut slice1 = vec![0u8; slice_bytes_usize];
+    gpu_model
+        .read_tensor_bytes(&tensor.name, 0, &mut slice0)
+        .expect("read expert 0 slice");
+    gpu_model
+        .read_tensor_bytes(&tensor.name, slice_bytes, &mut slice1)
+        .expect("read expert 1 slice");
+
+    // Exact one-slice device budget. Admission-limit and staging-limit checks
+    // must reject before touching the budget; the third request reaches budget
+    // reservation and is rejected there.
+    let budget = Arc::new(
+        DeviceMemoryBudget::new(
+            format!(
+                "cuda:{} {}",
+                runtime.device().ordinal,
+                runtime.device().name
+            ),
+            slice_bytes,
+            0,
+        )
+        .expect("device budget"),
+    );
+    let mut manager = CudaExternalExpertManager::from_r12_runtime(&runtime, Arc::clone(&budget));
+    manager
+        .open_on_session(&mut session)
+        .expect("open R12.3 model GPU expert streaming");
+    manager
+        .configure_async_expert_transfer_limits(1, slice_bytes.saturating_mul(4))
+        .expect("configure pending limit");
+    let invalid_limit = manager.configure_async_expert_transfer_limits(0, slice_bytes);
+    assert!(matches!(
+        invalid_limit,
+        Err(CudaExternalExpertError::InvalidConfiguration(_))
+    ));
+    let invalid_staging_limit = manager.configure_async_expert_transfer_limits(1, 0);
+    assert!(matches!(
+        invalid_staging_limit,
+        Err(CudaExternalExpertError::InvalidConfiguration(_))
+    ));
+
+    let first = manager
+        .begin_async_register_expert_slice(CudaExternalExpertSlice {
+            tensor_name: &tensor.name,
+            layer,
+            expert: 0,
+            n_expert: tensor.n_expert,
+            dtype,
+            shape,
+            bytes: &slice0,
+        })
+        .expect("first async admission");
+    assert_eq!(first.pending_jobs, 1);
+    assert_eq!(first.device_budget_used_bytes, slice_bytes);
+
+    let pending_limit = manager.begin_async_register_expert_slice(CudaExternalExpertSlice {
+        tensor_name: &tensor.name,
+        layer,
+        expert: 1,
+        n_expert: tensor.n_expert,
+        dtype,
+        shape,
+        bytes: &slice1,
+    });
+    assert!(matches!(
+        pending_limit,
+        Err(CudaExternalExpertError::Busy(_))
+    ));
+    let after_pending_limit = manager
+        .async_transfer_snapshot()
+        .expect("snapshot after pending-limit rejection");
+    assert_eq!(after_pending_limit.stats.admission_rejections, 1);
+    assert_eq!(after_pending_limit.stats.staging_admission_rejections, 0);
+    assert_eq!(after_pending_limit.stats.device_budget_rejections, 0);
+    assert_eq!(after_pending_limit.stats.pending_jobs, 1);
+    assert_eq!(
+        after_pending_limit.stats.staging_bytes_outstanding,
+        slice_bytes
+    );
+    assert_eq!(after_pending_limit.device_budget.used_bytes, slice_bytes);
+    assert_eq!(after_pending_limit.device_budget.reservation_count, 1);
+
+    manager
+        .configure_async_expert_transfer_limits(4, slice_bytes)
+        .expect("configure exact staging limit");
+    let staging_limit = manager.begin_async_register_expert_slice(CudaExternalExpertSlice {
+        tensor_name: &tensor.name,
+        layer,
+        expert: 1,
+        n_expert: tensor.n_expert,
+        dtype,
+        shape,
+        bytes: &slice1,
+    });
+    assert!(matches!(
+        staging_limit,
+        Err(CudaExternalExpertError::Busy(_))
+    ));
+    let after_staging_limit = manager
+        .async_transfer_snapshot()
+        .expect("snapshot after staging-limit rejection");
+    assert_eq!(after_staging_limit.stats.admission_rejections, 2);
+    assert_eq!(after_staging_limit.stats.staging_admission_rejections, 1);
+    assert_eq!(after_staging_limit.stats.device_budget_rejections, 0);
+    assert_eq!(after_staging_limit.stats.pending_jobs, 1);
+    assert_eq!(after_staging_limit.device_budget.used_bytes, slice_bytes);
+
+    manager
+        .configure_async_expert_transfer_limits(4, slice_bytes.saturating_mul(4))
+        .expect("configure generous staging limit");
+    let budget_limit = manager.begin_async_register_expert_slice(CudaExternalExpertSlice {
+        tensor_name: &tensor.name,
+        layer,
+        expert: 1,
+        n_expert: tensor.n_expert,
+        dtype,
+        shape,
+        bytes: &slice1,
+    });
+    assert!(matches!(
+        budget_limit,
+        Err(CudaExternalExpertError::Budget(_))
+    ));
+    let after_budget_limit = manager
+        .async_transfer_snapshot()
+        .expect("snapshot after budget rejection");
+    assert_eq!(after_budget_limit.stats.admission_rejections, 2);
+    assert_eq!(after_budget_limit.stats.staging_admission_rejections, 1);
+    assert_eq!(after_budget_limit.stats.device_budget_rejections, 1);
+    assert_eq!(after_budget_limit.stats.submitted_jobs, 1);
+    assert_eq!(after_budget_limit.stats.submitted_bytes, slice_bytes);
+    assert_eq!(after_budget_limit.stats.pending_jobs, 1);
+    assert_eq!(
+        after_budget_limit.stats.staging_bytes_outstanding,
+        slice_bytes
+    );
+    assert_eq!(after_budget_limit.pending.len(), 1);
+    assert_eq!(after_budget_limit.pending[0].policy_job_id, 1);
+    assert_eq!(after_budget_limit.device_budget.used_bytes, slice_bytes);
+    assert_eq!(after_budget_limit.device_budget.reservation_count, 1);
+    assert_eq!(after_budget_limit.device_budget.allocation_count, 1);
+    assert_eq!(after_budget_limit.device_budget.rejection_count, 1);
+    assert!(
+        budget
+            .verify_accounting()
+            .expect("rejected admission budget accounting")
+            .ok
+    );
+    let stats = manager.stats();
+    assert_eq!(stats.budget_rejections, 1);
+    assert_eq!(stats.resources_registered_total, 0);
+
+    let drain = manager
+        .wait_async_expert_transfers(&mut session, Duration::from_secs(10))
+        .expect("wait first async upload");
+    assert_eq!(drain.pending_jobs, 0);
+    assert_eq!(drain.completed_now, 1);
+    assert_eq!(drain.failed_now, 0);
+    assert!(!drain.failed_closed);
+    assert_eq!(drain.staging_bytes_outstanding, 0);
+    assert_eq!(drain.device_budget_used_bytes, slice_bytes);
+    let cleanup = manager
+        .cleanup(&mut session)
+        .expect("cleanup after rejected admissions");
+    assert!(cleanup.complete, "cleanup incomplete: {:?}", cleanup.errors);
+    assert_eq!(cleanup.resources_remaining, 0);
+    assert_eq!(cleanup.budget_after.used_bytes, 0);
+    assert_eq!(cleanup.budget_after.reservation_count, 0);
+    assert!(
+        budget
+            .verify_accounting()
+            .expect("cleanup budget accounting")
+            .ok
+    );
+    drop(session);
+    drop(runtime);
+
+    eprintln!(
+        "{}",
+        serde_json::to_string(&serde_json::json!({
+            "schema": "ramforge.fc_async_02.rtx3050.admission_rejections.v1",
+            "slice_bytes": slice_bytes,
+            "pending_limit_rejections": 1,
+            "staging_limit_rejections": 1,
+            "device_budget_rejections": 1,
+            "budget_after_rejections": slice_bytes,
+            "first_job_completed": true,
+            "cleanup_complete": true,
+            "budget_after_cleanup": cleanup.budget_after.used_bytes,
+            "elapsed_ms": started.elapsed().as_millis() as u64,
+            "notes": [
+                "RAMforge-owned bounded pending/staging/device-budget admission policy over forgeCORE async H2D transfer contract",
+                "rejections leave the surviving admitted job and budget accounting intact",
+                "manual validation NOT TESTED"
+            ]
+        }))
+        .expect("serialize admission evidence")
     );
 }

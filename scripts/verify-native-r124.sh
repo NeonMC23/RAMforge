@@ -1,8 +1,8 @@
 #!/usr/bin/env sh
 # Verify that a native llama.cpp/ggml tree matches the pinned forgeCORE
 # 14-patch / 30-file build required by RAMforge's forge-core dependency
-# (public forgeCORE revision 8fe14e3df04bad9f980c8dba09a14942056d211e;
-# N2.3 manifest SHA-256 65a4b14b9f19a8d78c9ff7626b78e3a2b7c46a3951ef2dd62157585f11f0c02c).
+# (public forgeCORE revision 692d6003f1ef6461106a968399090fa7bff758fb;
+# forgeCORE 14-patch/30-file manifest SHA-256 c6a3ac772b6828d941c0095bb9c30700a15397338966987d911af40b3866aa9c).
 # The file name is retained for compatibility with existing evidence scripts.
 #
 # This script intentionally does not modify the native tree. It verifies:
@@ -25,7 +25,7 @@
 set -eu
 
 ROOT=""
-EXPECTED_SHA="a4f1e49c8ae743b3af4858adf26ac6c91f3bce512615b5d19cd57e6e9777ed9a"
+EXPECTED_SHA="a64c20eb71d93dd57a819c28012ffc70cf1105bf2b6dbcda8703fa705a07676f"
 SKIP_CUDA=0
 
 usage() {
@@ -71,7 +71,7 @@ if [ ! -d "$ROOT/src/.git" ]; then
 fi
 
 EXPECTED_PIN="517de4be6d22b2a9d6612a384d8d4520ba519cd5"
-EXPECTED_PATCH_0014_SHA="7e4f4480c9465281f1cf645373ca163df771eb4d7dc0af2c5a935dd24f8ef86f"
+EXPECTED_PATCH_0014_SHA="66396433e5455f858524860b9ee643887a236533a7a7ca00475bb5bbc9bf7e5d"
 EXPECTED_CHANGED_FILES="30"
 
 actual_pin="$(git -C "$ROOT/src" rev-parse HEAD)"
@@ -106,10 +106,10 @@ check_sha() {
 }
 
 check_sha "ggml/include/ggml-cuda.h" "1b6ba110a89def673e2f7053d5828e012ee544e49048116b079debb725392301"
-check_sha "ggml/src/ggml-cuda/ggml-cuda.cu" "88fe865678fecc3aa5e7707b4d4e862c33c62cd8917a289cb8c02b6f49c40af2"
+check_sha "ggml/src/ggml-cuda/ggml-cuda.cu" "364cb4f63945a7dbbd745fed4b6ba46510f7d1565ff893f60f3ab38c82778e82"
 check_sha "include/llama.h" "5b72a91c382b93ebc655abe642415517add79385fdd74e9dd8f8c30617fcc714"
-check_sha "src/llama-context.cpp" "5ee7f9c77edeed3d2d7c76e7b8be5ecb61f7917cc599a93134747b6d3c98589e"
-check_sha "src/llama-kv-cache.cpp" "19d87fce74713b1915a603d56e1d340109b404027af18fa0360ebc156325b5bc"
+check_sha "src/llama-context.cpp" "210707682e389e55701f4dc933f143e606a4b898b3807e0662c51dc03c020a79"
+check_sha "src/llama-kv-cache.cpp" "c5b31f0cd049fa8839323c87c3868f0761f8867d8a3dcdcee0de8d841ba11426"
 
 for lib in "$ROOT/build/bin/libllama.so.1.2.0" "$ROOT/build/bin/libggml.so.1.3.0" "$ROOT/build/bin/libggml-base.so.1.3.0" "$ROOT/build/bin/libggml-cpu.so.1.3.0"; do
     if [ ! -f "$lib" ]; then

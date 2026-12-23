@@ -13,16 +13,27 @@
 //! hardware proof for R12.3 is F32 routed experts on the tiny-qwen2moe
 //! fixture, so this bounded manager rejects non-F32 expert slices rather than
 //! claiming untested quantized/F16/BF16 CUDA expert support.
+//!
+//! FC-ASYNC-02 adds a narrow asynchronous H2D upload consumer on top of the
+//! pinned forgeCORE `GpuExpertTransferJob` contract (version 1). RAMforge owns
+//! bounded pending/staging admission, device-budget charging, policy job ids,
+//! pinned-staging ownership, completion polling/registration orchestration and
+//! fail-closed retention; forgeCORE owns provider job identity, explicit native
+//! retention, stream/fence completion proof, shutdown gating and completion-time
+//! transfer accounting. Only already-registered resources can be bound; the
+//! upload is not automatically published, and this module makes no scheduler,
+//! prefetch, overlap, in-flight cancellation or performance claim.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use forge_core::{
-    DType, GpuBuffer, GpuDeviceId, GpuError, GpuExpertBufferDescriptor, GpuMemoryAccess,
-    GpuRuntime, GpuStreamKind, GpuTransferRequest, NativeStreamingObservation,
+    DType, GpuBuffer, GpuDeviceId, GpuError, GpuExpertBufferDescriptor, GpuExpertTransferJob,
+    GpuExpertTransferSnapshot, GpuExpertTransferState, GpuMemoryAccess, GpuRuntime, GpuStreamKind,
+    GpuTransferAccounting, GpuTransferRequest, NativeStreamingObservation,
     NativeStreamingPlacement, NativeStreamingReleaseCompletion, NativeStreamingReleaseState,
-    NativeStreamingResourceRef, NativeStreamingState,
+    NativeStreamingResourceRef, NativeStreamingState, GPU_EXPERT_TRANSFER_CONTRACT_VERSION,
 };
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -32,6 +43,15 @@ use crate::forgecore::{ForgeCoreAdapterError, ForgeCoreSession};
 use crate::gpu_runtime::{GpuDeviceSnapshot, R12GpuRuntime};
 
 pub const CUDA_EXTERNAL_EXPERT_SCHEMA_VERSION: u32 = 1;
+
+/// Version of the RAMforge async expert-transfer consumer contract.
+pub const CUDA_ASYNC_EXPERT_TRANSFER_SCHEMA_VERSION: u32 = 1;
+/// Default bounded number of unresolved async expert-upload jobs per manager.
+pub const DEFAULT_MAX_ASYNC_EXPERT_TRANSFERS: usize = 16;
+/// Default bounded host staging bytes owned by async expert-upload jobs.
+pub const DEFAULT_MAX_ASYNC_EXPERT_STAGING_BYTES: u64 = 64 * 1024 * 1024;
+/// Bounded RAMforge terminal async upload metadata history.
+pub const MAX_ASYNC_EXPERT_TRANSFER_HISTORY: usize = 64;
 
 #[derive(Debug, Error)]
 pub enum CudaExternalExpertError {
@@ -57,6 +77,8 @@ pub enum CudaExternalExpertError {
     CleanupIncomplete(String),
     #[error("CUDA external expert pending release timeout: {0}")]
     PendingReleaseTimeout(String),
+    #[error("CUDA external expert admission rejected: {0}")]
+    Busy(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -259,6 +281,247 @@ pub struct CudaExternalExpertSnapshot {
     pub native_state: Option<CudaExternalExpertNativeStateSnapshot>,
 }
 
+/// Provider/caller-visible state of one RAMforge async expert-upload job.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CudaAsyncExpertTransferState {
+    Pending,
+    Completed,
+    FailedRetained,
+}
+
+impl CudaAsyncExpertTransferState {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Completed => "completed",
+            Self::FailedRetained => "failed_retained",
+        }
+    }
+}
+
+/// Stable RAMforge snapshot of one async expert-upload job, including exact
+/// provider identity and provider completion-time accounting facts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CudaAsyncExpertTransferReport {
+    pub schema_version: u32,
+    pub policy_job_id: u64,
+    pub provider_runtime_epoch: u64,
+    pub provider_job_id: u64,
+    pub provider_job_generation: u64,
+    pub provider_contract_version: u32,
+    pub state: CudaAsyncExpertTransferState,
+    pub resource_id: u64,
+    pub resource_generation: u64,
+    pub tensor_name: String,
+    pub layer: u32,
+    pub expert: u32,
+    pub byte_size: u64,
+    pub provider_stream_id: u64,
+    pub provider_completion_event_id: u64,
+    pub submitted_ns: u64,
+    pub terminal_ns: Option<u64>,
+    pub submitted_bytes: u64,
+    pub completed_bytes: u64,
+    pub failed_bytes: u64,
+    pub unknown_bytes: u64,
+    pub inflight_bytes: u64,
+    pub provider_source_retained: bool,
+    pub provider_destination_retained: bool,
+    pub provider_retentions_released: bool,
+    pub staging_released: bool,
+    pub device_budget_committed: bool,
+    pub failure: Option<String>,
+}
+
+/// Submission result returned after RAMforge admission and provider job
+/// creation. The returned state is always `Pending`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CudaAsyncExpertTransferSubmission {
+    pub schema_version: u32,
+    pub policy_job_id: u64,
+    pub report: CudaAsyncExpertTransferReport,
+    pub pending_jobs: u32,
+    pub staging_bytes_outstanding: u64,
+    pub device_budget_used_bytes: u64,
+}
+
+/// Bounded RAMforge async expert-transfer policy/admission counters.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CudaAsyncExpertTransferStats {
+    pub schema_version: u32,
+    pub submitted_jobs: u64,
+    pub completed_jobs: u64,
+    pub failed_jobs: u64,
+    pub pending_jobs: u32,
+    pub retained_failed_jobs: u64,
+    pub submitted_bytes: u64,
+    pub completed_bytes: u64,
+    pub failed_bytes: u64,
+    pub unknown_bytes: u64,
+    pub staging_bytes_outstanding: u64,
+    pub staging_bytes_peak: u64,
+    pub max_staging_bytes: u64,
+    pub max_pending_jobs: usize,
+    pub cancellation_requests: u64,
+    pub cancellation_unsupported: u64,
+    pub admission_rejections: u64,
+    pub staging_admission_rejections: u64,
+    pub device_budget_rejections: u64,
+    pub completed_resource_registrations: u64,
+    pub history_entries: usize,
+    pub history_capacity: usize,
+    pub history_evictions: u64,
+    pub last_error: Option<String>,
+}
+
+/// Non-blocking drain/poll result for RAMforge async expert uploads.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CudaAsyncExpertTransferDrainReport {
+    pub schema_version: u32,
+    pub pending_jobs: u32,
+    pub completed_now: u32,
+    pub failed_now: u32,
+    pub timed_out: bool,
+    pub failed_closed: bool,
+    pub staging_bytes_outstanding: u64,
+    pub device_budget_used_bytes: u64,
+    pub history_entries: usize,
+    pub history_evictions: u64,
+    pub last_error: Option<String>,
+}
+
+/// RAMforge cancellation request result. Current provider CUDA copies have no
+/// in-flight cancellation: pending jobs stay pending/retained and unchanged.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CudaAsyncExpertCancellationReport {
+    pub schema_version: u32,
+    pub policy_job_id: u64,
+    pub provider_runtime_epoch: u64,
+    pub provider_job_id: u64,
+    pub provider_job_generation: u64,
+    pub state: CudaAsyncExpertTransferState,
+    pub in_flight_cancellation_supported: bool,
+    pub state_unchanged: bool,
+    pub staging_bytes_outstanding: u64,
+    pub device_budget_used_bytes: u64,
+}
+
+/// Serializable mirror of provider completion-time transfer accounting.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CudaAsyncProviderAccountingSnapshot {
+    pub submitted_operations: u64,
+    pub submitted_bytes: u64,
+    pub completed_operations: u64,
+    pub completed_bytes: u64,
+    pub failed_operations: u64,
+    pub failed_bytes: u64,
+    pub unknown_bytes: u64,
+    pub inflight_operations: u64,
+    pub quarantined_operations: u64,
+}
+
+impl From<GpuTransferAccounting> for CudaAsyncProviderAccountingSnapshot {
+    fn from(value: GpuTransferAccounting) -> Self {
+        Self {
+            submitted_operations: value.submitted_operations,
+            submitted_bytes: value.submitted_bytes,
+            completed_operations: value.completed_operations,
+            completed_bytes: value.completed_bytes,
+            failed_operations: value.failed_operations,
+            failed_bytes: value.failed_bytes,
+            unknown_bytes: value.unknown_bytes,
+            inflight_operations: value.inflight_operations,
+            quarantined_operations: value.quarantined_operations,
+        }
+    }
+}
+
+/// Bounded snapshot of RAMforge async expert-transfer policy state plus the
+/// provider accounting facts consumed from the pinned forgeCORE runtime.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CudaAsyncExpertTransferSnapshot {
+    pub schema_version: u32,
+    pub stats: CudaAsyncExpertTransferStats,
+    pub pending: Vec<CudaAsyncExpertTransferReport>,
+    pub history: Vec<CudaAsyncExpertTransferReport>,
+    pub failed_closed_reason: Option<String>,
+    pub provider_accounting: CudaAsyncProviderAccountingSnapshot,
+    pub device_budget: DeviceBudgetSnapshot,
+}
+
+struct PendingAsyncExpertUpload {
+    policy_job_id: u64,
+    provider_job: GpuExpertTransferJob,
+    source: Option<GpuBuffer>,
+    owner: Option<GpuBuffer>,
+    reservation_id: u64,
+    resource_id: u64,
+    resource_generation: u64,
+    tensor_name: String,
+    layer: u32,
+    expert: u32,
+    n_expert: u32,
+    dtype: DType,
+    shape: [usize; 2],
+    byte_size: u64,
+}
+
+struct AsyncReportFields<'a> {
+    policy_job_id: u64,
+    resource_id: u64,
+    resource_generation: u64,
+    tensor_name: &'a str,
+    layer: u32,
+    expert: u32,
+    staging_released: bool,
+    device_budget_committed: bool,
+}
+
+fn async_report_from_provider(
+    fields: AsyncReportFields<'_>,
+    snapshot: &GpuExpertTransferSnapshot,
+) -> CudaAsyncExpertTransferReport {
+    let state = match snapshot.state {
+        GpuExpertTransferState::Pending => CudaAsyncExpertTransferState::Pending,
+        GpuExpertTransferState::Completed => CudaAsyncExpertTransferState::Completed,
+        GpuExpertTransferState::FailedRetained => CudaAsyncExpertTransferState::FailedRetained,
+    };
+    CudaAsyncExpertTransferReport {
+        schema_version: CUDA_ASYNC_EXPERT_TRANSFER_SCHEMA_VERSION,
+        policy_job_id: fields.policy_job_id,
+        provider_runtime_epoch: snapshot.job_id.runtime_epoch,
+        provider_job_id: snapshot.job_id.job_id,
+        provider_job_generation: snapshot.job_id.job_generation,
+        provider_contract_version: snapshot.contract_version,
+        state,
+        resource_id: fields.resource_id,
+        resource_generation: fields.resource_generation,
+        tensor_name: fields.tensor_name.to_string(),
+        layer: fields.layer,
+        expert: fields.expert,
+        byte_size: snapshot.byte_length,
+        provider_stream_id: snapshot.stream_id,
+        provider_completion_event_id: snapshot.completion_event_id,
+        submitted_ns: snapshot.submitted_ns,
+        terminal_ns: snapshot.terminal_ns,
+        submitted_bytes: snapshot.submitted_bytes,
+        completed_bytes: snapshot.completed_bytes,
+        failed_bytes: snapshot.failed_bytes,
+        unknown_bytes: snapshot.unknown_bytes,
+        inflight_bytes: snapshot.inflight_bytes,
+        provider_source_retained: snapshot.source_retained,
+        provider_destination_retained: snapshot.destination_retained,
+        provider_retentions_released: snapshot.retentions_released,
+        staging_released: fields.staging_released,
+        device_budget_committed: fields.device_budget_committed,
+        failure: snapshot
+            .failure
+            .as_ref()
+            .map(|failure| failure.message.clone()),
+    }
+}
+
 struct RegisteredCudaExpert {
     resource_id: u64,
     resource_generation: u64,
@@ -297,6 +560,14 @@ pub struct CudaExternalExpertManager {
     next_resource_id: u64,
     opened: bool,
     stats: CudaExternalExpertStats,
+    async_jobs: Vec<PendingAsyncExpertUpload>,
+    async_history: VecDeque<CudaAsyncExpertTransferReport>,
+    async_history_evicted: u64,
+    next_async_job_id: u64,
+    max_async_jobs: usize,
+    max_async_staging_bytes: u64,
+    async_failed_closed: Option<String>,
+    async_stats: CudaAsyncExpertTransferStats,
 }
 
 fn expected_f32_slice_bytes(shape: [usize; 2]) -> Option<u64> {
@@ -372,6 +643,39 @@ impl CudaExternalExpertManager {
             next_resource_id: 1,
             opened: false,
             stats: CudaExternalExpertStats::default(),
+            async_jobs: Vec::new(),
+            async_history: VecDeque::with_capacity(MAX_ASYNC_EXPERT_TRANSFER_HISTORY),
+            async_history_evicted: 0,
+            next_async_job_id: 1,
+            max_async_jobs: DEFAULT_MAX_ASYNC_EXPERT_TRANSFERS,
+            max_async_staging_bytes: DEFAULT_MAX_ASYNC_EXPERT_STAGING_BYTES,
+            async_failed_closed: None,
+            async_stats: CudaAsyncExpertTransferStats {
+                schema_version: CUDA_ASYNC_EXPERT_TRANSFER_SCHEMA_VERSION,
+                submitted_jobs: 0,
+                completed_jobs: 0,
+                failed_jobs: 0,
+                pending_jobs: 0,
+                retained_failed_jobs: 0,
+                submitted_bytes: 0,
+                completed_bytes: 0,
+                failed_bytes: 0,
+                unknown_bytes: 0,
+                staging_bytes_outstanding: 0,
+                staging_bytes_peak: 0,
+                max_staging_bytes: DEFAULT_MAX_ASYNC_EXPERT_STAGING_BYTES,
+                max_pending_jobs: DEFAULT_MAX_ASYNC_EXPERT_TRANSFERS,
+                cancellation_requests: 0,
+                cancellation_unsupported: 0,
+                admission_rejections: 0,
+                staging_admission_rejections: 0,
+                device_budget_rejections: 0,
+                completed_resource_registrations: 0,
+                history_entries: 0,
+                history_capacity: MAX_ASYNC_EXPERT_TRANSFER_HISTORY,
+                history_evictions: 0,
+                last_error: None,
+            },
         }
     }
 
@@ -410,11 +714,10 @@ impl CudaExternalExpertManager {
         Ok(())
     }
 
-    pub fn register_expert_slice(
-        &mut self,
-        session: &mut ForgeCoreSession,
+    fn validate_slice_request(
+        &self,
         request: CudaExternalExpertSlice<'_>,
-    ) -> Result<CudaExternalExpertRegistrationReport, CudaExternalExpertError> {
+    ) -> Result<u64, CudaExternalExpertError> {
         if !self.opened {
             return Err(CudaExternalExpertError::InvalidState(
                 "call open_on_session before registering external expert slices".to_string(),
@@ -475,6 +778,16 @@ impl CudaExternalExpertManager {
                 existing.state.label()
             )));
         }
+        if let Some(pending) = self
+            .async_jobs
+            .iter()
+            .find(|job| job.tensor_name == request.tensor_name && job.expert == request.expert)
+        {
+            return Err(CudaExternalExpertError::Duplicate(format!(
+                "tensor {} expert {} already has pending async upload job {}",
+                request.tensor_name, request.expert, pending.policy_job_id
+            )));
+        }
         // All slices of one routed tensor must agree on metadata.
         if let Some(existing) = self
             .resources
@@ -493,6 +806,32 @@ impl CudaExternalExpertManager {
                 )));
             }
         }
+        if let Some(pending) = self
+            .async_jobs
+            .iter()
+            .find(|job| job.tensor_name == request.tensor_name)
+        {
+            if pending.layer != request.layer
+                || pending.n_expert != request.n_expert
+                || pending.dtype != request.dtype
+                || pending.shape != request.shape
+                || pending.byte_size != expected_bytes
+            {
+                return Err(CudaExternalExpertError::InvalidConfiguration(format!(
+                    "external expert tensor '{}' metadata mismatch against pending async job {}",
+                    request.tensor_name, pending.policy_job_id
+                )));
+            }
+        }
+        Ok(expected_bytes)
+    }
+
+    pub fn register_expert_slice(
+        &mut self,
+        session: &mut ForgeCoreSession,
+        request: CudaExternalExpertSlice<'_>,
+    ) -> Result<CudaExternalExpertRegistrationReport, CudaExternalExpertError> {
+        let expected_bytes = self.validate_slice_request(request)?;
         let resource_id = self.next_resource_id;
         self.next_resource_id = self.next_resource_id.checked_add(1).ok_or_else(|| {
             CudaExternalExpertError::InvalidState(
@@ -636,6 +975,677 @@ impl CudaExternalExpertManager {
             direct_pointer_binding_verified: observation.direct_pointer_binding_verified,
             copied_bytes: observation.copied_bytes,
             budget_used_bytes,
+        })
+    }
+
+    /// Configure RAMforge-owned admission limits for asynchronous expert
+    /// uploads. Limits are policy, not provider ownership: forgeCORE still
+    /// enforces resource/operation validity and retention.
+    pub fn configure_async_expert_transfer_limits(
+        &mut self,
+        max_pending_jobs: usize,
+        max_staging_bytes: u64,
+    ) -> Result<(), CudaExternalExpertError> {
+        if max_pending_jobs == 0 || max_pending_jobs > 1024 {
+            return Err(CudaExternalExpertError::InvalidConfiguration(
+                "async expert transfer max_pending_jobs must be in 1..=1024".to_string(),
+            ));
+        }
+        if max_staging_bytes == 0 {
+            return Err(CudaExternalExpertError::InvalidConfiguration(
+                "async expert transfer max_staging_bytes must be non-zero".to_string(),
+            ));
+        }
+        self.max_async_jobs = max_pending_jobs;
+        self.max_async_staging_bytes = max_staging_bytes;
+        self.async_stats.max_pending_jobs = max_pending_jobs;
+        self.async_stats.max_staging_bytes = max_staging_bytes;
+        Ok(())
+    }
+
+    pub fn async_expert_transfer_stats(&self) -> CudaAsyncExpertTransferStats {
+        let mut stats = self.async_stats.clone();
+        stats.pending_jobs = self.async_jobs.len() as u32;
+        stats.history_entries = self.async_history.len();
+        stats.history_capacity = MAX_ASYNC_EXPERT_TRANSFER_HISTORY;
+        stats.history_evictions = self.async_history_evicted;
+        stats
+    }
+
+    fn push_async_history(&mut self, report: CudaAsyncExpertTransferReport) {
+        if self.async_history.len() >= MAX_ASYNC_EXPERT_TRANSFER_HISTORY {
+            self.async_history.pop_front();
+            self.async_history_evicted = self.async_history_evicted.saturating_add(1);
+        }
+        self.async_history.push_back(report);
+        self.async_stats.history_entries = self.async_history.len();
+        self.async_stats.history_evictions = self.async_history_evicted;
+    }
+
+    fn record_async_failed(&mut self, report: CudaAsyncExpertTransferReport, error: String) {
+        self.async_stats.failed_jobs = self.async_stats.failed_jobs.saturating_add(1);
+        self.async_stats.failed_bytes = self
+            .async_stats
+            .failed_bytes
+            .saturating_add(report.failed_bytes);
+        self.async_stats.unknown_bytes = self
+            .async_stats
+            .unknown_bytes
+            .saturating_add(report.unknown_bytes);
+        self.async_stats.retained_failed_jobs =
+            self.async_stats.retained_failed_jobs.saturating_add(1);
+        self.async_stats.last_error = Some(error);
+        self.push_async_history(report);
+    }
+
+    /// Submit one RAMforge-admitted asynchronous upload for a routed CUDA
+    /// expert slice. RAMforge owns admission, device/host budget charging,
+    /// staging owner lifetime and policy job identity; forgeCORE owns the
+    /// provider job identity, pin-host/device retention, stream/fence,
+    /// completion proof and provider accounting.
+    pub fn begin_async_register_expert_slice(
+        &mut self,
+        request: CudaExternalExpertSlice<'_>,
+    ) -> Result<CudaAsyncExpertTransferSubmission, CudaExternalExpertError> {
+        let expected_bytes = self.validate_slice_request(request)?;
+        if let Some(reason) = &self.async_failed_closed {
+            return Err(CudaExternalExpertError::InvalidState(format!(
+                "async expert transfer manager is failed closed: {reason}"
+            )));
+        }
+        if self.async_jobs.len() >= self.max_async_jobs {
+            self.async_stats.admission_rejections =
+                self.async_stats.admission_rejections.saturating_add(1);
+            return Err(CudaExternalExpertError::Busy(format!(
+                "async expert transfer admission limit reached ({} pending jobs)",
+                self.max_async_jobs
+            )));
+        }
+        if self
+            .async_stats
+            .staging_bytes_outstanding
+            .saturating_add(expected_bytes)
+            > self.max_async_staging_bytes
+        {
+            self.async_stats.staging_admission_rejections = self
+                .async_stats
+                .staging_admission_rejections
+                .saturating_add(1);
+            self.async_stats.admission_rejections =
+                self.async_stats.admission_rejections.saturating_add(1);
+            return Err(CudaExternalExpertError::Busy(format!(
+                "async expert transfer staging budget exceeded ({} + {} > {})",
+                self.async_stats.staging_bytes_outstanding,
+                expected_bytes,
+                self.max_async_staging_bytes
+            )));
+        }
+        let policy_job_id = self.next_async_job_id;
+        self.next_async_job_id = policy_job_id.checked_add(1).ok_or_else(|| {
+            CudaExternalExpertError::InvalidState(
+                "async expert transfer policy job id overflow".to_string(),
+            )
+        })?;
+        let resource_id = self.next_resource_id;
+        self.next_resource_id = resource_id.checked_add(1).ok_or_else(|| {
+            CudaExternalExpertError::InvalidState(
+                "external expert resource id overflow".to_string(),
+            )
+        })?;
+        let resource_generation = 1u64;
+        let budget_name = format!(
+            "cuda_async_expert:gpu:{}:job:{policy_job_id}:resource:{resource_id}:{}:{}",
+            self.device_snapshot.ordinal, request.tensor_name, request.expert
+        );
+        let reservation_id = match self.budget.reserve(budget_name, expected_bytes) {
+            Ok(id) => id,
+            Err(error) => {
+                self.stats.budget_rejections = self.stats.budget_rejections.saturating_add(1);
+                self.async_stats.device_budget_rejections =
+                    self.async_stats.device_budget_rejections.saturating_add(1);
+                self.async_stats.last_error = Some(error.to_string());
+                self.stats.last_error = Some(error.to_string());
+                return Err(error.into());
+            }
+        };
+        let mut owner = match self.runtime.allocate_device(self.device, expected_bytes) {
+            Ok(owner) => owner,
+            Err(error) => {
+                let _ = self.budget.cancel_reservation(reservation_id);
+                self.async_stats.last_error = Some(error.to_string());
+                return Err(error.into());
+            }
+        };
+        if let Err(error) = self.budget.commit(reservation_id) {
+            let _ = owner.release();
+            let _ = self.budget.cancel_reservation(reservation_id);
+            self.async_stats.last_error = Some(error.to_string());
+            return Err(error.into());
+        }
+        let mut source = match self
+            .runtime
+            .allocate_host_pinned(self.device, expected_bytes)
+        {
+            Ok(source) => source,
+            Err(error) => {
+                let _ = owner.release();
+                let _ = self.budget.finalize_release(reservation_id);
+                self.async_stats.last_error = Some(error.to_string());
+                return Err(error.into());
+            }
+        };
+        if let Err(error) = source.write_host(0, request.bytes) {
+            let _ = source.release();
+            let _ = owner.release();
+            let _ = self.budget.finalize_release(reservation_id);
+            self.async_stats.last_error = Some(error.to_string());
+            return Err(error.into());
+        }
+        let provider_job =
+            match self
+                .runtime
+                .submit_expert_transfer(&source, 0, &owner, 0, expected_bytes)
+            {
+                Ok(job) => job,
+                Err(error) => {
+                    let fatal = matches!(
+                        error,
+                        GpuError::Cuda(_)
+                            | GpuError::DeviceUnavailable(_)
+                            | GpuError::DeviceNotInitialized(_)
+                            | GpuError::Internal(_)
+                    ) || forge_core::process_safety_observation().restart_required;
+                    if fatal {
+                        self.async_failed_closed = Some(error.to_string());
+                        self.async_stats.last_error = Some(error.to_string());
+                        std::mem::forget(source);
+                        std::mem::forget(owner);
+                        // Keep the committed device-budget reservation charged:
+                        // native completion/retention is unresolved.
+                    } else {
+                        let _ = source.release();
+                        let _ = owner.release();
+                        let _ = self.budget.finalize_release(reservation_id);
+                        self.async_stats.last_error = Some(error.to_string());
+                    }
+                    return Err(error.into());
+                }
+            };
+        let snapshot = provider_job.snapshot().clone();
+        if snapshot.contract_version != GPU_EXPERT_TRANSFER_CONTRACT_VERSION
+            || snapshot.byte_length != expected_bytes
+            || snapshot.submitted_bytes != expected_bytes
+            || snapshot.inflight_bytes != expected_bytes
+            || !snapshot.source_retained
+            || !snapshot.destination_retained
+            || snapshot.retentions_released
+        {
+            self.async_failed_closed = Some(format!(
+                "provider async expert transfer snapshot invariants failed for policy job {policy_job_id}: contract={} bytes={}/{} retained={}/{} released={}",
+                snapshot.contract_version,
+                snapshot.byte_length,
+                expected_bytes,
+                snapshot.source_retained,
+                snapshot.destination_retained,
+                snapshot.retentions_released
+            ));
+            self.async_stats.last_error = self.async_failed_closed.clone();
+            std::mem::forget(provider_job);
+            std::mem::forget(source);
+            std::mem::forget(owner);
+            return Err(CudaExternalExpertError::InvalidState(
+                self.async_failed_closed.clone().unwrap_or_default(),
+            ));
+        }
+        let report = async_report_from_provider(
+            AsyncReportFields {
+                policy_job_id,
+                resource_id,
+                resource_generation,
+                tensor_name: request.tensor_name,
+                layer: request.layer,
+                expert: request.expert,
+                staging_released: false,
+                device_budget_committed: true,
+            },
+            &snapshot,
+        );
+        self.async_stats.submitted_jobs = self.async_stats.submitted_jobs.saturating_add(1);
+        self.async_stats.submitted_bytes = self
+            .async_stats
+            .submitted_bytes
+            .saturating_add(expected_bytes);
+        self.async_stats.staging_bytes_outstanding = self
+            .async_stats
+            .staging_bytes_outstanding
+            .saturating_add(expected_bytes);
+        self.async_stats.staging_bytes_peak = self
+            .async_stats
+            .staging_bytes_peak
+            .max(self.async_stats.staging_bytes_outstanding);
+        self.async_stats.pending_jobs = (self.async_jobs.len() + 1) as u32;
+        self.async_stats.last_error = None;
+        self.async_jobs.push(PendingAsyncExpertUpload {
+            policy_job_id,
+            provider_job,
+            source: Some(source),
+            owner: Some(owner),
+            reservation_id,
+            resource_id,
+            resource_generation,
+            tensor_name: request.tensor_name.to_string(),
+            layer: request.layer,
+            expert: request.expert,
+            n_expert: request.n_expert,
+            dtype: request.dtype,
+            shape: request.shape,
+            byte_size: expected_bytes,
+        });
+        let budget_used_bytes = self.budget.snapshot()?.used_bytes;
+        Ok(CudaAsyncExpertTransferSubmission {
+            schema_version: CUDA_ASYNC_EXPERT_TRANSFER_SCHEMA_VERSION,
+            policy_job_id,
+            report,
+            pending_jobs: self.async_jobs.len() as u32,
+            staging_bytes_outstanding: self.async_stats.staging_bytes_outstanding,
+            device_budget_used_bytes: budget_used_bytes,
+        })
+    }
+
+    fn finish_completed_async_upload(
+        &mut self,
+        session: &mut ForgeCoreSession,
+        job: &mut PendingAsyncExpertUpload,
+    ) -> Result<CudaAsyncExpertTransferReport, CudaExternalExpertError> {
+        let snapshot = job.provider_job.snapshot().clone();
+        if snapshot.state != GpuExpertTransferState::Completed
+            || snapshot.contract_version != GPU_EXPERT_TRANSFER_CONTRACT_VERSION
+            || snapshot.byte_length != job.byte_size
+            || snapshot.completed_bytes != job.byte_size
+            || snapshot.failed_bytes != 0
+            || snapshot.unknown_bytes != 0
+            || snapshot.inflight_bytes != 0
+            || snapshot.source_retained
+            || snapshot.destination_retained
+            || !snapshot.retentions_released
+            || snapshot.terminal_ns.is_none()
+        {
+            return Err(CudaExternalExpertError::InvalidState(format!(
+                "provider job for policy job {} is not in a valid completed state",
+                job.policy_job_id
+            )));
+        }
+        if let Some(mut source) = job.source.take() {
+            if let Err(error) = source.release() {
+                job.source = Some(source);
+                return Err(error.into());
+            }
+            self.async_stats.staging_bytes_outstanding = self
+                .async_stats
+                .staging_bytes_outstanding
+                .saturating_sub(job.byte_size);
+        }
+        let owner = job.owner.as_mut().ok_or_else(|| {
+            CudaExternalExpertError::InvalidState(format!(
+                "pending async job {} lost its device owner",
+                job.policy_job_id
+            ))
+        })?;
+        let view = owner.device_view(0, job.byte_size, GpuMemoryAccess::ReadOnly)?;
+        let descriptor = GpuExpertBufferDescriptor::new(
+            job.resource_id,
+            job.resource_generation,
+            &job.tensor_name,
+            job.layer,
+            job.expert,
+            job.n_expert,
+            job.dtype,
+            job.shape,
+        );
+        let observation = session.gpu_expert_register_buffer(view, descriptor)?;
+        if observation.kind != forge_core::StreamingResourceKind::Expert
+            || observation.placement != NativeStreamingPlacement::ExternalDevice
+            || observation.device != Some(self.device)
+            || !observation.immutable
+            || observation.byte_size != job.byte_size
+            || observation.copied_bytes != 0
+            || !observation.direct_pointer_binding_verified
+        {
+            return Err(CudaExternalExpertError::InvalidState(format!(
+                "native observation mismatch for async external expert resource {}",
+                job.resource_id
+            )));
+        }
+        let owner = job.owner.take().ok_or_else(|| {
+            CudaExternalExpertError::InvalidState(format!(
+                "pending async job {} lost its device owner",
+                job.policy_job_id
+            ))
+        })?;
+        self.resources.insert(
+            job.resource_id,
+            RegisteredCudaExpert {
+                resource_id: job.resource_id,
+                resource_generation: job.resource_generation,
+                tensor_name: job.tensor_name.clone(),
+                layer: job.layer,
+                expert: job.expert,
+                n_expert: job.n_expert,
+                dtype: job.dtype,
+                shape: job.shape,
+                byte_size: job.byte_size,
+                reservation_id: job.reservation_id,
+                state: CudaExternalExpertResourceState::Registered,
+                bound: false,
+                binding_generation: 0,
+                owner: Some(owner),
+                completion: None,
+            },
+        );
+        self.stats.resources_registered_total =
+            self.stats.resources_registered_total.saturating_add(1);
+        self.stats.bytes_reserved_total = self
+            .stats
+            .bytes_reserved_total
+            .saturating_add(job.byte_size);
+        self.stats.resources_live = self.resources.len() as u32;
+        self.stats.last_error = None;
+        self.async_stats.completed_resource_registrations = self
+            .async_stats
+            .completed_resource_registrations
+            .saturating_add(1);
+        Ok(async_report_from_provider(
+            AsyncReportFields {
+                policy_job_id: job.policy_job_id,
+                resource_id: job.resource_id,
+                resource_generation: job.resource_generation,
+                tensor_name: &job.tensor_name,
+                layer: job.layer,
+                expert: job.expert,
+                staging_released: job.source.is_none(),
+                device_budget_committed: true,
+            },
+            &snapshot,
+        ))
+    }
+
+    /// Poll pending async expert uploads once without blocking. Successful
+    /// provider completion is only then registered as a native external expert
+    /// resource; failures enter consumer fail-closed retention and are reported
+    /// in the bounded history/snapshot.
+    pub fn poll_async_expert_transfers(
+        &mut self,
+        session: &mut ForgeCoreSession,
+    ) -> Result<CudaAsyncExpertTransferDrainReport, CudaExternalExpertError> {
+        let jobs = std::mem::take(&mut self.async_jobs);
+        let mut kept = Vec::new();
+        let mut completed_now = 0u32;
+        let mut failed_now = 0u32;
+        let mut last_error = None;
+        for mut job in jobs {
+            match job.provider_job.query() {
+                Ok(GpuExpertTransferState::Pending) => kept.push(job),
+                Ok(GpuExpertTransferState::Completed) => {
+                    match self.finish_completed_async_upload(session, &mut job) {
+                        Ok(report) => {
+                            self.async_stats.completed_jobs =
+                                self.async_stats.completed_jobs.saturating_add(1);
+                            self.async_stats.completed_bytes = self
+                                .async_stats
+                                .completed_bytes
+                                .saturating_add(report.completed_bytes);
+                            self.push_async_history(report);
+                            completed_now = completed_now.saturating_add(1);
+                        }
+                        Err(error) => {
+                            let message = format!(
+                                "RAMforge completion/registration failed for policy job {}: {error}",
+                                job.policy_job_id
+                            );
+                            let snapshot = job.provider_job.snapshot().clone();
+                            let staging_released = job.source.is_none();
+                            let mut report = async_report_from_provider(
+                                AsyncReportFields {
+                                    policy_job_id: job.policy_job_id,
+                                    resource_id: job.resource_id,
+                                    resource_generation: job.resource_generation,
+                                    tensor_name: &job.tensor_name,
+                                    layer: job.layer,
+                                    expert: job.expert,
+                                    staging_released,
+                                    device_budget_committed: true,
+                                },
+                                &snapshot,
+                            );
+                            report.state = CudaAsyncExpertTransferState::FailedRetained;
+                            if let Some(source) = job.source.take() {
+                                std::mem::forget(source);
+                            }
+                            if let Some(owner) = job.owner.take() {
+                                std::mem::forget(owner);
+                            }
+                            self.async_failed_closed = Some(message.clone());
+                            self.record_async_failed(report, message.clone());
+                            last_error = Some(message);
+                            failed_now = failed_now.saturating_add(1);
+                        }
+                    }
+                }
+                Ok(GpuExpertTransferState::FailedRetained) => {
+                    let message = format!(
+                        "RAMforge observed terminal provider failure state for policy job {}",
+                        job.policy_job_id
+                    );
+                    let snapshot = job.provider_job.snapshot().clone();
+                    let report = async_report_from_provider(
+                        AsyncReportFields {
+                            policy_job_id: job.policy_job_id,
+                            resource_id: job.resource_id,
+                            resource_generation: job.resource_generation,
+                            tensor_name: &job.tensor_name,
+                            layer: job.layer,
+                            expert: job.expert,
+                            staging_released: false,
+                            device_budget_committed: true,
+                        },
+                        &snapshot,
+                    );
+                    if let Some(source) = job.source.take() {
+                        std::mem::forget(source);
+                    }
+                    if let Some(owner) = job.owner.take() {
+                        std::mem::forget(owner);
+                    }
+                    std::mem::forget(job.provider_job);
+                    self.async_failed_closed = Some(message.clone());
+                    self.record_async_failed(report, message.clone());
+                    last_error = Some(message);
+                    failed_now = failed_now.saturating_add(1);
+                }
+                Err(error) => {
+                    let snapshot = job.provider_job.snapshot().clone();
+                    let mut report = async_report_from_provider(
+                        AsyncReportFields {
+                            policy_job_id: job.policy_job_id,
+                            resource_id: job.resource_id,
+                            resource_generation: job.resource_generation,
+                            tensor_name: &job.tensor_name,
+                            layer: job.layer,
+                            expert: job.expert,
+                            staging_released: false,
+                            device_budget_committed: true,
+                        },
+                        &snapshot,
+                    );
+                    report.state = CudaAsyncExpertTransferState::FailedRetained;
+                    if let Some(source) = job.source.take() {
+                        std::mem::forget(source);
+                    }
+                    if let Some(owner) = job.owner.take() {
+                        std::mem::forget(owner);
+                    }
+                    let message = format!(
+                        "provider async expert transfer failure for policy job {}: {error}",
+                        report.policy_job_id
+                    );
+                    std::mem::forget(job.provider_job);
+                    self.async_failed_closed = Some(message.clone());
+                    self.record_async_failed(report, message.clone());
+                    last_error = Some(message);
+                    failed_now = failed_now.saturating_add(1);
+                }
+            }
+        }
+        self.async_jobs = kept;
+        self.async_stats.pending_jobs = self.async_jobs.len() as u32;
+        self.async_stats.history_entries = self.async_history.len();
+        self.async_stats.history_evictions = self.async_history_evicted;
+        let device_budget_used_bytes = self.budget.snapshot()?.used_bytes;
+        if let Some(error) = &last_error {
+            self.stats.last_error = Some(error.clone());
+        }
+        Ok(CudaAsyncExpertTransferDrainReport {
+            schema_version: CUDA_ASYNC_EXPERT_TRANSFER_SCHEMA_VERSION,
+            pending_jobs: self.async_jobs.len() as u32,
+            completed_now,
+            failed_now,
+            timed_out: false,
+            failed_closed: self.async_failed_closed.is_some(),
+            staging_bytes_outstanding: self.async_stats.staging_bytes_outstanding,
+            device_budget_used_bytes,
+            history_entries: self.async_history.len(),
+            history_evictions: self.async_history_evicted,
+            last_error,
+        })
+    }
+
+    pub fn wait_async_expert_transfers(
+        &mut self,
+        session: &mut ForgeCoreSession,
+        timeout: Duration,
+    ) -> Result<CudaAsyncExpertTransferDrainReport, CudaExternalExpertError> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let mut report = self.poll_async_expert_transfers(session)?;
+            if report.pending_jobs == 0 {
+                return Ok(report);
+            }
+            if Instant::now() >= deadline {
+                report.timed_out = true;
+                return Ok(report);
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    pub fn request_async_expert_transfer_cancellation(
+        &mut self,
+        policy_job_id: u64,
+    ) -> Result<CudaAsyncExpertCancellationReport, CudaExternalExpertError> {
+        self.async_stats.cancellation_requests =
+            self.async_stats.cancellation_requests.saturating_add(1);
+        let device_budget_used_bytes = self.budget.snapshot()?.used_bytes;
+        if let Some(job) = self
+            .async_jobs
+            .iter_mut()
+            .find(|job| job.policy_job_id == policy_job_id)
+        {
+            let identity = job.provider_job.job_id();
+            match job.provider_job.cancel() {
+                Err(GpuError::CancellationUnsupported(_)) => {
+                    self.async_stats.cancellation_unsupported =
+                        self.async_stats.cancellation_unsupported.saturating_add(1);
+                    Ok(CudaAsyncExpertCancellationReport {
+                        schema_version: CUDA_ASYNC_EXPERT_TRANSFER_SCHEMA_VERSION,
+                        policy_job_id,
+                        provider_runtime_epoch: identity.runtime_epoch,
+                        provider_job_id: identity.job_id,
+                        provider_job_generation: identity.job_generation,
+                        state: CudaAsyncExpertTransferState::Pending,
+                        in_flight_cancellation_supported: false,
+                        state_unchanged: true,
+                        staging_bytes_outstanding: self.async_stats.staging_bytes_outstanding,
+                        device_budget_used_bytes,
+                    })
+                }
+                Err(error) => Err(error.into()),
+                Ok(state) => Ok(CudaAsyncExpertCancellationReport {
+                    schema_version: CUDA_ASYNC_EXPERT_TRANSFER_SCHEMA_VERSION,
+                    policy_job_id,
+                    provider_runtime_epoch: identity.runtime_epoch,
+                    provider_job_id: identity.job_id,
+                    provider_job_generation: identity.job_generation,
+                    state: match state {
+                        GpuExpertTransferState::Pending => CudaAsyncExpertTransferState::Pending,
+                        GpuExpertTransferState::Completed => {
+                            CudaAsyncExpertTransferState::Completed
+                        }
+                        GpuExpertTransferState::FailedRetained => {
+                            CudaAsyncExpertTransferState::FailedRetained
+                        }
+                    },
+                    in_flight_cancellation_supported: false,
+                    state_unchanged: true,
+                    staging_bytes_outstanding: self.async_stats.staging_bytes_outstanding,
+                    device_budget_used_bytes,
+                }),
+            }
+        } else if let Some(report) = self
+            .async_history
+            .iter()
+            .find(|report| report.policy_job_id == policy_job_id)
+            .cloned()
+        {
+            Ok(CudaAsyncExpertCancellationReport {
+                schema_version: CUDA_ASYNC_EXPERT_TRANSFER_SCHEMA_VERSION,
+                policy_job_id,
+                provider_runtime_epoch: report.provider_runtime_epoch,
+                provider_job_id: report.provider_job_id,
+                provider_job_generation: report.provider_job_generation,
+                state: report.state,
+                in_flight_cancellation_supported: false,
+                state_unchanged: true,
+                staging_bytes_outstanding: self.async_stats.staging_bytes_outstanding,
+                device_budget_used_bytes,
+            })
+        } else {
+            Err(CudaExternalExpertError::NotFound(format!(
+                "async expert transfer job {policy_job_id}"
+            )))
+        }
+    }
+
+    pub fn async_transfer_snapshot(
+        &self,
+    ) -> Result<CudaAsyncExpertTransferSnapshot, CudaExternalExpertError> {
+        let provider_accounting = self.runtime.transfer_accounting()?;
+        let pending = self
+            .async_jobs
+            .iter()
+            .map(|job| {
+                async_report_from_provider(
+                    AsyncReportFields {
+                        policy_job_id: job.policy_job_id,
+                        resource_id: job.resource_id,
+                        resource_generation: job.resource_generation,
+                        tensor_name: &job.tensor_name,
+                        layer: job.layer,
+                        expert: job.expert,
+                        staging_released: job.source.is_none(),
+                        device_budget_committed: true,
+                    },
+                    job.provider_job.snapshot(),
+                )
+            })
+            .collect();
+        Ok(CudaAsyncExpertTransferSnapshot {
+            schema_version: CUDA_ASYNC_EXPERT_TRANSFER_SCHEMA_VERSION,
+            stats: self.async_expert_transfer_stats(),
+            pending,
+            history: self.async_history.iter().cloned().collect(),
+            failed_closed_reason: self.async_failed_closed.clone(),
+            provider_accounting: provider_accounting.into(),
+            device_budget: self.budget.snapshot()?,
         })
     }
 
@@ -1065,6 +2075,17 @@ impl CudaExternalExpertManager {
         session: &mut ForgeCoreSession,
     ) -> Result<CudaExternalExpertCleanupReport, CudaExternalExpertError> {
         let mut errors = Vec::new();
+        if !self.async_jobs.is_empty() {
+            errors.push(format!(
+                "{} asynchronous expert transfer job(s) are still pending; poll/wait for completion before cleanup",
+                self.async_jobs.len()
+            ));
+        }
+        if let Some(reason) = &self.async_failed_closed {
+            errors.push(format!(
+                "asynchronous expert transfer state is failed closed and retained: {reason}"
+            ));
+        }
         let tensor_names: Vec<String> = self.tensor_bindings.keys().cloned().collect();
         for tensor_name in tensor_names.into_iter().rev() {
             if let Err(error) = self.unbind_expert_group(session, &tensor_name, None) {
