@@ -140,20 +140,39 @@ pub mod streaming_overlap;
 pub mod shared_budget;
 pub mod weight_streaming;
 pub mod bounded_generation;
+pub mod execution_session;
 pub mod n3_campaign;
+pub mod session_campaign;
 pub mod n3_experiment;
 pub mod support;
 pub mod tokenizer_contract;
 pub use tokenizer_contract::{ProviderStreamingDecoder, TokenizerContract, TokenizerContractError};
+pub use execution_session::{
+    ExecutionSession, ExecutionSessionCapabilities, ExecutionSessionHealth,
+    ExecutionSessionPolicy, ExecutionSessionSnapshot, ExecutionSessionState, SessionContextReuseCapability,
+    SessionContextReuseMode, SessionContextReusePolicy, SessionContextResetReport,
+    SessionExhaustion, SessionExhaustionReason, SessionMappingReleaseReport,
+    SessionRecoveryAction, SessionRequestOutcome, SessionRequestRecord,
+    SessionRequestRejection, SessionRequestRejectionCode, SessionResourceSample,
+    EXECUTION_SESSION_SCHEMA_VERSION,
+};
 pub use bounded_generation::{
     capture_generation_resource_snapshot, check_generation_resource_limits,
-    validate_decode_observation, validate_observation_progression, BoundedGenerationReport,
-    BoundedGenerationRequest, GenerationCheckpointAbort, GenerationCheckpointAbortKind,
-    GenerationContextDisposition, GenerationDecodeObservation, GenerationExecutionMonitor,
+    summarize_generation_emissions, validate_decode_observation,
+    validate_observation_progression, BoundedGenerationReport, BoundedGenerationRequest,
+    ContextReusePolicy, GenerationCheckpointAbort, GenerationCheckpointAbortKind,
+    GenerationContextDisposition, GenerationDecodeObservation, GenerationEmissionEvent,
+    GenerationEmissionSource, GenerationEmissionSummary, GenerationExecutionMonitor,
     GenerationObservationError, GenerationObservationErrorKind, GenerationOutcome,
     GenerationPeakMetrics, GenerationResourceLimitBreach, GenerationResourceLimitBreachKind,
     GenerationResourceLimits, GenerationResourceObservation, GenerationResourceSnapshot,
     GenerationStopReason, BOUNDED_GENERATION_SCHEMA_VERSION,
+};
+pub use session_campaign::{
+    run_bounded_session_campaign, SessionCampaignBoundedCpu, SessionCampaignComparison,
+    SessionCampaignExpectation, SessionCampaignMappingReleaseEvent, SessionCampaignPlan,
+    SessionCampaignReport, SessionCampaignRequestResult, SessionCampaignRequestSpec,
+    SessionCampaignResetEvent, SESSION_CAMPAIGN_MAX_REQUESTS, SESSION_CAMPAIGN_SCHEMA_VERSION,
 };
 pub use n3_campaign::{
     run_n3_bounded_generation_campaign, N3CampaignComparison, N3CampaignExpectation,

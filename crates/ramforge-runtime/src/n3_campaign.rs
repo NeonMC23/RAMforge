@@ -286,6 +286,7 @@ impl N3CampaignRequestSpec {
             stop_tokens: self.stop_tokens.clone(),
             timeout_ms: Some(self.timeout_ms),
             resource_limits: self.resource_limits(),
+            context_reuse: crate::bounded_generation::ContextReusePolicy::ServiceDefault,
         }
     }
 }

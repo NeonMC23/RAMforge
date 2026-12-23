@@ -4,10 +4,12 @@ use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 
 use ramforge_runtime::{
-    collect_machine_profile, model_requirements, BoundedGenerationRequest, CustomRuntimeRequest,
-    GenerationContextDisposition, GenerationOptions, GenerationOutcome, GenerationResourceLimits,
-    GenerationStopReason, InferenceService, MachineProfileConfig, ModelRequirementConfig,
-    RuntimePlan, RuntimeProfileKind, ServiceError, ServiceState, TokenGenerationOptions,
+    collect_machine_profile, model_requirements, BoundedGenerationRequest, ContextReusePolicy,
+    CustomRuntimeRequest, ExecutionSession, ExecutionSessionHealth, ExecutionSessionPolicy,
+    ExecutionSessionState, GenerationContextDisposition, GenerationOptions, GenerationOutcome,
+    GenerationResourceLimits, GenerationStopReason, InferenceService, MachineProfileConfig,
+    ModelRequirementConfig, RuntimePlan, RuntimeProfileKind, ServiceError, ServiceState,
+    SessionContextReusePolicy, TokenGenerationOptions,
 };
 
 fn fixture() -> Option<PathBuf> {
@@ -173,8 +175,11 @@ fn service_executes_streams_and_reports_throughput() {
     service.unload();
 }
 
-
-fn bounded_request(prompt: Option<&str>, prompt_tokens: Option<Vec<u32>>, max_tokens: u32) -> BoundedGenerationRequest {
+fn bounded_request(
+    prompt: Option<&str>,
+    prompt_tokens: Option<Vec<u32>>,
+    max_tokens: u32,
+) -> BoundedGenerationRequest {
     BoundedGenerationRequest {
         prompt: prompt.map(str::to_string),
         prompt_tokens,
@@ -192,6 +197,7 @@ fn bounded_request(prompt: Option<&str>, prompt_tokens: Option<Vec<u32>>, max_to
             max_file_backed_resident_bytes: None,
             max_file_backed_growth_bytes: None,
         },
+        context_reuse: ramforge_runtime::ContextReusePolicy::ServiceDefault,
     }
 }
 
@@ -244,6 +250,15 @@ fn bounded_generation_fixture_contract() {
     assert_eq!(non_streaming, generation.text);
     assert!(first.peaks.peak_anonymous_footprint_bytes.is_some());
     assert!(first.peaks.min_host_available_bytes.is_some());
+    assert_eq!(first.emission_summary.sampled_tokens, 4);
+    assert_eq!(first.emission_summary.emission_events, 5);
+    assert!(first.emission_summary.finish_event_present);
+    assert_eq!(first.emission_summary.sink_accepted_text, generation.text);
+    assert_eq!(first.emissions.len(), 5);
+    assert!(first
+        .emissions
+        .iter()
+        .any(|event| event.source == ramforge_runtime::GenerationEmissionSource::Finish));
     for observation in &first.observations {
         assert!(observation.finite_logits_ok);
         assert!(observation.logits_len > 0);
@@ -433,6 +448,7 @@ fn bounded_generation_fixture_contract() {
             max_file_backed_resident_bytes: None,
             max_file_backed_growth_bytes: None,
         },
+        context_reuse: ramforge_runtime::ContextReusePolicy::ServiceDefault,
     };
     let timed_out = service.generate_bounded(&timeout_request, &cancel, |_| Ok(()));
     assert_eq!(timed_out.outcome, GenerationOutcome::TimedOut);
@@ -495,6 +511,7 @@ fn bounded_generation_fixture_context_length_stop() {
             max_file_backed_resident_bytes: None,
             max_file_backed_growth_bytes: None,
         },
+        context_reuse: ramforge_runtime::ContextReusePolicy::ServiceDefault,
     };
     let report = service.generate_bounded(&request, &cancel, |_| Ok(()));
     assert!(report.successful, "failure: {:?}", report.error);
@@ -533,6 +550,7 @@ fn bounded_generation_fixture_mid_decode_resource_guard_and_invalid_input() {
             max_file_backed_resident_bytes: None,
             max_file_backed_growth_bytes: None,
         },
+        context_reuse: ramforge_runtime::ContextReusePolicy::ServiceDefault,
     };
     let rejected = service.generate_bounded(&invalid, &cancel, |_| Ok(()));
     assert_eq!(rejected.outcome, GenerationOutcome::Failed);
@@ -581,12 +599,473 @@ fn bounded_generation_fixture_mid_decode_resource_guard_and_invalid_input() {
                 max_file_backed_resident_bytes: None,
                 max_file_backed_growth_bytes: None,
             },
+            context_reuse: ramforge_runtime::ContextReusePolicy::ServiceDefault,
         },
         &cancel,
         |_| Ok(()),
     );
     assert!(normal.successful, "post-guard failure: {:?}", normal.error);
     service.unload();
+}
+
+fn session_policy(
+    max_requests: u32,
+    max_total_generated_tokens: Option<u64>,
+    context_reuse: SessionContextReusePolicy,
+) -> ExecutionSessionPolicy {
+    ExecutionSessionPolicy {
+        max_requests,
+        max_total_generated_tokens,
+        max_session_duration_ms: None,
+        resource_limits: GenerationResourceLimits {
+            min_host_available_bytes: Some(128 * 1024 * 1024),
+            max_anonymous_bytes: Some(4 * 1024 * 1024 * 1024),
+            max_anonymous_growth_bytes: Some(512 * 1024 * 1024),
+            max_file_backed_resident_bytes: None,
+            max_file_backed_growth_bytes: None,
+        },
+        context_reuse,
+    }
+}
+
+fn session_text_request(
+    prompt: &str,
+    max_tokens: u32,
+    reuse: ContextReusePolicy,
+) -> BoundedGenerationRequest {
+    BoundedGenerationRequest {
+        prompt: Some(prompt.to_string()),
+        prompt_tokens: None,
+        max_generated_tokens: max_tokens,
+        max_prompt_tokens: Some(16),
+        temperature: 0.0,
+        top_k: None,
+        top_p: None,
+        stop_tokens: Vec::new(),
+        timeout_ms: Some(60_000),
+        resource_limits: GenerationResourceLimits {
+            min_host_available_bytes: Some(128 * 1024 * 1024),
+            max_anonymous_bytes: Some(4 * 1024 * 1024 * 1024),
+            max_anonymous_growth_bytes: None,
+            max_file_backed_resident_bytes: None,
+            max_file_backed_growth_bytes: None,
+        },
+        context_reuse: reuse,
+    }
+}
+
+#[test]
+#[ignore = "requires FORGE_TEST_MODEL and a native build"]
+fn execution_session_fixture_sustained_lifecycle_and_context_reuse() {
+    let Some(path) = fixture() else {
+        eprintln!("SKIP: FORGE_TEST_MODEL not set");
+        return;
+    };
+    let service = service_for(&path, 256, true);
+    let mut session = ExecutionSession::open(
+        service,
+        session_policy(20, None, SessionContextReusePolicy::AllowPrefixReuse),
+    );
+    assert_eq!(
+        session.state(),
+        ExecutionSessionState::Ready,
+        "{:?}",
+        session.snapshot().last_error
+    );
+    assert_eq!(session.health(), ExecutionSessionHealth::Healthy);
+    assert!(
+        session
+            .capabilities()
+            .context_reuse
+            .prefix_kv_reuse_supported
+    );
+    let cancel = AtomicBool::new(false);
+
+    let mut streamed = String::new();
+    let first = session.execute_bounded(
+        session_text_request(
+            "The capital of France is",
+            4,
+            ContextReusePolicy::ServiceDefault,
+        ),
+        &cancel,
+        |piece| {
+            streamed.push_str(piece);
+            Ok(())
+        },
+    );
+    assert!(
+        first.accepted && first.record.successful,
+        "{:?}",
+        first.record.error
+    );
+    let generation = first
+        .bounded
+        .as_ref()
+        .expect("bounded")
+        .generation
+        .as_ref()
+        .expect("generation");
+    let first_tokens = generation.token_ids.clone();
+    let first_text = generation.text.clone();
+    let first_checksums: Vec<String> = first
+        .bounded
+        .as_ref()
+        .expect("bounded")
+        .observations
+        .iter()
+        .map(|observation| observation.logits_checksum_fnv1a64.clone())
+        .collect();
+    assert_eq!(streamed, first_text);
+    assert_eq!(
+        first
+            .bounded
+            .as_ref()
+            .expect("bounded")
+            .emission_summary
+            .sink_accepted_text,
+        first_text
+    );
+    assert!(
+        first
+            .bounded
+            .as_ref()
+            .expect("bounded")
+            .emission_summary
+            .finish_event_present
+    );
+    assert_eq!(first.record.prefix_reused_tokens, 0);
+    assert_eq!(session.state(), ExecutionSessionState::Ready);
+
+    // Same-context prefix reuse (dense fixture) succeeds and preserves output.
+    let reused = session.execute_bounded(
+        session_text_request(
+            "The capital of France is",
+            4,
+            ContextReusePolicy::PrefixReuse,
+        ),
+        &cancel,
+        |_| Ok(()),
+    );
+    assert!(
+        reused.accepted && reused.record.successful,
+        "{:?}",
+        reused.record.error
+    );
+    assert!(reused.record.prefix_reused_tokens > 0);
+    assert!(!reused.record.prefix_trim_fallback);
+    assert_eq!(reused.record.token_ids, first_tokens);
+    assert_eq!(reused.record.text, first_text);
+    let reused_bounded = reused.bounded.as_ref().expect("reused bounded");
+    assert!(
+        reused_bounded
+            .observations
+            .iter()
+            .any(|observation| observation.logits_checksum_fnv1a64
+                == *first_checksums.last().unwrap())
+    );
+
+    // Fresh context reconstruction resets the context id and preserves output.
+    let context_before = session.snapshot().context_id;
+    let reset = session.reset_context();
+    assert!(reset.success, "{:?}", reset.error);
+    assert_eq!(session.state(), ExecutionSessionState::Ready);
+    assert_ne!(session.snapshot().context_id, context_before);
+    let fresh = session.execute_bounded(
+        session_text_request(
+            "The capital of France is",
+            4,
+            ContextReusePolicy::FullKvReset,
+        ),
+        &cancel,
+        |_| Ok(()),
+    );
+    assert!(fresh.accepted && fresh.record.successful);
+    assert_eq!(fresh.record.token_ids, first_tokens);
+    assert_eq!(fresh.record.text, first_text);
+    assert_eq!(
+        fresh
+            .bounded
+            .as_ref()
+            .expect("fresh bounded")
+            .observations
+            .iter()
+            .map(|observation| observation.logits_checksum_fnv1a64.clone())
+            .collect::<Vec<_>>(),
+        first_checksums
+    );
+
+    // Pre-cancel, sink failure and request-level resource guard preserve the
+    // session for subsequent requests.
+    let pre_cancel = AtomicBool::new(true);
+    let cancelled = session.execute_bounded(
+        session_text_request(
+            "The capital of France is",
+            2,
+            ContextReusePolicy::FullKvReset,
+        ),
+        &pre_cancel,
+        |_| Ok(()),
+    );
+    assert!(cancelled.accepted);
+    assert_eq!(
+        cancelled
+            .bounded
+            .as_ref()
+            .expect("cancelled bounded")
+            .outcome,
+        GenerationOutcome::Cancelled
+    );
+    assert_eq!(session.state(), ExecutionSessionState::Ready);
+
+    let mut pieces = 0usize;
+    let sink_failed = session.execute_bounded(
+        session_text_request(
+            "The capital of France is",
+            4,
+            ContextReusePolicy::FullKvReset,
+        ),
+        &cancel,
+        |_| {
+            pieces += 1;
+            Err("simulated session sink failure".to_string())
+        },
+    );
+    assert_eq!(
+        sink_failed
+            .bounded
+            .as_ref()
+            .expect("sink bounded")
+            .stop_reason,
+        GenerationStopReason::SinkError
+    );
+    assert_eq!(pieces, 1);
+    assert_eq!(session.state(), ExecutionSessionState::Ready);
+
+    let mut guard_request = session_text_request(
+        "The capital of France is",
+        2,
+        ContextReusePolicy::FullKvReset,
+    );
+    guard_request.resource_limits.min_host_available_bytes = Some(u64::MAX / 2);
+    let guarded = session.execute_bounded(guard_request, &cancel, |_| Ok(()));
+    assert_eq!(
+        guarded.bounded.as_ref().expect("guarded bounded").outcome,
+        GenerationOutcome::ResourceLimit
+    );
+    assert_eq!(session.state(), ExecutionSessionState::Ready);
+
+    let recovered = session.execute_bounded(
+        session_text_request(
+            "The capital of France is",
+            2,
+            ContextReusePolicy::FullKvReset,
+        ),
+        &cancel,
+        |_| Ok(()),
+    );
+    assert!(recovered.accepted && recovered.record.successful);
+
+    // Provider-safe mapping page release keeps the session usable.
+    let release = session.release_resident_mapping_pages();
+    assert!(release.success, "{:?}", release.error);
+    assert_eq!(session.state(), ExecutionSessionState::Ready);
+    let after_release = session.execute_bounded(
+        session_text_request(
+            "The capital of France is",
+            2,
+            ContextReusePolicy::FullKvReset,
+        ),
+        &cancel,
+        |_| Ok(()),
+    );
+    assert!(after_release.accepted && after_release.record.successful);
+
+    let snapshot = session.snapshot();
+    assert_eq!(snapshot.accepted_requests, 8);
+    assert_eq!(snapshot.completed_requests, 5);
+    assert_eq!(snapshot.cancelled_requests, 1);
+    assert_eq!(snapshot.resource_limit_requests, 1);
+    assert_eq!(snapshot.failed_requests, 1);
+    assert_eq!(snapshot.rejected_requests, 0);
+    assert!(snapshot.resource_trend.len() >= 8);
+    assert!(snapshot.last_mapping_release.is_some());
+    let unload = session.unload();
+    assert_eq!(unload.state_after, ServiceState::Terminated);
+    assert!(unload.errors.is_empty());
+    assert_eq!(session.snapshot().state, ExecutionSessionState::Terminated);
+}
+
+#[test]
+#[ignore = "requires FORGE_TEST_MODEL and a native build"]
+fn execution_session_fixture_budgets_reuse_rejection_and_open_failures() {
+    let Some(path) = fixture() else {
+        eprintln!("SKIP: FORGE_TEST_MODEL not set");
+        return;
+    };
+    // Token budget, request limit/exhaustion and unsupported prefix request.
+    let service = service_for(&path, 256, false);
+    let mut session = ExecutionSession::open(
+        service,
+        session_policy(4, Some(5), SessionContextReusePolicy::FullKvResetPerRequest),
+    );
+    assert_eq!(session.state(), ExecutionSessionState::Ready);
+    assert!(
+        !session
+            .capabilities()
+            .context_reuse
+            .prefix_kv_reuse_supported
+    );
+    let cancel = AtomicBool::new(false);
+    let first = session.execute_bounded(
+        session_text_request(
+            "The capital of France is",
+            3,
+            ContextReusePolicy::ServiceDefault,
+        ),
+        &cancel,
+        |_| Ok(()),
+    );
+    assert!(first.accepted && first.record.successful);
+    assert_eq!(
+        first.record.effective_context_reuse,
+        Some(ContextReusePolicy::FullKvReset)
+    );
+    let too_big = session.execute_bounded(
+        session_text_request(
+            "The capital of France is",
+            3,
+            ContextReusePolicy::FullKvReset,
+        ),
+        &cancel,
+        |_| Ok(()),
+    );
+    assert!(!too_big.accepted);
+    assert_eq!(
+        too_big.rejection.as_ref().map(|rejection| rejection.code),
+        Some(ramforge_runtime::SessionRequestRejectionCode::TokenBudget)
+    );
+    assert_eq!(session.state(), ExecutionSessionState::Ready);
+    let unsupported = session.execute_bounded(
+        session_text_request(
+            "The capital of France is",
+            1,
+            ContextReusePolicy::PrefixReuse,
+        ),
+        &cancel,
+        |_| Ok(()),
+    );
+    assert!(!unsupported.accepted);
+    assert_eq!(
+        unsupported
+            .rejection
+            .as_ref()
+            .map(|rejection| rejection.code),
+        Some(ramforge_runtime::SessionRequestRejectionCode::UnsupportedContextReuse)
+    );
+    assert_eq!(session.state(), ExecutionSessionState::Ready);
+    let fills = session.execute_bounded(
+        session_text_request(
+            "The capital of France is",
+            2,
+            ContextReusePolicy::FullKvReset,
+        ),
+        &cancel,
+        |_| Ok(()),
+    );
+    assert!(fills.accepted && fills.record.successful);
+    assert_eq!(session.state(), ExecutionSessionState::Exhausted);
+    assert!(session.snapshot().exhaustion.is_some());
+    let rejected = session.execute_bounded(
+        session_text_request(
+            "The capital of France is",
+            1,
+            ContextReusePolicy::FullKvReset,
+        ),
+        &cancel,
+        |_| Ok(()),
+    );
+    assert!(!rejected.accepted);
+    assert_eq!(
+        rejected.rejection.as_ref().map(|rejection| rejection.code),
+        Some(ramforge_runtime::SessionRequestRejectionCode::Exhausted)
+    );
+    let reset = session.reset_context();
+    assert!(!reset.success);
+    let unload = session.unload();
+    assert_eq!(unload.state_after, ServiceState::Terminated);
+    assert!(unload.errors.is_empty());
+
+    // Policy requesting prefix reuse on an unsupported service fails open.
+    let service = service_for(&path, 256, false);
+    let mut failed = ExecutionSession::open(
+        service,
+        session_policy(2, None, SessionContextReusePolicy::AllowPrefixReuse),
+    );
+    assert_eq!(failed.state(), ExecutionSessionState::Failed);
+    assert!(failed
+        .snapshot()
+        .last_error
+        .unwrap_or_default()
+        .contains("prefix"));
+    let unload = failed.unload();
+    assert_eq!(unload.state_after, ServiceState::Terminated);
+
+    // Policy resource limit rejected before load fails open without panic.
+    let service = service_for(&path, 256, false);
+    let mut policy = session_policy(2, None, SessionContextReusePolicy::FullKvResetPerRequest);
+    policy.resource_limits.min_host_available_bytes = Some(u64::MAX / 2);
+    let mut failed = ExecutionSession::open(service, policy);
+    assert_eq!(failed.state(), ExecutionSessionState::Failed);
+    assert!(failed
+        .snapshot()
+        .last_error
+        .unwrap_or_default()
+        .contains("resource policy"));
+    let unload = failed.unload();
+    assert_eq!(unload.state_after, ServiceState::Terminated);
+}
+
+#[test]
+#[ignore = "requires FORGE_TEST_MODEL and a native build"]
+fn execution_session_fixture_session_time_limit_exhaustion() {
+    let Some(path) = fixture() else {
+        eprintln!("SKIP: FORGE_TEST_MODEL not set");
+        return;
+    };
+    let service = service_for(&path, 256, false);
+    let mut policy = session_policy(4, None, SessionContextReusePolicy::FullKvResetPerRequest);
+    policy.max_session_duration_ms = Some(1);
+    let mut session = ExecutionSession::open(service, policy);
+    assert_eq!(session.state(), ExecutionSessionState::Ready);
+    std::thread::sleep(std::time::Duration::from_millis(2));
+    let cancel = AtomicBool::new(false);
+    let rejected = session.execute_bounded(
+        session_text_request(
+            "The capital of France is",
+            1,
+            ContextReusePolicy::FullKvReset,
+        ),
+        &cancel,
+        |_| Ok(()),
+    );
+    assert!(!rejected.accepted);
+    assert_eq!(
+        rejected.rejection.as_ref().map(|rejection| rejection.code),
+        Some(ramforge_runtime::SessionRequestRejectionCode::Exhausted)
+    );
+    assert_eq!(session.state(), ExecutionSessionState::Exhausted);
+    assert_eq!(
+        session
+            .snapshot()
+            .exhaustion
+            .as_ref()
+            .map(|exhaustion| exhaustion.reason),
+        Some(ramforge_runtime::SessionExhaustionReason::TimeLimit)
+    );
+    let unload = session.unload();
+    assert_eq!(unload.state_after, ServiceState::Terminated);
+    assert!(unload.errors.is_empty());
 }
 
 #[test]

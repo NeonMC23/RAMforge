@@ -231,6 +231,19 @@ impl GenerationResourceLimits {
     }
 }
 
+/// Request-level context reuse policy. `ServiceDefault` preserves the
+/// service's legacy prefix-reuse setting; `FullKvReset` forces KV clear and
+/// full prompt re-prefill; `PrefixReuse` explicitly requests prefix reuse and
+/// is rejected by sessions when the negotiated capability does not support it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContextReusePolicy {
+    #[default]
+    ServiceDefault,
+    FullKvReset,
+    PrefixReuse,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BoundedGenerationRequest {
     pub prompt: Option<String>,
@@ -250,6 +263,8 @@ pub struct BoundedGenerationRequest {
     pub timeout_ms: Option<u64>,
     #[serde(default)]
     pub resource_limits: GenerationResourceLimits,
+    #[serde(default)]
+    pub context_reuse: ContextReusePolicy,
 }
 
 impl BoundedGenerationRequest {
@@ -659,6 +674,73 @@ pub struct GenerationPeakMetrics {
 }
 
 impl GenerationPeakMetrics {
+    /// Merge another execution's peak metrics into this session-level set.
+    /// Peak fields take maxima, host-available takes the minimum, and growth is
+    /// recomputed from this metrics baseline when available.
+    pub fn merge(&mut self, other: &Self) {
+        if self.baseline_anonymous_footprint_bytes.is_none() {
+            self.baseline_anonymous_footprint_bytes = other.baseline_anonymous_footprint_bytes;
+        }
+        for (target, next) in [
+            (
+                &mut self.peak_process_rss_bytes,
+                other.peak_process_rss_bytes,
+            ),
+            (
+                &mut self.peak_anonymous_rss_bytes,
+                other.peak_anonymous_rss_bytes,
+            ),
+            (
+                &mut self.peak_anonymous_footprint_bytes,
+                other.peak_anonymous_footprint_bytes,
+            ),
+            (
+                &mut self.peak_file_backed_rss_bytes,
+                other.peak_file_backed_rss_bytes,
+            ),
+            (
+                &mut self.peak_process_pss_bytes,
+                other.peak_process_pss_bytes,
+            ),
+            (
+                &mut self.peak_mapping_resident_bytes,
+                other.peak_mapping_resident_bytes,
+            ),
+            (
+                &mut self.peak_mapping_pss_bytes,
+                other.peak_mapping_pss_bytes,
+            ),
+            (
+                &mut self.peak_native_model_bytes,
+                other.peak_native_model_bytes,
+            ),
+            (
+                &mut self.peak_native_context_bytes,
+                other.peak_native_context_bytes,
+            ),
+            (
+                &mut self.peak_native_compute_bytes,
+                other.peak_native_compute_bytes,
+            ),
+        ] {
+            *target = max_opt(*target, next);
+        }
+        self.min_host_available_bytes = min_opt(
+            self.min_host_available_bytes,
+            other.min_host_available_bytes,
+        );
+        if let (Some(base), Some(peak)) = (
+            self.baseline_anonymous_footprint_bytes,
+            self.peak_anonymous_footprint_bytes,
+        ) {
+            self.anonymous_growth_bytes = Some(peak.saturating_sub(base));
+        }
+        if let Some(other_growth) = other.file_backed_resident_growth_bytes {
+            self.file_backed_resident_growth_bytes =
+                max_opt(self.file_backed_resident_growth_bytes, Some(other_growth));
+        }
+    }
+
     pub fn from_execution(
         baseline: &GenerationResourceSnapshot,
         baseline_mapping_resident: Option<u64>,
@@ -876,6 +958,82 @@ pub fn validate_observation_progression(
     Ok(())
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GenerationEmissionSource {
+    Token,
+    Finish,
+}
+
+/// One attempted text emission derived from sampled tokens or the decoder
+/// finish step. Token generation and text emission are distinct: a token may
+/// emit an empty piece (for example while UTF-8 is incomplete), and the finish
+/// step may emit a trailing replacement piece without a new token.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GenerationEmissionEvent {
+    pub sequence: u32,
+    pub source: GenerationEmissionSource,
+    pub token_index: Option<u32>,
+    pub token_id: Option<u32>,
+    pub elapsed_ns: u64,
+    pub piece: String,
+    pub piece_bytes: usize,
+    pub piece_chars: usize,
+    pub empty_piece: bool,
+    pub sink_called: bool,
+    pub sink_accepted: bool,
+    pub cumulative_text_bytes: usize,
+    pub cumulative_text_chars: usize,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GenerationEmissionSummary {
+    pub sampled_tokens: u32,
+    pub emission_events: u32,
+    pub nonempty_pieces: u32,
+    pub empty_pieces: u32,
+    pub sink_called_pieces: u32,
+    pub sink_accepted_pieces: u32,
+    pub finish_event_present: bool,
+    pub finish_piece_nonempty: bool,
+    pub sink_accepted_text: String,
+    pub sink_accepted_text_bytes: usize,
+    pub sink_accepted_text_chars: usize,
+}
+
+pub fn summarize_generation_emissions(
+    emissions: &[GenerationEmissionEvent],
+    sink_accepted_text: &str,
+    sampled_tokens: u32,
+) -> GenerationEmissionSummary {
+    let mut summary = GenerationEmissionSummary {
+        sampled_tokens,
+        emission_events: emissions.len() as u32,
+        sink_accepted_text: sink_accepted_text.to_string(),
+        sink_accepted_text_bytes: sink_accepted_text.len(),
+        sink_accepted_text_chars: sink_accepted_text.chars().count(),
+        ..GenerationEmissionSummary::default()
+    };
+    for event in emissions {
+        if event.empty_piece {
+            summary.empty_pieces = summary.empty_pieces.saturating_add(1);
+        } else {
+            summary.nonempty_pieces = summary.nonempty_pieces.saturating_add(1);
+        }
+        if event.sink_called {
+            summary.sink_called_pieces = summary.sink_called_pieces.saturating_add(1);
+        }
+        if event.sink_accepted {
+            summary.sink_accepted_pieces = summary.sink_accepted_pieces.saturating_add(1);
+        }
+        if event.source == GenerationEmissionSource::Finish {
+            summary.finish_event_present = true;
+            summary.finish_piece_nonempty = !event.empty_piece;
+        }
+    }
+    summary
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BoundedGenerationReport {
     pub schema_version: u32,
@@ -884,6 +1042,10 @@ pub struct BoundedGenerationReport {
     pub max_prompt_tokens: Option<u32>,
     pub timeout_ms: Option<u64>,
     pub stop_tokens: Vec<u32>,
+    #[serde(default)]
+    pub requested_context_reuse: ContextReusePolicy,
+    #[serde(default)]
+    pub prefix_trim_fallback: bool,
     pub requested_resource_limits: GenerationResourceLimits,
     pub effective_resource_limits: GenerationResourceLimits,
     pub prompt_tokens: Option<Vec<u32>>,
@@ -900,6 +1062,10 @@ pub struct BoundedGenerationReport {
     #[serde(default)]
     pub partial_text: Option<String>,
     pub observations: Vec<GenerationDecodeObservation>,
+    #[serde(default)]
+    pub emissions: Vec<GenerationEmissionEvent>,
+    #[serde(default)]
+    pub emission_summary: GenerationEmissionSummary,
     pub resource_observations: Vec<GenerationResourceObservation>,
     pub observation_errors: Vec<String>,
     /// Non-fatal execution fallbacks (for example prefix KV trim refusal
@@ -933,6 +1099,8 @@ impl BoundedGenerationReport {
             max_prompt_tokens: request.max_prompt_tokens,
             timeout_ms: request.timeout_ms,
             stop_tokens: request.stop_tokens.clone(),
+            requested_context_reuse: request.context_reuse,
+            prefix_trim_fallback: false,
             requested_resource_limits: request.resource_limits.clone(),
             effective_resource_limits,
             prompt_tokens: None,
@@ -946,6 +1114,8 @@ impl BoundedGenerationReport {
             partial_token_ids: Vec::new(),
             partial_text: None,
             observations: Vec::new(),
+            emissions: Vec::new(),
+            emission_summary: GenerationEmissionSummary::default(),
             resource_observations: Vec::new(),
             observation_errors: Vec::new(),
             warnings: Vec::new(),
@@ -1018,6 +1188,7 @@ mod tests {
                 max_file_backed_resident_bytes: Some(4),
                 max_file_backed_growth_bytes: Some(5),
             },
+            context_reuse: ContextReusePolicy::ServiceDefault,
         };
         assert!(valid.validate().is_ok());
         let mut bad = valid.clone();
@@ -1200,6 +1371,123 @@ mod tests {
         );
         let good_sequence = vec![obs(1, "prompt", 0, 10), obs(2, "continuation", 1, 10)];
         assert!(validate_observation_progression(&good_sequence, 1, Some(10)).is_ok());
+    }
+
+    #[test]
+    fn emission_summary_distinguishes_empty_and_finish_pieces() {
+        let token_empty = GenerationEmissionEvent {
+            sequence: 1,
+            source: GenerationEmissionSource::Token,
+            token_index: Some(0),
+            token_id: Some(5),
+            elapsed_ns: 10,
+            piece: String::new(),
+            piece_bytes: 0,
+            piece_chars: 0,
+            empty_piece: true,
+            sink_called: false,
+            sink_accepted: true,
+            cumulative_text_bytes: 0,
+            cumulative_text_chars: 0,
+        };
+        let token_text = GenerationEmissionEvent {
+            sequence: 2,
+            source: GenerationEmissionSource::Token,
+            token_index: Some(1),
+            token_id: Some(6),
+            elapsed_ns: 20,
+            piece: "ab".to_string(),
+            piece_bytes: 2,
+            piece_chars: 2,
+            empty_piece: false,
+            sink_called: true,
+            sink_accepted: true,
+            cumulative_text_bytes: 2,
+            cumulative_text_chars: 2,
+        };
+        let finish_text = GenerationEmissionEvent {
+            sequence: 3,
+            source: GenerationEmissionSource::Finish,
+            token_index: None,
+            token_id: None,
+            elapsed_ns: 30,
+            piece: "\u{FFFD}".to_string(),
+            piece_bytes: 3,
+            piece_chars: 1,
+            empty_piece: false,
+            sink_called: true,
+            sink_accepted: true,
+            cumulative_text_bytes: 5,
+            cumulative_text_chars: 3,
+        };
+        let summary = summarize_generation_emissions(
+            &[token_empty, token_text, finish_text],
+            "ab\u{FFFD}",
+            2,
+        );
+        assert_eq!(summary.sampled_tokens, 2);
+        assert_eq!(summary.emission_events, 3);
+        assert_eq!(summary.empty_pieces, 1);
+        assert_eq!(summary.nonempty_pieces, 2);
+        assert_eq!(summary.sink_called_pieces, 2);
+        assert_eq!(summary.sink_accepted_pieces, 3);
+        assert!(summary.finish_event_present);
+        assert!(summary.finish_piece_nonempty);
+        assert_eq!(summary.sink_accepted_text, "ab\u{FFFD}");
+    }
+
+    #[test]
+    fn peak_metrics_merge_accumulates_maxima_and_growth() {
+        let baseline = GenerationResourceSnapshot {
+            process_rss_anon_bytes: Some(100),
+            host_mem_available_bytes: Some(1_000),
+            ..Default::default()
+        };
+        let mut session = GenerationPeakMetrics::from_execution(
+            &baseline,
+            Some(10),
+            &[GenerationResourceObservation {
+                stage: "a".to_string(),
+                resource: baseline.clone(),
+                mapping_residency: None,
+                native_memory: None,
+            }],
+            &[],
+        );
+        let other_baseline = GenerationResourceSnapshot {
+            process_rss_anon_bytes: Some(120),
+            host_mem_available_bytes: Some(900),
+            ..Default::default()
+        };
+        let other = GenerationPeakMetrics::from_execution(
+            &other_baseline,
+            Some(20),
+            &[GenerationResourceObservation {
+                stage: "b".to_string(),
+                resource: GenerationResourceSnapshot {
+                    process_vm_rss_bytes: Some(5_000),
+                    process_rss_anon_bytes: Some(140),
+                    host_mem_available_bytes: Some(800),
+                    ..Default::default()
+                },
+                mapping_residency: Some(MappingResidency {
+                    mapping_count: 1,
+                    mapped_bytes: 100,
+                    rss_bytes: 90,
+                    pss_bytes: 80,
+                    ..Default::default()
+                }),
+                native_memory: None,
+            }],
+            &[],
+        );
+        session.merge(&other);
+        assert_eq!(session.peak_process_rss_bytes, Some(5_000));
+        assert_eq!(session.peak_anonymous_footprint_bytes, Some(140));
+        assert_eq!(session.min_host_available_bytes, Some(800));
+        assert_eq!(session.peak_mapping_resident_bytes, Some(90));
+        assert_eq!(session.baseline_anonymous_footprint_bytes, Some(100));
+        assert_eq!(session.anonymous_growth_bytes, Some(40));
     }
 
     #[test]

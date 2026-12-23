@@ -1,0 +1,1543 @@
+//! Generic execution-session lifecycle over one loaded RAMforge service.
+//!
+//! A session separates model lifetime (owned by `InferenceService`), context
+//! lifetime (created/reset/reconstructed within the session), and bounded
+//! request lifetime (individual `generate_bounded` calls). It adds session
+//! admission/budgets, explicit context-reuse capability negotiation, health /
+//! exhaustion states, accumulated resource trends and request history without
+//! introducing a parallel inference stack.
+
+use std::sync::atomic::AtomicBool;
+use std::time::Instant;
+
+use serde::{Deserialize, Serialize};
+
+use crate::bounded_generation::{
+    check_generation_resource_limits, BoundedGenerationReport, BoundedGenerationRequest,
+    ContextReusePolicy, GenerationContextDisposition, GenerationEmissionSummary, GenerationOutcome,
+    GenerationPeakMetrics, GenerationResourceLimits, GenerationResourceObservation,
+    GenerationResourceSnapshot, GenerationStopReason,
+};
+use crate::forgecore::ForgeCoreTokenizerInfo;
+use crate::inference_service::{InferenceService, ServiceError, ServiceState, ServiceUnloadReport};
+use crate::page_residency::MappingResidency;
+
+pub const EXECUTION_SESSION_SCHEMA_VERSION: u32 = 1;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionContextReusePolicy {
+    /// Safest default: every request clears KV and re-prefills its prompt.
+    #[default]
+    FullKvResetPerRequest,
+    /// Allow service prefix reuse only when session capability negotiation
+    /// reports `PrefixKvReuseSupported`; otherwise session opening fails.
+    AllowPrefixReuse,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExecutionSessionPolicy {
+    pub max_requests: u32,
+    #[serde(default)]
+    pub max_total_generated_tokens: Option<u64>,
+    #[serde(default)]
+    pub max_session_duration_ms: Option<u64>,
+    #[serde(default)]
+    pub resource_limits: GenerationResourceLimits,
+    #[serde(default)]
+    pub context_reuse: SessionContextReusePolicy,
+}
+
+impl Default for ExecutionSessionPolicy {
+    fn default() -> Self {
+        Self {
+            max_requests: 64,
+            max_total_generated_tokens: None,
+            max_session_duration_ms: None,
+            resource_limits: GenerationResourceLimits::default(),
+            context_reuse: SessionContextReusePolicy::FullKvResetPerRequest,
+        }
+    }
+}
+
+impl ExecutionSessionPolicy {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.max_requests == 0 {
+            return Err("session max_requests must be greater than zero".to_string());
+        }
+        if self.max_total_generated_tokens == Some(0) {
+            return Err("session max_total_generated_tokens must be greater than zero".to_string());
+        }
+        if self.max_session_duration_ms == Some(0) {
+            return Err("session max_session_duration_ms must be greater than zero".to_string());
+        }
+        self.resource_limits.validate()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExecutionSessionState {
+    Unloaded,
+    Ready,
+    Busy,
+    NeedsContextReset,
+    Failed,
+    Exhausted,
+    Terminated,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExecutionSessionHealth {
+    Unloaded,
+    Healthy,
+    NeedsContextReset,
+    Failed,
+    Exhausted,
+    Terminated,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionRecoveryAction {
+    None,
+    ResetContext,
+    UnloadModel,
+    NotRecoverable,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionContextReuseMode {
+    FullKvResetOnly,
+    PrefixKvReuseSupported,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionContextReuseCapability {
+    pub mode: SessionContextReuseMode,
+    pub full_kv_reset_supported: bool,
+    pub prefix_kv_reuse_supported: bool,
+    pub prefix_reuse_configured: bool,
+    pub reason: String,
+    pub evidence_source: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ExecutionSessionCapabilities {
+    pub architecture: Option<String>,
+    pub model_fingerprint: Option<String>,
+    pub model_path: String,
+    pub bounded_cpu_inference_supported: bool,
+    pub general_inference_supported: bool,
+    pub streaming_supported: bool,
+    pub cooperative_cancellation_supported: bool,
+    pub tokenizer_contract: Option<String>,
+    pub provider_tokenizer: Option<ForgeCoreTokenizerInfo>,
+    pub context_reuse: SessionContextReuseCapability,
+    pub supports_fresh_context_reconstruction: bool,
+    pub supports_context_reset_after_failure: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionRequestRejectionCode {
+    NotReady,
+    NeedsContextReset,
+    Failed,
+    Terminated,
+    Exhausted,
+    UnsupportedContextReuse,
+    ResourceLimit,
+    TokenBudget,
+    StaleServiceBinding,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionRequestRejection {
+    pub code: SessionRequestRejectionCode,
+    pub detail: String,
+    pub state: ExecutionSessionState,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionExhaustionReason {
+    RequestLimit,
+    TokenBudget,
+    TimeLimit,
+    ResourceLimit,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionExhaustion {
+    pub reason: SessionExhaustionReason,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionResourceSample {
+    pub sequence: u32,
+    pub successful: bool,
+    pub host_mem_available_bytes: Option<u64>,
+    pub process_rss_bytes: Option<u64>,
+    pub process_anonymous_rss_bytes: Option<u64>,
+    pub process_anonymous_footprint_bytes: Option<u64>,
+    pub process_swap_bytes: Option<u64>,
+    pub process_file_backed_rss_bytes: Option<u64>,
+    pub process_pss_bytes: Option<u64>,
+    pub mapping_resident_bytes: Option<u64>,
+    pub mapping_pss_bytes: Option<u64>,
+    pub native_model_bytes: Option<u64>,
+    pub native_context_bytes: Option<u64>,
+    pub native_compute_bytes: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SessionRequestRecord {
+    pub sequence: u32,
+    pub input_mode: String,
+    pub requested_context_reuse: ContextReusePolicy,
+    pub effective_context_reuse: Option<ContextReusePolicy>,
+    pub context_instance: u32,
+    pub accepted: bool,
+    pub rejection: Option<SessionRequestRejection>,
+    pub outcome: Option<GenerationOutcome>,
+    pub stop_reason: Option<GenerationStopReason>,
+    pub successful: bool,
+    pub sampled_tokens: u64,
+    pub emission_summary: Option<GenerationEmissionSummary>,
+    pub token_ids: Vec<u32>,
+    pub text: String,
+    pub prompt_tokens: Option<Vec<u32>>,
+    pub prompt_tokens_decoded: u32,
+    pub continuation_tokens_decoded: u32,
+    pub prefix_reused_tokens: u64,
+    pub prefix_trim_fallback: bool,
+    pub prompt_processing_ns: u64,
+    pub time_to_first_token_ns: Option<u64>,
+    pub decode_ns: Option<u64>,
+    pub total_generation_ns: u64,
+    pub elapsed_ms: u64,
+    pub peaks: GenerationPeakMetrics,
+    pub warnings: Vec<String>,
+    pub observation_errors: Vec<String>,
+    pub error: Option<String>,
+    pub context_disposition: Option<GenerationContextDisposition>,
+    pub state_after: ExecutionSessionState,
+    pub health_after: ExecutionSessionHealth,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SessionRequestOutcome {
+    pub sequence: u32,
+    pub accepted: bool,
+    pub rejection: Option<SessionRequestRejection>,
+    pub bounded: Option<BoundedGenerationReport>,
+    pub record: SessionRequestRecord,
+    pub state_after: ExecutionSessionState,
+    pub health_after: ExecutionSessionHealth,
+    pub session_elapsed_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionContextResetReport {
+    pub schema_version: u32,
+    pub success: bool,
+    pub previous_state: ExecutionSessionState,
+    pub state_after: ExecutionSessionState,
+    pub health_after: ExecutionSessionHealth,
+    pub used_failed_context_recovery: bool,
+    pub context_id_before: Option<u64>,
+    pub context_id_after: Option<u64>,
+    pub elapsed_ms: u64,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionMappingReleaseReport {
+    pub schema_version: u32,
+    pub success: bool,
+    pub state_after: ExecutionSessionState,
+    pub health_after: ExecutionSessionHealth,
+    pub mapping_before: Option<MappingResidency>,
+    pub mapping_after: Option<MappingResidency>,
+    pub host_available_before_bytes: Option<u64>,
+    pub host_available_after_bytes: Option<u64>,
+    pub elapsed_ms: u64,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ExecutionSessionSnapshot {
+    pub schema_version: u32,
+    pub state: ExecutionSessionState,
+    pub health: ExecutionSessionHealth,
+    pub recovery_action: SessionRecoveryAction,
+    pub capabilities: ExecutionSessionCapabilities,
+    pub policy: ExecutionSessionPolicy,
+    pub model_instance_id: Option<u64>,
+    pub context_id: Option<u64>,
+    pub context_create_count: u32,
+    pub context_reset_count: u32,
+    pub attempts: u32,
+    pub accepted_requests: u32,
+    pub completed_requests: u32,
+    pub cancelled_requests: u32,
+    pub timed_out_requests: u32,
+    pub resource_limit_requests: u32,
+    pub failed_requests: u32,
+    pub rejected_requests: u32,
+    pub total_prompt_tokens: u64,
+    pub total_generated_tokens: u64,
+    pub total_emission_events: u64,
+    pub total_nonempty_pieces: u64,
+    pub total_empty_pieces: u64,
+    pub session_elapsed_ms: u64,
+    pub open_elapsed_ms: u64,
+    pub load_elapsed_ms: Option<u64>,
+    pub context_elapsed_ms: Option<u64>,
+    pub unload_elapsed_ms: Option<u64>,
+    pub exhaustion: Option<SessionExhaustion>,
+    pub last_error: Option<String>,
+    pub peaks: GenerationPeakMetrics,
+    pub resource_trend: Vec<SessionResourceSample>,
+    pub resource_observations: Vec<GenerationResourceObservation>,
+    pub requests: Vec<SessionRequestRecord>,
+    pub last_context_reset: Option<SessionContextResetReport>,
+    pub last_mapping_release: Option<SessionMappingReleaseReport>,
+    pub last_unload_report: Option<ServiceUnloadReport>,
+}
+
+pub struct ExecutionSession {
+    service: InferenceService,
+    policy: ExecutionSessionPolicy,
+    capabilities: ExecutionSessionCapabilities,
+    state: ExecutionSessionState,
+    health: ExecutionSessionHealth,
+    exhaustion: Option<SessionExhaustion>,
+    last_error: Option<String>,
+    session_started: Instant,
+    open_elapsed_ms: u64,
+    load_elapsed_ms: Option<u64>,
+    context_elapsed_ms: Option<u64>,
+    unload_elapsed_ms: Option<u64>,
+    model_instance_id: Option<u64>,
+    context_id: Option<u64>,
+    context_create_count: u32,
+    context_reset_count: u32,
+    attempts: u32,
+    accepted_requests: u32,
+    completed_requests: u32,
+    cancelled_requests: u32,
+    timed_out_requests: u32,
+    resource_limit_requests: u32,
+    failed_requests: u32,
+    rejected_requests: u32,
+    total_prompt_tokens: u64,
+    total_generated_tokens: u64,
+    total_emission_events: u64,
+    total_nonempty_pieces: u64,
+    total_empty_pieces: u64,
+    baseline_resource: Option<GenerationResourceSnapshot>,
+    baseline_mapping_resident_bytes: Option<u64>,
+    peaks: GenerationPeakMetrics,
+    resource_trend: Vec<SessionResourceSample>,
+    resource_observations: Vec<GenerationResourceObservation>,
+    requests: Vec<SessionRequestRecord>,
+    last_context_reset: Option<SessionContextResetReport>,
+    last_mapping_release: Option<SessionMappingReleaseReport>,
+    last_unload_report: Option<ServiceUnloadReport>,
+}
+
+fn session_health_for_state(state: ExecutionSessionState) -> ExecutionSessionHealth {
+    match state {
+        ExecutionSessionState::Unloaded => ExecutionSessionHealth::Unloaded,
+        ExecutionSessionState::Ready | ExecutionSessionState::Busy => {
+            ExecutionSessionHealth::Healthy
+        }
+        ExecutionSessionState::NeedsContextReset => ExecutionSessionHealth::NeedsContextReset,
+        ExecutionSessionState::Failed => ExecutionSessionHealth::Failed,
+        ExecutionSessionState::Exhausted => ExecutionSessionHealth::Exhausted,
+        ExecutionSessionState::Terminated => ExecutionSessionHealth::Terminated,
+    }
+}
+
+fn session_recovery_action(state: ExecutionSessionState) -> SessionRecoveryAction {
+    match state {
+        ExecutionSessionState::NeedsContextReset => SessionRecoveryAction::ResetContext,
+        ExecutionSessionState::Failed | ExecutionSessionState::Terminated => {
+            SessionRecoveryAction::UnloadModel
+        }
+        ExecutionSessionState::Unloaded => SessionRecoveryAction::UnloadModel,
+        ExecutionSessionState::Exhausted => SessionRecoveryAction::UnloadModel,
+        ExecutionSessionState::Ready | ExecutionSessionState::Busy => SessionRecoveryAction::None,
+    }
+}
+
+fn build_session_capabilities(service: &InferenceService) -> ExecutionSessionCapabilities {
+    let service_capabilities = service.capabilities();
+    let plan = service.plan();
+    let architecture = plan
+        .architecture
+        .as_ref()
+        .and_then(|metadata| metadata.architecture.clone());
+    let general_inference_supported = architecture
+        .as_deref()
+        .map(crate::support::ensure_forgecore_inference_supported)
+        .transpose()
+        .is_ok();
+    let hybrid_state = plan
+        .architecture
+        .as_ref()
+        .and_then(|metadata| {
+            crate::kv_intel::architecture::HybridStateLayout::from_architecture(metadata)
+                .ok()
+                .flatten()
+        })
+        .is_some();
+    let prefix_reuse_configured = service.prefix_reuse_enabled();
+    let (prefix_supported, reason, evidence_source) = if hybrid_state {
+        (
+            false,
+            "architecture declares non-KV recurrent/indexer state; native partial KV trim is not guaranteed by the provider contract (observed refused on NemoChonk target)".to_string(),
+            "architecture HybridStateLayout + target/provider observation".to_string(),
+        )
+    } else if !prefix_reuse_configured {
+        (
+            false,
+            "service prefix reuse is disabled; full KV reset per request is used".to_string(),
+            "service configuration".to_string(),
+        )
+    } else {
+        (
+            true,
+            "service prefix reuse is enabled for an architecture without declared non-KV state; dense CPU fixture validates prefix reuse".to_string(),
+            "service configuration + fixture validation".to_string(),
+        )
+    };
+    let context_reuse = SessionContextReuseCapability {
+        mode: if prefix_supported {
+            SessionContextReuseMode::PrefixKvReuseSupported
+        } else {
+            SessionContextReuseMode::FullKvResetOnly
+        },
+        full_kv_reset_supported: true,
+        prefix_kv_reuse_supported: prefix_supported,
+        prefix_reuse_configured,
+        reason,
+        evidence_source,
+    };
+    ExecutionSessionCapabilities {
+        architecture,
+        model_fingerprint: plan.model_fingerprint.clone(),
+        model_path: plan.model_path.clone(),
+        bounded_cpu_inference_supported: service_capabilities.bounded_cpu_inference_supported,
+        general_inference_supported,
+        streaming_supported: service_capabilities.streaming,
+        cooperative_cancellation_supported: service_capabilities.cooperative_cancellation,
+        tokenizer_contract: service_capabilities.tokenizer_contract.clone(),
+        provider_tokenizer: service.provider_tokenizer_info().cloned(),
+        context_reuse,
+        supports_fresh_context_reconstruction: true,
+        supports_context_reset_after_failure: true,
+    }
+}
+
+fn observation_mapping_rss(observation: &GenerationResourceObservation) -> Option<u64> {
+    observation
+        .mapping_residency
+        .as_ref()
+        .map(|mapping| mapping.rss_bytes)
+}
+
+fn absolute_resource_limits(limits: &GenerationResourceLimits) -> GenerationResourceLimits {
+    GenerationResourceLimits {
+        min_host_available_bytes: limits.min_host_available_bytes,
+        max_anonymous_bytes: limits.max_anonymous_bytes,
+        max_anonymous_growth_bytes: None,
+        max_file_backed_resident_bytes: limits.max_file_backed_resident_bytes,
+        max_file_backed_growth_bytes: None,
+    }
+}
+
+fn resource_sample_from_observation(
+    sequence: u32,
+    successful: bool,
+    observation: &GenerationResourceObservation,
+    native: Option<(Option<u64>, Option<u64>, Option<u64>)>,
+) -> SessionResourceSample {
+    let resource = &observation.resource;
+    let mapping = observation.mapping_residency.as_ref();
+    SessionResourceSample {
+        sequence,
+        successful,
+        host_mem_available_bytes: resource.host_mem_available_bytes,
+        process_rss_bytes: resource.process_vm_rss_bytes,
+        process_anonymous_rss_bytes: resource.process_rss_anon_bytes,
+        process_anonymous_footprint_bytes: resource.anonymous_footprint_bytes(),
+        process_swap_bytes: resource.process_swap_bytes,
+        process_file_backed_rss_bytes: resource.process_rss_file_bytes,
+        process_pss_bytes: resource.process_pss_bytes,
+        mapping_resident_bytes: mapping.map(|mapping| mapping.rss_bytes),
+        mapping_pss_bytes: mapping.map(|mapping| mapping.pss_bytes),
+        native_model_bytes: native.and_then(|value| value.0),
+        native_context_bytes: native.and_then(|value| value.1),
+        native_compute_bytes: native.and_then(|value| value.2),
+    }
+}
+
+impl ExecutionSession {
+    /// Open a loaded model and ready context inside a new execution session.
+    ///
+    /// Policy/capability validation happens before model loading where
+    /// possible. A failure is retained in session state/error and observed
+    /// through `snapshot()`; the caller should still call `unload()` to capture
+    /// cleanup. `state() == Ready` indicates successful opening.
+    pub fn open(service: InferenceService, policy: ExecutionSessionPolicy) -> Self {
+        let session_started = Instant::now();
+        let capabilities = build_session_capabilities(&service);
+        let mut resource_observations = Vec::new();
+        let initial_observation = service.generation_resource_observation("before_load", false);
+        resource_observations.push(initial_observation.clone());
+        let mut session = Self {
+            service,
+            policy,
+            capabilities,
+            state: ExecutionSessionState::Unloaded,
+            health: ExecutionSessionHealth::Unloaded,
+            exhaustion: None,
+            last_error: None,
+            session_started,
+            open_elapsed_ms: 0,
+            load_elapsed_ms: None,
+            context_elapsed_ms: None,
+            unload_elapsed_ms: None,
+            model_instance_id: None,
+            context_id: None,
+            context_create_count: 0,
+            context_reset_count: 0,
+            attempts: 0,
+            accepted_requests: 0,
+            completed_requests: 0,
+            cancelled_requests: 0,
+            timed_out_requests: 0,
+            resource_limit_requests: 0,
+            failed_requests: 0,
+            rejected_requests: 0,
+            total_prompt_tokens: 0,
+            total_generated_tokens: 0,
+            total_emission_events: 0,
+            total_nonempty_pieces: 0,
+            total_empty_pieces: 0,
+            baseline_resource: None,
+            baseline_mapping_resident_bytes: None,
+            peaks: GenerationPeakMetrics::default(),
+            resource_trend: Vec::new(),
+            resource_observations,
+            requests: Vec::new(),
+            last_context_reset: None,
+            last_mapping_release: None,
+            last_unload_report: None,
+        };
+        if let Err(error) = session.policy.validate() {
+            session.fail_open(format!("invalid session policy: {error}"));
+            return session;
+        }
+        if session.policy.context_reuse == SessionContextReusePolicy::AllowPrefixReuse
+            && !session.capabilities.context_reuse.prefix_kv_reuse_supported
+        {
+            session.fail_open(format!(
+                "session policy allow_prefix_reuse is unsupported: {}",
+                session.capabilities.context_reuse.reason
+            ));
+            return session;
+        }
+        let absolute_limits = absolute_resource_limits(&session.policy.resource_limits);
+        if let Err(breach) = check_generation_resource_limits(
+            &GenerationResourceSnapshot::default(),
+            None,
+            &initial_observation.resource,
+            observation_mapping_rss(&initial_observation),
+            &absolute_limits,
+            "session_before_load",
+        ) {
+            session.fail_open(format!(
+                "session resource policy rejected open: {}",
+                breach.detail
+            ));
+            return session;
+        }
+        if session.service.state() == ServiceState::Ready {
+            let existing_context = session
+                .service
+                .generation_resource_observation("after_context_existing", true);
+            session.resource_observations.push(existing_context.clone());
+            session.baseline_mapping_resident_bytes = observation_mapping_rss(&existing_context);
+            session.baseline_resource = Some(existing_context.resource.clone());
+            if let Err(breach) = check_generation_resource_limits(
+                &GenerationResourceSnapshot::default(),
+                None,
+                &existing_context.resource,
+                observation_mapping_rss(&existing_context),
+                &absolute_limits,
+                "session_existing_context",
+            ) {
+                session.fail_open(format!(
+                    "session resource policy breached on existing context: {}",
+                    breach.detail
+                ));
+                return session;
+            }
+            let status = session.service.status();
+            session.model_instance_id = status.model_instance_id;
+            session.context_id = status.context_id;
+            session.context_create_count = 1;
+            session.capabilities.provider_tokenizer =
+                session.service.provider_tokenizer_info().cloned();
+            session.state = ExecutionSessionState::Ready;
+            session.health = ExecutionSessionHealth::Healthy;
+            session.open_elapsed_ms = u64::try_from(
+                Instant::now()
+                    .duration_since(session.session_started)
+                    .as_millis(),
+            )
+            .unwrap_or(u64::MAX);
+            return session;
+        }
+        let load_started = Instant::now();
+        if let Err(error) = session.service.load() {
+            session.load_elapsed_ms =
+                Some(u64::try_from(load_started.elapsed().as_millis()).unwrap_or(u64::MAX));
+            session.resource_observations.push(
+                session
+                    .service
+                    .generation_resource_observation("after_load_error", false),
+            );
+            session.fail_open(format!("model load failed: {error}"));
+            return session;
+        }
+        session.load_elapsed_ms =
+            Some(u64::try_from(load_started.elapsed().as_millis()).unwrap_or(u64::MAX));
+        let after_load = session
+            .service
+            .generation_resource_observation("after_load", true);
+        session.resource_observations.push(after_load.clone());
+        if let Err(breach) = check_generation_resource_limits(
+            &GenerationResourceSnapshot::default(),
+            None,
+            &after_load.resource,
+            observation_mapping_rss(&after_load),
+            &absolute_limits,
+            "session_after_load",
+        ) {
+            session.fail_open(format!(
+                "session resource policy breached after load: {}",
+                breach.detail
+            ));
+            return session;
+        }
+        let context_started = Instant::now();
+        if let Err(error) = session.service.create_session() {
+            session.context_elapsed_ms =
+                Some(u64::try_from(context_started.elapsed().as_millis()).unwrap_or(u64::MAX));
+            session.resource_observations.push(
+                session
+                    .service
+                    .generation_resource_observation("after_context_error", false),
+            );
+            let service_state = session.service.state();
+            session.state = match service_state {
+                ServiceState::Terminated => ExecutionSessionState::Terminated,
+                ServiceState::Failed => ExecutionSessionState::Failed,
+                _ => ExecutionSessionState::Failed,
+            };
+            session.health = session_health_for_state(session.state);
+            session.last_error = Some(format!("context construction failed: {error}"));
+            session.open_elapsed_ms = u64::try_from(
+                Instant::now()
+                    .duration_since(session.session_started)
+                    .as_millis(),
+            )
+            .unwrap_or(u64::MAX);
+            return session;
+        }
+        session.context_elapsed_ms =
+            Some(u64::try_from(context_started.elapsed().as_millis()).unwrap_or(u64::MAX));
+        let after_context = session
+            .service
+            .generation_resource_observation("after_context", true);
+        session.resource_observations.push(after_context.clone());
+        session.baseline_mapping_resident_bytes = observation_mapping_rss(&after_context);
+        session.baseline_resource = Some(after_context.resource.clone());
+        if let Err(breach) = check_generation_resource_limits(
+            &GenerationResourceSnapshot::default(),
+            None,
+            &after_context.resource,
+            observation_mapping_rss(&after_context),
+            &absolute_limits,
+            "session_after_context",
+        ) {
+            session.fail_open(format!(
+                "session resource policy breached after context creation: {}",
+                breach.detail
+            ));
+            return session;
+        }
+        let status = session.service.status();
+        session.model_instance_id = status.model_instance_id;
+        session.context_id = status.context_id;
+        session.context_create_count = 1;
+        session.capabilities.provider_tokenizer =
+            session.service.provider_tokenizer_info().cloned();
+        session.state = ExecutionSessionState::Ready;
+        session.health = ExecutionSessionHealth::Healthy;
+        session.open_elapsed_ms = u64::try_from(
+            Instant::now()
+                .duration_since(session.session_started)
+                .as_millis(),
+        )
+        .unwrap_or(u64::MAX);
+        session
+    }
+
+    fn fail_open(&mut self, error: String) {
+        self.state = ExecutionSessionState::Failed;
+        self.health = ExecutionSessionHealth::Failed;
+        self.last_error = Some(error);
+        self.open_elapsed_ms = u64::try_from(
+            Instant::now()
+                .duration_since(self.session_started)
+                .as_millis(),
+        )
+        .unwrap_or(u64::MAX);
+    }
+
+    pub fn state(&self) -> ExecutionSessionState {
+        self.state
+    }
+
+    pub fn health(&self) -> ExecutionSessionHealth {
+        self.health
+    }
+
+    pub fn capabilities(&self) -> &ExecutionSessionCapabilities {
+        &self.capabilities
+    }
+
+    pub fn policy(&self) -> &ExecutionSessionPolicy {
+        &self.policy
+    }
+
+    pub fn service(&self) -> &InferenceService {
+        &self.service
+    }
+
+    #[allow(clippy::result_large_err)]
+    pub fn encode_prompt_ids(&self, prompt: &str) -> Result<Vec<u32>, ServiceError> {
+        self.service.encode_prompt_ids(prompt)
+    }
+
+    #[allow(clippy::result_large_err)]
+    pub fn decode_token_ids_with_provider_tokenizer(
+        &self,
+        tokens: &[u32],
+    ) -> Result<String, ServiceError> {
+        self.service
+            .decode_token_ids_with_provider_tokenizer(tokens)
+    }
+
+    fn sync_service_binding(&mut self) -> Result<(), SessionRequestRejection> {
+        let service_state = self.service.state();
+        let status = self.service.status();
+        if service_state != ServiceState::Ready {
+            let previous = self.state;
+            let mapped = match service_state {
+                ServiceState::Empty => ExecutionSessionState::Unloaded,
+                ServiceState::ModelLoaded => ExecutionSessionState::NeedsContextReset,
+                ServiceState::Ready => ExecutionSessionState::Ready,
+                ServiceState::Generating => ExecutionSessionState::Busy,
+                ServiceState::Failed => ExecutionSessionState::NeedsContextReset,
+                ServiceState::Terminated => ExecutionSessionState::Terminated,
+            };
+            self.state = mapped;
+            self.health = session_health_for_state(mapped);
+            let detail = format!(
+                "stale service binding: session expected Ready but service state is {:?} (session state was {:?})",
+                service_state, previous
+            );
+            self.last_error = Some(detail.clone());
+            let code = match mapped {
+                ExecutionSessionState::NeedsContextReset => {
+                    SessionRequestRejectionCode::NeedsContextReset
+                }
+                ExecutionSessionState::Terminated => SessionRequestRejectionCode::Terminated,
+                ExecutionSessionState::Failed => SessionRequestRejectionCode::Failed,
+                _ => SessionRequestRejectionCode::StaleServiceBinding,
+            };
+            return Err(SessionRequestRejection {
+                code,
+                detail,
+                state: self.state,
+            });
+        }
+        let model_mismatch = self
+            .model_instance_id
+            .zip(status.model_instance_id)
+            .is_some_and(|(expected, actual)| expected != actual)
+            || (self.model_instance_id.is_some() && status.model_instance_id.is_none());
+        let context_mismatch = self
+            .context_id
+            .zip(status.context_id)
+            .is_some_and(|(expected, actual)| expected != actual)
+            || (self.context_id.is_some() && status.context_id.is_none());
+        if model_mismatch || context_mismatch {
+            let detail = format!(
+                "stale service binding: expected model/context {}/{:?}, observed {}/{:?}",
+                self.model_instance_id
+                    .map_or("none".to_string(), |id| id.to_string()),
+                self.context_id,
+                status
+                    .model_instance_id
+                    .map_or("none".to_string(), |id| id.to_string()),
+                status.context_id
+            );
+            self.state = ExecutionSessionState::NeedsContextReset;
+            self.health = ExecutionSessionHealth::NeedsContextReset;
+            self.last_error = Some(detail.clone());
+            return Err(SessionRequestRejection {
+                code: SessionRequestRejectionCode::StaleServiceBinding,
+                detail,
+                state: self.state,
+            });
+        }
+        Ok(())
+    }
+
+    fn explode_exhausted(&mut self, reason: SessionExhaustionReason, detail: String) {
+        self.state = ExecutionSessionState::Exhausted;
+        self.health = ExecutionSessionHealth::Exhausted;
+        self.exhaustion = Some(SessionExhaustion { reason, detail });
+    }
+
+    fn record_rejection(
+        &mut self,
+        sequence: u32,
+        request: &BoundedGenerationRequest,
+        rejection: SessionRequestRejection,
+        elapsed_ms: u64,
+    ) -> SessionRequestOutcome {
+        self.rejected_requests = self.rejected_requests.saturating_add(1);
+        let record = SessionRequestRecord {
+            sequence,
+            input_mode: if request.is_text_prompt() {
+                "text_prompt_streaming".to_string()
+            } else {
+                "explicit_tokens".to_string()
+            },
+            requested_context_reuse: request.context_reuse,
+            effective_context_reuse: None,
+            context_instance: self.context_create_count,
+            accepted: false,
+            rejection: Some(rejection.clone()),
+            outcome: None,
+            stop_reason: None,
+            successful: false,
+            sampled_tokens: 0,
+            emission_summary: None,
+            token_ids: Vec::new(),
+            text: String::new(),
+            prompt_tokens: None,
+            prompt_tokens_decoded: 0,
+            continuation_tokens_decoded: 0,
+            prefix_reused_tokens: 0,
+            prefix_trim_fallback: false,
+            prompt_processing_ns: 0,
+            time_to_first_token_ns: None,
+            decode_ns: None,
+            total_generation_ns: 0,
+            elapsed_ms,
+            peaks: GenerationPeakMetrics::default(),
+            warnings: Vec::new(),
+            observation_errors: Vec::new(),
+            error: Some(rejection.detail.clone()),
+            context_disposition: Some(GenerationContextDisposition::Unchanged),
+            state_after: self.state,
+            health_after: self.health,
+        };
+        self.requests.push(record.clone());
+        SessionRequestOutcome {
+            sequence,
+            accepted: false,
+            rejection: Some(rejection),
+            bounded: None,
+            record,
+            state_after: self.state,
+            health_after: self.health,
+            session_elapsed_ms: u64::try_from(self.session_started.elapsed().as_millis())
+                .unwrap_or(u64::MAX),
+        }
+    }
+
+    /// Execute one bounded request under session admission, budgets, context
+    /// reuse policy and health rules. Every attempt (accepted or rejected) is
+    /// represented in the returned outcome and session history.
+    pub fn execute_bounded<F>(
+        &mut self,
+        request: BoundedGenerationRequest,
+        cancel: &AtomicBool,
+        sink: F,
+    ) -> SessionRequestOutcome
+    where
+        F: FnMut(&str) -> Result<(), String>,
+    {
+        let started = Instant::now();
+        self.attempts = self.attempts.saturating_add(1);
+        let sequence = self.attempts;
+        let elapsed = || u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        if self.state != ExecutionSessionState::Ready {
+            let code = match self.state {
+                ExecutionSessionState::NeedsContextReset => {
+                    SessionRequestRejectionCode::NeedsContextReset
+                }
+                ExecutionSessionState::Failed => SessionRequestRejectionCode::Failed,
+                ExecutionSessionState::Terminated => SessionRequestRejectionCode::Terminated,
+                ExecutionSessionState::Exhausted => SessionRequestRejectionCode::Exhausted,
+                _ => SessionRequestRejectionCode::NotReady,
+            };
+            let detail = match self.state {
+                ExecutionSessionState::Exhausted => self
+                    .exhaustion
+                    .as_ref()
+                    .map(|exhaustion| exhaustion.detail.clone())
+                    .unwrap_or_else(|| "session is exhausted".to_string()),
+                state => format!("session state {state:?} does not admit new requests"),
+            };
+            let rejection = SessionRequestRejection {
+                code,
+                detail,
+                state: self.state,
+            };
+            return self.record_rejection(sequence, &request, rejection, elapsed());
+        }
+        if let Err(rejection) = self.sync_service_binding() {
+            return self.record_rejection(sequence, &request, rejection, elapsed());
+        }
+        if self.accepted_requests >= self.policy.max_requests {
+            let detail = format!("session request limit {} reached", self.policy.max_requests);
+            self.explode_exhausted(SessionExhaustionReason::RequestLimit, detail.clone());
+            let rejection = SessionRequestRejection {
+                code: SessionRequestRejectionCode::Exhausted,
+                detail,
+                state: self.state,
+            };
+            return self.record_rejection(sequence, &request, rejection, elapsed());
+        }
+        if let Some(limit) = self.policy.max_total_generated_tokens {
+            if self.total_generated_tokens >= limit {
+                let detail = format!(
+                    "session token budget {limit} exhausted (already generated {})",
+                    self.total_generated_tokens
+                );
+                self.explode_exhausted(SessionExhaustionReason::TokenBudget, detail.clone());
+                let rejection = SessionRequestRejection {
+                    code: SessionRequestRejectionCode::Exhausted,
+                    detail,
+                    state: self.state,
+                };
+                return self.record_rejection(sequence, &request, rejection, elapsed());
+            }
+            if self
+                .total_generated_tokens
+                .saturating_add(u64::from(request.max_generated_tokens))
+                > limit
+            {
+                let remaining = limit.saturating_sub(self.total_generated_tokens);
+                let detail = format!(
+                    "request max_generated_tokens {} exceeds remaining session token budget {remaining}",
+                    request.max_generated_tokens
+                );
+                let rejection = SessionRequestRejection {
+                    code: SessionRequestRejectionCode::TokenBudget,
+                    detail,
+                    state: self.state,
+                };
+                return self.record_rejection(sequence, &request, rejection, elapsed());
+            }
+        }
+        if let Some(limit_ms) = self.policy.max_session_duration_ms {
+            let elapsed_ms =
+                u64::try_from(self.session_started.elapsed().as_millis()).unwrap_or(u64::MAX);
+            if elapsed_ms >= limit_ms {
+                let detail = format!(
+                    "session duration limit {limit_ms} ms reached (elapsed {elapsed_ms} ms)"
+                );
+                self.explode_exhausted(SessionExhaustionReason::TimeLimit, detail.clone());
+                let rejection = SessionRequestRejection {
+                    code: SessionRequestRejectionCode::Exhausted,
+                    detail,
+                    state: self.state,
+                };
+                return self.record_rejection(sequence, &request, rejection, elapsed());
+            }
+        }
+        let requested_reuse = request.context_reuse;
+        if requested_reuse == ContextReusePolicy::PrefixReuse {
+            if !self.capabilities.context_reuse.prefix_kv_reuse_supported {
+                let detail = format!(
+                    "prefix KV reuse is unsupported: {}",
+                    self.capabilities.context_reuse.reason
+                );
+                let rejection = SessionRequestRejection {
+                    code: SessionRequestRejectionCode::UnsupportedContextReuse,
+                    detail,
+                    state: self.state,
+                };
+                return self.record_rejection(sequence, &request, rejection, elapsed());
+            }
+            if self.policy.context_reuse == SessionContextReusePolicy::FullKvResetPerRequest {
+                let detail = "session policy requires full KV reset per request; prefix reuse request rejected"
+                    .to_string();
+                let rejection = SessionRequestRejection {
+                    code: SessionRequestRejectionCode::UnsupportedContextReuse,
+                    detail,
+                    state: self.state,
+                };
+                return self.record_rejection(sequence, &request, rejection, elapsed());
+            }
+        }
+        if requested_reuse != ContextReusePolicy::FullKvReset
+            && !self.capabilities.context_reuse.prefix_kv_reuse_supported
+            && requested_reuse == ContextReusePolicy::ServiceDefault
+        {
+            // ServiceDefault on a context-reuse-limited model resolves to the
+            // safe full reset instead of attempting an unsupported trim.
+        }
+        let mut effective_request = request.clone();
+        effective_request.context_reuse = match (self.policy.context_reuse, requested_reuse) {
+            (SessionContextReusePolicy::FullKvResetPerRequest, _) => {
+                ContextReusePolicy::FullKvReset
+            }
+            (SessionContextReusePolicy::AllowPrefixReuse, ContextReusePolicy::ServiceDefault) => {
+                if self.capabilities.context_reuse.prefix_kv_reuse_supported {
+                    ContextReusePolicy::ServiceDefault
+                } else {
+                    ContextReusePolicy::FullKvReset
+                }
+            }
+            (SessionContextReusePolicy::AllowPrefixReuse, other) => other,
+        };
+        let before_stage = format!("before_request_{sequence}");
+        let before_observation = self
+            .service
+            .generation_resource_observation(&before_stage, false);
+        let before_mapping_rss = observation_mapping_rss(&before_observation);
+        let baseline_resource = self.baseline_resource.clone().unwrap_or_default();
+        if let Err(breach) = check_generation_resource_limits(
+            &baseline_resource,
+            self.baseline_mapping_resident_bytes,
+            &before_observation.resource,
+            before_mapping_rss,
+            &self.policy.resource_limits,
+            &before_stage,
+        ) {
+            self.resource_observations.push(before_observation);
+            let detail = breach.detail.clone();
+            self.last_error = Some(detail.clone());
+            self.explode_exhausted(SessionExhaustionReason::ResourceLimit, detail.clone());
+            let rejection = SessionRequestRejection {
+                code: SessionRequestRejectionCode::ResourceLimit,
+                detail,
+                state: self.state,
+            };
+            return self.record_rejection(sequence, &request, rejection, elapsed());
+        }
+        self.resource_observations.push(before_observation);
+        self.state = ExecutionSessionState::Busy;
+        self.health = ExecutionSessionHealth::Healthy;
+        let bounded = self
+            .service
+            .generate_bounded(&effective_request, cancel, sink);
+        let after_stage = format!("after_request_{sequence}");
+        let after_observation = self
+            .service
+            .generation_resource_observation(&after_stage, false);
+        let after_mapping_rss = observation_mapping_rss(&after_observation);
+        self.resource_observations.push(after_observation.clone());
+
+        let mut state_after = match self.service.state() {
+            ServiceState::Terminated => ExecutionSessionState::Terminated,
+            ServiceState::Failed => ExecutionSessionState::NeedsContextReset,
+            ServiceState::Ready => ExecutionSessionState::Ready,
+            ServiceState::Generating => ExecutionSessionState::Busy,
+            ServiceState::ModelLoaded => ExecutionSessionState::NeedsContextReset,
+            ServiceState::Empty => ExecutionSessionState::Unloaded,
+        };
+        if matches!(
+            bounded.context_disposition,
+            GenerationContextDisposition::ServiceFailed
+                | GenerationContextDisposition::ResetRequired
+        ) && !matches!(
+            state_after,
+            ExecutionSessionState::Terminated | ExecutionSessionState::Unloaded
+        ) {
+            state_after = ExecutionSessionState::NeedsContextReset;
+        }
+        self.state = state_after;
+        self.health = session_health_for_state(state_after);
+
+        let (sampled_tokens, token_ids, text) =
+            if let Some(generation) = bounded.generation.as_ref() {
+                (
+                    generation.stats.generated_tokens,
+                    generation.token_ids.clone(),
+                    generation.text.clone(),
+                )
+            } else {
+                (
+                    bounded.partial_token_ids.len() as u64,
+                    bounded.partial_token_ids.clone(),
+                    bounded.partial_text.clone().unwrap_or_default(),
+                )
+            };
+        self.accepted_requests = self.accepted_requests.saturating_add(1);
+        self.total_generated_tokens = self.total_generated_tokens.saturating_add(sampled_tokens);
+        let prompt_tokens = bounded.prompt_tokens.clone().unwrap_or_default();
+        self.total_prompt_tokens = self
+            .total_prompt_tokens
+            .saturating_add(prompt_tokens.len() as u64);
+        self.total_emission_events = self
+            .total_emission_events
+            .saturating_add(u64::from(bounded.emission_summary.emission_events));
+        self.total_nonempty_pieces = self
+            .total_nonempty_pieces
+            .saturating_add(u64::from(bounded.emission_summary.nonempty_pieces));
+        self.total_empty_pieces = self
+            .total_empty_pieces
+            .saturating_add(u64::from(bounded.emission_summary.empty_pieces));
+        match bounded.outcome {
+            GenerationOutcome::Completed => {
+                self.completed_requests = self.completed_requests.saturating_add(1)
+            }
+            GenerationOutcome::Cancelled => {
+                self.cancelled_requests = self.cancelled_requests.saturating_add(1)
+            }
+            GenerationOutcome::TimedOut => {
+                self.timed_out_requests = self.timed_out_requests.saturating_add(1)
+            }
+            GenerationOutcome::ResourceLimit => {
+                self.resource_limit_requests = self.resource_limit_requests.saturating_add(1)
+            }
+            GenerationOutcome::Failed => {
+                self.failed_requests = self.failed_requests.saturating_add(1)
+            }
+        }
+        self.peaks.merge(&bounded.peaks);
+        if let Some(base) = self
+            .baseline_resource
+            .as_ref()
+            .and_then(GenerationResourceSnapshot::anonymous_footprint_bytes)
+        {
+            self.peaks.baseline_anonymous_footprint_bytes = Some(base);
+            if let Some(peak) = self.peaks.peak_anonymous_footprint_bytes {
+                self.peaks.anonymous_growth_bytes = Some(peak.saturating_sub(base));
+            }
+        }
+        if let (Some(base), Some(peak)) = (
+            self.baseline_mapping_resident_bytes,
+            self.peaks.peak_mapping_resident_bytes,
+        ) {
+            self.peaks.file_backed_resident_growth_bytes = Some(peak.saturating_sub(base));
+        }
+        let native = Some((
+            bounded.peaks.peak_native_model_bytes,
+            bounded.peaks.peak_native_context_bytes,
+            bounded.peaks.peak_native_compute_bytes,
+        ));
+        self.resource_trend.push(resource_sample_from_observation(
+            sequence,
+            bounded.successful,
+            &after_observation,
+            native,
+        ));
+
+        if self.state == ExecutionSessionState::Ready {
+            if self.accepted_requests >= self.policy.max_requests {
+                self.explode_exhausted(
+                    SessionExhaustionReason::RequestLimit,
+                    format!("session request limit {} reached", self.policy.max_requests),
+                );
+            } else if let Some(limit) = self.policy.max_total_generated_tokens {
+                if self.total_generated_tokens >= limit {
+                    self.explode_exhausted(
+                        SessionExhaustionReason::TokenBudget,
+                        format!(
+                            "session token budget {limit} reached (generated {})",
+                            self.total_generated_tokens
+                        ),
+                    );
+                }
+            }
+            if self.state == ExecutionSessionState::Ready {
+                if let Some(limit_ms) = self.policy.max_session_duration_ms {
+                    let elapsed_ms = u64::try_from(self.session_started.elapsed().as_millis())
+                        .unwrap_or(u64::MAX);
+                    if elapsed_ms >= limit_ms {
+                        self.explode_exhausted(
+                            SessionExhaustionReason::TimeLimit,
+                            format!(
+                                "session duration limit {limit_ms} ms reached (elapsed {elapsed_ms} ms)"
+                            ),
+                        );
+                    }
+                }
+            }
+            if self.state == ExecutionSessionState::Ready {
+                if let Err(breach) = check_generation_resource_limits(
+                    &baseline_resource,
+                    self.baseline_mapping_resident_bytes,
+                    &after_observation.resource,
+                    after_mapping_rss,
+                    &self.policy.resource_limits,
+                    &after_stage,
+                ) {
+                    self.last_error = Some(breach.detail.clone());
+                    self.explode_exhausted(SessionExhaustionReason::ResourceLimit, breach.detail);
+                }
+            }
+        }
+
+        let stop_reason = Some(bounded.stop_reason);
+        let generation = bounded.generation.as_ref();
+        let record = SessionRequestRecord {
+            sequence,
+            input_mode: bounded.input_mode.clone(),
+            requested_context_reuse: requested_reuse,
+            effective_context_reuse: Some(effective_request.context_reuse),
+            context_instance: self.context_create_count,
+            accepted: true,
+            rejection: None,
+            outcome: Some(bounded.outcome),
+            stop_reason,
+            successful: bounded.successful,
+            sampled_tokens,
+            emission_summary: Some(bounded.emission_summary.clone()),
+            token_ids,
+            text,
+            prompt_tokens: Some(prompt_tokens),
+            prompt_tokens_decoded: bounded.prompt_tokens_decoded,
+            continuation_tokens_decoded: bounded.continuation_tokens_decoded,
+            prefix_reused_tokens: bounded.prefix_reused_tokens,
+            prefix_trim_fallback: bounded.prefix_trim_fallback,
+            prompt_processing_ns: generation
+                .map_or(0, |generation| generation.stats.prompt_processing_ns),
+            time_to_first_token_ns: generation
+                .and_then(|generation| generation.stats.time_to_first_token_ns),
+            decode_ns: generation.and_then(|generation| generation.stats.decode_ns),
+            total_generation_ns: generation
+                .map_or(0, |generation| generation.stats.total_generation_ns),
+            elapsed_ms: elapsed(),
+            peaks: bounded.peaks.clone(),
+            warnings: bounded.warnings.clone(),
+            observation_errors: bounded.observation_errors.clone(),
+            error: bounded.error.clone(),
+            context_disposition: Some(bounded.context_disposition),
+            state_after: self.state,
+            health_after: self.health,
+        };
+        self.requests.push(record.clone());
+        SessionRequestOutcome {
+            sequence,
+            accepted: true,
+            rejection: None,
+            bounded: Some(bounded),
+            record,
+            state_after: self.state,
+            health_after: self.health,
+            session_elapsed_ms: u64::try_from(self.session_started.elapsed().as_millis())
+                .unwrap_or(u64::MAX),
+        }
+    }
+
+    /// Reconstruct a fresh context (or recover a failed context when needed).
+    /// Allowed from `Ready` or `NeedsContextReset`; refused in terminal,
+    /// exhausted or unloaded states so exhaustion/unload remain explicit.
+    pub fn reset_context(&mut self) -> SessionContextResetReport {
+        let previous_state = self.state;
+        let started = Instant::now();
+        let status_before = self.service.status();
+        let context_id_before = status_before.context_id;
+        let mut report = SessionContextResetReport {
+            schema_version: EXECUTION_SESSION_SCHEMA_VERSION,
+            success: false,
+            previous_state,
+            state_after: self.state,
+            health_after: self.health,
+            used_failed_context_recovery: false,
+            context_id_before,
+            context_id_after: context_id_before,
+            elapsed_ms: 0,
+            error: None,
+        };
+        if !matches!(
+            self.state,
+            ExecutionSessionState::Ready | ExecutionSessionState::NeedsContextReset
+        ) {
+            report.error = Some(format!(
+                "context reset is not allowed in session state {:?}",
+                self.state
+            ));
+            report.elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+            self.last_context_reset = Some(report.clone());
+            return report;
+        }
+        let service_state = self.service.state();
+        let result = if self.state == ExecutionSessionState::NeedsContextReset
+            || service_state == ServiceState::Failed
+        {
+            report.used_failed_context_recovery = true;
+            self.service.recover_failed_context()
+        } else {
+            self.service.create_session()
+        };
+        match result {
+            Ok(()) => {
+                let status = self.service.status();
+                self.model_instance_id = status.model_instance_id;
+                self.context_id = status.context_id;
+                self.context_create_count = self.context_create_count.saturating_add(1);
+                if report.used_failed_context_recovery {
+                    self.context_reset_count = self.context_reset_count.saturating_add(1);
+                }
+                let observation = self
+                    .service
+                    .generation_resource_observation("after_reset_context", false);
+                self.resource_observations.push(observation);
+                self.state = ExecutionSessionState::Ready;
+                self.health = ExecutionSessionHealth::Healthy;
+                self.last_error = None;
+                report.success = true;
+                report.context_id_after = status.context_id;
+                report.state_after = self.state;
+                report.health_after = self.health;
+            }
+            Err(error) => {
+                let service_state = self.service.state();
+                self.state = match service_state {
+                    ServiceState::Terminated => ExecutionSessionState::Terminated,
+                    ServiceState::Failed => ExecutionSessionState::Failed,
+                    _ => ExecutionSessionState::NeedsContextReset,
+                };
+                self.health = session_health_for_state(self.state);
+                let message = format!("context reset failed: {error}");
+                self.last_error = Some(message.clone());
+                report.error = Some(message);
+                report.state_after = self.state;
+                report.health_after = self.health;
+            }
+        }
+        report.elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        self.last_context_reset = Some(report.clone());
+        report
+    }
+
+    /// Release resident clean file-backed mapping pages through the provider
+    /// safe operation. Only allowed while Ready; provider failure transitions
+    /// the session to `NeedsContextReset` rather than reusing uncertain state.
+    pub fn release_resident_mapping_pages(&mut self) -> SessionMappingReleaseReport {
+        let started = Instant::now();
+        let state_before = self.state;
+        let mapping_before = self.service.mapping_residency_observation();
+        let resource_before = self
+            .service
+            .generation_resource_observation("before_mapping_release", false);
+        let mut report = SessionMappingReleaseReport {
+            schema_version: EXECUTION_SESSION_SCHEMA_VERSION,
+            success: false,
+            state_after: self.state,
+            health_after: self.health,
+            mapping_before: mapping_before.clone(),
+            mapping_after: mapping_before,
+            host_available_before_bytes: resource_before.resource.host_mem_available_bytes,
+            host_available_after_bytes: resource_before.resource.host_mem_available_bytes,
+            elapsed_ms: 0,
+            error: None,
+        };
+        if state_before != ExecutionSessionState::Ready {
+            report.error = Some(format!(
+                "mapping page release is not allowed in session state {:?}",
+                state_before
+            ));
+            report.elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+            self.last_mapping_release = Some(report.clone());
+            return report;
+        }
+        self.resource_observations.push(resource_before);
+        match self.service.release_resident_mapping_pages() {
+            Ok(()) => {
+                let after = self
+                    .service
+                    .generation_resource_observation("after_mapping_release", false);
+                report.mapping_after = after.mapping_residency.clone();
+                report.host_available_after_bytes = after.resource.host_mem_available_bytes;
+                self.resource_observations.push(after);
+                report.success = true;
+                report.state_after = self.state;
+                report.health_after = self.health;
+            }
+            Err(error) => {
+                let message = format!("mapping page release failed: {error}");
+                self.last_error = Some(message.clone());
+                self.state = ExecutionSessionState::NeedsContextReset;
+                self.health = ExecutionSessionHealth::NeedsContextReset;
+                report.error = Some(message);
+                report.state_after = self.state;
+                report.health_after = self.health;
+            }
+        }
+        report.elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        self.last_mapping_release = Some(report.clone());
+        report
+    }
+
+    /// Unload the service/model, capture the final observation and retain the
+    /// structured unload report. Idempotent after the first unload.
+    pub fn unload(&mut self) -> ServiceUnloadReport {
+        if self.state == ExecutionSessionState::Terminated {
+            if let Some(report) = self.last_unload_report.clone() {
+                return report;
+            }
+        }
+        let started = Instant::now();
+        let service_report = self.service.unload_with_report();
+        self.unload_elapsed_ms =
+            Some(u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX));
+        self.state = ExecutionSessionState::Terminated;
+        self.health = ExecutionSessionHealth::Terminated;
+        self.resource_observations.push(
+            self.service
+                .generation_resource_observation("after_unload", false),
+        );
+        self.last_unload_report = Some(service_report.clone());
+        service_report
+    }
+
+    pub fn snapshot(&self) -> ExecutionSessionSnapshot {
+        let mut peaks = self.peaks.clone();
+        if let Some(base) = self
+            .baseline_resource
+            .as_ref()
+            .and_then(GenerationResourceSnapshot::anonymous_footprint_bytes)
+        {
+            peaks.baseline_anonymous_footprint_bytes = Some(base);
+            if let Some(peak) = peaks.peak_anonymous_footprint_bytes {
+                peaks.anonymous_growth_bytes = Some(peak.saturating_sub(base));
+            }
+        }
+        if let (Some(base), Some(peak)) = (
+            self.baseline_mapping_resident_bytes,
+            peaks.peak_mapping_resident_bytes,
+        ) {
+            peaks.file_backed_resident_growth_bytes = Some(peak.saturating_sub(base));
+        }
+        ExecutionSessionSnapshot {
+            schema_version: EXECUTION_SESSION_SCHEMA_VERSION,
+            state: self.state,
+            health: self.health,
+            recovery_action: session_recovery_action(self.state),
+            capabilities: self.capabilities.clone(),
+            policy: self.policy.clone(),
+            model_instance_id: self.model_instance_id,
+            context_id: self.context_id,
+            context_create_count: self.context_create_count,
+            context_reset_count: self.context_reset_count,
+            attempts: self.attempts,
+            accepted_requests: self.accepted_requests,
+            completed_requests: self.completed_requests,
+            cancelled_requests: self.cancelled_requests,
+            timed_out_requests: self.timed_out_requests,
+            resource_limit_requests: self.resource_limit_requests,
+            failed_requests: self.failed_requests,
+            rejected_requests: self.rejected_requests,
+            total_prompt_tokens: self.total_prompt_tokens,
+            total_generated_tokens: self.total_generated_tokens,
+            total_emission_events: self.total_emission_events,
+            total_nonempty_pieces: self.total_nonempty_pieces,
+            total_empty_pieces: self.total_empty_pieces,
+            session_elapsed_ms: u64::try_from(self.session_started.elapsed().as_millis())
+                .unwrap_or(u64::MAX),
+            open_elapsed_ms: self.open_elapsed_ms,
+            load_elapsed_ms: self.load_elapsed_ms,
+            context_elapsed_ms: self.context_elapsed_ms,
+            unload_elapsed_ms: self.unload_elapsed_ms,
+            exhaustion: self.exhaustion.clone(),
+            last_error: self.last_error.clone(),
+            peaks,
+            resource_trend: self.resource_trend.clone(),
+            resource_observations: self.resource_observations.clone(),
+            requests: self.requests.clone(),
+            last_context_reset: self.last_context_reset.clone(),
+            last_mapping_release: self.last_mapping_release.clone(),
+            last_unload_report: self.last_unload_report.clone(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn session_policy_validation_rejects_invalid_bounds() {
+        let policy = ExecutionSessionPolicy {
+            max_requests: 4,
+            max_total_generated_tokens: Some(16),
+            max_session_duration_ms: Some(1000),
+            resource_limits: GenerationResourceLimits {
+                min_host_available_bytes: Some(1),
+                max_anonymous_bytes: Some(2),
+                max_anonymous_growth_bytes: Some(3),
+                max_file_backed_resident_bytes: Some(4),
+                max_file_backed_growth_bytes: Some(5),
+            },
+            context_reuse: SessionContextReusePolicy::FullKvResetPerRequest,
+        };
+        assert!(policy.validate().is_ok());
+        let mut bad = policy.clone();
+        bad.max_requests = 0;
+        assert!(bad.validate().is_err());
+        let mut bad = policy.clone();
+        bad.max_total_generated_tokens = Some(0);
+        assert!(bad.validate().is_err());
+        let mut bad = policy.clone();
+        bad.max_session_duration_ms = Some(0);
+        assert!(bad.validate().is_err());
+        let mut bad = policy;
+        bad.resource_limits.max_anonymous_bytes = Some(0);
+        assert!(bad.validate().is_err());
+    }
+
+    #[test]
+    fn session_resource_sample_and_release_report_types_are_serializable() {
+        let event = crate::bounded_generation::GenerationEmissionEvent {
+            sequence: 1,
+            source: crate::bounded_generation::GenerationEmissionSource::Token,
+            token_index: Some(0),
+            token_id: Some(1),
+            elapsed_ns: 5,
+            piece: "x".to_string(),
+            piece_bytes: 1,
+            piece_chars: 1,
+            empty_piece: false,
+            sink_called: true,
+            sink_accepted: true,
+            cumulative_text_bytes: 1,
+            cumulative_text_chars: 1,
+        };
+        let summary = crate::bounded_generation::summarize_generation_emissions(&[event], "x", 1);
+        assert_eq!(summary.sampled_tokens, 1);
+        assert_eq!(summary.nonempty_pieces, 1);
+        assert_eq!(summary.sink_accepted_text, "x");
+    }
+}

@@ -3794,6 +3794,20 @@ enum Commands {
         #[arg(long)]
         report_out: Option<PathBuf>,
     },
+    /// Reusable bounded execution-session campaign (bounded CPU, explicit JSON plan)
+    SessionCampaign {
+        /// GGUF model file (first shard for a split model)
+        model: PathBuf,
+        /// JSON session campaign plan (bounded CPU config, session policy, requests)
+        #[arg(long)]
+        plan_file: PathBuf,
+        /// Explicit confirmation required to run the bounded session campaign
+        #[arg(long)]
+        confirm_bounded_session: bool,
+        /// Write JSON report to this file (default stdout)
+        #[arg(long)]
+        report_out: Option<PathBuf>,
+    },
     /// Narrowly scoped N3.1 bounded-generation campaign for the target model
     N3Campaign {
         /// GGUF model file (first shard for a split model)
@@ -5134,6 +5148,19 @@ fn main() {
                 confirm_bounded_cpu_n3,
                 report_out,
             ) {
+                eprintln!("Error: {error}");
+                std::process::exit(1);
+            }
+        }
+        Commands::SessionCampaign {
+            model,
+            plan_file,
+            confirm_bounded_session,
+            report_out,
+        } => {
+            if let Err(error) =
+                run_session_campaign_cli(model, plan_file, confirm_bounded_session, report_out)
+            {
                 eprintln!("Error: {error}");
                 std::process::exit(1);
             }
@@ -6503,6 +6530,99 @@ fn parse_n3_prompt_tokens(value: &str) -> anyhow::Result<Vec<u32>> {
                 .map_err(|error| anyhow::anyhow!("invalid prompt token id '{part}': {error}"))
         })
         .collect()
+}
+
+fn run_session_campaign_cli(
+    model_path: PathBuf,
+    plan_file: PathBuf,
+    confirm_bounded_session: bool,
+    report_out: Option<PathBuf>,
+) -> anyhow::Result<()> {
+    if !confirm_bounded_session {
+        return Err(anyhow::anyhow!(
+            "--confirm-bounded-session is required for a bounded session campaign"
+        ));
+    }
+    let plan_text = std::fs::read_to_string(&plan_file).map_err(|error| {
+        anyhow::anyhow!(
+            "read session campaign plan {}: {error}",
+            plan_file.display()
+        )
+    })?;
+    let plan: ramforge_runtime::SessionCampaignPlan =
+        serde_json::from_str(&plan_text).map_err(|error| {
+            anyhow::anyhow!(
+                "parse session campaign plan {}: {error}",
+                plan_file.display()
+            )
+        })?;
+    plan.validate().map_err(|error| anyhow::anyhow!(error))?;
+    let cfg = plan.bounded_cpu.clone();
+    let kv_type_k = ramforge_runtime::KvCacheType::parse(&cfg.kv_type_k)
+        .map_err(|error| anyhow::anyhow!(error))?;
+    let kv_type_v = ramforge_runtime::KvCacheType::parse(&cfg.kv_type_v)
+        .map_err(|error| anyhow::anyhow!(error))?;
+    let model_set = discover_model_set(&model_path).map_err(|error| anyhow::anyhow!(error))?;
+    let gguf = model_set.merged_model();
+    let mut requirements = model_requirements(
+        &gguf,
+        ModelRequirementConfig {
+            context_tokens: cfg.context_tokens,
+            batch_tokens: cfg.batch_tokens,
+            kv_bytes_per_element: 2,
+        },
+    );
+    requirements
+        .apply_kv_cache_types(kv_type_k, kv_type_v)
+        .map_err(|error| anyhow::anyhow!(error))?;
+    let machine = collect_machine_profile(&MachineProfileConfig {
+        model_path: Some(model_path.clone()),
+        ram_budget_bytes: None,
+        cpu: CpuRuntimeSettings {
+            selected_threads: Some(cfg.threads),
+            user_thread_limit: None,
+        },
+        ..MachineProfileConfig::default()
+    });
+    let plan_engine = RuntimePlan::resolve_bounded_cpu(
+        &machine,
+        &requirements,
+        model_path.to_string_lossy().as_ref(),
+        &ramforge_runtime::BoundedCpuRequest {
+            context_tokens: cfg.context_tokens,
+            batch_tokens: cfg.batch_tokens,
+            ubatch_tokens: Some(cfg.ubatch_tokens),
+            threads: cfg.threads,
+            kv_type_k: Some(kv_type_k),
+            kv_type_v: Some(kv_type_v),
+        },
+    )
+    .map_err(|error| anyhow::anyhow!(error))?;
+    let prefix_reuse = cfg.prefix_reuse;
+    let service = InferServiceBuilder::new(plan_engine)?
+        .with_bounded_cpu(ramforge_runtime::BoundedCpuPolicy::default())
+        .map_err(|error| anyhow::anyhow!(error))?
+        .with_prefix_reuse(prefix_reuse);
+    let report = ramforge_runtime::run_bounded_session_campaign(service, plan);
+    let json = serde_json::to_string_pretty(&report)?;
+    if let Some(path) = report_out {
+        std::fs::write(&path, format!("{json}\n")).map_err(|error| {
+            anyhow::anyhow!("write session campaign report {}: {error}", path.display())
+        })?;
+        eprintln!("Session campaign report written to {}", path.display());
+    } else {
+        println!("{json}");
+    }
+    if !report.success {
+        return Err(anyhow::anyhow!(
+            "bounded session campaign failed: {}",
+            report
+                .error
+                .clone()
+                .unwrap_or_else(|| "unknown session campaign failure".to_string())
+        ));
+    }
+    Ok(())
 }
 
 fn run_n3_campaign_cli(

@@ -23,10 +23,12 @@ use crate::bounded_cpu::{
 };
 use crate::context_config::{FlashAttentionMode, KvCacheType};
 use crate::bounded_generation::{
-    capture_generation_resource_snapshot, validate_decode_observation, BoundedGenerationReport,
-    BoundedGenerationRequest, GenerationCheckpointAbort, GenerationContextDisposition,
-    GenerationDecodeObservation, GenerationExecutionMonitor, GenerationObservationErrorKind,
-    GenerationOutcome, GenerationPeakMetrics, GenerationResourceObservation, GenerationStopReason,
+    capture_generation_resource_snapshot, summarize_generation_emissions,
+    validate_decode_observation, BoundedGenerationReport, BoundedGenerationRequest,
+    ContextReusePolicy, GenerationCheckpointAbort, GenerationContextDisposition,
+    GenerationDecodeObservation, GenerationEmissionEvent, GenerationEmissionSource,
+    GenerationExecutionMonitor, GenerationObservationErrorKind, GenerationOutcome,
+    GenerationPeakMetrics, GenerationResourceObservation, GenerationStopReason,
 };
 use crate::n3_experiment::{
     N3DecodeObservation, N3ExperimentAuthorization, N3ExperimentInputMode,
@@ -1949,6 +1951,34 @@ impl InferenceService {
             return None;
         }
         crate::page_residency::model_mapping_residency_paths(paths.iter().map(PathBuf::as_path))
+    }
+
+    pub fn prefix_reuse_enabled(&self) -> bool {
+        self.prefix_reuse
+    }
+
+    /// Ask the provider to release resident clean file-backed mapping pages for
+    /// the loaded model (for example between sustained-session requests). This
+    /// is a safe provider operation that never unmaps memory or invalidates
+    /// tensor pointers; later access refaults pages. Rejected while a native
+    /// decode is in progress or when no model is loaded.
+    pub fn release_resident_mapping_pages(&mut self) -> Result<(), ServiceError> {
+        if self.state == ServiceState::Generating {
+            return Err(ServiceError::InvalidState {
+                expected: "ready or model loaded".to_string(),
+                actual: self.state,
+            });
+        }
+        let model = self
+            .model
+            .as_mut()
+            .ok_or_else(|| ServiceError::InvalidState {
+                expected: "model loaded".to_string(),
+                actual: self.state,
+            })?;
+        model.release_mapping_pages().map_err(|error| {
+            ServiceError::Execution(format!("release resident mapping pages failed: {error}"))
+        })
     }
 
     /// Generic point-in-time resource observation combining process/host
@@ -8141,6 +8171,12 @@ impl InferenceService {
                 )
             );
         }
+        if request.context_reuse == ContextReusePolicy::PrefixReuse && !self.prefix_reuse {
+            fail_predecode!(
+                GenerationStopReason::InvalidRequest,
+                "prefix KV reuse was requested but service prefix reuse is disabled; use full KV reset or enable prefix reuse".to_string()
+            );
+        }
         let sampling = GenerationOptions {
             prompt: request.prompt.clone().unwrap_or_default(),
             max_tokens: request.max_generated_tokens,
@@ -8267,9 +8303,18 @@ impl InferenceService {
             ),
         };
         let eos = self.eos_token_id();
-        let mut reused = self.reusable_prefix(&prompt_tokens);
+        let full_kv_reset = request.context_reuse == ContextReusePolicy::FullKvReset;
+        let mut reused = if full_kv_reset {
+            0
+        } else {
+            self.reusable_prefix(&prompt_tokens)
+        };
         self.prefix_cache = None;
-        let native_cache = self.native_kv_cache.clone();
+        let native_cache = if full_kv_reset {
+            None
+        } else {
+            self.native_kv_cache.clone()
+        };
         let session = match self.session.as_mut() {
             Some(session) => session,
             None => fail_predecode!(
@@ -8372,6 +8417,7 @@ impl InferenceService {
                     session.clear_kv();
                     reused = 0;
                     self.prefix_cache = None;
+                    report.prefix_trim_fallback = true;
                     report.warnings.push(format!(
                         "prefix KV trim at {cache_prefix_len} reused token(s) was refused by native memory; cleared KV and fell back to full prompt prefill: {error}"
                     ));
@@ -8384,6 +8430,7 @@ impl InferenceService {
             session.clear_kv();
             reused = 0;
             self.prefix_cache = None;
+            report.prefix_trim_fallback = true;
             report.warnings.push(format!(
                 "prefix KV trim at {attempted_reused} reused token(s) was refused by native memory without a native cache fallback; cleared KV and fell back to full prompt prefill: {error}"
             ));
@@ -8396,6 +8443,8 @@ impl InferenceService {
         let mut token_io = Vec::new();
         let mut token_ids: Vec<u32> = Vec::new();
         let mut text = String::new();
+        let mut emissions: Vec<GenerationEmissionEvent> = Vec::new();
+        let mut sink_accepted_text = String::new();
         let mut prompt_decoded_count: u32 = 0;
         let mut continuation_decodes: u32 = 0;
         let prompt_started = Instant::now();
@@ -8429,6 +8478,12 @@ impl InferenceService {
                         &mapping_paths,
                         None,
                     ));
+                report.emissions = emissions.clone();
+                report.emission_summary = summarize_generation_emissions(
+                    &emissions,
+                    &sink_accepted_text,
+                    token_ids.len() as u32,
+                );
                 update_bounded_peaks(&mut report);
                 return report;
             }};
@@ -8460,6 +8515,12 @@ impl InferenceService {
                         &mapping_paths,
                         None,
                     ));
+                report.emissions = emissions.clone();
+                report.emission_summary = summarize_generation_emissions(
+                    &emissions,
+                    &sink_accepted_text,
+                    token_ids.len() as u32,
+                );
                 update_bounded_peaks(&mut report);
                 return report;
             }};
@@ -8629,15 +8690,52 @@ impl InferenceService {
                     ServiceState::Ready
                 ),
             };
+            let emission_sequence = emissions.len() as u32 + 1;
             if !piece.is_empty() {
                 text.push_str(&piece);
-                if let Err(error) = sink(&piece) {
+                let sink_result = sink(&piece);
+                let accepted = sink_result.is_ok();
+                emissions.push(GenerationEmissionEvent {
+                    sequence: emission_sequence,
+                    source: GenerationEmissionSource::Token,
+                    token_index: Some(generated_index as u32),
+                    token_id: Some(next),
+                    elapsed_ns: duration_ns(prompt_started.elapsed()),
+                    piece: piece.clone(),
+                    piece_bytes: piece.len(),
+                    piece_chars: piece.chars().count(),
+                    empty_piece: false,
+                    sink_called: true,
+                    sink_accepted: accepted,
+                    cumulative_text_bytes: text.len(),
+                    cumulative_text_chars: text.chars().count(),
+                });
+                if accepted {
+                    sink_accepted_text.push_str(&piece);
+                } else {
+                    let error = sink_result.expect_err("sink failure checked");
                     fail_after_decode!(
                         GenerationStopReason::SinkError,
                         format!("stream sink failed: {error}"),
                         ServiceState::Ready
                     );
                 }
+            } else {
+                emissions.push(GenerationEmissionEvent {
+                    sequence: emission_sequence,
+                    source: GenerationEmissionSource::Token,
+                    token_index: Some(generated_index as u32),
+                    token_id: Some(next),
+                    elapsed_ns: duration_ns(prompt_started.elapsed()),
+                    piece: String::new(),
+                    piece_bytes: 0,
+                    piece_chars: 0,
+                    empty_piece: true,
+                    sink_called: false,
+                    sink_accepted: true,
+                    cumulative_text_bytes: text.len(),
+                    cumulative_text_chars: text.chars().count(),
+                });
             }
             if token_ids.len() >= max_tokens {
                 stop_reason = GenerationStopReason::MaxTokens;
@@ -8741,7 +8839,53 @@ impl InferenceService {
                 ServiceState::Ready
             ),
         };
-        text.push_str(&trailing);
+        let finish_sequence = emissions.len() as u32 + 1;
+        if !trailing.is_empty() {
+            text.push_str(&trailing);
+            let sink_result = sink(&trailing);
+            let accepted = sink_result.is_ok();
+            emissions.push(GenerationEmissionEvent {
+                sequence: finish_sequence,
+                source: GenerationEmissionSource::Finish,
+                token_index: None,
+                token_id: None,
+                elapsed_ns: duration_ns(prompt_started.elapsed()),
+                piece: trailing.clone(),
+                piece_bytes: trailing.len(),
+                piece_chars: trailing.chars().count(),
+                empty_piece: false,
+                sink_called: true,
+                sink_accepted: accepted,
+                cumulative_text_bytes: text.len(),
+                cumulative_text_chars: text.chars().count(),
+            });
+            if accepted {
+                sink_accepted_text.push_str(&trailing);
+            } else {
+                let error = sink_result.expect_err("sink failure checked");
+                fail_after_decode!(
+                    GenerationStopReason::SinkError,
+                    format!("stream sink failed: {error}"),
+                    ServiceState::Ready
+                );
+            }
+        } else {
+            emissions.push(GenerationEmissionEvent {
+                sequence: finish_sequence,
+                source: GenerationEmissionSource::Finish,
+                token_index: None,
+                token_id: None,
+                elapsed_ns: duration_ns(prompt_started.elapsed()),
+                piece: String::new(),
+                piece_bytes: 0,
+                piece_chars: 0,
+                empty_piece: true,
+                sink_called: false,
+                sink_accepted: true,
+                cumulative_text_bytes: text.len(),
+                cumulative_text_chars: text.chars().count(),
+            });
+        }
         let total_ns = duration_ns(prompt_started.elapsed());
         let decode_ns = decode_started.map(|started| duration_ns(started.elapsed()));
         let generated = token_ids.len() as u64;
@@ -8802,7 +8946,7 @@ impl InferenceService {
             n3_experiment_authorization: self.n3_experiment_authorization.clone(),
         };
         self.state = ServiceState::Ready;
-        if self.prefix_reuse {
+        if self.prefix_reuse && !full_kv_reset {
             self.prefix_cache = Some(PrefixCache {
                 key: self.prefix_key(),
                 tokens: prompt_tokens.clone(),
@@ -8819,6 +8963,12 @@ impl InferenceService {
         report.prefix_reused_tokens = reused as u64;
         report.state_after = self.state;
         report.context_disposition = GenerationContextDisposition::Reusable;
+        report.emissions = emissions;
+        report.emission_summary = summarize_generation_emissions(
+            &report.emissions,
+            &sink_accepted_text,
+            token_ids.len() as u32,
+        );
         report
             .resource_observations
             .push(capture_generation_resource_observation(
@@ -9242,7 +9392,13 @@ impl InferenceService {
                 return Err(tokenizer_contract_error(error));
             }
         };
-        text.push_str(&trailing);
+        if !trailing.is_empty() {
+            text.push_str(&trailing);
+            if let Err(error) = sink(&trailing) {
+                self.state = ServiceState::Ready;
+                return Err(ServiceError::Sink(error));
+            }
+        }
         let total_ns = duration_ns(prompt_started.elapsed());
         let decode_ns = decode_started.map(|started| duration_ns(started.elapsed()));
         let generated = token_ids.len() as u64;
@@ -12175,6 +12331,7 @@ mod tests {
                 max_file_backed_resident_bytes: Some(3),
                 max_file_backed_growth_bytes: None,
             },
+            context_reuse: crate::bounded_generation::ContextReusePolicy::ServiceDefault,
         };
         let report = service.generate_bounded(&request, &cancel, |_| Ok(()));
         assert_eq!(report.outcome, GenerationOutcome::Failed);
