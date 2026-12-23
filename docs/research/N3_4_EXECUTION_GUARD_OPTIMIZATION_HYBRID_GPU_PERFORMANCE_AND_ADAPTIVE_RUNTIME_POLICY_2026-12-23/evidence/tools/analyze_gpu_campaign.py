@@ -1,0 +1,300 @@
+#!/usr/bin/env python3
+"""Analyze N3.4 GPU campaign summary.json into per-strategy medians and checks."""
+import json
+import statistics
+import sys
+from pathlib import Path
+
+
+def med(vals):
+    vals = [v for v in vals if v is not None]
+    return statistics.median(vals) if vals else None
+
+
+def get(d, *keys, default=None):
+    cur = d
+    for key in keys:
+        if not isinstance(cur, dict) or key not in cur:
+            return default
+        cur = cur[key]
+    return cur
+
+
+def summarize_run(r):
+    w = r.get('wrapper') or {}
+    pol = r.get('execution_policy_open') or {}
+    adm = r.get('admission_full') or {}
+    res = r.get('residency_full') or {}
+    cfg = get(pol, 'requested_configuration', default={})
+    gens = []
+    for g in r.get('generations', []):
+        req = g.get('request') or {}
+        temperature = req.get('temperature')
+        greedy = (temperature is None or temperature == 0.0)
+        if not g.get('done'):
+            err = g.get('error') or {}
+            err_msg = err.get('error') if isinstance(err, dict) else str(err)
+            err_kind = err.get('kind') if isinstance(err, dict) else None
+            expected_rejection = (not greedy) and isinstance(err_msg, str) and 'greedy-only' in err_msg
+            gens.append({
+                'id': g.get('id'),
+                'greedy': greedy,
+                'error': True,
+                'expected_configuration_rejection': expected_rejection,
+                'error_kind': err_kind,
+                'error_message': err_msg,
+                'raw_error': g.get('error') or g.get('sample_event'),
+            })
+            continue
+        done = g['done']
+        st = done.get('stats') or {}
+        gens.append({
+            'id': g['id'],
+            'greedy': greedy,
+            'error': False,
+            'token_ids': done.get('token_ids'),
+            'text': done.get('text'),
+            'stop_reason': st.get('stop_reason'),
+            'generated_tokens': st.get('generated_tokens'),
+            'prompt_tokens': st.get('prompt_tokens'),
+            'prompt_processing_ns': st.get('prompt_processing_ns'),
+            'time_to_first_token_ns': st.get('time_to_first_token_ns'),
+            'decode_ns': st.get('decode_ns'),
+            'total_generation_ns': st.get('total_generation_ns'),
+            'generation_tokens_per_second': st.get('generation_tokens_per_second'),
+            'decode_tokens_per_second': st.get('decode_tokens_per_second'),
+            'prompt_tokens_per_second': st.get('prompt_tokens_per_second'),
+            'storage_read_bytes': st.get('storage_read_bytes'),
+            'major_faults': st.get('major_faults'),
+            'minor_faults': st.get('minor_faults'),
+            'anonymous_bytes': st.get('anonymous_bytes'),
+            'rss_after_bytes': st.get('rss_after_bytes'),
+        })
+    unload = r.get('unload') or {}
+    unload_report = unload if isinstance(unload, dict) else {}
+    return {
+        'run_dir': r.get('run_dir'),
+        'strategy': r.get('strategy'),
+        'mode': r.get('mode'),
+        'trial': r.get('trial'),
+        'exit_code': w.get('exit_code'),
+        'breach': w.get('breach'),
+        'elapsed_s': w.get('elapsed_seconds'),
+        'admitted_anonymous_bytes_guard': w.get('admitted_anonymous_bytes'),
+        'gpu_max_used_bytes': w.get('gpu_max_used_bytes'),
+        'gpu_min_free_bytes': w.get('gpu_min_free_bytes'),
+        'min_host_available_bytes': w.get('min_host_available_bytes'),
+        'peak_anon_footprint_bytes': get(w, 'peaks', 'anon_footprint_bytes'),
+        'peak_rss_file_bytes': get(w, 'peaks', 'rss_file_bytes'),
+        'peak_vm_rss_bytes': get(w, 'peaks', 'vm_rss_bytes'),
+        'admission_outcome': adm.get('outcome'),
+        'admission_rejection': adm.get('rejection'),
+        'device_id': adm.get('device_id'),
+        'device_total_bytes': adm.get('device_total_bytes'),
+        'device_free_bytes': adm.get('device_free_bytes'),
+        'projected_total_device_bytes': adm.get('projected_total_device_bytes'),
+        'host_required_bytes': adm.get('host_required_bytes'),
+        'host_resident_routed_expert_bytes': adm.get('host_resident_routed_expert_bytes'),
+        'offloaded_layers': adm.get('offloaded_layers'),
+        'offloaded_transformer_layers': adm.get('offloaded_transformer_layers'),
+        'requested_gpu_layers': adm.get('requested_gpu_layers'),
+        'host_resident_routed_layer_count': adm.get('host_resident_routed_layer_count'),
+        'routed_layer_count': adm.get('routed_layer_count'),
+        'projected_moe_cache_bytes': adm.get('projected_moe_cache_bytes'),
+        'moe_cache_required_bytes': adm.get('moe_cache_required_bytes'),
+        'expert_residency_strategy': adm.get('expert_residency_strategy'),
+        'native_effective_gpu_layers': res.get('effective_gpu_layers'),
+        'native_gpu_transformer_layers': res.get('gpu_transformer_layers'),
+        'native_cpu_transformer_layers': res.get('cpu_transformer_layers'),
+        'output_device_type': res.get('output_device_type'),
+        'native_moe_cache_configured_bytes': res.get('native_moe_cache_configured_bytes'),
+        'residency_within_admission': res.get('within_admission'),
+        'configured_requested_gpu_layers': cfg.get('requested_gpu_layers'),
+        'configured_effective_gpu_layers': cfg.get('effective_gpu_layers'),
+        'configured_strategy': cfg.get('expert_residency_strategy'),
+        'configured_moe_cache_bytes': cfg.get('moe_cache_configured_bytes'),
+        'configured_native_moe_cache_bytes': cfg.get('native_moe_cache_configured_bytes'),
+        'configured_within_admission': cfg.get('gpu_within_admission'),
+        'execution_policy': {
+            'requested_strategy': pol.get('requested_strategy'),
+            'admitted_strategy': pol.get('admitted_strategy'),
+            'effective_strategy': pol.get('effective_strategy'),
+            'fallback_policy': pol.get('fallback_policy'),
+            'automatic_strategy_switching': pol.get('automatic_strategy_switching'),
+            'automatic_strategy_selection_enabled': get(pol, 'performance_policy', 'automatic_strategy_selection_enabled'),
+            'automatic_thread_selection_enabled': get(pol, 'performance_policy', 'automatic_thread_selection_enabled'),
+            'cpu_bounded_fallback_available': pol.get('cpu_bounded_fallback_available'),
+            'model_requirements': pol.get('model_requirements'),
+            'provider_capabilities': pol.get('provider_capabilities'),
+            'hardware_observations': pol.get('hardware_observations'),
+            'candidates': [
+                {
+                    'kind': c.get('kind'),
+                    'state': c.get('state'),
+                    'supported': c.get('supported'),
+                    'selected': c.get('selected'),
+                    'policy_attached': c.get('policy_attached'),
+                    'admission_outcome': get(c, 'admission', 'outcome'),
+                    'admitted': get(c, 'admission', 'admitted'),
+                    'notes': c.get('notes'),
+                }
+                for c in pol.get('strategy_candidates', [])
+            ],
+        },
+        'unload_state_after': unload_report.get('state_after'),
+        'unload_model_present_after': unload_report.get('model_present_after'),
+        'unload_mappings_after': get(unload_report, 'mapping_after', 'mapping_count'),
+        'unload_errors': unload_report.get('errors'),
+        'unload_present': bool(unload_report),
+        'stderr_facts': r.get('stderr_facts'),
+        'generations': gens,
+    }
+
+
+def main():
+    summary_path = Path(sys.argv[1])
+    out_path = Path(sys.argv[2]) if len(sys.argv) > 2 else summary_path.with_name('analysis.json')
+    raw = json.loads(summary_path.read_text())
+    runs = [summarize_run(r) for r in raw]
+    by_strategy = {}
+    for run in runs:
+        by_strategy.setdefault(run['strategy'], []).append(run)
+
+    strategies = {}
+    all_ok = True
+    for strategy, items in sorted(by_strategy.items()):
+        def generation_ok(g):
+            return (not g.get('error')) or bool(g.get('expected_configuration_rejection'))
+
+        ok = all(
+            item['exit_code'] == 0 and item['breach'] is None
+            and item['admission_outcome'] == 'admitted'
+            and all(generation_ok(g) for g in item['generations'])
+            for item in items
+        )
+        all_ok = all_ok and ok
+        all_gens = [g for item in items for g in item['generations']]
+        gens = [g for g in all_gens if not g.get('error') and g.get('greedy', True)]
+        non_greedy = [g for g in all_gens if not g.get('greedy', True)]
+        first_item = items[0]
+        strategies[strategy] = {
+            'trials': len(items),
+            'all_runs_ok': ok,
+            'elapsed_s': [i['elapsed_s'] for i in items],
+            'elapsed_s_median': med([i['elapsed_s'] for i in items]),
+            'gpu_max_used_bytes': [i['gpu_max_used_bytes'] for i in items],
+            'gpu_max_used_bytes_median': med([i['gpu_max_used_bytes'] for i in items]),
+            'gpu_min_free_bytes': [i['gpu_min_free_bytes'] for i in items],
+            'min_host_available_bytes': [i['min_host_available_bytes'] for i in items],
+            'peak_anon_footprint_bytes_median': med([i['peak_anon_footprint_bytes'] for i in items]),
+            'peak_rss_file_bytes_median': med([i['peak_rss_file_bytes'] for i in items]),
+            'peak_vm_rss_bytes_median': med([i['peak_vm_rss_bytes'] for i in items]),
+            'requested_layers_config': first_item['configured_requested_gpu_layers'],
+            'admission_requested_gpu_layers': [i['requested_gpu_layers'] for i in items],
+            'offloaded_layers': [i['offloaded_layers'] for i in items],
+            'offloaded_transformer_layers': [i['offloaded_transformer_layers'] for i in items],
+            'native_effective_gpu_layers': [i['native_effective_gpu_layers'] for i in items],
+            'native_gpu_transformer_layers': [i['native_gpu_transformer_layers'] for i in items],
+            'native_cpu_transformer_layers': [i['native_cpu_transformer_layers'] for i in items],
+            'output_device_type': [i['output_device_type'] for i in items],
+            'expert_residency_strategy_admission': [i['expert_residency_strategy'] for i in items],
+            'expert_residency_strategy_config': [i['configured_strategy'] for i in items],
+            'host_resident_routed_expert_bytes': [i['host_resident_routed_expert_bytes'] for i in items],
+            'host_resident_routed_layer_count': [i['host_resident_routed_layer_count'] for i in items],
+            'routed_layer_count': [i['routed_layer_count'] for i in items],
+            'projected_total_device_bytes': [i['projected_total_device_bytes'] for i in items],
+            'host_required_bytes': [i['host_required_bytes'] for i in items],
+            'projected_moe_cache_bytes_admission': [i['projected_moe_cache_bytes'] for i in items],
+            'moe_cache_required_bytes_admission': [i['moe_cache_required_bytes'] for i in items],
+            'configured_moe_cache_bytes': [i['configured_moe_cache_bytes'] for i in items],
+            'native_moe_cache_configured_bytes': [i['native_moe_cache_configured_bytes'] for i in items],
+            'residency_within_admission': [i['residency_within_admission'] for i in items],
+            'execution_policy': first_item['execution_policy'],
+            'unload_clean': all(
+                i['unload_state_after'] == 'terminated'
+                and i['unload_model_present_after'] is False
+                and i['unload_mappings_after'] == 0
+                and not i['unload_errors']
+                for i in items
+            ),
+            'admission_outcomes': [i['admission_outcome'] for i in items],
+            'admission_rejections': [i['admission_rejection'] for i in items if i['admission_rejection']],
+            'stderr_facts': [i['stderr_facts'] for i in items],
+            'generations': gens,
+            'generation_tokens_per_second_median': med([g['generation_tokens_per_second'] for g in gens]),
+            'generation_tokens_per_second_range': [
+                min([g['generation_tokens_per_second'] for g in gens if g['generation_tokens_per_second'] is not None], default=None),
+                max([g['generation_tokens_per_second'] for g in gens if g['generation_tokens_per_second'] is not None], default=None),
+            ],
+            'decode_tokens_per_second_median': med([g['decode_tokens_per_second'] for g in gens]),
+            'total_generation_ns_median': med([g['total_generation_ns'] for g in gens]),
+            'time_to_first_token_ns_median': med([g['time_to_first_token_ns'] for g in gens]),
+            'prompt_processing_ns_median': med([g['prompt_processing_ns'] for g in gens]),
+            'decode_ns_median': med([g['decode_ns'] for g in gens]),
+            'storage_read_bytes_total_per_trial': [
+                sum(g['storage_read_bytes'] or 0 for g in item['generations'] if not g.get('error'))
+                for item in items
+            ],
+            'anonymous_bytes_median': med([g['anonymous_bytes'] for g in gens]),
+            'rss_after_bytes_median': med([g['rss_after_bytes'] for g in gens]),
+            'all_generations_stop_max_tokens': all(g['stop_reason'] == 'max_tokens' for g in gens),
+            'configuration_rejections': [
+                {k: g.get(k) for k in ('id', 'greedy', 'expected_configuration_rejection', 'error_kind', 'error_message')}
+                for g in non_greedy
+            ],
+            'configuration_rejection_consistent': all(g.get('expected_configuration_rejection') for g in non_greedy),
+        }
+
+    # Greedy output equality across admitted strategies for matching request IDs.
+    greedy_ids = [gid for gid in sorted({
+        g['id'] for item in runs for g in item['generations']
+        if not g.get('error') and g.get('greedy', True)
+    })]
+    reference = {}
+    output_comparison = {}
+    for gid in greedy_ids:
+        variants = {}
+        for strategy, items in sorted(by_strategy.items()):
+            if not items or not strategy_items_admitted(items):
+                continue
+            pairs = []
+            for item in items:
+                for g in item['generations']:
+                    if g.get('id') == gid and not g.get('error'):
+                        pairs.append((g.get('token_ids'), g.get('text')))
+            variants[strategy] = pairs
+        if variants:
+            base = next(iter(variants.values()))
+            output_comparison[str(gid)] = {
+                'strategies': {k: v for k, v in variants.items()},
+                'all_equal': all(v == base for v in variants.values()),
+                'reference_token_ids': base[0][0] if base else None,
+                'reference_text': base[0][1] if base else None,
+            }
+    result = {
+        'all_runs_ok': all_ok,
+        'strategies': strategies,
+        'greedy_output_comparison_by_request': output_comparison,
+    }
+    out_path.write_text(json.dumps(result, indent=2, sort_keys=True) + '\n')
+    print('all_runs_ok', all_ok)
+    for s, d in strategies.items():
+        print(
+            f"{s:<44} trials={d['trials']} ok={d['all_runs_ok']} elapsed_med={d['elapsed_s_median']}s "
+            f"gpu_peak_med={round((d['gpu_max_used_bytes_median'] or 0)/2**20,1)}MiB "
+            f"layers={d['native_effective_gpu_layers']} routed={d['host_resident_routed_expert_bytes']} "
+            f"gen_tps_med={round(d['generation_tokens_per_second_median'] or 0,3)} "
+            f"storage_GB={[round(x/2**30,2) for x in d['storage_read_bytes_total_per_trial']]} "
+            f"unload_clean={d['unload_clean']}"
+        )
+    for gid, c in output_comparison.items():
+        print('request', gid, 'all_equal', c['all_equal'], 'tokens', c['reference_token_ids'], 'text', repr(c['reference_text']))
+    print('written', out_path)
+
+
+def strategy_items_admitted(items):
+    return all(i['admission_outcome'] == 'admitted' for i in items)
+
+
+if __name__ == '__main__':
+    main()

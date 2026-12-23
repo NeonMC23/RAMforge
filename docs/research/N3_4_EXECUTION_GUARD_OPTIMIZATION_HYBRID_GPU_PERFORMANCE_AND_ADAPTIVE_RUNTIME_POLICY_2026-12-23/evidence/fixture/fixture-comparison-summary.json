@@ -1,0 +1,3399 @@
+{
+  "deltas": {
+    "1-full": {
+      "checkpoint_observation_ns": {
+        "delta": -1969638,
+        "n33": 37886612,
+        "n34": 35916974,
+        "pct": -5.198770478606004,
+        "ratio": 0.9480122952139399
+      },
+      "continuation_decode_ns": {
+        "delta": -194427,
+        "n33": 9865442,
+        "n34": 9671015,
+        "pct": -1.9707885363879285,
+        "ratio": 0.9802921146361208
+      },
+      "decode_ns": {
+        "delta": -1955654,
+        "n33": 42283265,
+        "n34": 40327611,
+        "pct": -4.625125330316853,
+        "ratio": 0.9537487466968315
+      },
+      "decode_observation_ns": {
+        "delta": -2976097,
+        "n33": 45791299,
+        "n34": 42815202,
+        "pct": -6.499263102363617,
+        "ratio": 0.9350073689763638
+      },
+      "decode_resource_observation_ns": {
+        "delta": -2895750,
+        "n33": 25297921,
+        "n34": 22402171,
+        "pct": -11.446592785233221,
+        "ratio": 0.8855340721476678
+      },
+      "decode_tokens_per_second": {
+        "delta": 3.4406640132862236,
+        "n33": 70.95005553615597,
+        "n34": 74.3907195494422,
+        "pct": 4.849416941658164,
+        "ratio": 1.0484941694165817
+      },
+      "generation_tokens_per_second": {
+        "delta": 1.9589160439650328,
+        "n33": 35.71300482910358,
+        "n34": 37.671920873068615,
+        "pct": 5.485161647245808,
+        "ratio": 1.0548516164724582
+      },
+      "observation_overhead_ns": {
+        "delta": -4924751,
+        "n33": 83990880,
+        "n34": 79066129,
+        "pct": -5.863435411082727,
+        "ratio": 0.9413656458891727
+      },
+      "prompt_decode_ns": {
+        "delta": -243695,
+        "n33": 16391361,
+        "n34": 16147666,
+        "pct": -1.4867282832706814,
+        "ratio": 0.9851327171672932
+      },
+      "prompt_processing_ns": {
+        "delta": -3236404,
+        "n33": 66000259,
+        "n34": 62763855,
+        "pct": -4.903623181236304,
+        "ratio": 0.950963768187637
+      },
+      "prompt_tokens_per_second": {
+        "delta": 3.906406944917819,
+        "n33": 75.75727846764966,
+        "n34": 79.66368541256747,
+        "pct": 5.156477402479496,
+        "ratio": 1.0515647740247949
+      },
+      "sampling_ns": {
+        "delta": 51297,
+        "n33": 3084134,
+        "n34": 3135431,
+        "pct": 1.6632545797296745,
+        "ratio": 1.0166325457972967
+      },
+      "token_io_observation_ns": {
+        "delta": -3508,
+        "n33": 228169,
+        "n34": 224661,
+        "pct": -1.5374568850282027,
+        "ratio": 0.984625431149718
+      },
+      "total_generation_ns": {
+        "delta": -5824138,
+        "n33": 112004017,
+        "n34": 106179879,
+        "pct": -5.199936712984142,
+        "ratio": 0.9480006328701586
+      },
+      "total_request_ns": {
+        "delta": -6373819,
+        "n33": 121279590,
+        "n34": 114905771,
+        "pct": -5.2554753854296505,
+        "ratio": 0.9474452461457035
+      }
+    },
+    "1-performance": {
+      "checkpoint_observation_ns": {
+        "delta": -12458346,
+        "n33": 32027667,
+        "n34": 19569321,
+        "pct": -38.89869967737582,
+        "ratio": 0.6110130032262419
+      },
+      "continuation_decode_ns": {
+        "delta": 7669,
+        "n33": 9774089,
+        "n34": 9781758,
+        "pct": 0.07846255543611277,
+        "ratio": 1.000784625554361
+      },
+      "decode_ns": {
+        "delta": -7770155,
+        "n33": 35218085,
+        "n34": 27447930,
+        "pct": -22.062968500416762,
+        "ratio": 0.7793703149958324
+      },
+      "decode_observation_ns": {
+        "delta": 138069,
+        "n33": 20240103,
+        "n34": 20378172,
+        "pct": 0.68215561946498,
+        "ratio": 1.0068215561946499
+      },
+      "decode_resource_observation_ns": {
+        "delta": 0,
+        "n33": 0,
+        "n34": 0,
+        "pct": null,
+        "ratio": null
+      },
+      "decode_tokens_per_second": {
+        "delta": 24.11435233959365,
+        "n33": 85.18350728042141,
+        "n34": 109.29785962001506,
+        "pct": 28.308710347191933,
+        "ratio": 1.2830871034719193
+      },
+      "generation_tokens_per_second": {
+        "delta": 8.67097307671655,
+        "n33": 50.153326241318645,
+        "n34": 58.824299318035195,
+        "pct": 17.28892922275013,
+        "ratio": 1.1728892922275014
+      },
+      "observation_overhead_ns": {
+        "delta": -12484931,
+        "n33": 52737454,
+        "n34": 40252523,
+        "pct": -23.673746176673603,
+        "ratio": 0.763262538233264
+      },
+      "prompt_decode_ns": {
+        "delta": -239790,
+        "n33": 16359366,
+        "n34": 16119576,
+        "pct": -1.465765849361155,
+        "ratio": 0.9853423415063884
+      },
+      "prompt_processing_ns": {
+        "delta": -4045004,
+        "n33": 43743879,
+        "n34": 39698875,
+        "pct": -9.247017165533034,
+        "ratio": 0.9075298283446697
+      },
+      "prompt_tokens_per_second": {
+        "delta": 11.646447368512383,
+        "n33": 114.30170607412296,
+        "n34": 125.94815344263534,
+        "pct": 10.189215689361482,
+        "ratio": 1.1018921568936149
+      },
+      "sampling_ns": {
+        "delta": 110199,
+        "n33": 3086764,
+        "n34": 3196963,
+        "pct": 3.570049410968898,
+        "ratio": 1.035700494109689
+      },
+      "token_io_observation_ns": {
+        "delta": 5943,
+        "n33": 299087,
+        "n34": 305030,
+        "pct": 1.987047247122075,
+        "ratio": 1.0198704724712206
+      },
+      "total_generation_ns": {
+        "delta": -11756318,
+        "n33": 79755428,
+        "n34": 67999110,
+        "pct": -14.74046130126717,
+        "ratio": 0.8525953869873283
+      },
+      "total_request_ns": {
+        "delta": -11758916,
+        "n33": 89222349,
+        "n34": 77463433,
+        "pct": -13.1793391810386,
+        "ratio": 0.868206608189614
+      }
+    },
+    "2-full": {
+      "checkpoint_observation_ns": {
+        "delta": -2735208,
+        "n33": 40165727,
+        "n34": 37430519,
+        "pct": -6.809805782925328,
+        "ratio": 0.9319019421707467
+      },
+      "continuation_decode_ns": {
+        "delta": -308910,
+        "n33": 6183647,
+        "n34": 5874737,
+        "pct": -4.995595641213025,
+        "ratio": 0.9500440435878698
+      },
+      "decode_ns": {
+        "delta": -2772918,
+        "n33": 40984234,
+        "n34": 38211316,
+        "pct": -6.76581633805819,
+        "ratio": 0.932341836619418
+      },
+      "decode_observation_ns": {
+        "delta": -3904330,
+        "n33": 49412613,
+        "n34": 45508283,
+        "pct": -7.9014845865366405,
+        "ratio": 0.9209851541346336
+      },
+      "decode_resource_observation_ns": {
+        "delta": -3137678,
+        "n33": 28076770,
+        "n34": 24939092,
+        "pct": -11.175352435483141,
+        "ratio": 0.8882464756451686
+      },
+      "decode_tokens_per_second": {
+        "delta": 5.31189478377938,
+        "n33": 73.19887935443664,
+        "n34": 78.51077413821602,
+        "pct": 7.2567979600597825,
+        "ratio": 1.0725679796005978
+      },
+      "generation_tokens_per_second": {
+        "delta": 2.8906284306900787,
+        "n33": 37.1812545165348,
+        "n34": 40.07188294722488,
+        "pct": 7.774424150762835,
+        "ratio": 1.0777442415076284
+      },
+      "observation_overhead_ns": {
+        "delta": -7153847,
+        "n33": 90227882,
+        "n34": 83074035,
+        "pct": -7.928643387639312,
+        "ratio": 0.9207135661236069
+      },
+      "prompt_decode_ns": {
+        "delta": -475132,
+        "n33": 10004183,
+        "n34": 9529051,
+        "pct": -4.749333353858081,
+        "ratio": 0.9525066664614192
+      },
+      "prompt_processing_ns": {
+        "delta": -4115663,
+        "n33": 63047346,
+        "n34": 58931683,
+        "pct": -6.527892546024063,
+        "ratio": 0.9347210745397594
+      },
+      "prompt_tokens_per_second": {
+        "delta": 5.538525470267032,
+        "n33": 79.30547940907775,
+        "n34": 84.84400487934478,
+        "pct": 6.983786633074765,
+        "ratio": 1.0698378663307477
+      },
+      "sampling_ns": {
+        "delta": -11535,
+        "n33": 3204630,
+        "n34": 3193095,
+        "pct": -0.3599479503093961,
+        "ratio": 0.9964005204969061
+      },
+      "token_io_observation_ns": {
+        "delta": -602,
+        "n33": 239665,
+        "n34": 239063,
+        "pct": -0.2511839442555233,
+        "ratio": 0.9974881605574447
+      },
+      "total_generation_ns": {
+        "delta": -7760478,
+        "n33": 107581093,
+        "n34": 99820615,
+        "pct": -7.213607692199223,
+        "ratio": 0.9278639230780078
+      },
+      "total_request_ns": {
+        "delta": -8157940,
+        "n33": 117049648,
+        "n34": 108891708,
+        "pct": -6.969640780124345,
+        "ratio": 0.9303035921987566
+      }
+    },
+    "2-performance": {
+      "checkpoint_observation_ns": {
+        "delta": -14086856,
+        "n33": 33860119,
+        "n34": 19773263,
+        "pct": -41.60309064477889,
+        "ratio": 0.583969093552211
+      },
+      "continuation_decode_ns": {
+        "delta": -357995,
+        "n33": 5916394,
+        "n34": 5558399,
+        "pct": -6.050898570987666,
+        "ratio": 0.9394910142901234
+      },
+      "decode_ns": {
+        "delta": -9523052,
+        "n33": 32641082,
+        "n34": 23118030,
+        "pct": -29.175050018256133,
+        "ratio": 0.7082494998174387
+      },
+      "decode_observation_ns": {
+        "delta": -326278,
+        "n33": 21048135,
+        "n34": 20721857,
+        "pct": -1.5501515930033707,
+        "ratio": 0.9844984840699663
+      },
+      "decode_resource_observation_ns": {
+        "delta": 0,
+        "n33": 0,
+        "n34": 0,
+        "pct": null,
+        "ratio": null
+      },
+      "decode_tokens_per_second": {
+        "delta": 37.860124783456214,
+        "n33": 91.90871797693471,
+        "n34": 129.76884276039092,
+        "pct": 41.193181252900885,
+        "ratio": 1.4119318125290088
+      },
+      "generation_tokens_per_second": {
+        "delta": 14.528590980107502,
+        "n33": 55.136441257821566,
+        "n34": 69.66503223792907,
+        "pct": 26.3502515734936,
+        "ratio": 1.263502515734936
+      },
+      "observation_overhead_ns": {
+        "delta": -14811673,
+        "n33": 55571113,
+        "n34": 40759440,
+        "pct": -26.653547500479252,
+        "ratio": 0.7334645249952075
+      },
+      "prompt_decode_ns": {
+        "delta": -582127,
+        "n33": 9967211,
+        "n34": 9385084,
+        "pct": -5.840420153641776,
+        "ratio": 0.9415957984635822
+      },
+      "prompt_processing_ns": {
+        "delta": -5543855,
+        "n33": 39108616,
+        "n34": 33564761,
+        "pct": -14.175533595972817,
+        "ratio": 0.8582446640402719
+      },
+      "prompt_tokens_per_second": {
+        "delta": 21.116690799575224,
+        "n33": 127.84906528014184,
+        "n34": 148.96575607971707,
+        "pct": 16.516891033426408,
+        "ratio": 1.1651689103342642
+      },
+      "sampling_ns": {
+        "delta": -12618,
+        "n33": 3203339,
+        "n34": 3190721,
+        "pct": -0.39390148841568123,
+        "ratio": 0.9960609851158432
+      },
+      "token_io_observation_ns": {
+        "delta": -6204,
+        "n33": 329314,
+        "n34": 323110,
+        "pct": -1.8839162622907013,
+        "ratio": 0.981160837377093
+      },
+      "total_generation_ns": {
+        "delta": -15129686,
+        "n33": 72547301,
+        "n34": 57417615,
+        "pct": -20.854926084707134,
+        "ratio": 0.7914507391529286
+      },
+      "total_request_ns": {
+        "delta": -15341896,
+        "n33": 81925232,
+        "n34": 66583336,
+        "pct": -18.72670436868583,
+        "ratio": 0.8127329563131417
+      }
+    },
+    "4-full": {
+      "checkpoint_observation_ns": {
+        "delta": -2976961,
+        "n33": 42342091,
+        "n34": 39365130,
+        "pct": -7.030736861814406,
+        "ratio": 0.929692631381856
+      },
+      "continuation_decode_ns": {
+        "delta": -186220,
+        "n33": 4650392,
+        "n34": 4464172,
+        "pct": -4.004393608108736,
+        "ratio": 0.9599560639189126
+      },
+      "decode_ns": {
+        "delta": -2437390,
+        "n33": 41226000,
+        "n34": 38788610,
+        "pct": -5.912264105176345,
+        "ratio": 0.9408773589482365
+      },
+      "decode_observation_ns": {
+        "delta": -4629918,
+        "n33": 52684040,
+        "n34": 48054122,
+        "pct": -8.788084588805264,
+        "ratio": 0.9121191541119473
+      },
+      "decode_resource_observation_ns": {
+        "delta": -4400429,
+        "n33": 30858072,
+        "n34": 26457643,
+        "pct": -14.260220145963753,
+        "ratio": 0.8573977985403625
+      },
+      "decode_tokens_per_second": {
+        "delta": 4.572680566673824,
+        "n33": 72.76961141027508,
+        "n34": 77.3422919769489,
+        "pct": 6.283777634723169,
+        "ratio": 1.0628377763472316
+      },
+      "generation_tokens_per_second": {
+        "delta": 2.9436844413709835,
+        "n33": 36.73035287456057,
+        "n34": 39.67403731593156,
+        "pct": 8.014310266563701,
+        "ratio": 1.080143102665637
+      },
+      "observation_overhead_ns": {
+        "delta": -7402899,
+        "n33": 95133670,
+        "n34": 87730771,
+        "pct": -7.781576175921733,
+        "ratio": 0.9221842382407827
+      },
+      "prompt_decode_ns": {
+        "delta": -793574,
+        "n33": 7756688,
+        "n34": 6963114,
+        "pct": -10.23083563500298,
+        "ratio": 0.8976916436499702
+      },
+      "prompt_processing_ns": {
+        "delta": -5397854,
+        "n33": 64309822,
+        "n34": 58911968,
+        "pct": -8.393514135368001,
+        "ratio": 0.91606485864632
+      },
+      "prompt_tokens_per_second": {
+        "delta": 7.123776730195132,
+        "n33": 77.7486213536713,
+        "n34": 84.87239808386643,
+        "pct": 9.162576269731819,
+        "ratio": 1.0916257626973183
+      },
+      "sampling_ns": {
+        "delta": 50959,
+        "n33": 3277347,
+        "n34": 3328306,
+        "pct": 1.5548857048094082,
+        "ratio": 1.0155488570480942
+      },
+      "token_io_observation_ns": {
+        "delta": -2066,
+        "n33": 255822,
+        "n34": 253756,
+        "pct": -0.8075927793543948,
+        "ratio": 0.9919240722064561
+      },
+      "total_generation_ns": {
+        "delta": -8080156,
+        "n33": 108901758,
+        "n34": 100821602,
+        "pct": -7.419674529037447,
+        "ratio": 0.9258032547096255
+      },
+      "total_request_ns": {
+        "delta": -8279090,
+        "n33": 118621456,
+        "n34": 110342366,
+        "pct": -6.979420316675257,
+        "ratio": 0.9302057968332474
+      }
+    },
+    "4-performance": {
+      "checkpoint_observation_ns": {
+        "delta": -15454626,
+        "n33": 36298542,
+        "n34": 20843916,
+        "pct": -42.576437367649646,
+        "ratio": 0.5742356263235036
+      },
+      "continuation_decode_ns": {
+        "delta": -474078,
+        "n33": 4367776,
+        "n34": 3893698,
+        "pct": -10.853990680840777,
+        "ratio": 0.8914600931915923
+      },
+      "decode_ns": {
+        "delta": -9702170,
+        "n33": 32277348,
+        "n34": 22575178,
+        "pct": -30.058758235032197,
+        "ratio": 0.699412417649678
+      },
+      "decode_observation_ns": {
+        "delta": 256644,
+        "n33": 21857898,
+        "n34": 22114542,
+        "pct": 1.1741476696432567,
+        "ratio": 1.0117414766964326
+      },
+      "decode_resource_observation_ns": {
+        "delta": 0,
+        "n33": 0,
+        "n34": 0,
+        "pct": null,
+        "ratio": null
+      },
+      "decode_tokens_per_second": {
+        "delta": 39.94487870930479,
+        "n33": 92.94443892974107,
+        "n34": 132.88931763904586,
+        "pct": 42.977158363934045,
+        "ratio": 1.4297715836393405
+      },
+      "generation_tokens_per_second": {
+        "delta": 15.275510584026414,
+        "n33": 56.12605192849676,
+        "n34": 71.40156251252317,
+        "pct": 27.216435254500084,
+        "ratio": 1.2721643525450008
+      },
+      "observation_overhead_ns": {
+        "delta": -15230282,
+        "n33": 58539607,
+        "n34": 43309325,
+        "pct": -26.017055427105962,
+        "ratio": 0.7398294457289404
+      },
+      "prompt_decode_ns": {
+        "delta": -557244,
+        "n33": 7308196,
+        "n34": 6750952,
+        "pct": -7.6249186529753725,
+        "ratio": 0.9237508134702462
+      },
+      "prompt_processing_ns": {
+        "delta": -5214528,
+        "n33": 37718414,
+        "n34": 32503886,
+        "pct": -13.824886698576458,
+        "ratio": 0.8617511330142354
+      },
+      "prompt_tokens_per_second": {
+        "delta": 21.266513638671455,
+        "n33": 132.56124714045507,
+        "n34": 153.82776077912652,
+        "pct": 16.042783315201127,
+        "ratio": 1.1604278331520113
+      },
+      "sampling_ns": {
+        "delta": 26055,
+        "n33": 3319128,
+        "n34": 3345183,
+        "pct": 0.784995336124428,
+        "ratio": 1.0078499533612444
+      },
+      "token_io_observation_ns": {
+        "delta": -12991,
+        "n33": 346843,
+        "n34": 333852,
+        "pct": -3.7454986838425457,
+        "ratio": 0.9625450131615746
+      },
+      "total_generation_ns": {
+        "delta": -15246969,
+        "n33": 71268152,
+        "n34": 56021183,
+        "pct": -21.393804346154507,
+        "ratio": 0.7860619565384549
+      },
+      "total_request_ns": {
+        "delta": -15685970,
+        "n33": 81421285,
+        "n34": 65735315,
+        "pct": -19.265195826865174,
+        "ratio": 0.8073480417313482
+      }
+    }
+  },
+  "n33": {
+    "1-full": {
+      "checkpoint_full_snapshots": [
+        null,
+        null,
+        null
+      ],
+      "checkpoint_safety_snapshots": [
+        null,
+        null,
+        null
+      ],
+      "fields": {
+        "checkpoint_observation_ns": {
+          "max": 37974377,
+          "median": 37886612,
+          "min": 37793616,
+          "trial_medians": [
+            37793616,
+            37886612,
+            37974377
+          ]
+        },
+        "continuation_decode_ns": {
+          "max": 9865641,
+          "median": 9865442,
+          "min": 9830245,
+          "trial_medians": [
+            9865442,
+            9865641,
+            9830245
+          ]
+        },
+        "continuation_provider_decode_call_ns": {
+          "max": null,
+          "median": null,
+          "min": null,
+          "trial_medians": []
+        },
+        "decode_ns": {
+          "max": 42800555,
+          "median": 42283265,
+          "min": 41900352,
+          "trial_medians": [
+            41900352,
+            42800555,
+            42283265
+          ]
+        },
+        "decode_observation_ns": {
+          "max": 46871210,
+          "median": 45791299,
+          "min": 44777586,
+          "trial_medians": [
+            44777586,
+            46871210,
+            45791299
+          ]
+        },
+        "decode_resource_observation_ns": {
+          "max": 26093435,
+          "median": 25297921,
+          "min": 24717108,
+          "trial_medians": [
+            24717108,
+            26093435,
+            25297921
+          ]
+        },
+        "decode_tokens_per_second": {
+          "max": 71.59844385078198,
+          "median": 70.95005553615597,
+          "min": 70.09254903353472,
+          "trial_medians": [
+            71.59844385078198,
+            70.09254903353472,
+            70.95005553615597
+          ]
+        },
+        "generation_tokens_per_second": {
+          "max": 36.13710925169623,
+          "median": 35.71300482910358,
+          "min": 35.55887817713243,
+          "trial_medians": [
+            36.13710925169623,
+            35.55887817713243,
+            35.71300482910358
+          ]
+        },
+        "observation_overhead_ns": {
+          "max": 84913634,
+          "median": 83990880,
+          "min": 83045284,
+          "trial_medians": [
+            83045284,
+            84913634,
+            83990880
+          ]
+        },
+        "prompt_decode_ns": {
+          "max": 16493260,
+          "median": 16391361,
+          "min": 16318875,
+          "trial_medians": [
+            16493260,
+            16318875,
+            16391361
+          ]
+        },
+        "prompt_processing_ns": {
+          "max": 66577997,
+          "median": 66000259,
+          "min": 65726397,
+          "trial_medians": [
+            65726397,
+            66577997,
+            66000259
+          ]
+        },
+        "prompt_provider_decode_call_ns": {
+          "max": null,
+          "median": null,
+          "min": null,
+          "trial_medians": []
+        },
+        "prompt_tokens_per_second": {
+          "max": 76.07293611423732,
+          "median": 75.75727846764966,
+          "min": 75.09988622817836,
+          "trial_medians": [
+            76.07293611423732,
+            75.09988622817836,
+            75.75727846764966
+          ]
+        },
+        "provider_decode_call_ns": {
+          "max": null,
+          "median": null,
+          "min": null,
+          "trial_medians": []
+        },
+        "provider_synchronize_ns": {
+          "max": null,
+          "median": null,
+          "min": null,
+          "trial_medians": []
+        },
+        "ramforge_observed_stage_ns": {
+          "max": null,
+          "median": null,
+          "min": null,
+          "trial_medians": []
+        },
+        "sampling_ns": {
+          "max": 3084171,
+          "median": 3084134,
+          "min": 3076808,
+          "trial_medians": [
+            3076808,
+            3084171,
+            3084134
+          ]
+        },
+        "token_io_observation_ns": {
+          "max": 230969,
+          "median": 228169,
+          "min": 225204,
+          "trial_medians": [
+            230969,
+            228169,
+            225204
+          ]
+        },
+        "total_generation_ns": {
+          "max": 112489488,
+          "median": 112004017,
+          "min": 110689540,
+          "trial_medians": [
+            110689540,
+            112489488,
+            112004017
+          ]
+        },
+        "total_request_ns": {
+          "max": 121529524,
+          "median": 121279590,
+          "min": 119886712,
+          "trial_medians": [
+            119886712,
+            121529524,
+            121279590
+          ]
+        },
+        "unattributed_request_ns": {
+          "max": null,
+          "median": null,
+          "min": null,
+          "trial_medians": []
+        }
+      },
+      "mapping_reused_samples": [
+        null,
+        null,
+        null
+      ],
+      "observation_profile": "full",
+      "text": " the capital of the",
+      "text_identical": true,
+      "threads_requested": 1,
+      "token_ids": [
+        253,
+        5347,
+        273,
+        253
+      ],
+      "token_ids_identical": true,
+      "trials": 3
+    },
+    "1-performance": {
+      "checkpoint_full_snapshots": [
+        null,
+        null,
+        null
+      ],
+      "checkpoint_safety_snapshots": [
+        null,
+        null,
+        null
+      ],
+      "fields": {
+        "checkpoint_observation_ns": {
+          "max": 32187295,
+          "median": 32027667,
+          "min": 31051751,
+          "trial_medians": [
+            31051751,
+            32187295,
+            32027667
+          ]
+        },
+        "continuation_decode_ns": {
+          "max": 9949049,
+          "median": 9774089,
+          "min": 9644719,
+          "trial_medians": [
+            9949049,
+            9774089,
+            9644719
+          ]
+        },
+        "continuation_provider_decode_call_ns": {
+          "max": null,
+          "median": null,
+          "min": null,
+          "trial_medians": []
+        },
+        "decode_ns": {
+          "max": 35679897,
+          "median": 35218085,
+          "min": 34983589,
+          "trial_medians": [
+            35218085,
+            35679897,
+            34983589
+          ]
+        },
+        "decode_observation_ns": {
+          "max": 20725279,
+          "median": 20240103,
+          "min": 20062397,
+          "trial_medians": [
+            20240103,
+            20725279,
+            20062397
+          ]
+        },
+        "decode_resource_observation_ns": {
+          "max": 0,
+          "median": 0,
+          "min": 0,
+          "trial_medians": [
+            0,
+            0,
+            0
+          ]
+        },
+        "decode_tokens_per_second": {
+          "max": 85.75449477182,
+          "median": 85.18350728042141,
+          "min": 84.0809602112921,
+          "trial_medians": [
+            85.18350728042141,
+            84.0809602112921,
+            85.75449477182
+          ]
+        },
+        "generation_tokens_per_second": {
+          "max": 50.45813526990984,
+          "median": 50.153326241318645,
+          "min": 49.72239304281293,
+          "trial_medians": [
+            50.45813526990984,
+            49.72239304281293,
+            50.153326241318645
+          ]
+        },
+        "observation_overhead_ns": {
+          "max": 53203104,
+          "median": 52737454,
+          "min": 51625559,
+          "trial_medians": [
+            51625559,
+            53203104,
+            52737454
+          ]
+        },
+        "prompt_decode_ns": {
+          "max": 16548368,
+          "median": 16359366,
+          "min": 16183597,
+          "trial_medians": [
+            16548368,
+            16359366,
+            16183597
+          ]
+        },
+        "prompt_processing_ns": {
+          "max": 44618650,
+          "median": 43743879,
+          "min": 43477014,
+          "trial_medians": [
+            43477014,
+            44618650,
+            43743879
+          ]
+        },
+        "prompt_provider_decode_call_ns": {
+          "max": null,
+          "median": null,
+          "min": null,
+          "trial_medians": []
+        },
+        "prompt_tokens_per_second": {
+          "max": 115.0032980645819,
+          "median": 114.30170607412296,
+          "min": 112.0607638285784,
+          "trial_medians": [
+            115.0032980645819,
+            112.0607638285784,
+            114.30170607412296
+          ]
+        },
+        "provider_decode_call_ns": {
+          "max": null,
+          "median": null,
+          "min": null,
+          "trial_medians": []
+        },
+        "provider_synchronize_ns": {
+          "max": null,
+          "median": null,
+          "min": null,
+          "trial_medians": []
+        },
+        "ramforge_observed_stage_ns": {
+          "max": null,
+          "median": null,
+          "min": null,
+          "trial_medians": []
+        },
+        "sampling_ns": {
+          "max": 3091896,
+          "median": 3086764,
+          "min": 3049171,
+          "trial_medians": [
+            3091896,
+            3086764,
+            3049171
+          ]
+        },
+        "token_io_observation_ns": {
+          "max": 310338,
+          "median": 299087,
+          "min": 289718,
+          "trial_medians": [
+            310338,
+            289718,
+            299087
+          ]
+        },
+        "total_generation_ns": {
+          "max": 80446651,
+          "median": 79755428,
+          "min": 79273639,
+          "trial_medians": [
+            79273639,
+            80446651,
+            79755428
+          ]
+        },
+        "total_request_ns": {
+          "max": 89824527,
+          "median": 89222349,
+          "min": 88500033,
+          "trial_medians": [
+            88500033,
+            89824527,
+            89222349
+          ]
+        },
+        "unattributed_request_ns": {
+          "max": null,
+          "median": null,
+          "min": null,
+          "trial_medians": []
+        }
+      },
+      "mapping_reused_samples": [
+        null,
+        null,
+        null
+      ],
+      "observation_profile": "performance",
+      "text": " the capital of the",
+      "text_identical": true,
+      "threads_requested": 1,
+      "token_ids": [
+        253,
+        5347,
+        273,
+        253
+      ],
+      "token_ids_identical": true,
+      "trials": 3
+    },
+    "2-full": {
+      "checkpoint_full_snapshots": [
+        null,
+        null,
+        null
+      ],
+      "checkpoint_safety_snapshots": [
+        null,
+        null,
+        null
+      ],
+      "fields": {
+        "checkpoint_observation_ns": {
+          "max": 40189751,
+          "median": 40165727,
+          "min": 39771749,
+          "trial_medians": [
+            39771749,
+            40189751,
+            40165727
+          ]
+        },
+        "continuation_decode_ns": {
+          "max": 6250280,
+          "median": 6183647,
+          "min": 6073644,
+          "trial_medians": [
+            6250280,
+            6073644,
+            6183647
+          ]
+        },
+        "continuation_provider_decode_call_ns": {
+          "max": null,
+          "median": null,
+          "min": null,
+          "trial_medians": []
+        },
+        "decode_ns": {
+          "max": 41005214,
+          "median": 40984234,
+          "min": 40523642,
+          "trial_medians": [
+            40523642,
+            40984234,
+            41005214
+          ]
+        },
+        "decode_observation_ns": {
+          "max": 50051945,
+          "median": 49412613,
+          "min": 47995019,
+          "trial_medians": [
+            47995019,
+            50051945,
+            49412613
+          ]
+        },
+        "decode_resource_observation_ns": {
+          "max": 28937563,
+          "median": 28076770,
+          "min": 26964345,
+          "trial_medians": [
+            26964345,
+            28937563,
+            28076770
+          ]
+        },
+        "decode_tokens_per_second": {
+          "max": 74.03085833203245,
+          "median": 73.19887935443664,
+          "min": 73.1614277150218,
+          "trial_medians": [
+            74.03085833203245,
+            73.19887935443664,
+            73.1614277150218
+          ]
+        },
+        "generation_tokens_per_second": {
+          "max": 37.80813535796402,
+          "median": 37.1812545165348,
+          "min": 37.02463515554271,
+          "trial_medians": [
+            37.80813535796402,
+            37.02463515554271,
+            37.1812545165348
+          ]
+        },
+        "observation_overhead_ns": {
+          "max": 90504715,
+          "median": 90227882,
+          "min": 88049421,
+          "trial_medians": [
+            88049421,
+            90504715,
+            90227882
+          ]
+        },
+        "prompt_decode_ns": {
+          "max": 10143469,
+          "median": 10004183,
+          "min": 9890035,
+          "trial_medians": [
+            10004183,
+            10143469,
+            9890035
+          ]
+        },
+        "prompt_processing_ns": {
+          "max": 63930546,
+          "median": 63047346,
+          "min": 61920547,
+          "trial_medians": [
+            61920547,
+            63930546,
+            63047346
+          ]
+        },
+        "prompt_provider_decode_call_ns": {
+          "max": null,
+          "median": null,
+          "min": null,
+          "trial_medians": []
+        },
+        "prompt_tokens_per_second": {
+          "max": 80.74864067334548,
+          "median": 79.30547940907775,
+          "min": 78.20987482259262,
+          "trial_medians": [
+            80.74864067334548,
+            78.20987482259262,
+            79.30547940907775
+          ]
+        },
+        "provider_decode_call_ns": {
+          "max": null,
+          "median": null,
+          "min": null,
+          "trial_medians": []
+        },
+        "provider_synchronize_ns": {
+          "max": null,
+          "median": null,
+          "min": null,
+          "trial_medians": []
+        },
+        "ramforge_observed_stage_ns": {
+          "max": null,
+          "median": null,
+          "min": null,
+          "trial_medians": []
+        },
+        "sampling_ns": {
+          "max": 3211105,
+          "median": 3204630,
+          "min": 3186248,
+          "trial_medians": [
+            3204630,
+            3186248,
+            3211105
+          ]
+        },
+        "token_io_observation_ns": {
+          "max": 241030,
+          "median": 239665,
+          "min": 233973,
+          "trial_medians": [
+            239665,
+            241030,
+            233973
+          ]
+        },
+        "total_generation_ns": {
+          "max": 108036176,
+          "median": 107581093,
+          "min": 105797336,
+          "trial_medians": [
+            105797336,
+            108036176,
+            107581093
+          ]
+        },
+        "total_request_ns": {
+          "max": 117705525,
+          "median": 117049648,
+          "min": 115368545,
+          "trial_medians": [
+            115368545,
+            117705525,
+            117049648
+          ]
+        },
+        "unattributed_request_ns": {
+          "max": null,
+          "median": null,
+          "min": null,
+          "trial_medians": []
+        }
+      },
+      "mapping_reused_samples": [
+        null,
+        null,
+        null
+      ],
+      "observation_profile": "full",
+      "text": " the capital of the",
+      "text_identical": true,
+      "threads_requested": 2,
+      "token_ids": [
+        253,
+        5347,
+        273,
+        253
+      ],
+      "token_ids_identical": true,
+      "trials": 3
+    },
+    "2-performance": {
+      "checkpoint_full_snapshots": [
+        null,
+        null,
+        null
+      ],
+      "checkpoint_safety_snapshots": [
+        null,
+        null,
+        null
+      ],
+      "fields": {
+        "checkpoint_observation_ns": {
+          "max": 36202729,
+          "median": 33860119,
+          "min": 32908201,
+          "trial_medians": [
+            32908201,
+            36202729,
+            33860119
+          ]
+        },
+        "continuation_decode_ns": {
+          "max": 5971834,
+          "median": 5916394,
+          "min": 5799611,
+          "trial_medians": [
+            5916394,
+            5971834,
+            5799611
+          ]
+        },
+        "continuation_provider_decode_call_ns": {
+          "max": null,
+          "median": null,
+          "min": null,
+          "trial_medians": []
+        },
+        "decode_ns": {
+          "max": 34112740,
+          "median": 32641082,
+          "min": 32113991,
+          "trial_medians": [
+            32113991,
+            34112740,
+            32641082
+          ]
+        },
+        "decode_observation_ns": {
+          "max": 21454285,
+          "median": 21048135,
+          "min": 20771786,
+          "trial_medians": [
+            20771786,
+            21454285,
+            21048135
+          ]
+        },
+        "decode_resource_observation_ns": {
+          "max": 0,
+          "median": 0,
+          "min": 0,
+          "trial_medians": [
+            0,
+            0,
+            0
+          ]
+        },
+        "decode_tokens_per_second": {
+          "max": 93.41722740097921,
+          "median": 91.90871797693471,
+          "min": 87.94368321043692,
+          "trial_medians": [
+            93.41722740097921,
+            87.94368321043692,
+            91.90871797693471
+          ]
+        },
+        "generation_tokens_per_second": {
+          "max": 56.10480602184104,
+          "median": 55.136441257821566,
+          "min": 52.81997668420589,
+          "trial_medians": [
+            56.10480602184104,
+            52.81997668420589,
+            55.136441257821566
+          ]
+        },
+        "observation_overhead_ns": {
+          "max": 57761694,
+          "median": 55571113,
+          "min": 54028605,
+          "trial_medians": [
+            54028605,
+            57761694,
+            55571113
+          ]
+        },
+        "prompt_decode_ns": {
+          "max": 10422826,
+          "median": 9967211,
+          "min": 9845741,
+          "trial_medians": [
+            9967211,
+            10422826,
+            9845741
+          ]
+        },
+        "prompt_processing_ns": {
+          "max": 40735984,
+          "median": 39108616,
+          "min": 38267042,
+          "trial_medians": [
+            38267042,
+            40735984,
+            39108616
+          ]
+        },
+        "prompt_provider_decode_call_ns": {
+          "max": null,
+          "median": null,
+          "min": null,
+          "trial_medians": []
+        },
+        "prompt_tokens_per_second": {
+          "max": 130.66073933804446,
+          "median": 127.84906528014184,
+          "min": 122.74160359057485,
+          "trial_medians": [
+            130.66073933804446,
+            122.74160359057485,
+            127.84906528014184
+          ]
+        },
+        "provider_decode_call_ns": {
+          "max": null,
+          "median": null,
+          "min": null,
+          "trial_medians": []
+        },
+        "provider_synchronize_ns": {
+          "max": null,
+          "median": null,
+          "min": null,
+          "trial_medians": []
+        },
+        "ramforge_observed_stage_ns": {
+          "max": null,
+          "median": null,
+          "min": null,
+          "trial_medians": []
+        },
+        "sampling_ns": {
+          "max": 3277873,
+          "median": 3203339,
+          "min": 3171344,
+          "trial_medians": [
+            3203339,
+            3277873,
+            3171344
+          ]
+        },
+        "token_io_observation_ns": {
+          "max": 350149,
+          "median": 329314,
+          "min": 315900,
+          "trial_medians": [
+            329314,
+            350149,
+            315900
+          ]
+        },
+        "total_generation_ns": {
+          "max": 75728924,
+          "median": 72547301,
+          "min": 71295140,
+          "trial_medians": [
+            71295140,
+            75728924,
+            72547301
+          ]
+        },
+        "total_request_ns": {
+          "max": 85528831,
+          "median": 81925232,
+          "min": 80653838,
+          "trial_medians": [
+            80653838,
+            85528831,
+            81925232
+          ]
+        },
+        "unattributed_request_ns": {
+          "max": null,
+          "median": null,
+          "min": null,
+          "trial_medians": []
+        }
+      },
+      "mapping_reused_samples": [
+        null,
+        null,
+        null
+      ],
+      "observation_profile": "performance",
+      "text": " the capital of the",
+      "text_identical": true,
+      "threads_requested": 2,
+      "token_ids": [
+        253,
+        5347,
+        273,
+        253
+      ],
+      "token_ids_identical": true,
+      "trials": 3
+    },
+    "4-full": {
+      "checkpoint_full_snapshots": [
+        null,
+        null,
+        null
+      ],
+      "checkpoint_safety_snapshots": [
+        null,
+        null,
+        null
+      ],
+      "fields": {
+        "checkpoint_observation_ns": {
+          "max": 42356751,
+          "median": 42342091,
+          "min": 42186463,
+          "trial_medians": [
+            42356751,
+            42342091,
+            42186463
+          ]
+        },
+        "continuation_decode_ns": {
+          "max": 4871634,
+          "median": 4650392,
+          "min": 4645436,
+          "trial_medians": [
+            4871634,
+            4645436,
+            4650392
+          ]
+        },
+        "continuation_provider_decode_call_ns": {
+          "max": null,
+          "median": null,
+          "min": null,
+          "trial_medians": []
+        },
+        "decode_ns": {
+          "max": 41508609,
+          "median": 41226000,
+          "min": 41207955,
+          "trial_medians": [
+            41207955,
+            41508609,
+            41226000
+          ]
+        },
+        "decode_observation_ns": {
+          "max": 52763943,
+          "median": 52684040,
+          "min": 51300059,
+          "trial_medians": [
+            51300059,
+            52763943,
+            52684040
+          ]
+        },
+        "decode_resource_observation_ns": {
+          "max": 31241512,
+          "median": 30858072,
+          "min": 29489386,
+          "trial_medians": [
+            29489386,
+            31241512,
+            30858072
+          ]
+        },
+        "decode_tokens_per_second": {
+          "max": 72.80147728757711,
+          "median": 72.76961141027508,
+          "min": 72.27416365602615,
+          "trial_medians": [
+            72.80147728757711,
+            72.27416365602615,
+            72.76961141027508
+          ]
+        },
+        "generation_tokens_per_second": {
+          "max": 37.12624142610061,
+          "median": 36.73035287456057,
+          "min": 36.45514706803784,
+          "trial_medians": [
+            37.12624142610061,
+            36.45514706803784,
+            36.73035287456057
+          ]
+        },
+        "observation_overhead_ns": {
+          "max": 95652423,
+          "median": 95133670,
+          "min": 93912632,
+          "trial_medians": [
+            93912632,
+            95652423,
+            95133670
+          ]
+        },
+        "prompt_decode_ns": {
+          "max": 7814465,
+          "median": 7756688,
+          "min": 7702078,
+          "trial_medians": [
+            7756688,
+            7814465,
+            7702078
+          ]
+        },
+        "prompt_processing_ns": {
+          "max": 64984441,
+          "median": 64309822,
+          "min": 63162437,
+          "trial_medians": [
+            63162437,
+            64984441,
+            64309822
+          ]
+        },
+        "prompt_provider_decode_call_ns": {
+          "max": null,
+          "median": null,
+          "min": null,
+          "trial_medians": []
+        },
+        "prompt_tokens_per_second": {
+          "max": 79.1609734754218,
+          "median": 77.7486213536713,
+          "min": 76.94149434939358,
+          "trial_medians": [
+            79.1609734754218,
+            76.94149434939358,
+            77.7486213536713
+          ]
+        },
+        "provider_decode_call_ns": {
+          "max": null,
+          "median": null,
+          "min": null,
+          "trial_medians": []
+        },
+        "provider_synchronize_ns": {
+          "max": null,
+          "median": null,
+          "min": null,
+          "trial_medians": []
+        },
+        "ramforge_observed_stage_ns": {
+          "max": null,
+          "median": null,
+          "min": null,
+          "trial_medians": []
+        },
+        "sampling_ns": {
+          "max": 3329284,
+          "median": 3277347,
+          "min": 3247025,
+          "trial_medians": [
+            3329284,
+            3247025,
+            3277347
+          ]
+        },
+        "token_io_observation_ns": {
+          "max": 258878,
+          "median": 255822,
+          "min": 253222,
+          "trial_medians": [
+            255822,
+            253222,
+            258878
+          ]
+        },
+        "total_generation_ns": {
+          "max": 109723875,
+          "median": 108901758,
+          "min": 107740505,
+          "trial_medians": [
+            107740505,
+            109723875,
+            108901758
+          ]
+        },
+        "total_request_ns": {
+          "max": 119474283,
+          "median": 118621456,
+          "min": 117976540,
+          "trial_medians": [
+            117976540,
+            119474283,
+            118621456
+          ]
+        },
+        "unattributed_request_ns": {
+          "max": null,
+          "median": null,
+          "min": null,
+          "trial_medians": []
+        }
+      },
+      "mapping_reused_samples": [
+        null,
+        null,
+        null
+      ],
+      "observation_profile": "full",
+      "text": " the capital of the",
+      "text_identical": true,
+      "threads_requested": 4,
+      "token_ids": [
+        253,
+        5347,
+        273,
+        253
+      ],
+      "token_ids_identical": true,
+      "trials": 3
+    },
+    "4-performance": {
+      "checkpoint_full_snapshots": [
+        null,
+        null,
+        null
+      ],
+      "checkpoint_safety_snapshots": [
+        null,
+        null,
+        null
+      ],
+      "fields": {
+        "checkpoint_observation_ns": {
+          "max": 36852787,
+          "median": 36298542,
+          "min": 34013176,
+          "trial_medians": [
+            34013176,
+            36852787,
+            36298542
+          ]
+        },
+        "continuation_decode_ns": {
+          "max": 4395038,
+          "median": 4367776,
+          "min": 4309857,
+          "trial_medians": [
+            4309857,
+            4367776,
+            4395038
+          ]
+        },
+        "continuation_provider_decode_call_ns": {
+          "max": null,
+          "median": null,
+          "min": null,
+          "trial_medians": []
+        },
+        "decode_ns": {
+          "max": 33110168,
+          "median": 32277348,
+          "min": 31594168,
+          "trial_medians": [
+            31594168,
+            32277348,
+            33110168
+          ]
+        },
+        "decode_observation_ns": {
+          "max": 21923536,
+          "median": 21857898,
+          "min": 21280179,
+          "trial_medians": [
+            21857898,
+            21280179,
+            21923536
+          ]
+        },
+        "decode_resource_observation_ns": {
+          "max": 0,
+          "median": 0,
+          "min": 0,
+          "trial_medians": [
+            0,
+            0,
+            0
+          ]
+        },
+        "decode_tokens_per_second": {
+          "max": 94.9542333255935,
+          "median": 92.94443892974107,
+          "min": 90.60660761370949,
+          "trial_medians": [
+            94.9542333255935,
+            92.94443892974107,
+            90.60660761370949
+          ]
+        },
+        "generation_tokens_per_second": {
+          "max": 57.5196701453988,
+          "median": 56.12605192849676,
+          "min": 55.813494519728785,
+          "trial_medians": [
+            57.5196701453988,
+            56.12605192849676,
+            55.813494519728785
+          ]
+        },
+        "observation_overhead_ns": {
+          "max": 58563793,
+          "median": 58539607,
+          "min": 56356267,
+          "trial_medians": [
+            56356267,
+            58563793,
+            58539607
+          ]
+        },
+        "prompt_decode_ns": {
+          "max": 7422988,
+          "median": 7308196,
+          "min": 7220804,
+          "trial_medians": [
+            7308196,
+            7422988,
+            7220804
+          ]
+        },
+        "prompt_processing_ns": {
+          "max": 37955235,
+          "median": 37718414,
+          "min": 36684404,
+          "trial_medians": [
+            36684404,
+            37955235,
+            37718414
+          ]
+        },
+        "prompt_provider_decode_call_ns": {
+          "max": null,
+          "median": null,
+          "min": null,
+          "trial_medians": []
+        },
+        "prompt_tokens_per_second": {
+          "max": 136.29770296935996,
+          "median": 132.56124714045507,
+          "min": 131.73413364454206,
+          "trial_medians": [
+            136.29770296935996,
+            131.73413364454206,
+            132.56124714045507
+          ]
+        },
+        "provider_decode_call_ns": {
+          "max": null,
+          "median": null,
+          "min": null,
+          "trial_medians": []
+        },
+        "provider_synchronize_ns": {
+          "max": null,
+          "median": null,
+          "min": null,
+          "trial_medians": []
+        },
+        "ramforge_observed_stage_ns": {
+          "max": null,
+          "median": null,
+          "min": null,
+          "trial_medians": []
+        },
+        "sampling_ns": {
+          "max": 3328873,
+          "median": 3319128,
+          "min": 3288200,
+          "trial_medians": [
+            3319128,
+            3288200,
+            3328873
+          ]
+        },
+        "token_io_observation_ns": {
+          "max": 357590,
+          "median": 346843,
+          "min": 342416,
+          "trial_medians": [
+            357590,
+            346843,
+            342416
+          ]
+        },
+        "total_generation_ns": {
+          "max": 71667256,
+          "median": 71268152,
+          "min": 69541428,
+          "trial_medians": [
+            69541428,
+            71268152,
+            71667256
+          ]
+        },
+        "total_request_ns": {
+          "max": 81804560,
+          "median": 81421285,
+          "min": 79255783,
+          "trial_medians": [
+            79255783,
+            81804560,
+            81421285
+          ]
+        },
+        "unattributed_request_ns": {
+          "max": null,
+          "median": null,
+          "min": null,
+          "trial_medians": []
+        }
+      },
+      "mapping_reused_samples": [
+        null,
+        null,
+        null
+      ],
+      "observation_profile": "performance",
+      "text": " the capital of the",
+      "text_identical": true,
+      "threads_requested": 4,
+      "token_ids": [
+        253,
+        5347,
+        273,
+        253
+      ],
+      "token_ids_identical": true,
+      "trials": 3
+    }
+  },
+  "n34": {
+    "1-full": {
+      "checkpoint_full_snapshots": [
+        18,
+        18,
+        18
+      ],
+      "checkpoint_safety_snapshots": [
+        0,
+        0,
+        0
+      ],
+      "fields": {
+        "checkpoint_observation_ns": {
+          "max": 37537834,
+          "median": 35916974,
+          "min": 35456945,
+          "trial_medians": [
+            37537834,
+            35456945,
+            35916974
+          ]
+        },
+        "continuation_decode_ns": {
+          "max": 9761158,
+          "median": 9671015,
+          "min": 9642728,
+          "trial_medians": [
+            9761158,
+            9671015,
+            9642728
+          ]
+        },
+        "continuation_provider_decode_call_ns": {
+          "max": 9759633,
+          "median": 9669889,
+          "min": 9641434,
+          "trial_medians": [
+            9759633,
+            9669889,
+            9641434
+          ]
+        },
+        "decode_ns": {
+          "max": 41405559,
+          "median": 40327611,
+          "min": 39940938,
+          "trial_medians": [
+            41405559,
+            39940938,
+            40327611
+          ]
+        },
+        "decode_observation_ns": {
+          "max": 43863666,
+          "median": 42815202,
+          "min": 42295227,
+          "trial_medians": [
+            43863666,
+            42295227,
+            42815202
+          ]
+        },
+        "decode_resource_observation_ns": {
+          "max": 22894546,
+          "median": 22402171,
+          "min": 21968090,
+          "trial_medians": [
+            22894546,
+            21968090,
+            22402171
+          ]
+        },
+        "decode_tokens_per_second": {
+          "max": 75.11090500678777,
+          "median": 74.3907195494422,
+          "min": 72.4540393235604,
+          "trial_medians": [
+            72.4540393235604,
+            75.11090500678777,
+            74.3907195494422
+          ]
+        },
+        "generation_tokens_per_second": {
+          "max": 38.04671223140924,
+          "median": 37.671920873068615,
+          "min": 36.60749050573294,
+          "trial_medians": [
+            36.60749050573294,
+            38.04671223140924,
+            37.671920873068615
+          ]
+        },
+        "observation_overhead_ns": {
+          "max": 81635696,
+          "median": 79066129,
+          "min": 77876983,
+          "trial_medians": [
+            81635696,
+            77876983,
+            79066129
+          ]
+        },
+        "prompt_decode_ns": {
+          "max": 16306721,
+          "median": 16147666,
+          "min": 16032578,
+          "trial_medians": [
+            16306721,
+            16147666,
+            16032578
+          ]
+        },
+        "prompt_processing_ns": {
+          "max": 64995743,
+          "median": 62763855,
+          "min": 62430704,
+          "trial_medians": [
+            64995743,
+            62430704,
+            62763855
+          ]
+        },
+        "prompt_provider_decode_call_ns": {
+          "max": 16304351,
+          "median": 16146009,
+          "min": 16030152,
+          "trial_medians": [
+            16304351,
+            16146009,
+            16030152
+          ]
+        },
+        "prompt_tokens_per_second": {
+          "max": 80.08879733279957,
+          "median": 79.66368541256747,
+          "min": 76.92811512286274,
+          "trial_medians": [
+            76.92811512286274,
+            80.08879733279957,
+            79.66368541256747
+          ]
+        },
+        "provider_decode_call_ns": {
+          "max": 26151549,
+          "median": 25817546,
+          "min": 25696218,
+          "trial_medians": [
+            26151549,
+            25817546,
+            25696218
+          ]
+        },
+        "provider_synchronize_ns": {
+          "max": 4250,
+          "median": 3689,
+          "min": 3095,
+          "trial_medians": [
+            4250,
+            3095,
+            3689
+          ]
+        },
+        "ramforge_observed_stage_ns": {
+          "max": 84959424,
+          "median": 82268917,
+          "min": 81088729,
+          "trial_medians": [
+            84959424,
+            81088729,
+            82268917
+          ]
+        },
+        "sampling_ns": {
+          "max": 3288656,
+          "median": 3135431,
+          "min": 3114705,
+          "trial_medians": [
+            3288656,
+            3135431,
+            3114705
+          ]
+        },
+        "token_io_observation_ns": {
+          "max": 234196,
+          "median": 224661,
+          "min": 223428,
+          "trial_medians": [
+            234196,
+            223428,
+            224661
+          ]
+        },
+        "total_generation_ns": {
+          "max": 109267255,
+          "median": 106179879,
+          "min": 105133920,
+          "trial_medians": [
+            109267255,
+            105133920,
+            106179879
+          ]
+        },
+        "total_request_ns": {
+          "max": 118422354,
+          "median": 114905771,
+          "min": 113825018,
+          "trial_medians": [
+            118422354,
+            113825018,
+            114905771
+          ]
+        },
+        "unattributed_request_ns": {
+          "max": 7307131,
+          "median": 6955807,
+          "min": 6931992,
+          "trial_medians": [
+            7307131,
+            6931992,
+            6955807
+          ]
+        }
+      },
+      "mapping_reused_samples": [
+        0,
+        0,
+        0
+      ],
+      "observation_profile": "full",
+      "text": " the capital of the",
+      "text_identical": true,
+      "threads_requested": 1,
+      "token_ids": [
+        253,
+        5347,
+        273,
+        253
+      ],
+      "token_ids_identical": true,
+      "trials": 3
+    },
+    "1-performance": {
+      "checkpoint_full_snapshots": [
+        0,
+        0,
+        0
+      ],
+      "checkpoint_safety_snapshots": [
+        12,
+        12,
+        12
+      ],
+      "fields": {
+        "checkpoint_observation_ns": {
+          "max": 19895635,
+          "median": 19569321,
+          "min": 19103526,
+          "trial_medians": [
+            19895635,
+            19103526,
+            19569321
+          ]
+        },
+        "continuation_decode_ns": {
+          "max": 9937774,
+          "median": 9781758,
+          "min": 9662648,
+          "trial_medians": [
+            9781758,
+            9662648,
+            9937774
+          ]
+        },
+        "continuation_provider_decode_call_ns": {
+          "max": 9936760,
+          "median": 9780432,
+          "min": 9660996,
+          "trial_medians": [
+            9780432,
+            9660996,
+            9936760
+          ]
+        },
+        "decode_ns": {
+          "max": 27477011,
+          "median": 27447930,
+          "min": 26682157,
+          "trial_medians": [
+            27447930,
+            26682157,
+            27477011
+          ]
+        },
+        "decode_observation_ns": {
+          "max": 20878731,
+          "median": 20378172,
+          "min": 20298507,
+          "trial_medians": [
+            20878731,
+            20298507,
+            20378172
+          ]
+        },
+        "decode_resource_observation_ns": {
+          "max": 0,
+          "median": 0,
+          "min": 0,
+          "trial_medians": [
+            0,
+            0,
+            0
+          ]
+        },
+        "decode_tokens_per_second": {
+          "max": 112.43468809511914,
+          "median": 109.29785962001506,
+          "min": 109.18218142431869,
+          "trial_medians": [
+            109.29785962001506,
+            112.43468809511914,
+            109.18218142431869
+          ]
+        },
+        "generation_tokens_per_second": {
+          "max": 59.62673929521522,
+          "median": 58.824299318035195,
+          "min": 58.09743619790392,
+          "trial_medians": [
+            58.09743619790392,
+            59.62673929521522,
+            58.824299318035195
+          ]
+        },
+        "observation_overhead_ns": {
+          "max": 41045013,
+          "median": 40252523,
+          "min": 39678132,
+          "trial_medians": [
+            41045013,
+            39678132,
+            40252523
+          ]
+        },
+        "prompt_decode_ns": {
+          "max": 16317353,
+          "median": 16119576,
+          "min": 16049368,
+          "trial_medians": [
+            16317353,
+            16119576,
+            16049368
+          ]
+        },
+        "prompt_processing_ns": {
+          "max": 40696622,
+          "median": 39698875,
+          "min": 39619065,
+          "trial_medians": [
+            40696622,
+            39619065,
+            39698875
+          ]
+        },
+        "prompt_provider_decode_call_ns": {
+          "max": 16314895,
+          "median": 16117734,
+          "min": 16047587,
+          "trial_medians": [
+            16314895,
+            16117734,
+            16047587
+          ]
+        },
+        "prompt_tokens_per_second": {
+          "max": 126.20186771192101,
+          "median": 125.94815344263534,
+          "min": 122.86031995481099,
+          "trial_medians": [
+            122.86031995481099,
+            126.20186771192101,
+            125.94815344263534
+          ]
+        },
+        "provider_decode_call_ns": {
+          "max": 26171515,
+          "median": 25984347,
+          "min": 25836378,
+          "trial_medians": [
+            26171515,
+            25836378,
+            25984347
+          ]
+        },
+        "provider_synchronize_ns": {
+          "max": 3784,
+          "median": 3409,
+          "min": 2795,
+          "trial_medians": [
+            3784,
+            3409,
+            2795
+          ]
+        },
+        "ramforge_observed_stage_ns": {
+          "max": 44367167,
+          "median": 43537186,
+          "min": 42879345,
+          "trial_medians": [
+            44367167,
+            42879345,
+            43537186
+          ]
+        },
+        "sampling_ns": {
+          "max": 3237710,
+          "median": 3196963,
+          "min": 3128336,
+          "trial_medians": [
+            3237710,
+            3128336,
+            3196963
+          ]
+        },
+        "token_io_observation_ns": {
+          "max": 316326,
+          "median": 305030,
+          "min": 291400,
+          "trial_medians": [
+            316326,
+            291400,
+            305030
+          ]
+        },
+        "total_generation_ns": {
+          "max": 68849854,
+          "median": 67999110,
+          "min": 67083997,
+          "trial_medians": [
+            68849854,
+            67083997,
+            67999110
+          ]
+        },
+        "total_request_ns": {
+          "max": 78461996,
+          "median": 77463433,
+          "min": 76306048,
+          "trial_medians": [
+            78461996,
+            76306048,
+            77463433
+          ]
+        },
+        "unattributed_request_ns": {
+          "max": 7979666,
+          "median": 7939105,
+          "min": 7725713,
+          "trial_medians": [
+            7979666,
+            7725713,
+            7939105
+          ]
+        }
+      },
+      "mapping_reused_samples": [
+        3,
+        3,
+        3
+      ],
+      "observation_profile": "performance",
+      "text": " the capital of the",
+      "text_identical": true,
+      "threads_requested": 1,
+      "token_ids": [
+        253,
+        5347,
+        273,
+        253
+      ],
+      "token_ids_identical": true,
+      "trials": 3
+    },
+    "2-full": {
+      "checkpoint_full_snapshots": [
+        18,
+        18,
+        18
+      ],
+      "checkpoint_safety_snapshots": [
+        0,
+        0,
+        0
+      ],
+      "fields": {
+        "checkpoint_observation_ns": {
+          "max": 39504624,
+          "median": 37430519,
+          "min": 37075764,
+          "trial_medians": [
+            39504624,
+            37430519,
+            37075764
+          ]
+        },
+        "continuation_decode_ns": {
+          "max": 6053490,
+          "median": 5874737,
+          "min": 5837626,
+          "trial_medians": [
+            6053490,
+            5837626,
+            5874737
+          ]
+        },
+        "continuation_provider_decode_call_ns": {
+          "max": 6051678,
+          "median": 5873458,
+          "min": 5836260,
+          "trial_medians": [
+            6051678,
+            5836260,
+            5873458
+          ]
+        },
+        "decode_ns": {
+          "max": 39808879,
+          "median": 38211316,
+          "min": 38115643,
+          "trial_medians": [
+            39808879,
+            38115643,
+            38211316
+          ]
+        },
+        "decode_observation_ns": {
+          "max": 47753852,
+          "median": 45508283,
+          "min": 45377709,
+          "trial_medians": [
+            47753852,
+            45508283,
+            45377709
+          ]
+        },
+        "decode_resource_observation_ns": {
+          "max": 26402620,
+          "median": 24939092,
+          "min": 24500636,
+          "trial_medians": [
+            26402620,
+            24500636,
+            24939092
+          ]
+        },
+        "decode_tokens_per_second": {
+          "max": 78.70784181707232,
+          "median": 78.51077413821602,
+          "min": 75.36007230949659,
+          "trial_medians": [
+            75.36007230949659,
+            78.70784181707232,
+            78.51077413821602
+          ]
+        },
+        "generation_tokens_per_second": {
+          "max": 40.21386780459044,
+          "median": 40.07188294722488,
+          "min": 38.21210198477574,
+          "trial_medians": [
+            38.21210198477574,
+            40.07188294722488,
+            40.21386780459044
+          ]
+        },
+        "observation_overhead_ns": {
+          "max": 87511192,
+          "median": 83074035,
+          "min": 82656187,
+          "trial_medians": [
+            87511192,
+            83074035,
+            82656187
+          ]
+        },
+        "prompt_decode_ns": {
+          "max": 9838478,
+          "median": 9529051,
+          "min": 9505829,
+          "trial_medians": [
+            9838478,
+            9529051,
+            9505829
+          ]
+        },
+        "prompt_processing_ns": {
+          "max": 62890263,
+          "median": 58931683,
+          "min": 58814172,
+          "trial_medians": [
+            62890263,
+            58931683,
+            58814172
+          ]
+        },
+        "prompt_provider_decode_call_ns": {
+          "max": 9835731,
+          "median": 9526630,
+          "min": 9503569,
+          "trial_medians": [
+            9835731,
+            9526630,
+            9503569
+          ]
+        },
+        "prompt_tokens_per_second": {
+          "max": 85.01352361128198,
+          "median": 84.84400487934478,
+          "min": 79.50356321454721,
+          "trial_medians": [
+            79.50356321454721,
+            84.84400487934478,
+            85.01352361128198
+          ]
+        },
+        "provider_decode_call_ns": {
+          "max": 15723479,
+          "median": 15377027,
+          "min": 15299842,
+          "trial_medians": [
+            15723479,
+            15299842,
+            15377027
+          ]
+        },
+        "provider_synchronize_ns": {
+          "max": 4581,
+          "median": 3871,
+          "min": 3553,
+          "trial_medians": [
+            4581,
+            3871,
+            3553
+          ]
+        },
+        "ramforge_observed_stage_ns": {
+          "max": 90862708,
+          "median": 86331448,
+          "min": 85920898,
+          "trial_medians": [
+            90862708,
+            86331448,
+            85920898
+          ]
+        },
+        "sampling_ns": {
+          "max": 3318649,
+          "median": 3193095,
+          "min": 3171747,
+          "trial_medians": [
+            3318649,
+            3193095,
+            3171747
+          ]
+        },
+        "token_io_observation_ns": {
+          "max": 252716,
+          "median": 239063,
+          "min": 238459,
+          "trial_medians": [
+            252716,
+            239063,
+            238459
+          ]
+        },
+        "total_generation_ns": {
+          "max": 104678879,
+          "median": 99820615,
+          "min": 99468174,
+          "trial_medians": [
+            104678879,
+            99820615,
+            99468174
+          ]
+        },
+        "total_request_ns": {
+          "max": 114069762,
+          "median": 108891708,
+          "min": 108527642,
+          "trial_medians": [
+            114069762,
+            108891708,
+            108527642
+          ]
+        },
+        "unattributed_request_ns": {
+          "max": 7591462,
+          "median": 7281777,
+          "min": 7256739,
+          "trial_medians": [
+            7591462,
+            7256739,
+            7281777
+          ]
+        }
+      },
+      "mapping_reused_samples": [
+        0,
+        0,
+        0
+      ],
+      "observation_profile": "full",
+      "text": " the capital of the",
+      "text_identical": true,
+      "threads_requested": 2,
+      "token_ids": [
+        253,
+        5347,
+        273,
+        253
+      ],
+      "token_ids_identical": true,
+      "trials": 3
+    },
+    "2-performance": {
+      "checkpoint_full_snapshots": [
+        0,
+        0,
+        0
+      ],
+      "checkpoint_safety_snapshots": [
+        12,
+        12,
+        12
+      ],
+      "fields": {
+        "checkpoint_observation_ns": {
+          "max": 20328004,
+          "median": 19773263,
+          "min": 19650651,
+          "trial_medians": [
+            20328004,
+            19773263,
+            19650651
+          ]
+        },
+        "continuation_decode_ns": {
+          "max": 5685526,
+          "median": 5558399,
+          "min": 5546376,
+          "trial_medians": [
+            5685526,
+            5558399,
+            5546376
+          ]
+        },
+        "continuation_provider_decode_call_ns": {
+          "max": 5684206,
+          "median": 5557289,
+          "min": 5545420,
+          "trial_medians": [
+            5684206,
+            5557289,
+            5545420
+          ]
+        },
+        "decode_ns": {
+          "max": 23501563,
+          "median": 23118030,
+          "min": 22781507,
+          "trial_medians": [
+            23501563,
+            23118030,
+            22781507
+          ]
+        },
+        "decode_observation_ns": {
+          "max": 21034804,
+          "median": 20721857,
+          "min": 20516475,
+          "trial_medians": [
+            21034804,
+            20721857,
+            20516475
+          ]
+        },
+        "decode_resource_observation_ns": {
+          "max": 0,
+          "median": 0,
+          "min": 0,
+          "trial_medians": [
+            0,
+            0,
+            0
+          ]
+        },
+        "decode_tokens_per_second": {
+          "max": 131.68575722405018,
+          "median": 129.76884276039092,
+          "min": 127.65108431298803,
+          "trial_medians": [
+            127.65108431298803,
+            129.76884276039092,
+            131.68575722405018
+          ]
+        },
+        "generation_tokens_per_second": {
+          "max": 70.0957250001713,
+          "median": 69.66503223792907,
+          "min": 68.35654177487864,
+          "trial_medians": [
+            68.35654177487864,
+            69.66503223792907,
+            70.0957250001713
+          ]
+        },
+        "observation_overhead_ns": {
+          "max": 41651466,
+          "median": 40759440,
+          "min": 40424239,
+          "trial_medians": [
+            41651466,
+            40759440,
+            40424239
+          ]
+        },
+        "prompt_decode_ns": {
+          "max": 9419139,
+          "median": 9385084,
+          "min": 9377228,
+          "trial_medians": [
+            9419139,
+            9377228,
+            9385084
+          ]
+        },
+        "prompt_processing_ns": {
+          "max": 34209237,
+          "median": 33564761,
+          "min": 33491384,
+          "trial_medians": [
+            34209237,
+            33564761,
+            33491384
+          ]
+        },
+        "prompt_provider_decode_call_ns": {
+          "max": 9417287,
+          "median": 9383438,
+          "min": 9374764,
+          "trial_medians": [
+            9417287,
+            9374764,
+            9383438
+          ]
+        },
+        "prompt_tokens_per_second": {
+          "max": 149.29212838740852,
+          "median": 148.96575607971707,
+          "min": 146.1593545626288,
+          "trial_medians": [
+            146.1593545626288,
+            148.96575607971707,
+            149.29212838740852
+          ]
+        },
+        "provider_decode_call_ns": {
+          "max": 15124375,
+          "median": 14928858,
+          "min": 14893074,
+          "trial_medians": [
+            15124375,
+            14893074,
+            14928858
+          ]
+        },
+        "provider_synchronize_ns": {
+          "max": 3689,
+          "median": 2820,
+          "min": 2681,
+          "trial_medians": [
+            3689,
+            2820,
+            2681
+          ]
+        },
+        "ramforge_observed_stage_ns": {
+          "max": 45011431,
+          "median": 44036143,
+          "min": 43645699,
+          "trial_medians": [
+            45011431,
+            44036143,
+            43645699
+          ]
+        },
+        "sampling_ns": {
+          "max": 3235586,
+          "median": 3190721,
+          "min": 3134914,
+          "trial_medians": [
+            3235586,
+            3190721,
+            3134914
+          ]
+        },
+        "token_io_observation_ns": {
+          "max": 330867,
+          "median": 323110,
+          "min": 303734,
+          "trial_medians": [
+            330867,
+            303734,
+            323110
+          ]
+        },
+        "total_generation_ns": {
+          "max": 58516711,
+          "median": 57417615,
+          "min": 57064821,
+          "trial_medians": [
+            58516711,
+            57417615,
+            57064821
+          ]
+        },
+        "total_request_ns": {
+          "max": 68281742,
+          "median": 66583336,
+          "min": 66246934,
+          "trial_medians": [
+            68281742,
+            66583336,
+            66246934
+          ]
+        },
+        "unattributed_request_ns": {
+          "max": 8128627,
+          "median": 7771820,
+          "min": 7737455,
+          "trial_medians": [
+            8128627,
+            7771820,
+            7737455
+          ]
+        }
+      },
+      "mapping_reused_samples": [
+        3,
+        3,
+        3
+      ],
+      "observation_profile": "performance",
+      "text": " the capital of the",
+      "text_identical": true,
+      "threads_requested": 2,
+      "token_ids": [
+        253,
+        5347,
+        273,
+        253
+      ],
+      "token_ids_identical": true,
+      "trials": 3
+    },
+    "4-full": {
+      "checkpoint_full_snapshots": [
+        18,
+        18,
+        18
+      ],
+      "checkpoint_safety_snapshots": [
+        0,
+        0,
+        0
+      ],
+      "fields": {
+        "checkpoint_observation_ns": {
+          "max": 39674983,
+          "median": 39365130,
+          "min": 39333156,
+          "trial_medians": [
+            39333156,
+            39365130,
+            39674983
+          ]
+        },
+        "continuation_decode_ns": {
+          "max": 4542984,
+          "median": 4464172,
+          "min": 4440254,
+          "trial_medians": [
+            4464172,
+            4440254,
+            4542984
+          ]
+        },
+        "continuation_provider_decode_call_ns": {
+          "max": 4541733,
+          "median": 4462519,
+          "min": 4438894,
+          "trial_medians": [
+            4462519,
+            4438894,
+            4541733
+          ]
+        },
+        "decode_ns": {
+          "max": 39845126,
+          "median": 38788610,
+          "min": 38459147,
+          "trial_medians": [
+            38459147,
+            38788610,
+            39845126
+          ]
+        },
+        "decode_observation_ns": {
+          "max": 48186184,
+          "median": 48054122,
+          "min": 47868717,
+          "trial_medians": [
+            47868717,
+            48186184,
+            48054122
+          ]
+        },
+        "decode_resource_observation_ns": {
+          "max": 26905018,
+          "median": 26457643,
+          "min": 26345984,
+          "trial_medians": [
+            26345984,
+            26457643,
+            26905018
+          ]
+        },
+        "decode_tokens_per_second": {
+          "max": 78.00485018557484,
+          "median": 77.3422919769489,
+          "min": 75.2915174618848,
+          "trial_medians": [
+            78.00485018557484,
+            77.3422919769489,
+            75.2915174618848
+          ]
+        },
+        "generation_tokens_per_second": {
+          "max": 39.725288506894046,
+          "median": 39.67403731593156,
+          "min": 39.6638901778276,
+          "trial_medians": [
+            39.6638901778276,
+            39.725288506894046,
+            39.67403731593156
+          ]
+        },
+        "observation_overhead_ns": {
+          "max": 87744344,
+          "median": 87730771,
+          "min": 87432650,
+          "trial_medians": [
+            87432650,
+            87744344,
+            87730771
+          ]
+        },
+        "prompt_decode_ns": {
+          "max": 7063435,
+          "median": 6963114,
+          "min": 6914325,
+          "trial_medians": [
+            7063435,
+            6963114,
+            6914325
+          ]
+        },
+        "prompt_processing_ns": {
+          "max": 59039656,
+          "median": 58911968,
+          "min": 58823491,
+          "trial_medians": [
+            58911968,
+            58823491,
+            59039656
+          ]
+        },
+        "prompt_provider_decode_call_ns": {
+          "max": 7056862,
+          "median": 6961055,
+          "min": 6911123,
+          "trial_medians": [
+            7056862,
+            6961055,
+            6911123
+          ]
+        },
+        "prompt_tokens_per_second": {
+          "max": 85.00005550503624,
+          "median": 84.87239808386643,
+          "min": 84.68884032793144,
+          "trial_medians": [
+            84.87239808386643,
+            85.00005550503624,
+            84.68884032793144
+          ]
+        },
+        "provider_decode_call_ns": {
+          "max": 11589351,
+          "median": 11462274,
+          "min": 11409083,
+          "trial_medians": [
+            11462274,
+            11409083,
+            11589351
+          ]
+        },
+        "provider_synchronize_ns": {
+          "max": 4484,
+          "median": 3679,
+          "min": 3254,
+          "trial_medians": [
+            4484,
+            3254,
+            3679
+          ]
+        },
+        "ramforge_observed_stage_ns": {
+          "max": 91148859,
+          "median": 91111294,
+          "min": 91007476,
+          "trial_medians": [
+            91007476,
+            91111294,
+            91148859
+          ]
+        },
+        "sampling_ns": {
+          "max": 3336976,
+          "median": 3328306,
+          "min": 3288553,
+          "trial_medians": [
+            3328306,
+            3336976,
+            3288553
+          ]
+        },
+        "token_io_observation_ns": {
+          "max": 263315,
+          "median": 253756,
+          "min": 249899,
+          "trial_medians": [
+            249899,
+            253756,
+            263315
+          ]
+        },
+        "total_generation_ns": {
+          "max": 100847395,
+          "median": 100821602,
+          "min": 100691528,
+          "trial_medians": [
+            100847395,
+            100691528,
+            100821602
+          ]
+        },
+        "total_request_ns": {
+          "max": 110680142,
+          "median": 110342366,
+          "min": 109967831,
+          "trial_medians": [
+            110342366,
+            109967831,
+            110680142
+          ]
+        },
+        "unattributed_request_ns": {
+          "max": 7768914,
+          "median": 7606278,
+          "min": 7483652,
+          "trial_medians": [
+            7606278,
+            7483652,
+            7768914
+          ]
+        }
+      },
+      "mapping_reused_samples": [
+        0,
+        0,
+        0
+      ],
+      "observation_profile": "full",
+      "text": " the capital of the",
+      "text_identical": true,
+      "threads_requested": 4,
+      "token_ids": [
+        253,
+        5347,
+        273,
+        253
+      ],
+      "token_ids_identical": true,
+      "trials": 3
+    },
+    "4-performance": {
+      "checkpoint_full_snapshots": [
+        0,
+        0,
+        0
+      ],
+      "checkpoint_safety_snapshots": [
+        12,
+        12,
+        12
+      ],
+      "fields": {
+        "checkpoint_observation_ns": {
+          "max": 20947658,
+          "median": 20843916,
+          "min": 20725304,
+          "trial_medians": [
+            20843916,
+            20947658,
+            20725304
+          ]
+        },
+        "continuation_decode_ns": {
+          "max": 4031017,
+          "median": 3893698,
+          "min": 3875385,
+          "trial_medians": [
+            4031017,
+            3893698,
+            3875385
+          ]
+        },
+        "continuation_provider_decode_call_ns": {
+          "max": 4029806,
+          "median": 3892633,
+          "min": 3874299,
+          "trial_medians": [
+            4029806,
+            3892633,
+            3874299
+          ]
+        },
+        "decode_ns": {
+          "max": 22734868,
+          "median": 22575178,
+          "min": 22380803,
+          "trial_medians": [
+            22734868,
+            22575178,
+            22380803
+          ]
+        },
+        "decode_observation_ns": {
+          "max": 22136081,
+          "median": 22114542,
+          "min": 21937456,
+          "trial_medians": [
+            22136081,
+            22114542,
+            21937456
+          ]
+        },
+        "decode_resource_observation_ns": {
+          "max": 0,
+          "median": 0,
+          "min": 0,
+          "trial_medians": [
+            0,
+            0,
+            0
+          ]
+        },
+        "decode_tokens_per_second": {
+          "max": 134.0434478602041,
+          "median": 132.88931763904586,
+          "min": 131.95590139340155,
+          "trial_medians": [
+            131.95590139340155,
+            132.88931763904586,
+            134.0434478602041
+          ]
+        },
+        "generation_tokens_per_second": {
+          "max": 72.27192282052454,
+          "median": 71.40156251252317,
+          "min": 70.95836707625433,
+          "trial_medians": [
+            70.95836707625433,
+            71.40156251252317,
+            72.27192282052454
+          ]
+        },
+        "observation_overhead_ns": {
+          "max": 43394697,
+          "median": 43309325,
+          "min": 42915636,
+          "trial_medians": [
+            43309325,
+            43394697,
+            42915636
+          ]
+        },
+        "prompt_decode_ns": {
+          "max": 6949775,
+          "median": 6750952,
+          "min": 6694774,
+          "trial_medians": [
+            6949775,
+            6694774,
+            6750952
+          ]
+        },
+        "prompt_processing_ns": {
+          "max": 32744977,
+          "median": 32503886,
+          "min": 32130890,
+          "trial_medians": [
+            32744977,
+            32503886,
+            32130890
+          ]
+        },
+        "prompt_provider_decode_call_ns": {
+          "max": 6946779,
+          "median": 6748993,
+          "min": 6692894,
+          "trial_medians": [
+            6946779,
+            6692894,
+            6748993
+          ]
+        },
+        "prompt_tokens_per_second": {
+          "max": 155.61349218773586,
+          "median": 153.82776077912652,
+          "min": 152.69517520198593,
+          "trial_medians": [
+            152.69517520198593,
+            153.82776077912652,
+            155.61349218773586
+          ]
+        },
+        "provider_decode_call_ns": {
+          "max": 10948644,
+          "median": 10644449,
+          "min": 10605592,
+          "trial_medians": [
+            10948644,
+            10605592,
+            10644449
+          ]
+        },
+        "provider_synchronize_ns": {
+          "max": 3571,
+          "median": 2949,
+          "min": 2912,
+          "trial_medians": [
+            3571,
+            2949,
+            2912
+          ]
+        },
+        "ramforge_observed_stage_ns": {
+          "max": 46843089,
+          "median": 46798672,
+          "min": 46294924,
+          "trial_medians": [
+            46798672,
+            46843089,
+            46294924
+          ]
+        },
+        "sampling_ns": {
+          "max": 3396976,
+          "median": 3345183,
+          "min": 3289010,
+          "trial_medians": [
+            3396976,
+            3345183,
+            3289010
+          ]
+        },
+        "token_io_observation_ns": {
+          "max": 336242,
+          "median": 333852,
+          "min": 317688,
+          "trial_medians": [
+            336242,
+            333852,
+            317688
+          ]
+        },
+        "total_generation_ns": {
+          "max": 56371083,
+          "median": 56021183,
+          "min": 55346528,
+          "trial_medians": [
+            56371083,
+            56021183,
+            55346528
+          ]
+        },
+        "total_request_ns": {
+          "max": 66111830,
+          "median": 65735315,
+          "min": 64863859,
+          "trial_medians": [
+            66111830,
+            65735315,
+            64863859
+          ]
+        },
+        "unattributed_request_ns": {
+          "max": 8200642,
+          "median": 8084875,
+          "min": 7933070,
+          "trial_medians": [
+            8200642,
+            8084875,
+            7933070
+          ]
+        }
+      },
+      "mapping_reused_samples": [
+        3,
+        3,
+        3
+      ],
+      "observation_profile": "performance",
+      "text": " the capital of the",
+      "text_identical": true,
+      "threads_requested": 4,
+      "token_ids": [
+        253,
+        5347,
+        273,
+        253
+      ],
+      "token_ids_identical": true,
+      "trials": 3
+    }
+  },
+  "outputs_equal_across_versions": true
+}

@@ -1,0 +1,35 @@
+N3.4 exploratory / excluded evidence notes (not acceptance evidence)
+
+Mission-start published baseline: a6e3020417d4ea3662edeb4daa077a044a575adc (N3.3 docs; N3.3 code 143d3b304557e757559dae36df6976d7c4f27e0f).
+N3.3 reference binary preserved at n3-4-evidence/bin/ramforge-n3.3 SHA-256 295e36a43e0f4667c46297835923079f35b7d61e19e6150071dfa12b02386d22.
+Final N3.4 binary SHA-256 5d3552704641509f4527c456d68eb33595756a4298dd1a4fa3f91306f2578a5c (same binary used for CPU and CUDA runs via LD_LIBRARY_PATH; native/provider/artifact unchanged).
+
+Shared-host contention:
+- Another local session was active during part of N3.4 work in /var/tmp/ramforge-fc-async-05 (cargo check/test/link on the same host). It periodically used CPU/RAM and caused load spikes and I/O variability.
+- Every official guarded run records loadavg/meminfo/GPU state before and after in its config.json; wrapper.json records observed peaks/minima/guards.
+- Exploratory runs below were collected during contention and/or with an earlier binary/request file and are excluded from acceptance; official evidence is in fixture/, cpu/official/, gpu/official/.
+
+Files:
+1. exploratory-contended/cpu-trial1-exploratory/
+   - Early single N3.4-then-N3.3 CPU pair on n34-nemochonk-cpu-threads2.json (before final execution_policy model update; binary 3b4923ee...).
+   - Order/cache bias: N3.4 ran cold and read ~64 GB, N3.3 ran next with warmer page cache and read ~27 GB; total wall time therefore is not a fair comparison. Kept only as early smoke test; official CPU paired trials are rerun alternating order and summarized in cpu/official/.
+2. exploratory-contended/gpu-trial1-partial-contended/ + gpu-campaign-trial1-partial.log
+   - First GPU attempt before fixing CUDA LD_LIBRARY_PATH and before final policy model update; only CPU-bounded completed (108.262 s under compile contention); GPU steps were stopped. Excluded.
+3. exploratory-contended/gpu-trial1-8token-contended/ + gpu-campaign-trial1-8token-contended.log
+   - Final binary, earlier request file with max_tokens=8 for four greedy generations (34 total generation tokens planned, plus rejected non-greedy probe).
+   - During this run another local session compiled/linked; layers8 took 112.319 s and the external-residency strategy was still streaming request 6 after >3 min when stopped (would approach/exceed the 300 s exploratory timeout under contention).
+   - Observations (exploratory only): CPU bounded 69.867 s exit 0 no breach, outputs [1035,1032,1050,1046,1344,118969,27530,1268]; host auto cache256 45.002 s admitted 13 layers/host routed experts 13,690,208,256 B; cache512 30.235 s admitted 22 layers/host routed experts 25,669,140,480 B (native GPU 3,396,112,768 B within admitted operational 3,491,235,328 + safety headroom 268,435,456); layers8 112.319 s admitted 8 layers (7 transformer + output placement), host routed experts 6,845,104,128 B. Same greedy outputs across all four. Non-greedy request 9 was explicitly rejected identically ("greedy-only: temperature must be 0 and top-k/top unset").
+   - Because another session was compiling and because the official campaign uses a shorter equivalent 4-token request file to keep all five strategies runnable within bounded guard timeouts, this partial 8-token trial is excluded from acceptance.
+4. Request files and early DeepSeek runs:
+   - requests/requests-n34-main.jsonl (official): 2 greedy tokens per explicit/text request (ids 6,7,8,10) + id9 non-greedy temp 0.5 max 2 (expected explicit configuration rejection, not a benchmark generation), matching the published FC-ASYNC-06 quick request shape and keeping all five strategies runnable in bounded time on the shared host.
+   - requests/requests-n34-main-4tok-exploratory.jsonl and requests-n34-main-8tok-exploratory.jsonl: earlier 4/8-token versions plus 4-token partial trial (exploratory-contended/gpu-trial1-4token-contended) stopped during compile contention; kept for provenance only.
+   - requests/requests-n34-deepseek.jsonl (official): DeepSeek CPU bounded vs GPU host-resident auto, 4 greedy tokens per explicit/text request, includes capabilities/status/bounded_cpu/gpu_execution/execution_policy/memory/unload.
+   - exploratory-contended/deepseek-old-requests-missing-gpu-exec and deepseek-v2-missing-bounded-cpu: early DeepSeek attempts whose request files omitted gpu_execution or bounded_cpu commands (so admission/residency was not captured); archived and replaced by the official deepseek-official runs with the complete request set.
+   - exploratory-contended/deepseek-v2-missing-bounded-cpu also clarified output-parity interpretation: DeepSeek explicit-token outputs differ deterministically between CPU and GPU ([185,185,2,5301] vs [185,300,17827,185]), while the text prompt matches ([315,284,6,15722]); exact CPU/GPU parity is not claimed.
+
+Pre-rebase FC-ASYNC-07 archive:
+- Public main advanced from a6e3020 to 339419b219b5e9a9ba3024c3dfc7f365ac0cffe0 (FC-ASYNC-07 code dc2c10d + docs 7043ffe/339419b) while N3.4 was being prepared; provider pin/native/manifest/artifacts were unchanged.
+- The complete N3.4 official evidence set collected on a6e3020 + original N3.4 code 2c456e3d1c383eeffe6dae119158b9b6eaf377c5 + binary 5d3552704641509f4527c456d68eb33595756a4298dd1a4fa3f91306f2578a5c is preserved under exploratory-pre-rebase-fc-async-07/ (fixture/, cpu/official/, gpu/official/, gpu/deepseek-official/, verification/, original binaries, post-integrity) and is excluded from acceptance.
+- Official evidence at fixture/, cpu/official/, gpu/official/, gpu/deepseek-official/, verification/ was rerun on rebased 339419b + N3.4 code 133cc0a26fe794d094b89db1fad491e5fe99ba51 with final binary 489c75bafa3182329845d7506d8995837b211e6c51d7fe7b9c6908ae854e8f81; these rebased runs were clean (loadavg 2.5–3.2, 47 MiB GPU baseline, no guard breach, all admitted, clean unload).
+
+Non-acceptance rule: only fixture/, cpu/official/, gpu/official/, gpu/deepseek-official/ and verification/ on the final rebased binary/tree (plus workspace/clippy/native/integrity checks) are used for N3.4 conclusions; exploratory-pre-rebase-fc-async-07/ and exploratory-contended/ are provenance only.

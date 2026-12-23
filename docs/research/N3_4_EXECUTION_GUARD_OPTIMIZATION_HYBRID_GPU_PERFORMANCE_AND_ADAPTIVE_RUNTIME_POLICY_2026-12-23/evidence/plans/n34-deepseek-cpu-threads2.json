@@ -1,0 +1,69 @@
+{
+  "schema_version": 1,
+  "experiment_id": "n3-3-target-deepseek-moe-threads2",
+  "bounded_cpu": {
+    "context_tokens": 64,
+    "batch_tokens": 1,
+    "ubatch_tokens": 1,
+    "threads": 2,
+    "kv_type_k": "f16",
+    "kv_type_v": "f16",
+    "prefix_reuse": true
+  },
+  "policy": {
+    "max_requests": 2,
+    "max_total_generated_tokens": 8,
+    "max_session_duration_ms": 600000,
+    "resource_limits": {
+      "min_host_available_bytes": 1073741824,
+      "max_anonymous_bytes": 864755712,
+      "max_anonymous_growth_bytes": 134217728,
+      "max_file_backed_resident_bytes": 12884901888,
+      "max_file_backed_growth_bytes": null
+    },
+    "context_reuse": "full_kv_reset_per_request"
+  },
+  "requests": [
+    {
+      "id": "warm-explicit-3-full",
+      "description": "DeepSeek MoE explicit-3 full observations",
+      "prompt_tokens": [
+        1
+      ],
+      "max_generated_tokens": 3,
+      "max_prompt_tokens": 16,
+      "timeout_ms": 240000,
+      "min_host_available_bytes": 1073741824,
+      "max_anonymous_bytes": 864755712,
+      "max_anonymous_growth_bytes": 134217728,
+      "max_file_backed_resident_bytes": 12884901888,
+      "max_file_backed_growth_bytes": null,
+      "context_reuse": "service_default",
+      "observation_profile": "full",
+      "expectation": "completed",
+      "expected_stop_reason": "max_tokens",
+      "expected_generated_tokens": 3
+    },
+    {
+      "id": "repeat-explicit-3-perf",
+      "description": "DeepSeek MoE repeat explicit-3 performance observations",
+      "prompt_tokens": [
+        1
+      ],
+      "max_generated_tokens": 3,
+      "max_prompt_tokens": 16,
+      "timeout_ms": 240000,
+      "min_host_available_bytes": 1073741824,
+      "max_anonymous_bytes": 864755712,
+      "max_anonymous_growth_bytes": 134217728,
+      "max_file_backed_resident_bytes": 12884901888,
+      "max_file_backed_growth_bytes": null,
+      "context_reuse": "service_default",
+      "observation_profile": "performance",
+      "expectation": "completed",
+      "expected_stop_reason": "max_tokens",
+      "expected_generated_tokens": 3,
+      "compare_to": "warm-explicit-3-full"
+    }
+  ]
+}
