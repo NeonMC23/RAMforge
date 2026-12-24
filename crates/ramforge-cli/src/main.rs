@@ -3893,9 +3893,16 @@ enum Commands {
         gpu_expert_strategy: Option<String>,
 
         /// Native device MoE cache budget in MiB for host-resident-moe-cache
-        /// (default 256 MiB).
+        /// (default: automatic minimum for the largest admitted device placement;
+        /// pass a value to pin an explicit budget).
         #[arg(long, value_name = "MIB")]
         gpu_moe_cache_mib: Option<u64>,
+
+        /// Explicitly auto-size the host-resident MoE cache budget from routed
+        /// expert geometry and batch/ubatch slots (the default when no explicit
+        /// --gpu-moe-cache-mib is supplied).
+        #[arg(long)]
+        gpu_moe_cache_auto: bool,
 
         /// Select the largest GPU layer count that fits observed free device
         /// memory and the GPU/MoE policy, then execute with it.
@@ -5207,6 +5214,7 @@ fn main() {
             gpu_expert_residency,
             gpu_expert_strategy,
             gpu_moe_cache_mib,
+            gpu_moe_cache_auto,
             gpu_auto_layers,
         } => {
             if let Err(error) = run_service_stdio(
@@ -5227,6 +5235,7 @@ fn main() {
                 gpu_expert_residency,
                 gpu_expert_strategy,
                 gpu_moe_cache_mib,
+                gpu_moe_cache_auto,
                 gpu_auto_layers,
             ) {
                 eprintln!("Error: {error}");
@@ -6881,6 +6890,7 @@ fn run_service_stdio(
     gpu_expert_residency: bool,
     gpu_expert_strategy: Option<String>,
     gpu_moe_cache_mib: Option<u64>,
+    gpu_moe_cache_auto: bool,
     gpu_auto_layers: bool,
 ) -> anyhow::Result<()> {
     let ram_bytes = ram
@@ -6949,11 +6959,16 @@ fn run_service_stdio(
         },
         ..MachineProfileConfig::default()
     });
-    if (gpu_expert_strategy.is_some() || gpu_moe_cache_mib.is_some())
+    if (gpu_expert_strategy.is_some() || gpu_moe_cache_mib.is_some() || gpu_moe_cache_auto)
         && !(gpu_expert_residency || gpu_auto_layers)
     {
         return Err(anyhow::anyhow!(
-            "--gpu-expert-strategy/--gpu-moe-cache-mib require --gpu-expert-residency or --gpu-auto-layers"
+            "--gpu-expert-strategy/--gpu-moe-cache-mib/--gpu-moe-cache-auto require --gpu-expert-residency or --gpu-auto-layers"
+        ));
+    }
+    if gpu_moe_cache_mib.is_some() && gpu_moe_cache_auto {
+        return Err(anyhow::anyhow!(
+            "--gpu-moe-cache-mib and --gpu-moe-cache-auto are mutually exclusive"
         ));
     }
     let gpu_policy = if gpu_expert_residency || gpu_auto_layers {
@@ -6967,6 +6982,11 @@ fn run_service_stdio(
             policy.moe_cache_bytes = mib
                 .checked_mul(1024 * 1024)
                 .ok_or_else(|| anyhow::anyhow!("--gpu-moe-cache-mib value overflows bytes"))?;
+        } else if gpu_moe_cache_auto
+            || policy.expert_residency_strategy
+                == ramforge_runtime::GpuExpertResidencyStrategy::HostResidentMoeCache
+        {
+            policy.moe_cache_bytes_auto = true;
         }
         if gpu_auto_layers {
             policy.layer_selection_mode = ramforge_runtime::GpuLayerSelectionMode::Auto;

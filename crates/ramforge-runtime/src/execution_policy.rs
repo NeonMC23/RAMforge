@@ -1338,6 +1338,9 @@ pub fn build_execution_policy_report(service: &InferenceService) -> ExecutionPol
         if let Some(policy) = gpu_policy {
             let mut candidate = policy.clone();
             candidate.expert_residency_strategy = strategy;
+            if strategy != GpuExpertResidencyStrategy::HostResidentMoeCache {
+                candidate.moe_cache_bytes_auto = false;
+            }
             candidate.validate().ok()?;
             Some(candidate)
         } else {
@@ -1456,9 +1459,15 @@ pub fn build_execution_policy_report(service: &InferenceService) -> ExecutionPol
                         .map(|residency| residency.observed_gpu_host_compute_bytes),
                 })
                 .unwrap_or_default();
-            let notes = vec![
+            let mut notes = vec![
                 "actual device/host admission and native placement readback are recorded for the selected strategy".to_string(),
             ];
+            if gpu_policy.is_some_and(|policy| policy.moe_cache_bytes_auto) {
+                notes.push(
+                    "host-resident MoE cache budget is auto-sized from routed-layer geometry and batch slot floors; the admitted effective budget is recorded in the memory envelope"
+                        .to_string(),
+                );
+            }
             (admission, envelope, notes)
         } else {
             let notes = vec![

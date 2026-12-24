@@ -156,6 +156,13 @@ pub struct GpuExecutionPolicy {
     /// (`HostResidentMoeCache` strategy). Counted as device context memory.
     #[serde(default = "default_moe_cache_bytes")]
     pub moe_cache_bytes: u64,
+    /// Opt-in automatic MoE cache budget sizing for `HostResidentMoeCache`.
+    /// Admission chooses the minimum cache budget that satisfies the
+    /// geometry-derived routed-layer floor and requested batch/ubatch slot
+    /// requirement, allowing `--gpu-auto-layers` to maximize device-resident
+    /// layers without relaxing any floor or memory check.
+    #[serde(default)]
+    pub moe_cache_bytes_auto: bool,
     /// Share (`0.0..=1.0`) of native MoE cache misses computed on CPU instead
     /// of uploaded to the device. `0.0` uploads every miss.
     #[serde(default)]
@@ -180,6 +187,7 @@ impl Default for GpuExecutionPolicy {
             require_expert_residency: true,
             expert_residency_strategy: GpuExpertResidencyStrategy::HostResidentMoeCache,
             moe_cache_bytes: GPU_EXECUTION_DEFAULT_MOE_CACHE_BYTES,
+            moe_cache_bytes_auto: false,
             moe_cache_cpu_share: GPU_EXECUTION_DEFAULT_MOE_CACHE_CPU_SHARE,
             layer_selection_mode: GpuLayerSelectionMode::Explicit,
         }
@@ -203,6 +211,16 @@ impl GpuExecutionPolicy {
         }
         if self.moe_cache_cpu_share != 0.0 && self.moe_cache_bytes == 0 {
             return Err("moe_cache_cpu_share requires moe_cache_bytes > 0".to_string());
+        }
+        if self.moe_cache_bytes_auto
+            && (!self.require_expert_residency
+                || self.expert_residency_strategy
+                    != GpuExpertResidencyStrategy::HostResidentMoeCache)
+        {
+            return Err(
+                "moe_cache_bytes_auto requires require_expert_residency with the host-resident-moe-cache strategy"
+                    .to_string(),
+            );
         }
         if self.require_expert_residency {
             if self.expert_host_staging_bytes == 0 {
@@ -402,6 +420,10 @@ pub struct GpuExecutionAdmissionDecision {
     pub projected_moe_cache_bytes: u64,
     #[serde(default)]
     pub moe_cache_required_bytes: u64,
+    /// True when admission derived `projected_moe_cache_bytes` from geometry
+    /// and batch requirements rather than copying `policy.moe_cache_bytes`.
+    #[serde(default)]
+    pub moe_cache_bytes_auto: bool,
     #[serde(default)]
     pub moe_cache_cpu_share: f32,
     pub offloaded_layers: Vec<GpuOffloadedLayerAccount>,
@@ -1058,6 +1080,7 @@ fn rejected_decision(
         host_resident_routed_layer_count: 0,
         projected_moe_cache_bytes: 0,
         moe_cache_required_bytes: 0,
+        moe_cache_bytes_auto: policy.is_some_and(|policy| policy.moe_cache_bytes_auto),
         moe_cache_cpu_share: policy
             .map(|policy| policy.moe_cache_cpu_share)
             .unwrap_or(0.0),
@@ -1121,6 +1144,62 @@ fn structural_gpu_batch_limit(plan: &RuntimePlan, policy: &GpuExecutionPolicy) -
     } else {
         1
     }
+}
+
+/// Resolve the effective MoE cache budget for host-resident admission.
+///
+/// Explicit policy budgets are used unchanged. With auto sizing enabled, the
+/// budget is the maximum of:
+/// - the geometry-derived routed-layer floor
+///   (`offloaded_routed_layers * expert_used * max_layer_per_expert_bytes`),
+///   preserving the existing conservative floor; and
+/// - the slot floor for the planned batch/ubatch tokens inside the native
+///   in-graph lookup bound (`(tokens * expert_used + slot_margin) * slot_bytes`).
+///
+/// Choosing the minimum budget that satisfies both lets automatic layer
+/// selection fit the largest device-resident placement allowed by actual free
+/// device memory instead of spending fixed VRAM on unused cache headroom.
+fn resolve_moe_cache_bytes(
+    policy: &GpuExecutionPolicy,
+    geometry: &GpuModelGeometry,
+    projection: &GpuOffloadProjection,
+    plan: &RuntimePlan,
+) -> Result<u64, String> {
+    if !policy.moe_cache_bytes_auto {
+        return Ok(policy.moe_cache_bytes);
+    }
+    let routed_layers = projection
+        .offloaded_layers
+        .iter()
+        .filter(|layer| !layer.is_output_layer && layer.routed_expert_tensor_count > 0)
+        .count() as u64;
+    if routed_layers == 0 {
+        return Ok(policy.moe_cache_bytes);
+    }
+    let slot_bytes = geometry.max_layer_per_expert_bytes;
+    let experts = u64::from(geometry.expert_used_count.unwrap_or(0));
+    if slot_bytes == 0 || experts == 0 {
+        return Err(
+            "auto MoE cache sizing requires positive per-expert slice bytes and expert_used_count"
+                .to_string(),
+        );
+    }
+    let routed_floor = routed_layers
+        .checked_mul(experts)
+        .and_then(|slots| slots.checked_mul(slot_bytes))
+        .ok_or_else(|| "auto MoE cache routed-layer floor overflowed".to_string())?;
+    let tokens = u64::from(
+        plan.effective
+            .batch_tokens
+            .max(plan.effective.ubatch_tokens),
+    )
+    .max(1);
+    let batch_floor = tokens
+        .checked_mul(experts)
+        .and_then(|slots| slots.checked_add(HOST_RESIDENT_MOE_CACHE_SLOT_MARGIN))
+        .and_then(|slots| slots.checked_mul(slot_bytes))
+        .ok_or_else(|| "auto MoE cache batch slot floor overflowed".to_string())?;
+    Ok(routed_floor.max(batch_floor))
 }
 
 fn hybrid_state_placement_split(
@@ -1259,6 +1338,31 @@ pub fn evaluate_gpu_execution_admission(
                 error,
             )
         }
+    };
+    let auto_policy;
+    let policy = if policy.moe_cache_bytes_auto {
+        let bytes = match resolve_moe_cache_bytes(policy, &geometry, &projection, plan) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                return rejected_decision(
+                    plan,
+                    Some(&geometry),
+                    Some(policy),
+                    device_memory,
+                    host_available_bytes,
+                    GpuExecutionRejectionCode::InvalidModelGeometry,
+                    error,
+                )
+            }
+        };
+        auto_policy = {
+            let mut resolved = policy.clone();
+            resolved.moe_cache_bytes = bytes;
+            resolved
+        };
+        &auto_policy
+    } else {
+        policy
     };
     if policy.require_expert_residency
         && geometry.routed_layer_count > 0
@@ -1662,6 +1766,18 @@ pub fn evaluate_gpu_execution_admission(
             host_resident_routed_expert_bytes,
             projected_moe_cache_bytes
         ));
+        if policy.moe_cache_bytes_auto {
+            notes.push(format!(
+                "MoE cache budget auto-sized: projected_moe_cache_bytes={} bytes satisfies the geometry-derived routed-layer floor and batch/ubatch slot floor (routed_layers={} expert_used={} expert_count={} slot_bytes={} batch={} ubatch={})",
+                policy.moe_cache_bytes,
+                host_resident_routed_layer_count,
+                geometry.expert_used_count.unwrap_or(0),
+                geometry.expert_count.unwrap_or(0),
+                geometry.max_layer_per_expert_bytes,
+                plan.effective.batch_tokens,
+                plan.effective.ubatch_tokens
+            ));
+        }
         if let Some(max_tokens) = max_prefill_ubatch_tokens {
             notes.push(format!(
                 "host-resident MoE cache prompt-prefill bound = {} token(s): derived from cache budget {} bytes, slot bytes {}, expert_used {}, expert_count {}, routed layers {}, inside the adopted native in-graph lookup window of {} tokens",
@@ -1739,6 +1855,7 @@ pub fn evaluate_gpu_execution_admission(
         host_resident_routed_layer_count,
         projected_moe_cache_bytes,
         moe_cache_required_bytes,
+        moe_cache_bytes_auto: policy.moe_cache_bytes_auto,
         moe_cache_cpu_share: policy.moe_cache_cpu_share,
         offloaded_layers: projection.offloaded_layers.clone(),
         outcome: if rejection.is_none() {
@@ -2159,6 +2276,7 @@ mod tests {
             require_expert_residency: true,
             expert_residency_strategy: GpuExpertResidencyStrategy::DeviceModelExternalResidency,
             moe_cache_bytes: 0,
+            moe_cache_bytes_auto: false,
             moe_cache_cpu_share: 0.0,
             layer_selection_mode: GpuLayerSelectionMode::Explicit,
         };
@@ -2331,6 +2449,7 @@ mod tests {
             require_expert_residency: true,
             expert_residency_strategy: GpuExpertResidencyStrategy::DeviceModelExternalResidency,
             moe_cache_bytes: 0,
+            moe_cache_bytes_auto: false,
             moe_cache_cpu_share: 0.0,
             layer_selection_mode: GpuLayerSelectionMode::Explicit,
         };
@@ -2519,6 +2638,102 @@ mod tests {
     }
 
     #[test]
+    fn auto_moe_cache_budget_uses_routed_floor_and_batch_slots_generically() {
+        let model = synthetic_moe_model(4);
+        let geometry = gpu_model_geometry(&model).expect("geometry");
+        assert_eq!(geometry.routed_layer_count, 3);
+        assert_eq!(geometry.expert_used_count, Some(2));
+        assert_eq!(geometry.max_layer_per_expert_bytes, 136);
+        let mut policy = GpuExecutionPolicy {
+            safety_headroom_bytes: 1024,
+            expert_device_budget_bytes: 8192,
+            expert_host_cache_bytes: 2048,
+            expert_host_staging_bytes: 512,
+            host_runtime_allowance_bytes: 2048,
+            context_compute_allowance_bytes: 1024,
+            max_pending_expert_transfers: 2,
+            require_expert_residency: true,
+            expert_residency_strategy: GpuExpertResidencyStrategy::HostResidentMoeCache,
+            moe_cache_bytes: 256, // explicit base budget is replaced by auto sizing
+            moe_cache_bytes_auto: true,
+            moe_cache_cpu_share: 0.0,
+            layer_selection_mode: GpuLayerSelectionMode::Auto,
+        };
+        policy.validate().expect("auto host-resident policy");
+        let architecture = crate::model_architecture::inspect_architecture(&model);
+        let mut plan = base_plan();
+        plan.architecture = Some(architecture);
+        plan.effective.gpu_layers = 5;
+        plan.effective.execution_mode = ExecutionMode::Hybrid;
+        let device = GpuDeviceMemoryObservation {
+            device_id: "cuda:0".to_string(),
+            total_bytes: 1 << 40,
+            free_bytes: 1 << 40,
+            source: "test".to_string(),
+        };
+
+        // All 4 transformer layers + output: 3 routed layers * 2 experts * 136 B = 816 B
+        // routed floor; batch=1 slot floor is (1*2 + 2)*136 = 544 B, so 816 B wins.
+        let decision =
+            evaluate_gpu_execution_admission(&model, &plan, &policy, Some(&device), Some(1 << 40));
+        assert!(decision.is_admitted(), "{:?}", decision.rejection);
+        assert!(decision.moe_cache_bytes_auto);
+        assert_eq!(decision.projected_moe_cache_bytes, 816);
+        assert_eq!(decision.moe_cache_required_bytes, 816);
+        assert_eq!(decision.max_prefill_ubatch_tokens, Some(2));
+        assert!(decision
+            .notes
+            .iter()
+            .any(|note| note.contains("MoE cache budget auto-sized")));
+
+        // Batch=4 needs (4*2 + 2)*136 = 1360 B slots; auto raises the budget
+        // only as far as the batch/ubatch requirement demands.
+        plan.effective.batch_tokens = 4;
+        plan.effective.ubatch_tokens = 4;
+        let batch_decision =
+            evaluate_gpu_execution_admission(&model, &plan, &policy, Some(&device), Some(1 << 40));
+        assert!(
+            batch_decision.is_admitted(),
+            "{:?}",
+            batch_decision.rejection
+        );
+        assert_eq!(batch_decision.projected_moe_cache_bytes, 1360);
+        // 8 slots reach the synthetic model's entire expert_count=8 set, so
+        // the native in-graph ceiling of 8 tokens applies.
+        assert_eq!(batch_decision.max_prefill_ubatch_tokens, Some(8));
+
+        // Automatic layer selection picks the largest admitted count with the
+        // auto-sized budget rather than a fixed cache budget.
+        let mut selection_plan = base_plan();
+        selection_plan.architecture = Some(crate::model_architecture::inspect_architecture(&model));
+        selection_plan.effective.context_tokens = 64;
+        let selection = select_gpu_layers(&model, &selection_plan, &policy, &device, Some(1 << 40))
+            .expect("auto selection");
+        assert_eq!(selection.gpu_layers, 5);
+        assert_eq!(selection.admission.projected_moe_cache_bytes, 816);
+        assert!(selection.admission.moe_cache_bytes_auto);
+
+        // Explicit budget behavior is unchanged when auto sizing is disabled.
+        plan.effective.batch_tokens = 1;
+        plan.effective.ubatch_tokens = 1;
+        policy.moe_cache_bytes_auto = false;
+        policy.moe_cache_bytes = 1024;
+        let explicit =
+            evaluate_gpu_execution_admission(&model, &plan, &policy, Some(&device), Some(1 << 40));
+        assert!(explicit.is_admitted());
+        assert_eq!(explicit.projected_moe_cache_bytes, 1024);
+        assert!(!explicit.moe_cache_bytes_auto);
+
+        // Auto sizing is host-resident only and fails closed on invalid policy shape.
+        policy.moe_cache_bytes_auto = true;
+        policy.expert_residency_strategy = GpuExpertResidencyStrategy::DeviceModelExternalResidency;
+        assert!(policy.validate().is_err());
+        policy.expert_residency_strategy = GpuExpertResidencyStrategy::HostResidentMoeCache;
+        policy.require_expert_residency = false;
+        assert!(policy.validate().is_err());
+    }
+
+    #[test]
     fn host_resident_admission_removes_routed_experts_and_accounts_moe_cache() {
         let model = synthetic_moe_model(4);
         let mut plan = base_plan();
@@ -2535,6 +2750,7 @@ mod tests {
             require_expert_residency: true,
             expert_residency_strategy: GpuExpertResidencyStrategy::HostResidentMoeCache,
             moe_cache_bytes: 1024,
+            moe_cache_bytes_auto: false,
             moe_cache_cpu_share: 0.0,
             layer_selection_mode: GpuLayerSelectionMode::Explicit,
         };
