@@ -1,0 +1,41 @@
+timestamp: 2026-12-24T18:56:11+01:00
+repo_head: 00ff65dcf51ee558dd0f66f41d10ff464a83df64
+origin_head: 17c6584d068eadde2297faeb9be8b1d2a4d35875
+public_head: 17c6584d068eadde2297faeb9be8b1d2a4d35875
+git_status:
+ M docs/README.md
+ M docs/roadmap/DEVELOPMENT_ROADMAP.md
+?? docs/research/N3_6_END_TO_END_HYBRID_EXECUTION_PIPELINE_AND_EXPERT_RESIDENCY_ORCHESTRATION_2026-12-24/
+provider_pin:
+12:forge-core = { git = "https://github.com/NeonMC23/forgeCORE.git", rev = "fce6ffce74214aef90be996d4854395aaf85ca02", package = "forge-core" }
+native_verifier:
+native-pin: 517de4be6d22b2a9d6612a384d8d4520ba519cd5
+patch-series: 30 changed files; 14-patch series, patch 0014 checksum 66396433e5455f858524860b9ee643887a236533a7a7ca00475bb5bbc9bf7e5d
+source-hash: ggml/include/ggml-cuda.h 1b6ba110a89def673e2f7053d5828e012ee544e49048116b079debb725392301
+source-hash: ggml/src/ggml-cuda/ggml-cuda.cu 364cb4f63945a7dbbd745fed4b6ba46510f7d1565ff893f60f3ab38c82778e82
+source-hash: include/llama.h 5b72a91c382b93ebc655abe642415517add79385fdd74e9dd8f8c30617fcc714
+source-hash: src/llama-context.cpp 210707682e389e55701f4dc933f143e606a4b898b3807e0662c51dc03c020a79
+source-hash: src/llama-kv-cache.cpp c5b31f0cd049fa8839323c87c3868f0761f8867d8a3dcdcee0de8d841ba11426
+cpu-libraries: present
+verify-native-r124: CPU-only verification complete
+artifact_stat:
+49524185280 2026-12-19 22:54:26.424055346 +0100 /home/neon/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00001-of-00002.gguf
+3858659584 2026-12-19 22:47:23.885159254 +0100 /home/neon/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00002-of-00002.gguf
+10364416768 2026-10-25 00:16:28.370064700 +0200 /mnt/ssd-2tb/models/DeepSeek-Coder-V2-Lite-Instruct-Q4_K_M/DeepSeek-Coder-V2-Lite-Instruct-Q4_K_M.gguf
+artifact_sha256_nemochonk:
+acaa1922b5c5ec587179a7781ae1d144a985b7929406e9a21c4d59dc0a594c8d  /home/neon/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00001-of-00002.gguf
+c874ab8b2eac25887ac94889ef1bf966f91945e35f107f020d1f1b84b94ff5c4  /home/neon/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00002-of-00002.gguf
+ramforge_processes:
+0
+host_meminfo:
+MemTotal:       16137864 kB
+MemAvailable:    7708104 kB
+SwapTotal:      16137212 kB
+SwapFree:        1735828 kB
+loadavg: 3.62 5.16 5.03 2/1639 722204
+gpu:
+NVIDIA GeForce RTX 3050 Laptop GPU, 4096 MiB, 47 MiB, 620.85.02
+official_binary_sha256:
+f4c2e4ddfd91f9b73022ec12ed2779c152babfa6541e5dedbba584d4ff3c90cb  /home/neon/Documents/CODE LOCAL/forge/RAMforge/target/debug/ramforge
+f4c2e4ddfd91f9b73022ec12ed2779c152babfa6541e5dedbba584d4ff3c90cb  /home/neon/Documents/CODE LOCAL/forge/n3-6-evidence/bin/ramforge-n3.6
+3d741e2842429006508d1a873c48207b95743d5dfa9aa964324d3714294e00c0  /home/neon/Documents/CODE LOCAL/forge/n3-5-evidence/bin/ramforge-n3.5

@@ -1,0 +1,39 @@
+timestamp: 2026-12-24T17:53:16+01:00
+ramforge_mission_start_head: d5b74e551b883bce0c63d11f89abb6a182b70e27
+ramforge_public_head_at_start: d5b74e551b883bce0c63d11f89abb6a182b70e27
+git_status_at_mission_start:
+ M crates/ramforge-cli/tests/staging_lifecycle.rs
+ M crates/ramforge-runtime/src/bounded_generation.rs
+ M crates/ramforge-runtime/src/cuda_dynamic_expert.rs
+ M crates/ramforge-runtime/src/execution_policy.rs
+ M crates/ramforge-runtime/src/execution_session.rs
+ M crates/ramforge-runtime/src/inference_service.rs
+ M crates/ramforge-runtime/src/lib.rs
+ M crates/ramforge-runtime/src/service_server.rs
+ M crates/ramforge-runtime/tests/inference_service_real.rs
+?? crates/ramforge-runtime/src/hybrid_pipeline.rs
+baseline_n3_5_implementation: 2a3eae5d38f6da959c37c463ecd5de2e34ef18e7
+baseline_n3_5_docs: d5b74e551b883bce0c63d11f89abb6a182b70e27
+provider_pin:
+12:forge-core = { git = "https://github.com/NeonMC23/forgeCORE.git", rev = "fce6ffce74214aef90be996d4854395aaf85ca02", package = "forge-core" }
+native_verifier:
+native-pin: 517de4be6d22b2a9d6612a384d8d4520ba519cd5
+patch-series: 30 changed files; 14-patch series, patch 0014 checksum 66396433e5455f858524860b9ee643887a236533a7a7ca00475bb5bbc9bf7e5d
+source-hash: ggml/include/ggml-cuda.h 1b6ba110a89def673e2f7053d5828e012ee544e49048116b079debb725392301
+source-hash: ggml/src/ggml-cuda/ggml-cuda.cu 364cb4f63945a7dbbd745fed4b6ba46510f7d1565ff893f60f3ab38c82778e82
+source-hash: include/llama.h 5b72a91c382b93ebc655abe642415517add79385fdd74e9dd8f8c30617fcc714
+source-hash: src/llama-context.cpp 210707682e389e55701f4dc933f143e606a4b898b3807e0662c51dc03c020a79
+source-hash: src/llama-kv-cache.cpp c5b31f0cd049fa8839323c87c3868f0761f8867d8a3dcdcee0de8d841ba11426
+cpu-libraries: present
+verify-native-r124: CPU-only verification complete
+artifact_stat:
+49524185280 2026-12-19 22:54:26.424055346 +0100 /home/neon/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00001-of-00002.gguf
+3858659584 2026-12-19 22:47:23.885159254 +0100 /home/neon/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00002-of-00002.gguf
+10364416768 2026-10-25 00:16:28.370064700 +0200 /mnt/ssd-2tb/models/DeepSeek-Coder-V2-Lite-Instruct-Q4_K_M/DeepSeek-Coder-V2-Lite-Instruct-Q4_K_M.gguf
+artifact_sha256:
+acaa1922b5c5ec587179a7781ae1d144a985b7929406e9a21c4d59dc0a594c8d  /home/neon/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00001-of-00002.gguf
+c874ab8b2eac25887ac94889ef1bf966f91945e35f107f020d1f1b84b94ff5c4  /home/neon/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00002-of-00002.gguf
+603bd3f8a0281d16571da7c08bd661ee17ff0d1be6fcbd1b42242da257ef0bb8  /mnt/ssd-2tb/models/DeepSeek-Coder-V2-Lite-Instruct-Q4_K_M/DeepSeek-Coder-V2-Lite-Instruct-Q4_K_M.gguf
+reference_binaries:
+3d741e2842429006508d1a873c48207b95743d5dfa9aa964324d3714294e00c0  /home/neon/Documents/CODE LOCAL/forge/n3-5-evidence/bin/ramforge-n3.5
+489c75bafa3182329845d7506d8995837b211e6c51d7fe7b9c6908ae854e8f81  /home/neon/Documents/CODE LOCAL/forge/n3-4-evidence/bin/ramforge-n3.4

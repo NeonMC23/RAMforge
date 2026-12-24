@@ -1,0 +1,14 @@
+timestamp: 2026-12-24T18:40:00+01:00
+mission_start_public_head: d5b74e551b883bce0c63d11f89abb6a182b70e27
+concurrent_public_advancement_before_publication: 17c6584d068eadde2297faeb9be8b1d2a4d35875
+upstream_code_commit: 883d2bd8deaebba82a09aa76d61b6c896b44e39a (auto-size host-resident MoE cache budget for device placement, FC-ASYNC-09)
+pre_rebase_implementation: 4fe1de85a7cf94ddbe67abdfa17bb93401fbfd87
+pre_rebase_official_binary_sha256: 0b68317813cb9eecd5cae75a4267a24d71e49b5111fdc6209a59ab6406ae08be
+pre_rebase_evidence_archive: exploratory-contended/pre-rebase-fc-async09/ (excluded from final acceptance; evidence collected on old base d5b74e5)
+rebased_implementation: 00ff65dcf51ee558dd0f66f41d10ff464a83df64
+rebased_public_baseline: 17c6584d068eadde2297faeb9be8b1d2a4d35875
+rebased_official_binary_sha256: f4c2e4ddfd91f9b73022ec12ed2779c152babfa6541e5dedbba584d4ff3c90cb
+provider_pin: fce6ffce74214aef90be996d4854395aaf85ca02 (unchanged)
+native_pin: 517de4be6d22b2a9d6612a384d8d4520ba519cd5 (unchanged)
+manifest: c6a3ac772b6828d941c0095bb9c30700a15397338966987d911af40b3866aa9c (unchanged)
+note: final implementation was rebased cleanly onto concurrent public main 17c6584 before final verification/official evidence; all official evidence rerun on rebased tree after final source changes. Pre-rebase evidence excluded.
