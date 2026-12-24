@@ -1,0 +1,3 @@
+ggml_cuda_init: found 1 CUDA devices (Total VRAM: 3790 MiB):
+  Device 0: NVIDIA GeForce RTX 3050 Laptop GPU, compute capability 8.6, VMM: yes, VRAM: 3790 MiB
+Error: --gpu-expert-strategy/--gpu-moe-cache-mib/--gpu-moe-cache-auto require --gpu-expert-residency or --gpu-auto-layers

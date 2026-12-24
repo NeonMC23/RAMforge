@@ -1,0 +1,3 @@
+ggml_cuda_init: found 1 CUDA devices (Total VRAM: 3790 MiB):
+  Device 0: NVIDIA GeForce RTX 3050 Laptop GPU, compute capability 8.6, VMM: yes, VRAM: 3790 MiB
+Error: invalid GPU/MoE policy: moe_cache_bytes_auto requires require_expert_residency with the host-resident-moe-cache strategy

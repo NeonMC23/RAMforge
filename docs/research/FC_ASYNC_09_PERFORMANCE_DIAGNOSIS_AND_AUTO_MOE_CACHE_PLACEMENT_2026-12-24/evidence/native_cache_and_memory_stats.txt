@@ -1,0 +1,49 @@
+=== final_ab_base1
+GPU auto placement: selected gpu_layers=17 strategy=host-resident-moe-cache moe_cache_bytes=1073741824 host_resident_routed_expert_bytes=18824036352 (model_bytes=2381814400 model_bytes_before_host_residency=21205850752 projected_total_device_bytes=3845640832 free_device_bytes=3845718016 admitted=true)
+moe_cache_reader: reading the uploaded experts with direct I/O, 8 threads, 32 pinned slots of 2 MiB per device
+impl: 11 layers, mxfp4:   320 slots (5.7%, 2.9 tokens worth)
+llama_moe_cache: ubatch <= 8: hits = 1415, misses = 2911 (0 on the CPU), hit rate = 32.71%, uploaded = 9278.81 MiB
+llama_moe_cache: direct I/O: 9278.81 MiB read
+=== final_ab_auto1
+GPU auto placement: selected gpu_layers=22 strategy=host-resident-moe-cache moe_cache_bytes=501350400 host_resident_routed_expert_bytes=25669140480 (model_bytes=2827814400 model_bytes_before_host_residency=28496954880 projected_total_device_bytes=3741857280 free_device_bytes=3845718016 admitted=true)
+moe_cache_reader: reading the uploaded experts with direct I/O, 8 threads, 32 pinned slots of 2 MiB per device
+impl: 15 layers, mxfp4:   149 slots (1.9%, 1.0 tokens worth)
+llama_moe_cache: ubatch <= 8: hits = 438, misses = 5262 (0 on the CPU), hit rate = 7.68%, uploaded = 16772.62 MiB
+llama_moe_cache: direct I/O: 16772.62 MiB read
+=== final_auto_prompt61
+GPU auto placement: selected gpu_layers=22 strategy=host-resident-moe-cache moe_cache_bytes=501350400 host_resident_routed_expert_bytes=25669140480 (model_bytes=2827814400 model_bytes_before_host_residency=28496954880 projected_total_device_bytes=3741857280 free_device_bytes=3845718016 admitted=true)
+moe_cache_reader: reading the uploaded experts with direct I/O, 8 threads, 32 pinned slots of 2 MiB per device
+impl: 15 layers, mxfp4:   149 slots (1.9%, 1.0 tokens worth)
+llama_moe_cache: ubatch <= 8: hits = 438, misses = 5262 (0 on the CPU), hit rate = 7.68%, uploaded = 16772.62 MiB
+llama_moe_cache: direct I/O: 16772.62 MiB read
+=== final_explicit_auto_prompt61
+GPU auto placement: selected gpu_layers=22 strategy=host-resident-moe-cache moe_cache_bytes=501350400 host_resident_routed_expert_bytes=25669140480 (model_bytes=2827814400 model_bytes_before_host_residency=28496954880 projected_total_device_bytes=3741857280 free_device_bytes=3845718016 admitted=true)
+moe_cache_reader: reading the uploaded experts with direct I/O, 8 threads, 32 pinned slots of 2 MiB per device
+impl: 15 layers, mxfp4:   149 slots (1.9%, 1.0 tokens worth)
+llama_moe_cache: ubatch <= 8: hits = 438, misses = 5262 (0 on the CPU), hit rate = 7.68%, uploaded = 16772.62 MiB
+llama_moe_cache: direct I/O: 16772.62 MiB read
+=== final_auto_long532
+GPU auto placement: selected gpu_layers=22 strategy=host-resident-moe-cache moe_cache_bytes=501350400 host_resident_routed_expert_bytes=25669140480 (model_bytes=2827814400 model_bytes_before_host_residency=28496954880 projected_total_device_bytes=3741857280 free_device_bytes=3845718016 admitted=true)
+moe_cache_reader: reading the uploaded experts with direct I/O, 8 threads, 32 pinned slots of 2 MiB per device
+impl: 15 layers, mxfp4:   149 slots (1.9%, 1.0 tokens worth)
+llama_moe_cache: ubatch <= 8: hits = 3334, misses = 40636 (0 on the CPU), hit rate = 7.58%, uploaded = 129527.25 MiB
+llama_moe_cache: direct I/O: 129527.25 MiB read
+=== final_auto_long132
+GPU auto placement: selected gpu_layers=22 strategy=host-resident-moe-cache moe_cache_bytes=501350400 host_resident_routed_expert_bytes=25669140480 (model_bytes=2827814400 model_bytes_before_host_residency=28496954880 projected_total_device_bytes=3741857280 free_device_bytes=3845718016 admitted=true)
+moe_cache_reader: reading the uploaded experts with direct I/O, 8 threads, 32 pinned slots of 2 MiB per device
+impl: 15 layers, mxfp4:   149 slots (1.9%, 1.0 tokens worth)
+llama_moe_cache: ubatch <= 8: hits = 418, misses = 10352 (0 on the CPU), hit rate = 3.88%, uploaded = 32997.00 MiB
+llama_moe_cache: direct I/O: 32997.00 MiB read
+=== final_auto_long132_lowfree
+GPU auto placement: selected gpu_layers=17 strategy=host-resident-moe-cache moe_cache_bytes=367656960 host_resident_routed_expert_bytes=18824036352 (model_bytes=2381814400 model_bytes_before_host_residency=21205850752 projected_total_device_bytes=3139555968 free_device_bytes=3227975680 admitted=true)
+moe_cache_reader: reading the uploaded experts with direct I/O, 8 threads, 32 pinned slots of 2 MiB per device
+impl: 11 layers, mxfp4:   109 slots (1.9%, 1.0 tokens worth)
+llama_moe_cache: ubatch <= 8: hits = 307, misses = 7737 (0 on the CPU), hit rate = 3.82%, uploaded = 24661.69 MiB
+llama_moe_cache: direct I/O: 24661.69 MiB read
+=== final_auto_deepseek
+GPU auto placement: selected gpu_layers=28 strategy=host-resident-moe-cache moe_cache_bytes=984023040 host_resident_routed_expert_bytes=9527361536 (model_bytes=715122688 model_bytes_before_host_residency=10242484224 projected_total_device_bytes=2105468928 free_device_bytes=3845718016 admitted=true)
+impl: 12 layers, q8_0:    78 slots (10.2%, 1.1 tokens worth)
+impl: 14 layers, q5_0:    91 slots (10.2%, 1.1 tokens worth)
+llama_moe_cache: ubatch <= 8: hits = 338, misses = 910 (0 on the CPU), hit rate = 27.08%, uploaded = 4974.06 MiB
+=== final_external
+GPU auto placement: selected gpu_layers=4 strategy=device-model-external-residency moe_cache_bytes=0 host_resident_routed_expert_bytes=0 (model_bytes=2962796800 model_bytes_before_host_residency=2962796800 projected_total_device_bytes=3572103424 free_device_bytes=3845718016 admitted=true)

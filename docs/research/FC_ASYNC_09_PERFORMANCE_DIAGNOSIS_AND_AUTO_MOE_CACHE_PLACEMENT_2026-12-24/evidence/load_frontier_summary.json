@@ -1,0 +1,192 @@
+{
+  "load_ctx8192_cache1024": {
+    "exit_code": 0,
+    "layers": 16,
+    "routed_layers": 10,
+    "moe_cache_bytes": 1073741824,
+    "projected_total_device_bytes": 3740012032,
+    "device_remaining_after_admission_bytes": 29028864,
+    "device_free_bytes": 3769040896,
+    "observed_gpu_total_bytes": 3415654400
+  },
+  "load_ctx8192_cache1280": {
+    "exit_code": 0,
+    "layers": 13,
+    "routed_layers": 8,
+    "moe_cache_bytes": 1342177280,
+    "projected_total_device_bytes": 3756116864,
+    "device_remaining_after_admission_bytes": 12924032,
+    "device_free_bytes": 3769040896,
+    "observed_gpu_total_bytes": 3430647424
+  },
+  "load_ctx8192_cache1536": {
+    "exit_code": 0,
+    "layers": 10,
+    "routed_layers": 5,
+    "moe_cache_bytes": 1610612736,
+    "projected_total_device_bytes": 3707665920,
+    "device_remaining_after_admission_bytes": 61374976,
+    "device_free_bytes": 3769040896,
+    "observed_gpu_total_bytes": 3381149824
+  },
+  "load_ctx8192_cache256": {
+    "exit_code": 0,
+    "layers": 3,
+    "routed_layers": 0,
+    "moe_cache_bytes": 0,
+    "projected_total_device_bytes": 1486763136,
+    "device_remaining_after_admission_bytes": 2282277760,
+    "device_free_bytes": 3769040896,
+    "observed_gpu_total_bytes": 1163070080
+  },
+  "load_ctx8192_cache384": {
+    "exit_code": 0,
+    "layers": 18,
+    "routed_layers": 12,
+    "moe_cache_bytes": 402653184,
+    "projected_total_device_bytes": 3280180992,
+    "device_remaining_after_admission_bytes": 488859904,
+    "device_free_bytes": 3769040896,
+    "observed_gpu_total_bytes": 2955101184
+  },
+  "load_ctx8192_cache512": {
+    "exit_code": 0,
+    "layers": 21,
+    "routed_layers": 14,
+    "moe_cache_bytes": 536870912,
+    "projected_total_device_bytes": 3669973376,
+    "device_remaining_after_admission_bytes": 99067520,
+    "device_free_bytes": 3769040896,
+    "observed_gpu_total_bytes": 3341188480
+  },
+  "load_ctx8192_cache640": {
+    "exit_code": 0,
+    "layers": 20,
+    "routed_layers": 13,
+    "moe_cache_bytes": 671088640,
+    "projected_total_device_bytes": 3696786688,
+    "device_remaining_after_admission_bytes": 72254208,
+    "device_free_bytes": 3769040896,
+    "observed_gpu_total_bytes": 3369253760
+  },
+  "load_ctx8192_cache768": {
+    "exit_code": 0,
+    "layers": 19,
+    "routed_layers": 13,
+    "moe_cache_bytes": 805306368,
+    "projected_total_device_bytes": 3761981056,
+    "device_remaining_after_admission_bytes": 7059840,
+    "device_free_bytes": 3769040896,
+    "observed_gpu_total_bytes": 3435393280
+  },
+  "load_ctx8192_cache896": {
+    "exit_code": 0,
+    "layers": 17,
+    "routed_layers": 11,
+    "moe_cache_bytes": 939524096,
+    "projected_total_device_bytes": 3711423104,
+    "device_remaining_after_admission_bytes": 57617792,
+    "device_free_bytes": 3769040896,
+    "observed_gpu_total_bytes": 3387589120
+  },
+  "frontier_c447_f16": {
+    "exit_code": 0,
+    "layers": 21,
+    "routed_layers": 14,
+    "moe_cache_bytes": 468713472,
+    "projected_total_device_bytes": 3601815936,
+    "device_remaining_after_admission_bytes": 167224960,
+    "device_free_bytes": 3769040896,
+    "observed_gpu_total_bytes": 3274341760
+  },
+  "frontier_c448_f16": {
+    "exit_code": 0,
+    "layers": 21,
+    "routed_layers": 14,
+    "moe_cache_bytes": 469762048,
+    "projected_total_device_bytes": 3602864512,
+    "device_remaining_after_admission_bytes": 166176384,
+    "device_free_bytes": 3769040896,
+    "observed_gpu_total_bytes": 3274341760
+  },
+  "frontier_c448_q8": {
+    "exit_code": 1,
+    "layers": null,
+    "routed_layers": null,
+    "moe_cache_bytes": null,
+    "projected_total_device_bytes": null,
+    "device_remaining_after_admission_bytes": null,
+    "device_free_bytes": null,
+    "observed_gpu_total_bytes": null
+  },
+  "frontier_c456_f16": {
+    "exit_code": 0,
+    "layers": 21,
+    "routed_layers": 14,
+    "moe_cache_bytes": 478150656,
+    "projected_total_device_bytes": 3611253120,
+    "device_remaining_after_admission_bytes": 157787776,
+    "device_free_bytes": 3769040896,
+    "observed_gpu_total_bytes": 3284368768
+  },
+  "frontier_c464_f16": {
+    "exit_code": 0,
+    "layers": 21,
+    "routed_layers": 14,
+    "moe_cache_bytes": 486539264,
+    "projected_total_device_bytes": 3619641728,
+    "device_remaining_after_admission_bytes": 149399168,
+    "device_free_bytes": 3769040896,
+    "observed_gpu_total_bytes": 3291053440
+  },
+  "frontier_c472_f16": {
+    "exit_code": 0,
+    "layers": 21,
+    "routed_layers": 14,
+    "moe_cache_bytes": 494927872,
+    "projected_total_device_bytes": 3628030336,
+    "device_remaining_after_admission_bytes": 141010560,
+    "device_free_bytes": 3769040896,
+    "observed_gpu_total_bytes": 3301080448
+  },
+  "frontier_c480_f16": {
+    "exit_code": 0,
+    "layers": 22,
+    "routed_layers": 15,
+    "moe_cache_bytes": 503316480,
+    "projected_total_device_bytes": 3743823360,
+    "device_remaining_after_admission_bytes": 25217536,
+    "device_free_bytes": 3769040896,
+    "observed_gpu_total_bytes": 3413393280
+  },
+  "frontier_c488_f16": {
+    "exit_code": 0,
+    "layers": 22,
+    "routed_layers": 15,
+    "moe_cache_bytes": 511705088,
+    "projected_total_device_bytes": 3752211968,
+    "device_remaining_after_admission_bytes": 16828928,
+    "device_free_bytes": 3769040896,
+    "observed_gpu_total_bytes": 3423420288
+  },
+  "frontier_c496_f16": {
+    "exit_code": 0,
+    "layers": 22,
+    "routed_layers": 15,
+    "moe_cache_bytes": 520093696,
+    "projected_total_device_bytes": 3760600576,
+    "device_remaining_after_admission_bytes": 8440320,
+    "device_free_bytes": 3769040896,
+    "observed_gpu_total_bytes": 3430104960
+  },
+  "frontier_c512_q8": {
+    "exit_code": 0,
+    "layers": 15,
+    "routed_layers": 9,
+    "moe_cache_bytes": 536870912,
+    "projected_total_device_bytes": 3083798912,
+    "device_remaining_after_admission_bytes": 82048640,
+    "device_free_bytes": 3165847552,
+    "observed_gpu_total_bytes": 2761429376
+  }
+}
