@@ -10,11 +10,12 @@ use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
 use ramforge_runtime::{
-    collect_machine_profile, model_requirements, AsyncStreamingConfig, CustomRuntimeRequest,
-    CudaDynamicExpertBridge, DeviceKind, DeviceMemoryBudget, DeviceRegistry, DeviceSelection,
+    collect_machine_profile, model_requirements, AsyncStreamingConfig, CudaDynamicExpertBridge,
+    CustomRuntimeRequest, DeviceKind, DeviceMemoryBudget, DeviceRegistry, DeviceSelection,
     ExecutionConfig, ExpertCacheConfig, FlashAttentionMode, ForgeCoreContextOptions,
-    ForgeCoreModel, ForgeCoreModelOptions, ForgeCoreSession, GenerationOptions, InferenceService,
-    MachineProfileConfig, ModelRequirementConfig, PrefetchConfig, R12GpuRuntime, RuntimePlan,
+    ForgeCoreModel, ForgeCoreModelOptions, ForgeCoreSession, GenerationOptions,
+    HybridPipelineCoordinator, HybridPipelineStage, InferenceService, MachineProfileConfig,
+    ModelRequirementConfig, PipelineResidencyBackend, PrefetchConfig, R12GpuRuntime, RuntimePlan,
     RuntimeProfileKind, SharedMemoryBudget, WeightStreamingConfig,
 };
 use serde::Serialize;
@@ -136,10 +137,7 @@ fn new_bridge(
     .expect("build CUDA dynamic expert bridge")
 }
 
-fn new_session(
-    model: &ForgeCoreModel,
-    bridge: &CudaDynamicExpertBridge,
-) -> ForgeCoreSession {
+fn new_session(model: &ForgeCoreModel, bridge: &CudaDynamicExpertBridge) -> ForgeCoreSession {
     let mut session = model
         .open_context(context_options())
         .expect("open GPU context");
@@ -177,7 +175,10 @@ fn assert_zero_native_and_budget_residue(
     );
     assert_eq!(streaming.total_copy_bytes, 0, "{label}: copy bytes");
     let snapshot = bridge.snapshot().expect("bridge snapshot");
-    assert_eq!(snapshot.stats.active_windows, 0, "{label}: bridge active windows");
+    assert_eq!(
+        snapshot.stats.active_windows, 0,
+        "{label}: bridge active windows"
+    );
     assert_eq!(
         snapshot.stats.device_bytes_outstanding, 0,
         "{label}: outstanding device bytes"
@@ -186,7 +187,10 @@ fn assert_zero_native_and_budget_residue(
         snapshot.stats.host_staging_bytes_outstanding, 0,
         "{label}: outstanding host staging bytes"
     );
-    assert_eq!(snapshot.stats.pending_releases, 0, "{label}: pending releases");
+    assert_eq!(
+        snapshot.stats.pending_releases, 0,
+        "{label}: pending releases"
+    );
     assert_eq!(
         snapshot.device_budget.used_bytes, 0,
         "{label}: device budget residue"
@@ -254,7 +258,9 @@ fn cuda_dynamic_expert_tiny_qwen2moe_callback_demand_streaming() {
 
     // CPU and normal GPU baselines for the same prompt + next-token step.
     let cpu_model = load_cpu_model(&path);
-    let mut cpu_context = cpu_model.open_context(context_options()).expect("CPU context");
+    let mut cpu_context = cpu_model
+        .open_context(context_options())
+        .expect("CPU context");
     let cpu_prompt = decode_at(&mut cpu_context, &PROMPT_TOKENS, 0);
     let cpu_next = decode_at(&mut cpu_context, &[3], 2);
     drop(cpu_context);
@@ -286,7 +292,14 @@ fn cuda_dynamic_expert_tiny_qwen2moe_callback_demand_streaming() {
         )
         .expect("device budget"),
     );
-    let bridge = new_bridge(&path, &runtime, Arc::clone(&host_budget), Arc::clone(&device_budget));
+    let bridge = new_bridge(
+        &path,
+        &runtime,
+        Arc::clone(&host_budget),
+        Arc::clone(&device_budget),
+    );
+    let pipeline = Arc::new(HybridPipelineCoordinator::new());
+    bridge.set_pipeline_coordinator(Some(Arc::clone(&pipeline)));
 
     // ---- 1. Real callback demand -> upload -> bind -> native consume/parity.
     let mut session = new_session(&gpu_model, &bridge);
@@ -296,10 +309,22 @@ fn cuda_dynamic_expert_tiny_qwen2moe_callback_demand_streaming() {
     let parity_gpu_next = max_abs_diff(&gpu_next, &dynamic_next);
     let parity_cpu_prompt = max_abs_diff(&cpu_prompt, &dynamic_prompt);
     let parity_cpu_next = max_abs_diff(&cpu_next, &dynamic_next);
-    assert!(parity_gpu_prompt <= PARITY_GPU_TOLERANCE, "prompt GPU parity {parity_gpu_prompt}");
-    assert!(parity_gpu_next <= PARITY_GPU_TOLERANCE, "next GPU parity {parity_gpu_next}");
-    assert!(parity_cpu_prompt <= PARITY_CPU_TOLERANCE, "prompt CPU parity {parity_cpu_prompt}");
-    assert!(parity_cpu_next <= PARITY_CPU_TOLERANCE, "next CPU parity {parity_cpu_next}");
+    assert!(
+        parity_gpu_prompt <= PARITY_GPU_TOLERANCE,
+        "prompt GPU parity {parity_gpu_prompt}"
+    );
+    assert!(
+        parity_gpu_next <= PARITY_GPU_TOLERANCE,
+        "next GPU parity {parity_gpu_next}"
+    );
+    assert!(
+        parity_cpu_prompt <= PARITY_CPU_TOLERANCE,
+        "prompt CPU parity {parity_cpu_prompt}"
+    );
+    assert!(
+        parity_cpu_next <= PARITY_CPU_TOLERANCE,
+        "next CPU parity {parity_cpu_next}"
+    );
     assert_eq!(argmax(&dynamic_prompt), argmax(&gpu_prompt));
     assert_eq!(argmax(&dynamic_next), argmax(&gpu_next));
 
@@ -319,6 +344,36 @@ fn cuda_dynamic_expert_tiny_qwen2moe_callback_demand_streaming() {
         stats_after_initial.demand_requests
     );
     assert_eq!(stats_after_initial.release_failures, 0);
+    let initial_pipeline = pipeline.snapshot();
+    assert!(initial_pipeline.events_total >= stats_after_initial.demand_requests);
+    assert!(
+        initial_pipeline
+            .scheduling
+            .decisions
+            .get("admit")
+            .copied()
+            .unwrap_or(0)
+            + initial_pipeline
+                .scheduling
+                .decisions
+                .get("reuse_resident")
+                .copied()
+                .unwrap_or(0)
+            >= 1
+    );
+    assert!(
+        initial_pipeline
+            .scheduling
+            .decisions
+            .get("release")
+            .copied()
+            .unwrap_or(0)
+            >= 1
+    );
+    assert!(
+        !initial_pipeline.scheduling.backpressure.is_empty()
+            || initial_pipeline.scheduling.decisions.get("wait").is_none()
+    );
     assert_eq!(stats_after_initial.active_windows, 0);
     assert!(stats_after_initial.callback_resources_registered > 0);
     assert!(stats_after_initial.callback_uploads > 0);
@@ -345,7 +400,11 @@ fn cuda_dynamic_expert_tiny_qwen2moe_callback_demand_streaming() {
     assert!(initial_windows.len() >= 2);
     for window in &initial_windows {
         assert_eq!(window.outcome, "completed");
-        assert!(window.cleanup_ok, "window cleanup failed: {:?}", window.error);
+        assert!(
+            window.cleanup_ok,
+            "window cleanup failed: {:?}",
+            window.error
+        );
         assert!(window.error.is_none());
         assert!(!window.resources.is_empty());
         assert!(window.upload_count > 0);
@@ -380,13 +439,14 @@ fn cuda_dynamic_expert_tiny_qwen2moe_callback_demand_streaming() {
     assert_zero_native_and_budget_residue(&session, &bridge, "initial full binding");
     let native_state_after_initial = session.gpu_expert_state().expect("state");
     assert!(
-        native_state_after_initial.total_consumptions
-            == stats_after_initial.native_consume_total
+        native_state_after_initial.total_consumptions == stats_after_initial.native_consume_total
     );
     assert!(native_state_after_initial.destroyed_resources > 0);
 
     // ---- 2. Controlled external data change proves native use of uploads.
-    bridge.set_corrupt_layer(Some(0)).expect("set corrupt layer");
+    bridge
+        .set_corrupt_layer(Some(0))
+        .expect("set corrupt layer");
     session.clear_kv();
     let corrupt_prompt = decode_at(&mut session, &PROMPT_TOKENS, 0);
     let corrupt_diff = max_abs_diff(&gpu_prompt, &corrupt_prompt);
@@ -405,7 +465,10 @@ fn cuda_dynamic_expert_tiny_qwen2moe_callback_demand_streaming() {
     let failures_before = bridge.stats().demand_failures;
     let mut failed_session = new_session(&gpu_model, &bridge);
     let failed = failed_session.decode_tokens(&PROMPT_TOKENS, 0);
-    assert!(failed.is_err(), "injected post-bind failure must abort decode");
+    assert!(
+        failed.is_err(),
+        "injected post-bind failure must abort decode"
+    );
     let failure_error = failed.expect_err("decode error").to_string();
     assert!(!failure_error.is_empty());
     let stats_after_failure = bridge.stats();
@@ -414,11 +477,21 @@ fn cuda_dynamic_expert_tiny_qwen2moe_callback_demand_streaming() {
         stats_after_failure
             .last_error
             .as_deref()
-            .is_some_and(|error| error.contains("injected RAMforge CUDA dynamic expert failure after binding")),
+            .is_some_and(|error| error
+                .contains("injected RAMforge CUDA dynamic expert failure after binding")),
         "unexpected failure diagnostic: {:?}",
         stats_after_failure.last_error
     );
     assert_zero_native_and_budget_residue(&failed_session, &bridge, "after post-bind failure");
+    let failed_pipeline = pipeline.snapshot();
+    assert_eq!(
+        failed_pipeline.scheduling.last_failure_kind.as_deref(),
+        Some("demand_failed")
+    );
+    assert!(failed_pipeline
+        .events
+        .iter()
+        .any(|event| event.failure_kind.as_deref() == Some("demand_failed")));
     drop(failed_session);
     bridge
         .set_injected_failure_after_bind(None)
@@ -436,7 +509,10 @@ fn cuda_dynamic_expert_tiny_qwen2moe_callback_demand_streaming() {
     let stale_before = bridge.stats().stale_binding_rejections;
     let mut stale_session = new_session(&gpu_model, &bridge);
     let stale_result = stale_session.decode_tokens(&PROMPT_TOKENS, 0);
-    assert!(stale_result.is_err(), "stale binding generation must be rejected");
+    assert!(
+        stale_result.is_err(),
+        "stale binding generation must be rejected"
+    );
     assert!(bridge.stats().stale_binding_rejections > stale_before);
     assert_zero_native_and_budget_residue(&stale_session, &bridge, "after stale binding rejection");
     drop(stale_session);
@@ -479,7 +555,9 @@ fn cuda_dynamic_expert_tiny_qwen2moe_callback_demand_streaming() {
     for tensor in &partial_fallback.tensors {
         assert_eq!(
             tensor.fallback_bytes,
-            tensor.fallback_consumptions.saturating_mul(tensor.slice_bytes),
+            tensor
+                .fallback_consumptions
+                .saturating_mul(tensor.slice_bytes),
             "per-tensor fallback byte arithmetic for {}",
             tensor.tensor_name
         );
@@ -489,7 +567,10 @@ fn cuda_dynamic_expert_tiny_qwen2moe_callback_demand_streaming() {
             per_tensor_consumptions.saturating_add(tensor.fallback_consumptions);
         per_tensor_bytes = per_tensor_bytes.saturating_add(tensor.fallback_bytes);
     }
-    assert_eq!(per_tensor_consumptions, partial_fallback.fallback_consumptions);
+    assert_eq!(
+        per_tensor_consumptions,
+        partial_fallback.fallback_consumptions
+    );
     assert_eq!(per_tensor_bytes, partial_fallback.fallback_bytes);
     let partial_window = bridge
         .windows()
@@ -527,8 +608,7 @@ fn cuda_dynamic_expert_tiny_qwen2moe_callback_demand_streaming() {
         .expert_fallback_observation()
         .expect("fallback after full recovery");
     assert_eq!(
-        partial_fallback_after.fallback_consumptions,
-        partial_fallback.fallback_consumptions,
+        partial_fallback_after.fallback_consumptions, partial_fallback.fallback_consumptions,
         "full external binding must not add fallback consumptions"
     );
     assert_eq!(
@@ -555,7 +635,8 @@ fn cuda_dynamic_expert_tiny_qwen2moe_callback_demand_streaming() {
         )
         .expect("tiny device budget"),
     );
-    let tiny_host_budget = Arc::new(SharedMemoryBudget::new(64 * 1024 * 1024).expect("tiny host budget"));
+    let tiny_host_budget =
+        Arc::new(SharedMemoryBudget::new(64 * 1024 * 1024).expect("tiny host budget"));
     let tiny_bridge = new_bridge(
         &path,
         &runtime,
@@ -564,7 +645,10 @@ fn cuda_dynamic_expert_tiny_qwen2moe_callback_demand_streaming() {
     );
     let mut tiny_session = new_session(&gpu_model, &tiny_bridge);
     let budget_rejected = tiny_session.decode_tokens(&PROMPT_TOKENS, 0);
-    assert!(budget_rejected.is_err(), "1-byte device budget must reject expert admission");
+    assert!(
+        budget_rejected.is_err(),
+        "1-byte device budget must reject expert admission"
+    );
     let tiny_stats = tiny_bridge.stats();
     assert!(tiny_stats.demand_failures >= 1);
     assert!(tiny_stats.device_budget_rejections >= 1);
@@ -575,7 +659,10 @@ fn cuda_dynamic_expert_tiny_qwen2moe_callback_demand_streaming() {
     drop(tiny_session);
     let _ = tiny_bridge.close();
     assert_eq!(
-        tiny_host_budget.snapshot().expect("tiny host snapshot").used_bytes,
+        tiny_host_budget
+            .snapshot()
+            .expect("tiny host snapshot")
+            .used_bytes,
         0
     );
     let budget_rejection_test_passed = true;
@@ -583,10 +670,15 @@ fn cuda_dynamic_expert_tiny_qwen2moe_callback_demand_streaming() {
     // ---- 7. Cleanup / runtime residue.
     let snapshot_before_close = bridge.snapshot().expect("bridge snapshot before close");
     let host_before = host_budget.snapshot().expect("host snapshot before close");
-    let device_before = device_budget.snapshot().expect("device snapshot before close");
+    let device_before = device_budget
+        .snapshot()
+        .expect("device snapshot before close");
     assert_eq!(device_before.used_bytes, 0);
     assert_eq!(device_before.reservation_count, 0);
-    assert!(host_before.used_bytes > 0, "cache units should remain resident before close");
+    assert!(
+        host_before.used_bytes > 0,
+        "cache units should remain resident before close"
+    );
     let close = bridge.close().expect("close bridge");
     assert_eq!(close.active_windows_cancelled, 0);
     if let Some(shutdown) = close.async_shutdown.as_ref() {
@@ -595,8 +687,13 @@ fn cuda_dynamic_expert_tiny_qwen2moe_callback_demand_streaming() {
     }
     let host_after = host_budget.snapshot().expect("host snapshot after close");
     assert_eq!(host_after.used_bytes, 0);
-    assert_eq!(host_after.categories.iter().map(|c| c.bytes).sum::<u64>(), 0);
-    let device_after = device_budget.snapshot().expect("device snapshot after close");
+    assert_eq!(
+        host_after.categories.iter().map(|c| c.bytes).sum::<u64>(),
+        0
+    );
+    let device_after = device_budget
+        .snapshot()
+        .expect("device snapshot after close");
     assert_eq!(device_after.used_bytes, 0);
     let runtime_stats = runtime.stats().expect("runtime stats before shutdown");
     assert_eq!(runtime_stats.current_owned_bytes, 0);
@@ -660,7 +757,6 @@ fn cuda_dynamic_expert_tiny_qwen2moe_callback_demand_streaming() {
         serde_json::to_string(&evidence).expect("serialize evidence")
     );
 }
-
 
 #[test]
 #[ignore = "requires FORGE_TINY_QWEN2MOE=<tiny-qwen2moe GGUF>, CUDA R12.3/0013 native build and RTX 3050"]
@@ -786,14 +882,48 @@ fn cuda_dynamic_expert_service_integration_tiny_qwen2moe() {
     assert_eq!(fallback.fallback_consumptions, 0);
     assert_eq!(fallback.fallback_bytes, 0);
     assert_eq!(evidence.bridge.stats.demand_requests, stats.demand_requests);
-    service.unload();
+    let pipeline_report = service.status().hybrid_pipeline;
+    assert_eq!(
+        pipeline_report.backend,
+        PipelineResidencyBackend::RamforgeManagedExternalBridge
+    );
+    assert_eq!(pipeline_report.stage, HybridPipelineStage::Ready);
+    assert!(pipeline_report.native_execution_observed);
+    assert!(pipeline_report.residency.ramforge_managed_entries >= 1);
+    assert!(pipeline_report.cache.telemetry_available);
+    assert!(pipeline_report.transfers.provider_async_available);
+    assert!(pipeline_report.scheduling.requests_completed >= 1);
+    assert!(
+        pipeline_report
+            .scheduling
+            .decisions
+            .get("admit")
+            .copied()
+            .unwrap_or(0)
+            >= 1
+    );
+    assert_eq!(
+        service.execution_policy_report().hybrid_pipeline.stage,
+        pipeline_report.stage
+    );
+    let unload = service.unload_with_report();
+    assert!(unload.errors.is_empty());
+    assert_eq!(
+        unload
+            .hybrid_pipeline
+            .as_ref()
+            .expect("unload pipeline")
+            .stage,
+        HybridPipelineStage::Released
+    );
+    assert_eq!(
+        service.status().hybrid_pipeline.stage,
+        HybridPipelineStage::Released
+    );
     drop(service);
     let close = bridge.close().expect("close service bridge");
     assert_eq!(close.active_windows_cancelled, 0);
-    assert_eq!(
-        host_budget.snapshot().expect("host budget").used_bytes,
-        0
-    );
+    assert_eq!(host_budget.snapshot().expect("host budget").used_bytes, 0);
     assert_eq!(
         device_budget.snapshot().expect("device budget").used_bytes,
         0

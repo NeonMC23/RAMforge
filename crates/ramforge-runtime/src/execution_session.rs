@@ -329,6 +329,8 @@ pub struct ExecutionSessionSnapshot {
     #[serde(default)]
     pub execution_policy: Option<crate::execution_policy::ExecutionPolicyReport>,
     #[serde(default)]
+    pub hybrid_pipeline: Option<crate::hybrid_pipeline::HybridPipelineReport>,
+    #[serde(default)]
     pub performance_summary: SessionPerformanceSummary,
 }
 
@@ -1595,6 +1597,7 @@ impl ExecutionSession {
             last_unload_report: self.last_unload_report.clone(),
             execution_configuration: Some(self.service.execution_configuration()),
             execution_policy: Some(self.service.execution_policy_report()),
+            hybrid_pipeline: Some(self.service.hybrid_pipeline_report()),
             performance_summary: summarize_session_performance(&self.requests),
         }
     }

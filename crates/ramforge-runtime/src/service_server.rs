@@ -20,6 +20,7 @@ use crate::memory_hierarchy::{
     build_memory_hierarchy, build_placement_model_for_plan, evaluate_hierarchy_feasibility,
 };
 use crate::model_requirements::{model_requirements, ModelRequirementConfig};
+use crate::staging_plan::{StagingRequest, DEFAULT_STAGING_SAFETY_MARGIN_BYTES};
 
 #[derive(Debug, Deserialize)]
 struct LineRequest {
@@ -39,6 +40,15 @@ struct LineRequest {
     top_k: Option<usize>,
     #[serde(default)]
     top_p: Option<f32>,
+    /// Optional staged-layer pipeline request fields (`stage_prepare`).
+    #[serde(default)]
+    layers: Vec<u32>,
+    #[serde(default)]
+    budget_bytes: Option<u64>,
+    #[serde(default)]
+    auto: bool,
+    #[serde(default)]
+    safety_margin_bytes: Option<u64>,
 }
 
 fn default_max_tokens() -> u32 {
@@ -163,6 +173,92 @@ pub fn serve_stdio(mut service: InferenceService) -> Result<(), ServiceServerErr
                     "cuda_dynamic_expert_residual_state": service.cuda_dynamic_expert_residual_state(),
                 }),
             )?,
+            "hybrid_pipeline" => write_event(
+                &mut output,
+                serde_json::json!({
+                    "id": id,
+                    "event": "result",
+                    "hybrid_pipeline": service.hybrid_pipeline_report(),
+                }),
+            )?,
+            "stage_prepare" => {
+                let staging_request = StagingRequest {
+                    layers: request.layers.clone(),
+                    budget_bytes: request.budget_bytes,
+                    auto: request.auto,
+                    safety_margin_bytes: request
+                        .safety_margin_bytes
+                        .unwrap_or(DEFAULT_STAGING_SAFETY_MARGIN_BYTES),
+                };
+                match service.prepare_staged_pipeline(staging_request) {
+                    Ok(plan) => write_event(
+                        &mut output,
+                        serde_json::json!({
+                            "id": id,
+                            "event": "result",
+                            "plan": plan,
+                            "status": service.status(),
+                            "hybrid_pipeline": service.hybrid_pipeline_report(),
+                        }),
+                    )?,
+                    Err(error) => write_event(
+                        &mut output,
+                        serde_json::json!({
+                            "id": id,
+                            "event": "error",
+                            "kind": error_kind(&error),
+                            "error": error.to_string(),
+                            "state": service.state(),
+                            "hybrid_pipeline": service.hybrid_pipeline_report(),
+                        }),
+                    )?,
+                }
+            }
+            "stage_commit" => match service.commit_staged_pipeline() {
+                Ok(report) => write_event(
+                    &mut output,
+                    serde_json::json!({
+                        "id": id,
+                        "event": "result",
+                        "commit_report": report,
+                        "status": service.status(),
+                        "hybrid_pipeline": service.hybrid_pipeline_report(),
+                    }),
+                )?,
+                Err(error) => write_event(
+                    &mut output,
+                    serde_json::json!({
+                        "id": id,
+                        "event": "error",
+                        "kind": error_kind(&error),
+                        "error": error.to_string(),
+                        "state": service.state(),
+                        "hybrid_pipeline": service.hybrid_pipeline_report(),
+                    }),
+                )?,
+            },
+            "stage_abort" => match service.abort_staged_pipeline() {
+                Ok(()) => write_event(
+                    &mut output,
+                    serde_json::json!({
+                        "id": id,
+                        "event": "result",
+                        "status": service.status(),
+                        "hybrid_pipeline": service.hybrid_pipeline_report(),
+                    }),
+                )?,
+                Err(error) => write_event(
+                    &mut output,
+                    serde_json::json!({
+                        "id": id,
+                        "event": "error",
+                        "kind": error_kind(&error),
+                        "error": error.to_string(),
+                        "state": service.state(),
+                        "hybrid_pipeline": service.hybrid_pipeline_report(),
+                    }),
+                )?,
+            },
             "memory" => match service.memory_observability() {
                 Ok(observability) => write_event(
                     &mut output,
@@ -497,6 +593,18 @@ mod tests {
         assert_eq!(request.max_tokens, 32);
         assert_eq!(request.temperature, 0.0);
         assert!(request.prompt_tokens.is_none());
+    }
+
+    #[test]
+    fn request_accepts_stage_pipeline_fields() {
+        let request: LineRequest = serde_json::from_str(
+            r#"{"command":"stage_prepare","layers":[0,1],"budget_bytes":1048576,"auto":false,"safety_margin_bytes":4096}"#,
+        )
+        .unwrap();
+        assert_eq!(request.layers, vec![0, 1]);
+        assert_eq!(request.budget_bytes, Some(1_048_576));
+        assert!(!request.auto);
+        assert_eq!(request.safety_margin_bytes, Some(4096));
     }
 
     #[test]

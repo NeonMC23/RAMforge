@@ -7,9 +7,10 @@ use ramforge_runtime::{
     collect_machine_profile, model_requirements, BoundedGenerationRequest, ContextReusePolicy,
     CustomRuntimeRequest, ExecutionSession, ExecutionSessionHealth, ExecutionSessionPolicy,
     ExecutionSessionState, GenerationContextDisposition, GenerationOptions, GenerationOutcome,
-    GenerationResourceLimits, GenerationStopReason, InferenceService, MachineProfileConfig,
-    ModelRequirementConfig, ObservationProfile, RuntimePlan, RuntimeProfileKind, ServiceError,
-    ServiceState, SessionContextReusePolicy, TokenGenerationOptions,
+    GenerationResourceLimits, GenerationStopReason, HybridPipelineStage, InferenceService,
+    MachineProfileConfig, ModelRequirementConfig, ObservationProfile, RuntimePlan,
+    RuntimeProfileKind, ServiceError, ServiceState, SessionContextReusePolicy,
+    TokenGenerationOptions,
 };
 
 fn fixture() -> Option<PathBuf> {
@@ -1731,6 +1732,218 @@ fn execution_session_fixture_thread_and_observation_profile_matrix() {
             assert!(unload.errors.is_empty());
         }
     }
+}
+
+#[test]
+#[ignore = "requires FORGE_TEST_MODEL and a native build"]
+fn execution_session_fixture_hybrid_pipeline_report_and_lifecycle() {
+    let Some(path) = fixture() else {
+        eprintln!("SKIP: FORGE_TEST_MODEL not set");
+        return;
+    };
+    let mut service = service_for(&path, 256, false);
+    let initial = service.status().hybrid_pipeline;
+    assert_eq!(
+        initial.backend,
+        ramforge_runtime::PipelineResidencyBackend::Unmanaged
+    );
+    assert_eq!(initial.stage, HybridPipelineStage::Ready);
+    assert!(initial.strategy.is_none());
+    assert!(!initial.residency.notes.is_empty());
+    assert!(!initial.cache.telemetry_available);
+    assert!(initial.cache.unavailable_reason.is_some());
+    assert!(!initial.transfers.provider_async_available);
+    assert!(initial.provider_safety_ok);
+    assert!(!initial.provider_safety_requires_recovery);
+    assert_eq!(initial.lifecycle.context_ready_operations, 1);
+    assert_eq!(initial.lifecycle.context_generation, 1);
+    assert!(initial.coordinator.events_total >= 1);
+    assert_eq!(
+        service.execution_policy_report().hybrid_pipeline.stage,
+        initial.stage
+    );
+
+    let cancel = AtomicBool::new(false);
+    let request = bounded_request(Some("The capital of France is"), None, 4);
+    let report = service.generate_bounded(&request, &cancel, |_| Ok(()));
+    assert!(report.successful, "failure: {:?}", report.error);
+    let request_pipeline = report
+        .hybrid_pipeline
+        .expect("bounded request pipeline report");
+    assert_eq!(request_pipeline.outcome, "completed");
+    assert_eq!(
+        request_pipeline.decision,
+        ramforge_runtime::PipelineSchedulingDecision::Admit
+    );
+    assert!(!request_pipeline.pending_pipeline_overlap);
+    assert_eq!(request_pipeline.backpressure_waits, 0);
+    let after_request = service.status().hybrid_pipeline;
+    assert_eq!(after_request.scheduling.requests_started, 1);
+    assert_eq!(after_request.scheduling.requests_admitted, 1);
+    assert_eq!(after_request.scheduling.requests_completed, 1);
+    assert!(after_request.native_execution_observed);
+    assert!(after_request.native_execution_successful_batches > 0);
+    assert_eq!(after_request.stage, HybridPipelineStage::Ready);
+    let status_pipeline = service.status().hybrid_pipeline;
+    let policy_pipeline = service.execution_policy_report().hybrid_pipeline;
+    assert_eq!(status_pipeline.stage, policy_pipeline.stage);
+    assert_eq!(
+        status_pipeline.scheduling.requests_completed,
+        policy_pipeline.scheduling.requests_completed
+    );
+    assert_eq!(
+        status_pipeline.residency.backend,
+        policy_pipeline.residency.backend
+    );
+
+    // Predecode rejection is distinct from an admitted failure.
+    let mut invalid = bounded_request(Some("The capital of France is"), None, 4);
+    invalid.max_generated_tokens = 0;
+    let rejected = service.generate_bounded(&invalid, &cancel, |_| Ok(()));
+    assert!(!rejected.successful);
+    let rejected_pipeline = rejected.hybrid_pipeline.expect("rejected pipeline report");
+    assert_eq!(rejected_pipeline.outcome, "rejected");
+    assert_eq!(
+        rejected_pipeline.decision,
+        ramforge_runtime::PipelineSchedulingDecision::Reject
+    );
+    assert_eq!(
+        rejected_pipeline.failure_kind.as_deref(),
+        Some("predecode_rejected")
+    );
+    let after_rejection = service.status().hybrid_pipeline;
+    assert_eq!(after_rejection.scheduling.requests_rejected, 1);
+
+    // Cancellation has its own outcome and decision.
+    let cancel_now = AtomicBool::new(true);
+    let cancelled = service.generate_bounded(&request, &cancel_now, |_| Ok(()));
+    assert!(!cancelled.successful);
+    let cancelled_pipeline = cancelled
+        .hybrid_pipeline
+        .expect("cancelled pipeline report");
+    assert_eq!(cancelled_pipeline.outcome, "cancelled");
+    assert_eq!(
+        cancelled_pipeline.decision,
+        ramforge_runtime::PipelineSchedulingDecision::Cancel
+    );
+    let after_cancel = service.status().hybrid_pipeline;
+    assert_eq!(after_cancel.scheduling.requests_cancelled, 1);
+
+    // Context replacement reconciles pipeline/residency and resets native execution observation.
+    let context_before = service.status().context_id;
+    service.create_session().expect("context reset");
+    let after_reset = service.status();
+    assert_ne!(after_reset.context_id, context_before);
+    let reset_pipeline = after_reset.hybrid_pipeline;
+    assert_eq!(reset_pipeline.stage, HybridPipelineStage::Ready);
+    assert_eq!(reset_pipeline.lifecycle.context_reset_operations, 1);
+    assert_eq!(reset_pipeline.lifecycle.context_generation, 2);
+    assert!(!reset_pipeline.native_execution_observed);
+    assert_eq!(reset_pipeline.native_execution_successful_batches, 0);
+    assert!(reset_pipeline.coordinator.events.iter().any(|event| event
+        .detail
+        .as_deref()
+        .unwrap_or("")
+        .contains("reconciled")));
+
+    // Unload releases the pipeline and reports cleanup; reload reconciles fresh residency.
+    let unload = service.unload_with_report();
+    assert!(unload.errors.is_empty());
+    assert_eq!(unload.state_after, ServiceState::Terminated);
+    let unload_pipeline = unload.hybrid_pipeline.expect("unload pipeline snapshot");
+    assert_eq!(unload_pipeline.stage, HybridPipelineStage::Released);
+    assert_eq!(unload_pipeline.lifecycle.unload_operations, 1);
+    assert_eq!(unload_pipeline.lifecycle.last_cleanup_ok, Some(true));
+    let after_unload = service.status().hybrid_pipeline;
+    assert_eq!(after_unload.stage, HybridPipelineStage::Released);
+    assert_eq!(after_unload.residency.entries_total, 0);
+    assert_eq!(after_unload.context_id, None);
+
+    service.load().expect("reload");
+    service.create_session().expect("reload session");
+    let after_reload = service.status().hybrid_pipeline;
+    assert_eq!(after_reload.stage, HybridPipelineStage::Ready);
+    assert!(after_reload.lifecycle.reload_operations >= 1);
+    assert_eq!(after_reload.lifecycle.context_generation, 3);
+    assert!(!after_reload.native_execution_observed);
+    assert!(after_reload.service_state.as_deref() == Some("ready"));
+    let report = service.generate_bounded(&request, &cancel, |_| Ok(()));
+    assert!(report.successful, "post-reload failure: {:?}", report.error);
+    assert_eq!(
+        service
+            .status()
+            .hybrid_pipeline
+            .native_execution_successful_batches
+            > 0,
+        true
+    );
+    service.unload();
+
+    // ExecutionSession exposes the same pipeline report in session snapshots and
+    // reconciles it across request, context reset and unload.
+    let mut session = ExecutionSession::open(
+        service_for(&path, 256, false),
+        session_policy(2, None, SessionContextReusePolicy::FullKvResetPerRequest),
+    );
+    let session_cancel = AtomicBool::new(false);
+    let outcome = session.execute_bounded(
+        session_text_request(
+            "The capital of France is",
+            2,
+            ContextReusePolicy::FullKvReset,
+        ),
+        &session_cancel,
+        |_| Ok(()),
+    );
+    assert!(outcome.accepted);
+    assert!(outcome.record.successful);
+    let snap = session.snapshot();
+    let session_pipeline = snap
+        .hybrid_pipeline
+        .as_ref()
+        .expect("session hybrid pipeline report");
+    assert_eq!(session_pipeline.stage, HybridPipelineStage::Ready);
+    assert!(session_pipeline.scheduling.requests_completed >= 1);
+    assert_eq!(
+        snap.execution_policy
+            .as_ref()
+            .expect("execution policy")
+            .hybrid_pipeline
+            .stage,
+        session_pipeline.stage
+    );
+    let reset = session.reset_context();
+    assert!(reset.success);
+    let snap = session.snapshot();
+    let reset_pipeline = snap
+        .hybrid_pipeline
+        .as_ref()
+        .expect("reset pipeline report");
+    assert_eq!(reset_pipeline.lifecycle.context_reset_operations, 1);
+    assert_eq!(reset_pipeline.stage, HybridPipelineStage::Ready);
+    let session_unload = session.unload();
+    assert_eq!(session_unload.state_after, ServiceState::Terminated);
+    let snap = session.snapshot();
+    assert_eq!(
+        snap.hybrid_pipeline.expect("unload pipeline").stage,
+        HybridPipelineStage::Released
+    );
+
+    // Unmanaged legacy path still records request lifecycle and honest unavailable telemetry.
+    let mut legacy = service_for(&path, 256, false);
+    let _ = generate_ids(&mut legacy, "The capital of France is", 2);
+    let legacy_pipeline = legacy.status().hybrid_pipeline;
+    assert_eq!(
+        legacy_pipeline.backend,
+        ramforge_runtime::PipelineResidencyBackend::Unmanaged
+    );
+    assert_eq!(legacy_pipeline.scheduling.requests_started, 1);
+    assert_eq!(legacy_pipeline.scheduling.requests_completed, 1);
+    assert!(legacy_pipeline.native_execution_observed);
+    assert!(!legacy_pipeline.cache.telemetry_available);
+    assert!(!legacy_pipeline.transfers.provider_async_available);
+    assert!(!legacy_pipeline.residency.notes.is_empty());
+    legacy.unload();
 }
 
 #[test]

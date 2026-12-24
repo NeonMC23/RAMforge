@@ -86,6 +86,15 @@ use crate::gpu_runtime::{
 use crate::host_staging::{
     HostStagingMode, HostStagingReport, HostStagingStatus, PinnedPool, ReadBatching,
 };
+use crate::hybrid_pipeline::{
+    safety_summary_flags, HybridPipelineCoordinator, HybridPipelineCoordinatorSnapshot,
+    HybridPipelineReport, HybridPipelineRequestReport, HybridPipelineStage,
+    PipelineBackpressureReason, PipelineCacheSummary, PipelineFailureKind, PipelineRequestOutcome,
+    PipelineResidencyBackend, PipelineResidencyEntry, PipelineResidencyState,
+    PipelineResidencySummary, PipelineResidencyVerification, PipelineSchedulingDecision,
+    PipelineTransferSummary, StagedLayerTransferSummary, HYBRID_PIPELINE_RESIDENCY_REPORT_LIMIT,
+    HYBRID_PIPELINE_SCHEMA_VERSION,
+};
 use crate::machine_profile::{collect_machine_profile, MachineProfileConfig};
 use crate::memory_report::{process_io, process_memory_split, process_rss, ProcessIo};
 use crate::model_requirements::{model_requirements, ModelRequirementConfig};
@@ -456,6 +465,8 @@ pub struct ServiceUnloadReport {
     pub provider_safety_after_unload: Option<ProviderSafetyObservation>,
     #[serde(default)]
     pub cuda_dynamic_expert_residual_state: Option<CudaDynamicExpertResidualState>,
+    #[serde(default)]
+    pub hybrid_pipeline: Option<HybridPipelineCoordinatorSnapshot>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -637,6 +648,8 @@ pub struct ServiceStatus {
     /// Read-only provider facts; never inferred from plan configuration.
     #[serde(default)]
     pub provider_safety: ProviderSafetyObservation,
+    #[serde(default)]
+    pub hybrid_pipeline: HybridPipelineReport,
     pub errors: Vec<String>,
 }
 
@@ -1472,6 +1485,7 @@ pub struct InferenceService {
     gpu_execution_policy: Option<GpuExecutionPolicy>,
     gpu_execution_admission: Option<GpuExecutionAdmissionDecision>,
     gpu_execution_residency: Option<GpuExecutionResidencyReport>,
+    hybrid_pipeline: Arc<HybridPipelineCoordinator>,
 }
 
 fn sequence_probe_output(
@@ -1927,6 +1941,7 @@ impl InferenceService {
             gpu_execution_policy: None,
             gpu_execution_admission: None,
             gpu_execution_residency: None,
+            hybrid_pipeline: Arc::new(HybridPipelineCoordinator::new()),
         })
     }
 
@@ -2294,6 +2309,38 @@ impl InferenceService {
         prompt_token_count: Option<usize>,
         options: &GenerationOptions,
     ) -> Result<(), ServiceError> {
+        if let Some(bridge) = self.cuda_dynamic_expert_boundary.as_ref() {
+            let residual = bridge.residual_state();
+            if !residual.is_clean() {
+                let detail = format!(
+                    "hybrid pipeline request rejected: external expert bridge has residual state: {}",
+                    residual.summary()
+                );
+                self.hybrid_pipeline.record_scheduling(
+                    PipelineSchedulingDecision::Reject,
+                    Some(PipelineBackpressureReason::ResidualOperation),
+                    None,
+                    None,
+                    None,
+                    Some(&detail),
+                );
+                return Err(ServiceError::Execution(detail));
+            }
+        }
+        let safety = self.provider_safety_observation();
+        if safety.requires_recovery() {
+            let detail = format!(
+                "hybrid pipeline request rejected: provider safety requires recovery: {}",
+                safety.summary()
+            );
+            self.hybrid_pipeline.record_failure(
+                PipelineSchedulingDecision::Fail,
+                Some(PipelineBackpressureReason::ProviderQuarantine),
+                PipelineFailureKind::ProviderQuarantine,
+                &detail,
+            );
+            return Err(ServiceError::Execution(detail));
+        }
         let architecture = self
             .plan
             .architecture
@@ -4513,6 +4560,7 @@ impl InferenceService {
         mut self,
         bridge: Arc<CudaDynamicExpertBridge>,
     ) -> Self {
+        bridge.set_pipeline_coordinator(Some(Arc::clone(&self.hybrid_pipeline)));
         self.cuda_dynamic_expert_boundary = Some(bridge);
         self
     }
@@ -5349,6 +5397,907 @@ impl InferenceService {
         Ok(report)
     }
 
+    fn pipeline_backend(&self) -> PipelineResidencyBackend {
+        if self.bounded_cpu_policy.is_some() {
+            PipelineResidencyBackend::CpuBounded
+        } else if let Some(policy) = self.gpu_execution_policy.as_ref() {
+            match policy.expert_residency_strategy {
+                GpuExpertResidencyStrategy::DeviceModelExternalResidency => {
+                    PipelineResidencyBackend::RamforgeManagedExternalBridge
+                }
+                GpuExpertResidencyStrategy::HostResidentMoeCache => {
+                    PipelineResidencyBackend::ProviderNativeMoeCache
+                }
+            }
+        } else {
+            PipelineResidencyBackend::Unmanaged
+        }
+    }
+
+    fn pipeline_strategy_label(&self) -> Option<String> {
+        if self.bounded_cpu_policy.is_some() {
+            Some("cpu_bounded".to_string())
+        } else {
+            self.gpu_execution_policy.as_ref().map(|policy| {
+                match policy.expert_residency_strategy {
+                    GpuExpertResidencyStrategy::DeviceModelExternalResidency => {
+                        "gpu_partial_external_expert_residency".to_string()
+                    }
+                    GpuExpertResidencyStrategy::HostResidentMoeCache => {
+                        "gpu_partial_host_resident_moe_cache".to_string()
+                    }
+                }
+            })
+        }
+    }
+
+    fn pipeline_live_stage(&self) -> HybridPipelineStage {
+        match self.state {
+            ServiceState::Empty => HybridPipelineStage::Unloaded,
+            ServiceState::ModelLoaded => HybridPipelineStage::Admitted,
+            ServiceState::Generating => HybridPipelineStage::Executing,
+            ServiceState::Failed => HybridPipelineStage::Failed,
+            ServiceState::Terminated => HybridPipelineStage::Released,
+            ServiceState::Ready => {
+                if self.pending_pipeline.is_some() {
+                    match self.hybrid_pipeline.current_stage() {
+                        HybridPipelineStage::Staging => HybridPipelineStage::Staging,
+                        _ => HybridPipelineStage::Transferring,
+                    }
+                } else {
+                    HybridPipelineStage::Ready
+                }
+            }
+        }
+    }
+
+    fn build_pipeline_residency_summary(
+        &self,
+        backend: PipelineResidencyBackend,
+        strategy: Option<&str>,
+    ) -> PipelineResidencySummary {
+        let mut entries: Vec<PipelineResidencyEntry> = Vec::new();
+        let mut notes: Vec<String> = Vec::new();
+        let session_live = self.session.is_some();
+        match backend {
+            PipelineResidencyBackend::CpuBounded => {
+                if let Some(residency) = self.bounded_cpu_residency.as_ref() {
+                    let verified = residency.is_verified();
+                    let layers: Vec<u32> = (0..self.layer_devices.len() as u32).collect();
+                    entries.push(PipelineResidencyEntry {
+                        unit_id: "cpu_bounded_model_tensors".to_string(),
+                        scope: "model_tensors".to_string(),
+                        layers,
+                        layer: None,
+                        expert: None,
+                        state: if verified {
+                            PipelineResidencyState::ResidentHost
+                        } else {
+                            PipelineResidencyState::Unavailable
+                        },
+                        verification: if verified {
+                            PipelineResidencyVerification::VerifiedNativeReadback
+                        } else {
+                            PipelineResidencyVerification::LogicalIntentOnly
+                        },
+                        bytes: Some(residency.model_tensor_bytes),
+                        active_refs: None,
+                        source: "bounded_cpu_tensor_residency_readback".to_string(),
+                        detail: Some(format!(
+                            "tensor_count={} host_tensors={} file_backed_tensors={} file_backed_verified={} host_only_verified={}",
+                            residency.tensor_count,
+                            residency.host_tensor_count,
+                            residency.file_backed_tensor_count,
+                            residency.file_backed_verified,
+                            residency.host_only_verified
+                        )),
+                    });
+                    if let Some(context_bytes) = residency.observed_host_context_bytes {
+                        let compute_bytes = residency.observed_host_compute_bytes.unwrap_or(0);
+                        let verified_context =
+                            residency.observed_context_within_admission != Some(false);
+                        entries.push(PipelineResidencyEntry {
+                            unit_id: "cpu_bounded_context_state".to_string(),
+                            scope: "native_context_and_compute".to_string(),
+                            layers: Vec::new(),
+                            layer: None,
+                            expert: None,
+                            state: if verified_context {
+                                PipelineResidencyState::ResidentHost
+                            } else {
+                                PipelineResidencyState::Unavailable
+                            },
+                            verification: if residency.observed_context_within_admission.is_some() {
+                                PipelineResidencyVerification::VerifiedNativeReadback
+                            } else {
+                                PipelineResidencyVerification::LogicalIntentOnly
+                            },
+                            bytes: Some(context_bytes.saturating_add(compute_bytes)),
+                            active_refs: None,
+                            source: "native_memory_breakdown_host_context".to_string(),
+                            detail: Some(format!(
+                                "context_bytes={context_bytes} compute_bytes={compute_bytes} within_admission={:?}",
+                                residency.observed_context_within_admission
+                            )),
+                        });
+                    }
+                } else if self.model.is_some() {
+                    entries.push(PipelineResidencyEntry {
+                        unit_id: "cpu_bounded_model_tensors".to_string(),
+                        scope: "model_tensors".to_string(),
+                        layers: Vec::new(),
+                        layer: None,
+                        expert: None,
+                        state: PipelineResidencyState::Requested,
+                        verification: PipelineResidencyVerification::LogicalIntentOnly,
+                        bytes: None,
+                        active_refs: None,
+                        source: "bounded_cpu_policy".to_string(),
+                        detail: Some("bounded CPU policy configured but tensor residency readback is unavailable".to_string()),
+                    });
+                }
+                notes.push("CPU bounded residency is verified from native tensor storage readback (host/file-backed); no device expert cache exists.".to_string());
+            }
+            PipelineResidencyBackend::ProviderNativeMoeCache => {
+                let layer_devices = &self.layer_devices;
+                let gpu_layers: Vec<u32> = layer_devices
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, label)| label.to_ascii_lowercase().starts_with("gpu"))
+                    .map(|(index, _)| index as u32)
+                    .collect();
+                let cpu_layers: Vec<u32> = layer_devices
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, label)| {
+                        let lower = label.to_ascii_lowercase();
+                        lower.starts_with("cpu") || lower.is_empty() || lower == "unknown"
+                    })
+                    .map(|(index, _)| index as u32)
+                    .collect();
+                if !layer_devices.is_empty() {
+                    if !gpu_layers.is_empty() {
+                        entries.push(PipelineResidencyEntry {
+                            unit_id: "device_transformer_layers".to_string(),
+                            scope: "model_layer_placement".to_string(),
+                            layers: gpu_layers,
+                            layer: None,
+                            expert: None,
+                            state: if session_live {
+                                PipelineResidencyState::ResidentDevice
+                            } else {
+                                PipelineResidencyState::Unavailable
+                            },
+                            verification: if session_live {
+                                PipelineResidencyVerification::VerifiedNativePlacement
+                            } else {
+                                PipelineResidencyVerification::LogicalIntentOnly
+                            },
+                            bytes: None,
+                            active_refs: None,
+                            source: "native_layer_device_readback".to_string(),
+                            detail: Some("layer labels from native model readback; per-layer bytes not exposed".to_string()),
+                        });
+                    }
+                    if !cpu_layers.is_empty() {
+                        entries.push(PipelineResidencyEntry {
+                            unit_id: "host_transformer_layers".to_string(),
+                            scope: "model_layer_placement".to_string(),
+                            layers: cpu_layers,
+                            layer: None,
+                            expert: None,
+                            state: if session_live {
+                                PipelineResidencyState::ResidentHost
+                            } else {
+                                PipelineResidencyState::Unavailable
+                            },
+                            verification: if session_live {
+                                PipelineResidencyVerification::VerifiedNativePlacement
+                            } else {
+                                PipelineResidencyVerification::LogicalIntentOnly
+                            },
+                            bytes: None,
+                            active_refs: None,
+                            source: "native_layer_device_readback".to_string(),
+                            detail: Some(
+                                "CPU-resident model layers remain provider/native managed"
+                                    .to_string(),
+                            ),
+                        });
+                    }
+                } else if let Some(admission) = self.gpu_execution_admission() {
+                    entries.push(PipelineResidencyEntry {
+                        unit_id: "planned_device_transformer_layers".to_string(),
+                        scope: "model_layer_placement".to_string(),
+                        layers: admission.offloaded_transformer_layers.clone(),
+                        layer: None,
+                        expert: None,
+                        state: PipelineResidencyState::Requested,
+                        verification: PipelineResidencyVerification::LogicalIntentOnly,
+                        bytes: None,
+                        active_refs: None,
+                        source: "gpu_admission_plan".to_string(),
+                        detail: Some(
+                            "admission plan only; live native layer-device readback unavailable"
+                                .to_string(),
+                        ),
+                    });
+                }
+                if let Some(residency) = self.gpu_execution_residency.as_ref() {
+                    if let Some(host) = residency.host_resident_experts.as_ref() {
+                        entries.push(PipelineResidencyEntry {
+                            unit_id: "host_resident_routed_experts".to_string(),
+                            scope: "routed_expert_layers".to_string(),
+                            layers: host.offloaded_routed_layers.clone(),
+                            layer: None,
+                            expert: None,
+                            state: if host.verified {
+                                PipelineResidencyState::ResidentHost
+                            } else {
+                                PipelineResidencyState::Unavailable
+                            },
+                            verification: if host.verified {
+                                PipelineResidencyVerification::VerifiedNativeReadback
+                            } else {
+                                PipelineResidencyVerification::LogicalIntentOnly
+                            },
+                            bytes: Some(host.tensor_bytes),
+                            active_refs: None,
+                            source: "provider_native_host_resident_expert_readback".to_string(),
+                            detail: Some(format!(
+                                "tensor_count={} all_host_resident={} all_file_backed={} all_not_cuda_device={}",
+                                host.tensor_count,
+                                host.all_host_resident,
+                                host.all_file_backed,
+                                host.all_not_cuda_device
+                            )),
+                        });
+                    } else if let Some(admission) = self.gpu_execution_admission() {
+                        if admission.host_resident_routed_expert_bytes > 0 {
+                            entries.push(PipelineResidencyEntry {
+                                unit_id: "host_resident_routed_experts".to_string(),
+                                scope: "routed_expert_layers".to_string(),
+                                layers: Vec::new(),
+                                layer: None,
+                                expert: None,
+                                state: PipelineResidencyState::Unavailable,
+                                verification: PipelineResidencyVerification::Unavailable,
+                                bytes: Some(admission.host_resident_routed_expert_bytes),
+                                active_refs: None,
+                                source: "gpu_admission_plan".to_string(),
+                                detail: Some("native host-resident expert verification report unavailable; admitted bytes are intent only".to_string()),
+                            });
+                        }
+                    }
+                    let configured_cache = residency.native_moe_cache_configured_bytes.max(
+                        self.gpu_execution_admission()
+                            .map(|decision| decision.projected_moe_cache_bytes)
+                            .unwrap_or(0),
+                    );
+                    if configured_cache > 0 {
+                        entries.push(PipelineResidencyEntry {
+                            unit_id: "native_moe_cache_configuration".to_string(),
+                            scope: "device_moe_cache".to_string(),
+                            layers: Vec::new(),
+                            layer: None,
+                            expert: None,
+                            state: PipelineResidencyState::Unknown,
+                            verification: PipelineResidencyVerification::LogicalIntentOnly,
+                            bytes: Some(configured_cache),
+                            active_refs: None,
+                            source: "gpu_admission_cache_projection".to_string(),
+                            detail: Some("configured/projected cache bytes only; provider exposes no runtime cache occupancy/readback API".to_string()),
+                        });
+                    }
+                } else if let Some(admission) = self.gpu_execution_admission() {
+                    if admission.projected_moe_cache_bytes > 0 {
+                        entries.push(PipelineResidencyEntry {
+                            unit_id: "native_moe_cache_configuration".to_string(),
+                            scope: "device_moe_cache".to_string(),
+                            layers: Vec::new(),
+                            layer: None,
+                            expert: None,
+                            state: PipelineResidencyState::Requested,
+                            verification: PipelineResidencyVerification::LogicalIntentOnly,
+                            bytes: Some(admission.projected_moe_cache_bytes),
+                            active_refs: None,
+                            source: "gpu_admission_cache_projection".to_string(),
+                            detail: Some("configured/projected cache bytes only; no live native residency readback".to_string()),
+                        });
+                    }
+                }
+                notes.push("Provider-native MoE cache content residency, occupancy, hits, misses and evictions are provider-owned and not exposed by the pinned provider API; they are reported as unavailable (null), never zero, and cache bytes are admission/configuration intent unless a native readback exists.".to_string());
+                notes.push("Native layer-device readback and host-resident tensor storage readback are provider facts; they do not claim continuous device residency of per-expert callback-scoped windows.".to_string());
+            }
+            PipelineResidencyBackend::RamforgeManagedExternalBridge => {
+                if let Some(bridge) = self.cuda_dynamic_expert_boundary.as_ref() {
+                    match bridge.manager().snapshot(bridge.host_budget()) {
+                        Ok(snapshot) => {
+                            for entry in snapshot.entries.iter() {
+                                let state = match entry.state {
+                                    crate::expert_cache::ExpertResidencyState::HostResident => {
+                                        PipelineResidencyState::ResidentHost
+                                    }
+                                    crate::expert_cache::ExpertResidencyState::InUseHost => {
+                                        PipelineResidencyState::InUseHost
+                                    }
+                                    crate::expert_cache::ExpertResidencyState::LoadingHost => {
+                                        PipelineResidencyState::Transferring
+                                    }
+                                    crate::expert_cache::ExpertResidencyState::StorageBacked => {
+                                        PipelineResidencyState::Unknown
+                                    }
+                                };
+                                entries.push(PipelineResidencyEntry {
+                                    unit_id: format!(
+                                        "expert:{}:{}",
+                                        entry.expert.layer, entry.expert.expert
+                                    ),
+                                    scope: "cached_expert_host_weights".to_string(),
+                                    layers: vec![entry.expert.layer],
+                                    layer: Some(entry.expert.layer),
+                                    expert: Some(entry.expert.expert),
+                                    state,
+                                    verification: PipelineResidencyVerification::RamforgeManagedCache,
+                                    bytes: Some(entry.bytes),
+                                    active_refs: Some(entry.active_refs),
+                                    source: "ramforge_expert_cache_manager".to_string(),
+                                    detail: Some(format!(
+                                        "active_refs={} demand_count={} access_count={} prefetch_pending={}",
+                                        entry.active_refs,
+                                        entry.demand_count,
+                                        entry.access_count,
+                                        entry.prefetch_pending
+                                    )),
+                                });
+                            }
+                        }
+                        Err(error) => notes.push(format!(
+                            "RAMforge expert cache snapshot unavailable: {error}"
+                        )),
+                    }
+                    let stats = bridge.stats();
+                    let pending = stats.provider_async_submitted_jobs.saturating_sub(
+                        stats
+                            .provider_async_completed_jobs
+                            .saturating_add(stats.provider_async_failed_jobs),
+                    );
+                    let active_state = if stats.active_windows > 0 {
+                        PipelineResidencyState::InUseDevice
+                    } else if stats.provider_async_staging_bytes_outstanding > 0 || pending > 0 {
+                        PipelineResidencyState::Transferring
+                    } else {
+                        PipelineResidencyState::Available
+                    };
+                    entries.push(PipelineResidencyEntry {
+                        unit_id: "external_bridge_callback_residency".to_string(),
+                        scope: "callback_scoped_device_and_staging".to_string(),
+                        layers: Vec::new(),
+                        layer: None,
+                        expert: None,
+                        state: active_state,
+                        verification: PipelineResidencyVerification::ProviderReported,
+                        bytes: Some(
+                            stats
+                                .device_bytes_outstanding
+                                .max(stats.provider_async_staging_bytes_outstanding),
+                        ),
+                        active_refs: Some(stats.active_windows.min(u32::MAX as u64) as u32),
+                        source: "ramforge_bridge_stats_over_provider_jobs".to_string(),
+                        detail: Some(format!(
+                            "active_windows={} pending_releases={} device_bytes_outstanding={} host_staging_bytes_outstanding={} provider_staging_bytes_outstanding={} provider_pending_jobs={} provider_failed_jobs={} publication_failures={} last_error={:?}",
+                            stats.active_windows,
+                            stats.pending_releases,
+                            stats.device_bytes_outstanding,
+                            stats.host_staging_bytes_outstanding,
+                            stats.provider_async_staging_bytes_outstanding,
+                            pending,
+                            stats.provider_async_failed_jobs,
+                            stats.provider_async_publication_failures,
+                            stats.last_error
+                        )),
+                    });
+                    notes.push("RAMforge-managed cache entries reflect the RAMforge host expert cache manager (logical managed-cache state), not provider-native resident-device verification; device residency is callback-scoped and provider jobs/release are tracked separately.".to_string());
+                    notes.push("Bridge active windows/outstanding bytes/provider job counts are RAMforge bridge observations; provider completion/lifetime facts remain authoritative and post-close residual checks remain in unload/recovery.".to_string());
+                } else if self.gpu_execution_admission().is_some() {
+                    entries.push(PipelineResidencyEntry {
+                        unit_id: "planned_external_expert_residency".to_string(),
+                        scope: "external_bridge".to_string(),
+                        layers: Vec::new(),
+                        layer: None,
+                        expert: None,
+                        state: PipelineResidencyState::Requested,
+                        verification: PipelineResidencyVerification::LogicalIntentOnly,
+                        bytes: None,
+                        active_refs: None,
+                        source: "gpu_admission_plan".to_string(),
+                        detail: Some("external residency admitted in plan, but no live CUDA dynamic expert bridge is attached for this context".to_string()),
+                    });
+                }
+            }
+            PipelineResidencyBackend::Unmanaged => {
+                if let Some(admission) = self.gpu_execution_admission() {
+                    entries.push(PipelineResidencyEntry {
+                        unit_id: "gpu_admission_plan".to_string(),
+                        scope: "model_layer_placement".to_string(),
+                        layers: admission.offloaded_transformer_layers.clone(),
+                        layer: None,
+                        expert: None,
+                        state: PipelineResidencyState::Requested,
+                        verification: PipelineResidencyVerification::LogicalIntentOnly,
+                        bytes: None,
+                        active_refs: None,
+                        source: "gpu_admission_plan".to_string(),
+                        detail: Some("GPU admission is attached but no hybrid expert-residency strategy is active; logical placement intent only".to_string()),
+                    });
+                }
+                notes.push("No bounded CPU or GPU/MoE hybrid strategy policy is attached; pipeline residency is unmanaged/logical intent only.".to_string());
+            }
+        }
+        let entries_total = entries.len();
+        let entries_reported = entries_total.min(HYBRID_PIPELINE_RESIDENCY_REPORT_LIMIT);
+        let entries_truncated = entries_total > entries_reported;
+        let verified_native_entries = entries
+            .iter()
+            .filter(|entry| {
+                matches!(
+                    entry.verification,
+                    PipelineResidencyVerification::VerifiedNativeReadback
+                        | PipelineResidencyVerification::VerifiedNativePlacement
+                )
+            })
+            .count();
+        let ramforge_managed_entries = entries
+            .iter()
+            .filter(|entry| {
+                entry.verification == PipelineResidencyVerification::RamforgeManagedCache
+            })
+            .count();
+        let logical_intent_entries = entries
+            .iter()
+            .filter(|entry| entry.verification == PipelineResidencyVerification::LogicalIntentOnly)
+            .count();
+        let unavailable_entries = entries
+            .iter()
+            .filter(|entry| entry.verification == PipelineResidencyVerification::Unavailable)
+            .count();
+        let mut state_counts = std::collections::BTreeMap::new();
+        for entry in &entries {
+            *state_counts
+                .entry(entry.state.label().to_string())
+                .or_insert(0) += 1;
+        }
+        entries.truncate(entries_reported);
+        PipelineResidencySummary {
+            backend,
+            strategy: strategy.map(ToString::to_string),
+            entries_total,
+            entries_reported,
+            entries_truncated,
+            verified_native_entries,
+            ramforge_managed_entries,
+            logical_intent_entries,
+            unavailable_entries,
+            state_counts,
+            entries,
+            notes,
+        }
+    }
+
+    fn build_pipeline_cache_summary(
+        &self,
+        backend: PipelineResidencyBackend,
+    ) -> PipelineCacheSummary {
+        match backend {
+            PipelineResidencyBackend::RamforgeManagedExternalBridge => {
+                if let Some(bridge) = self.cuda_dynamic_expert_boundary.as_ref() {
+                    match bridge.manager().snapshot(bridge.host_budget()) {
+                        Ok(snapshot) => {
+                            let active_refs: u64 = snapshot
+                                .entries
+                                .iter()
+                                .map(|entry| entry.active_refs as u64)
+                                .sum();
+                            PipelineCacheSummary {
+                                source: "ramforge_managed_expert_cache_manager".to_string(),
+                                telemetry_available: true,
+                                unavailable_reason: None,
+                                capacity_bytes: Some(
+                                    snapshot.config.weight.resident_capacity_bytes,
+                                ),
+                                configured_bytes: Some(
+                                    snapshot.config.weight.resident_capacity_bytes,
+                                ),
+                                observed_entries: Some(snapshot.entries.len() as u64),
+                                observed_bytes: Some(snapshot.weights.stats.current_bytes),
+                                active_refs: Some(active_refs),
+                                hits: Some(snapshot.stats.demand_hits),
+                                misses: Some(snapshot.stats.demand_misses),
+                                evictions: Some(snapshot.stats.demand_evictions),
+                                evicted_bytes: Some(snapshot.stats.demand_evicted_bytes),
+                                hit_rate_bps: snapshot.stats.demand_hit_rate_bps(),
+                                staging_capacity_bytes: Some(snapshot.config.weight.staging_bytes),
+                                staging_charge_bytes: Some(
+                                    snapshot.weights.stats.staging_charge_bytes,
+                                ),
+                            }
+                        }
+                        Err(error) => PipelineCacheSummary {
+                            source: "ramforge_managed_expert_cache_manager".to_string(),
+                            telemetry_available: false,
+                            unavailable_reason: Some(format!(
+                                "RAMforge expert cache snapshot unavailable: {error}"
+                            )),
+                            ..PipelineCacheSummary::default()
+                        },
+                    }
+                } else {
+                    PipelineCacheSummary {
+                        source: "ramforge_managed_expert_cache_manager".to_string(),
+                        telemetry_available: false,
+                        unavailable_reason: Some(
+                            "external residency bridge is not attached to this service".to_string(),
+                        ),
+                        ..PipelineCacheSummary::default()
+                    }
+                }
+            }
+            PipelineResidencyBackend::ProviderNativeMoeCache => {
+                let configured = self
+                    .gpu_execution_residency
+                    .as_ref()
+                    .map(|residency| residency.native_moe_cache_configured_bytes)
+                    .or_else(|| {
+                        self.gpu_execution_admission()
+                            .map(|decision| decision.projected_moe_cache_bytes)
+                    })
+                    .filter(|bytes| *bytes > 0);
+                PipelineCacheSummary {
+                    source: "provider_native_moe_cache".to_string(),
+                    telemetry_available: false,
+                    unavailable_reason: Some(
+                        "pinned provider exposes no runtime native MoE cache occupancy/hit/miss/eviction telemetry API; configured bytes are RAMforge admission/configuration evidence only"
+                            .to_string(),
+                    ),
+                    capacity_bytes: None,
+                    configured_bytes: configured,
+                    observed_entries: None,
+                    observed_bytes: None,
+                    active_refs: None,
+                    hits: None,
+                    misses: None,
+                    evictions: None,
+                    evicted_bytes: None,
+                    hit_rate_bps: None,
+                    staging_capacity_bytes: self
+                        .gpu_execution_admission()
+                        .map(|decision| decision.host_expert_staging_bytes),
+                    staging_charge_bytes: None,
+                }
+            }
+            PipelineResidencyBackend::CpuBounded => PipelineCacheSummary {
+                source: "not_applicable_cpu_bounded".to_string(),
+                telemetry_available: false,
+                unavailable_reason: Some(
+                    "CPU bounded execution has no device expert cache".to_string(),
+                ),
+                ..PipelineCacheSummary::default()
+            },
+            PipelineResidencyBackend::Unmanaged => PipelineCacheSummary {
+                source: "not_applicable_unmanaged".to_string(),
+                telemetry_available: false,
+                unavailable_reason: Some("no hybrid expert-cache backend attached".to_string()),
+                ..PipelineCacheSummary::default()
+            },
+        }
+    }
+
+    fn build_pipeline_transfer_summary(
+        &self,
+        backend: PipelineResidencyBackend,
+        coordinator: &HybridPipelineCoordinatorSnapshot,
+    ) -> PipelineTransferSummary {
+        let provider_async = if backend == PipelineResidencyBackend::RamforgeManagedExternalBridge {
+            crate::execution_policy::build_provider_async_expert_summary(self)
+        } else {
+            None
+        };
+        let provider_async_available = provider_async.is_some();
+        let provider_async_unavailable_reason = if provider_async_available {
+            None
+        } else {
+            Some(match backend {
+                PipelineResidencyBackend::RamforgeManagedExternalBridge => {
+                    "external residency bridge or provider transfer stats are unavailable".to_string()
+                }
+                PipelineResidencyBackend::ProviderNativeMoeCache => {
+                    "provider-native MoE cache transfer accounting is provider-owned and not exposed by the pinned API".to_string()
+                }
+                PipelineResidencyBackend::CpuBounded => {
+                    "CPU bounded execution has no device expert transfer path".to_string()
+                }
+                PipelineResidencyBackend::Unmanaged => {
+                    "no hybrid expert transfer backend attached".to_string()
+                }
+            })
+        };
+        let lifecycle = self.staging_lifecycle();
+        let staged_layers = StagedLayerTransferSummary {
+            active_pending_pipeline: self.pending_pipeline.is_some(),
+            lifecycle,
+            prepare_operations: coordinator.scheduling.stage_prepare_operations,
+            prepare_failures: coordinator.scheduling.stage_prepare_failures,
+            commit_operations: coordinator.scheduling.stage_commit_operations,
+            commit_failures: coordinator.scheduling.stage_commit_failures,
+            abort_operations: coordinator.scheduling.stage_abort_operations,
+            transfer_bytes_total: coordinator.scheduling.transfer_bytes_total,
+            transfer_wait_ns_total: coordinator.scheduling.transfer_wait_ns_total,
+            transfer_in_flight_at_commit_count: coordinator
+                .scheduling
+                .transfer_in_flight_at_commit_count,
+            last_error: coordinator.last_error.clone(),
+            notes: vec![
+                "staged-layer pipeline is host/device layer staging, distinct from per-expert external bridge transfers; both are reported separately".to_string(),
+                "provider native completion/lifetime remains authoritative; RAMforge counters are observations and do not infer completion from submission or elapsed time".to_string(),
+            ],
+        };
+        let mut notes = vec![
+            "provider_async_experts is produced by the same single-source summary used by execution_policy.placement: bridge counters are RAMforge observations, provider runtime stats are lifetime counters and provider transfer history sums cover only the bounded retained history".to_string(),
+            "staged-layer transfer counters are RAMforge staging observations; provider native completion and lifetime remain authoritative".to_string(),
+        ];
+        if let Some(summary) = provider_async.as_ref() {
+            notes.extend(summary.notes.iter().cloned());
+        }
+        PipelineTransferSummary {
+            backend,
+            backend_owner: backend.owner_label().to_string(),
+            provider_async_available,
+            provider_async_unavailable_reason,
+            provider_async_experts: provider_async,
+            staged_layers,
+            notes,
+        }
+    }
+
+    /// Coherent end-to-end hybrid pipeline report: live service/residency/
+    /// transfer/staging facts plus bounded coordinator decisions/events.
+    /// Never claims provider facts not exposed by the pinned API.
+    pub fn hybrid_pipeline_report(&self) -> HybridPipelineReport {
+        let backend = self.pipeline_backend();
+        let strategy = self.pipeline_strategy_label();
+        let context_id = self
+            .session
+            .as_ref()
+            .and_then(|session| session.lifetime_state().ok())
+            .map(|state| state.context_id);
+        let model_instance_id = self
+            .model
+            .as_ref()
+            .and_then(|model| model.lifetime_state().ok())
+            .map(|state| state.instance_id)
+            .or_else(|| {
+                self.session
+                    .as_ref()
+                    .and_then(|session| session.model_lifetime_state().ok())
+                    .map(|state| state.instance_id)
+            });
+        let mut coordinator = self.hybrid_pipeline.snapshot();
+        let live_stage = self.pipeline_live_stage();
+        coordinator.stage = live_stage;
+        coordinator.backend = backend;
+        coordinator.strategy = strategy.clone();
+        coordinator.context_id = context_id;
+        coordinator.model_instance_id = model_instance_id;
+        let (successful_batches, failed_batches) =
+            self.native_decode_statistics().unwrap_or((0, 0));
+        let safety = self.provider_safety_observation();
+        let (provider_safety_ok, provider_safety_requires_recovery) = safety_summary_flags(&safety);
+        let residency = self.build_pipeline_residency_summary(backend, strategy.as_deref());
+        let cache = self.build_pipeline_cache_summary(backend);
+        let transfers = self.build_pipeline_transfer_summary(backend, &coordinator);
+        let mut notes = vec![
+            "Logical scheduling intent, admission, submitted native operations, completed operations, verified native residency, effective execution and released/quarantined resources are deliberately distinct; see stage/residency/transfers and ExecutionPolicyReport.effective_strategy.".to_string(),
+            "Requested/admitted/effective strategy authority remains ExecutionPolicyReport; this report does not duplicate or override it. Native adapter decode counters are shared with ExecutionPolicyReport.native_execution.".to_string(),
+            "Pipeline event history is bounded (128 events); events_evicted/events_total are explicit. Provider internal timing remains unavailable where the pinned provider exposes no phase API.".to_string(),
+        ];
+        if backend == PipelineResidencyBackend::ProviderNativeMoeCache {
+            notes.push(
+                "Provider-native MoE cache runtime occupancy/hits/misses/evictions are unavailable (null), not zero; configured bytes are admission/configuration evidence, not provider cache telemetry.".to_string(),
+            );
+        }
+        if backend == PipelineResidencyBackend::RamforgeManagedExternalBridge {
+            notes.push(
+                "RAMforge-managed cache hits/misses/evictions/bytes are host expert-cache manager observations, not provider-native device MoE cache telemetry; device residency is callback-scoped and provider job completion/release remains provider-owned.".to_string(),
+            );
+        }
+        if let Some(last_error) = coordinator.last_error.as_ref() {
+            notes.push(format!("last pipeline error: {last_error}"));
+        }
+        HybridPipelineReport {
+            schema_version: HYBRID_PIPELINE_SCHEMA_VERSION,
+            stage: live_stage,
+            backend,
+            backend_owner: backend.owner_label().to_string(),
+            strategy,
+            model_path: self.plan.model_path.clone(),
+            service_state: Some(format!("{:?}", self.state).to_ascii_lowercase()),
+            context_id,
+            model_instance_id,
+            context_generation: coordinator.lifecycle.context_generation,
+            native_execution_observed: successful_batches > 0,
+            native_execution_successful_batches: successful_batches,
+            native_execution_failed_batches: failed_batches,
+            provider_safety_ok,
+            provider_safety_requires_recovery,
+            residency,
+            cache,
+            transfers,
+            scheduling: coordinator.scheduling.clone(),
+            lifecycle: coordinator.lifecycle.clone(),
+            coordinator,
+            notes,
+        }
+    }
+
+    fn record_legacy_pipeline_result(
+        &self,
+        kind: &str,
+        result: &Result<GenerationReport, ServiceError>,
+    ) {
+        let pending = self.pending_pipeline.is_some();
+        match result {
+            Ok(_) => {
+                let _ = self.hybrid_pipeline.record_request_finish(
+                    kind,
+                    PipelineRequestOutcome::Completed,
+                    PipelineSchedulingDecision::Admit,
+                    None,
+                    None,
+                    None,
+                    false,
+                    pending,
+                );
+            }
+            Err(error) => {
+                let detail = error.to_string();
+                let safety = self.provider_safety_observation();
+                let recovery = safety.requires_recovery();
+                let service_failed = self.state == ServiceState::Failed;
+                let (outcome, decision, reason, failure) = match error {
+                    ServiceError::Cancelled => (
+                        PipelineRequestOutcome::Cancelled,
+                        PipelineSchedulingDecision::Cancel,
+                        None,
+                        None,
+                    ),
+                    ServiceError::Execution(_) if recovery || service_failed => (
+                        PipelineRequestOutcome::Failed,
+                        PipelineSchedulingDecision::Fail,
+                        if recovery {
+                            Some(PipelineBackpressureReason::ProviderQuarantine)
+                        } else {
+                            None
+                        },
+                        Some(if recovery {
+                            PipelineFailureKind::ProviderQuarantine
+                        } else {
+                            PipelineFailureKind::DecodeFailed
+                        }),
+                    ),
+                    ServiceError::Execution(_) => (
+                        PipelineRequestOutcome::Failed,
+                        PipelineSchedulingDecision::Fail,
+                        None,
+                        Some(PipelineFailureKind::DecodeFailed),
+                    ),
+                    _ => (
+                        PipelineRequestOutcome::Rejected,
+                        PipelineSchedulingDecision::Reject,
+                        None,
+                        Some(PipelineFailureKind::PredecodeRejected),
+                    ),
+                };
+                let _ = self.hybrid_pipeline.record_request_finish(
+                    kind,
+                    outcome,
+                    decision,
+                    reason,
+                    failure,
+                    Some(&detail),
+                    service_failed,
+                    pending,
+                );
+            }
+        }
+    }
+
+    fn record_bounded_pipeline_outcome(
+        &self,
+        report: &BoundedGenerationReport,
+    ) -> HybridPipelineRequestReport {
+        let pending = self.pending_pipeline.is_some();
+        let safety = self.provider_safety_observation();
+        let recovery = safety.requires_recovery();
+        let service_failed = report.state_after == ServiceState::Failed;
+        let predecode_rejection = !report.successful
+            && report.context_disposition == GenerationContextDisposition::Unchanged;
+        let (outcome, decision, reason, failure) = if report.successful {
+            (
+                PipelineRequestOutcome::Completed,
+                PipelineSchedulingDecision::Admit,
+                None,
+                None,
+            )
+        } else if recovery && service_failed {
+            (
+                PipelineRequestOutcome::Failed,
+                PipelineSchedulingDecision::Fail,
+                Some(PipelineBackpressureReason::ProviderQuarantine),
+                Some(PipelineFailureKind::ProviderQuarantine),
+            )
+        } else {
+            match report.stop_reason {
+                GenerationStopReason::Cancelled => (
+                    PipelineRequestOutcome::Cancelled,
+                    PipelineSchedulingDecision::Cancel,
+                    None,
+                    None,
+                ),
+                GenerationStopReason::Timeout => (
+                    PipelineRequestOutcome::Timeout,
+                    PipelineSchedulingDecision::Stop,
+                    None,
+                    None,
+                ),
+                GenerationStopReason::ResourceLimit if !predecode_rejection => (
+                    PipelineRequestOutcome::ResourceLimit,
+                    PipelineSchedulingDecision::Stop,
+                    None,
+                    None,
+                ),
+                GenerationStopReason::ResourceLimit => (
+                    PipelineRequestOutcome::Rejected,
+                    PipelineSchedulingDecision::Reject,
+                    Some(PipelineBackpressureReason::HostStagingBudget),
+                    Some(PipelineFailureKind::PredecodeRejected),
+                ),
+                _ if predecode_rejection => (
+                    PipelineRequestOutcome::Rejected,
+                    PipelineSchedulingDecision::Reject,
+                    None,
+                    Some(PipelineFailureKind::PredecodeRejected),
+                ),
+                _ if service_failed
+                    || report.context_disposition
+                        == GenerationContextDisposition::ServiceFailed =>
+                {
+                    (
+                        PipelineRequestOutcome::Failed,
+                        PipelineSchedulingDecision::Fail,
+                        None,
+                        Some(PipelineFailureKind::DecodeFailed),
+                    )
+                }
+                _ => (
+                    PipelineRequestOutcome::Failed,
+                    PipelineSchedulingDecision::Fail,
+                    None,
+                    Some(PipelineFailureKind::DecodeFailed),
+                ),
+            }
+        };
+        self.hybrid_pipeline.record_request_finish(
+            "bounded",
+            outcome,
+            decision,
+            reason,
+            failure,
+            report.error.as_deref(),
+            service_failed,
+            pending,
+        )
+    }
+
     pub fn status(&self) -> ServiceStatus {
         let (paged_pool_counts, paged_counters, paged_pending_bytes, paged_clean) =
             match self.cuda_paged_kv.as_ref() {
@@ -5518,6 +6467,7 @@ impl InferenceService {
             rss_bytes: process_rss(),
             n3_experiment_authorization: self.n3_experiment_authorization.clone(),
             provider_safety: self.provider_safety_observation(),
+            hybrid_pipeline: self.hybrid_pipeline_report(),
             errors: self.errors.clone(),
         }
     }
@@ -5674,6 +6624,20 @@ impl InferenceService {
 
     /// Load the model and build the tokenizer. The context is created separately.
     pub fn load(&mut self) -> Result<(), ServiceError> {
+        let reload = self.state == ServiceState::Terminated;
+        self.hybrid_pipeline.record_load_begin();
+        let result = self.load_inner();
+        match &result {
+            Ok(()) => self.hybrid_pipeline.record_load_result(true, reload, None),
+            Err(error) => {
+                self.hybrid_pipeline
+                    .record_load_result(false, reload, Some(&error.to_string()))
+            }
+        }
+        result
+    }
+
+    fn load_inner(&mut self) -> Result<(), ServiceError> {
         match self.state {
             ServiceState::Empty | ServiceState::Terminated => {}
             _ => {
@@ -6448,6 +7412,8 @@ impl InferenceService {
                     })();
                     match build {
                         Ok(bridge) => {
+                            bridge
+                                .set_pipeline_coordinator(Some(Arc::clone(&self.hybrid_pipeline)));
                             residency.dynamic_expert_stats =
                                 serde_json::to_value(bridge.stats()).ok();
                             gpu_dynamic_bridge = Some(Arc::new(bridge));
@@ -6752,6 +7718,38 @@ impl InferenceService {
 
     /// Create the single reusable context for this service.
     pub fn create_session(&mut self) -> Result<(), ServiceError> {
+        let result = self.create_session_inner();
+        match &result {
+            Ok(()) => {
+                let context_id = self
+                    .session
+                    .as_ref()
+                    .and_then(|session| session.lifetime_state().ok())
+                    .map(|state| state.context_id);
+                let model_instance_id = self
+                    .model
+                    .as_ref()
+                    .and_then(|model| model.lifetime_state().ok())
+                    .map(|state| state.instance_id);
+                let strategy = self.pipeline_strategy_label();
+                let backend = self.pipeline_backend();
+                self.hybrid_pipeline.record_context_ready(
+                    context_id,
+                    model_instance_id,
+                    strategy.as_deref(),
+                    backend,
+                );
+            }
+            Err(error) if self.state == ServiceState::Failed => {
+                self.hybrid_pipeline
+                    .record_context_failure(&error.to_string());
+            }
+            Err(_) => {}
+        }
+        result
+    }
+
+    fn create_session_inner(&mut self) -> Result<(), ServiceError> {
         if self.state != ServiceState::ModelLoaded && self.state != ServiceState::Ready {
             return Err(ServiceError::InvalidState {
                 expected: "model_loaded or ready".to_string(),
@@ -7325,6 +8323,18 @@ impl InferenceService {
     /// reconstruction fails, the service follows the normal admission failure
     /// cleanup path.
     pub fn recover_failed_context(&mut self) -> Result<(), ServiceError> {
+        self.hybrid_pipeline.record_recovery_attempt();
+        let result = self.recover_failed_context_inner();
+        match &result {
+            Ok(()) => self.hybrid_pipeline.record_recovery_result(true, None),
+            Err(error) => self
+                .hybrid_pipeline
+                .record_recovery_result(false, Some(&error.to_string())),
+        }
+        result
+    }
+
+    fn recover_failed_context_inner(&mut self) -> Result<(), ServiceError> {
         if self.state != ServiceState::Failed {
             return Err(ServiceError::InvalidState {
                 expected: "failed".to_string(),
@@ -7384,6 +8394,29 @@ impl InferenceService {
     /// the caller may execute inference on the active selection while the batch
     /// runs. Commit after execution completion.
     pub fn prepare_staged_pipeline(
+        &mut self,
+        request: StagingRequest,
+    ) -> Result<StagingPlan, ServiceError> {
+        self.hybrid_pipeline.record_stage_prepare_begin();
+        let result = self.prepare_staged_pipeline_inner(request);
+        match &result {
+            Ok(plan) => self.hybrid_pipeline.record_stage_prepare_result(
+                true,
+                plan.planned_bytes,
+                self.pending_pipeline.is_some(),
+                None,
+            ),
+            Err(error) => self.hybrid_pipeline.record_stage_prepare_result(
+                false,
+                0,
+                self.pending_pipeline.is_some(),
+                Some(&error.to_string()),
+            ),
+        }
+        result
+    }
+
+    fn prepare_staged_pipeline_inner(
         &mut self,
         request: StagingRequest,
     ) -> Result<StagingPlan, ServiceError> {
@@ -7792,6 +8825,28 @@ impl InferenceService {
     /// activate the pending selection. The old active buffers are recycled into
     /// the bounded pool. On failure before commit the active selection is kept.
     pub fn commit_staged_pipeline(&mut self) -> Result<PipelineCommitReport, ServiceError> {
+        self.hybrid_pipeline.record_stage_commit_begin();
+        let result = self.commit_staged_pipeline_inner();
+        match &result {
+            Ok(report) => self.hybrid_pipeline.record_stage_commit_result(
+                true,
+                report.transfer_bytes,
+                report.transfer_wait_ns,
+                report.transfer_in_flight_at_commit,
+                None,
+            ),
+            Err(error) => self.hybrid_pipeline.record_stage_commit_result(
+                false,
+                0,
+                0,
+                false,
+                Some(&error.to_string()),
+            ),
+        }
+        result
+    }
+
+    fn commit_staged_pipeline_inner(&mut self) -> Result<PipelineCommitReport, ServiceError> {
         if self.pending_pipeline.is_none() {
             return Err(ServiceError::InvalidState {
                 expected: "pending pipeline".to_string(),
@@ -8004,6 +9059,20 @@ impl InferenceService {
     /// Wait for and discard a prepared pipeline selection without changing the
     /// active selection. Safe to call when no pipeline is pending.
     pub fn abort_staged_pipeline(&mut self) -> Result<(), ServiceError> {
+        let result = self.abort_staged_pipeline_inner();
+        match &result {
+            Ok(()) => self.hybrid_pipeline.record_stage_abort(None),
+            Err(error) => self.hybrid_pipeline.record_failure(
+                PipelineSchedulingDecision::Fail,
+                Some(PipelineBackpressureReason::ResidualOperation),
+                PipelineFailureKind::CleanupResidual,
+                &error.to_string(),
+            ),
+        }
+        result
+    }
+
+    fn abort_staged_pipeline_inner(&mut self) -> Result<(), ServiceError> {
         if self.pending_pipeline.is_none() {
             return Ok(());
         }
@@ -8019,9 +9088,16 @@ impl InferenceService {
             .expect("pending pipeline checked above");
         let session = self.session.as_ref().expect("session checked above");
         let mut errors = Vec::new();
-        if let Some(engine) = self.staging_engine.as_ref() {
-            if let Err(error) = engine.wait() {
-                errors.push(format!("wait pending transfer: {error}"));
+        // Only the synchronous-host-read path has submitted a device transfer
+        // at prepare time. The async-host-read path has only a host read job;
+        // standby-reuse/empty selections have no transfer at all. Never wait on
+        // a transfer that was never submitted (and never infer completion from
+        // a missing transfer).
+        if pending.host.is_some() {
+            if let Some(engine) = self.staging_engine.as_ref() {
+                if let Err(error) = engine.wait() {
+                    errors.push(format!("wait pending transfer: {error}"));
+                }
             }
         }
         self.prefetch_aborted += 1;
@@ -8721,9 +9797,13 @@ impl InferenceService {
         F: FnMut(&str) -> Result<(), String>,
     {
         let started = Instant::now();
+        let pending_overlap = self.pending_pipeline.is_some();
+        self.hybrid_pipeline
+            .record_request_begin("bounded", pending_overlap);
         let mut report = self.generate_bounded_inner(request, cancel, &mut sink);
         report.timing_breakdown.total_request_ns = duration_ns(started.elapsed());
         report.refresh_performance_summary();
+        report.hybrid_pipeline = Some(self.record_bounded_pipeline_outcome(&report));
         report
     }
 
@@ -9759,6 +10839,23 @@ impl InferenceService {
     where
         F: FnMut(&str) -> Result<(), String>,
     {
+        let pending_overlap = self.pending_pipeline.is_some();
+        self.hybrid_pipeline
+            .record_request_begin("legacy_text", pending_overlap);
+        let result = self.generate_inner(options, cancel, sink);
+        self.record_legacy_pipeline_result("legacy_text", &result);
+        result
+    }
+
+    fn generate_inner<F>(
+        &mut self,
+        options: &GenerationOptions,
+        cancel: &AtomicBool,
+        sink: F,
+    ) -> Result<GenerationReport, ServiceError>
+    where
+        F: FnMut(&str) -> Result<(), String>,
+    {
         if self.cuda_paged_kv_config.is_some() {
             return self.generate_cuda_paged_kv(options, cancel, sink);
         }
@@ -9792,6 +10889,23 @@ impl InferenceService {
     /// vocabulary bound is enforced before decode. Decoding output text still
     /// uses the loaded tokenizer's decoder.
     pub fn generate_from_tokens<F>(
+        &mut self,
+        options: &TokenGenerationOptions,
+        cancel: &AtomicBool,
+        sink: F,
+    ) -> Result<GenerationReport, ServiceError>
+    where
+        F: FnMut(&str) -> Result<(), String>,
+    {
+        let pending_overlap = self.pending_pipeline.is_some();
+        self.hybrid_pipeline
+            .record_request_begin("legacy_tokens", pending_overlap);
+        let result = self.generate_from_tokens_inner(options, cancel, sink);
+        self.record_legacy_pipeline_result("legacy_tokens", &result);
+        result
+    }
+
+    fn generate_from_tokens_inner<F>(
         &mut self,
         options: &TokenGenerationOptions,
         cancel: &AtomicBool,
@@ -11205,6 +12319,23 @@ impl InferenceService {
         &mut self,
         options: &GenerationOptions,
         cancel: &AtomicBool,
+        sink: F,
+    ) -> Result<GenerationReport, ServiceError>
+    where
+        F: FnMut(&str) -> Result<(), String>,
+    {
+        let pending_overlap = self.pending_pipeline.is_some();
+        self.hybrid_pipeline
+            .record_request_begin("speculative", pending_overlap);
+        let result = self.generate_speculative_inner(options, cancel, sink);
+        self.record_legacy_pipeline_result("speculative", &result);
+        result
+    }
+
+    fn generate_speculative_inner<F>(
+        &mut self,
+        options: &GenerationOptions,
+        cancel: &AtomicBool,
         mut sink: F,
     ) -> Result<GenerationReport, ServiceError>
     where
@@ -11531,6 +12662,7 @@ impl InferenceService {
     /// boundary that separates service ownership clearing and mapping removal
     /// from process-level allocator/heap retention.
     pub fn unload_with_report(&mut self) -> ServiceUnloadReport {
+        self.hybrid_pipeline.record_unload_begin();
         let previous_state = self.state;
         let errors_before = self.errors.len();
         let provider_safety_before_unload = Some(self.provider_safety_observation());
@@ -11642,6 +12774,13 @@ impl InferenceService {
         let pss_after = process_after.as_ref().map(|split| split.pss_bytes);
         let anonymous_after = process_after.as_ref().map(|split| split.anonymous_bytes);
         let errors = self.errors[errors_before..].to_vec();
+        let residual_clean = cuda_dynamic_expert_residual_state
+            .as_ref()
+            .map(CudaDynamicExpertResidualState::is_clean);
+        let cleanup_ok = errors.is_empty() && residual_clean != Some(false);
+        self.hybrid_pipeline
+            .record_unload_result(cleanup_ok, residual_clean, &errors);
+        let pipeline_snapshot = self.hybrid_pipeline.snapshot();
         let report = ServiceUnloadReport {
             schema_version: 1,
             previous_state,
@@ -11675,6 +12814,7 @@ impl InferenceService {
             provider_safety_before_unload,
             provider_safety_after_unload: Some(self.provider_safety_observation()),
             cuda_dynamic_expert_residual_state,
+            hybrid_pipeline: Some(pipeline_snapshot),
         };
         self.last_unload_report = Some(report.clone());
         report
@@ -12114,6 +13254,34 @@ mod tests {
             &CustomRuntimeRequest::default(),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn hybrid_pipeline_report_is_explicit_for_unloaded_and_unmanaged_service() {
+        let service = InferenceService::new(plan()).expect("service");
+        let pipeline = service.status().hybrid_pipeline;
+        assert_eq!(
+            pipeline.backend,
+            crate::hybrid_pipeline::PipelineResidencyBackend::Unmanaged
+        );
+        assert_eq!(
+            pipeline.stage,
+            crate::hybrid_pipeline::HybridPipelineStage::Unloaded
+        );
+        assert!(!pipeline.cache.telemetry_available);
+        assert!(pipeline.cache.unavailable_reason.is_some());
+        assert!(!pipeline.transfers.provider_async_available);
+        assert!(pipeline.provider_safety_ok);
+        assert!(pipeline
+            .residency
+            .notes
+            .iter()
+            .any(|note| note.contains("unmanaged")));
+        assert_eq!(pipeline.native_execution_successful_batches, 0);
+        assert!(!pipeline.native_execution_observed);
+        let policy_pipeline = service.execution_policy_report().hybrid_pipeline;
+        assert_eq!(policy_pipeline.stage, pipeline.stage);
+        assert_eq!(policy_pipeline.backend, pipeline.backend);
     }
 
     #[test]

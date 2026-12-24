@@ -32,6 +32,7 @@ pub mod cuda_paged_kv_bench;
 pub mod device_budget;
 pub mod dense_residency;
 pub mod host_staging;
+pub mod hybrid_pipeline;
 pub mod hw_calibration;
 pub mod cgroup;
 pub mod calibration;
@@ -159,6 +160,17 @@ pub use execution_policy::{
     ExecutionStrategyKind, ExecutionStrategyState, FallbackPolicy, HardwareObservationSummary,
     PerformancePolicyFoundation, ProviderCapabilitySummary, StrategyAdmissionSummary,
     StrategyMemoryEnvelope, EXECUTION_POLICY_SCHEMA_VERSION,
+};
+pub use hybrid_pipeline::{
+    classify_bridge_error, classify_staging_error, plan_expert_demand,
+    ExpertDemandSchedulingInput, HybridPipelineCoordinator, HybridPipelineCoordinatorSnapshot,
+    HybridPipelineEvent, HybridPipelineReport, HybridPipelineRequestReport, HybridPipelineStage,
+    PipelineBackpressureReason, PipelineCacheSummary, PipelineFailureKind,
+    PipelineLifecycleSummary, PipelineRequestOutcome, PipelineResidencyBackend,
+    PipelineResidencyEntry, PipelineResidencyState, PipelineResidencySummary,
+    PipelineResidencyVerification, PipelineSchedulingDecision, PipelineSchedulingSummary,
+    PipelineTransferSummary, StagedLayerTransferSummary, HYBRID_PIPELINE_EVENT_CAPACITY,
+    HYBRID_PIPELINE_RESIDENCY_REPORT_LIMIT, HYBRID_PIPELINE_SCHEMA_VERSION,
 };
 pub use execution_session::{
     ExecutionSession, ExecutionSessionCapabilities, ExecutionSessionHealth,

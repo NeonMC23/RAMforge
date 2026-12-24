@@ -16,6 +16,7 @@ use crate::forgecore::ProviderSafetyObservation;
 use crate::gpu_execution::{
     validate_gpu_execution_plan, GpuExecutionPolicy, GpuExpertResidencyStrategy,
 };
+use crate::hybrid_pipeline::HybridPipelineReport;
 use crate::inference_service::{InferenceService, ServiceState};
 use crate::performance::ExecutionConfigurationSummary;
 
@@ -391,6 +392,8 @@ pub struct ExecutionPolicyReport {
     pub provider_capabilities: ProviderCapabilitySummary,
     #[serde(default)]
     pub provider_safety: ProviderSafetyObservation,
+    #[serde(default)]
+    pub hybrid_pipeline: HybridPipelineReport,
     pub performance_policy: PerformancePolicyFoundation,
     pub notes: Vec<String>,
 }
@@ -836,7 +839,7 @@ fn build_native_execution_summary(service: &InferenceService) -> NativeExecution
     }
 }
 
-fn build_provider_async_expert_summary(
+pub(crate) fn build_provider_async_expert_summary(
     service: &InferenceService,
 ) -> Option<ProviderAsyncExpertSummary> {
     let bridge = service.cuda_dynamic_expert_boundary()?;
@@ -1681,6 +1684,7 @@ pub fn build_execution_policy_report(service: &InferenceService) -> ExecutionPol
         hardware_observations,
         provider_capabilities,
         provider_safety,
+        hybrid_pipeline: service.hybrid_pipeline_report(),
         performance_policy,
         notes,
     }
@@ -1765,6 +1769,7 @@ mod tests {
             hardware_observations: HardwareObservationSummary::default(),
             provider_capabilities: ProviderCapabilitySummary::default(),
             provider_safety: ProviderSafetyObservation::default(),
+            hybrid_pipeline: HybridPipelineReport::default(),
             performance_policy: PerformancePolicyFoundation::default(),
             notes: Vec::new(),
         };

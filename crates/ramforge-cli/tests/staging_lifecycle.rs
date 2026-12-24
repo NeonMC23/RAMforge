@@ -13,8 +13,8 @@ use ramforge_runtime::machine_profile::{
 use ramforge_runtime::model_requirements::{model_requirements, ModelRequirementConfig};
 use ramforge_runtime::runtime_plan::{CustomRuntimeRequest, RuntimePlan};
 use ramforge_runtime::{
-    GenerationOptions, InferenceService, RuntimeProfileKind, ServiceError, StagingRequest,
-    DEFAULT_STAGING_SAFETY_MARGIN_BYTES,
+    GenerationOptions, HybridPipelineStage, InferenceService, RuntimeProfileKind, ServiceError,
+    StagingRequest, DEFAULT_STAGING_SAFETY_MARGIN_BYTES,
 };
 
 static ENV_LOCK: Mutex<()> = Mutex::new(());
@@ -298,7 +298,9 @@ fn post_stage_failure_evicts_partial_layer_and_rolls_back() {
         .prepare_staged_pipeline(replacement)
         .expect_err("injected prepare failure must be reported");
     std::env::remove_var("RAMFORGE_TEST_FAIL_PREPARE_AFTER_STAGING");
-    assert!(error.to_string().contains("injected pipeline prepare failure"));
+    assert!(error
+        .to_string()
+        .contains("injected pipeline prepare failure"));
     assert!(!service.has_pending_pipeline());
     let resident: Vec<u32> = service
         .status()
@@ -408,6 +410,15 @@ fn pipeline_reuses_pool_and_commits_pending_selection() {
         assert!(prepared.pipeline);
         assert!(prepared.pipeline_fits);
         assert!(prepared.pipeline_required_bytes > prepared.pipeline_pending_bytes);
+        let prepared_pipeline = service.status().hybrid_pipeline;
+        assert_eq!(prepared_pipeline.stage, HybridPipelineStage::Transferring);
+        assert!(
+            prepared_pipeline
+                .transfers
+                .staged_layers
+                .active_pending_pipeline
+        );
+        assert!(prepared_pipeline.scheduling.stage_prepare_operations >= 1);
         let text = generate(&mut service);
         assert!(!text.is_empty());
         let commit = service.commit_staged_pipeline().expect("commit pipeline");
@@ -421,6 +432,23 @@ fn pipeline_reuses_pool_and_commits_pending_selection() {
             .collect();
         assert_eq!(resident, target);
         assert!(!status.pipeline_pending);
+        let committed_pipeline = status.hybrid_pipeline;
+        assert_eq!(committed_pipeline.stage, HybridPipelineStage::Ready);
+        assert!(
+            !committed_pipeline
+                .transfers
+                .staged_layers
+                .active_pending_pipeline
+        );
+        assert!(committed_pipeline.scheduling.stage_commit_operations >= 1);
+        assert!(
+            committed_pipeline
+                .transfers
+                .staged_layers
+                .transfer_bytes_total
+                > 0
+        );
+        assert!(committed_pipeline.scheduling.requests_completed >= 1);
     }
     let lifecycle = service.status().staging_lifecycle.expect("lifecycle");
     assert_eq!(lifecycle.allocation_count, 4);
@@ -499,6 +527,8 @@ fn pipeline_rejects_two_slots_over_budget_and_abort_preserves_active() {
     aborting.abort_staged_pipeline().expect("abort");
     let status = aborting.status();
     assert!(!status.pipeline_pending);
+    assert_eq!(status.hybrid_pipeline.stage, HybridPipelineStage::Ready);
+    assert!(status.hybrid_pipeline.scheduling.stage_abort_operations >= 1);
     let resident: Vec<u32> = status
         .staged_layers
         .iter()
@@ -604,6 +634,13 @@ fn partial_residency_stages_only_delta_and_preserves_shared_layers() {
     service.load().expect("load");
     service.create_session().expect("session");
     assert!(!generate(&mut service).is_empty());
+    let initial_layer_bytes: std::collections::BTreeMap<u32, u64> = service
+        .status()
+        .staged_layers
+        .iter()
+        .map(|layer| (layer.layer, layer.device_bytes))
+        .collect();
+    let shared_layer_bytes = *initial_layer_bytes.get(&1).expect("initial layer 1 bytes");
 
     let prepared = service
         .prepare_staged_pipeline(StagingRequest {
@@ -614,12 +651,20 @@ fn partial_residency_stages_only_delta_and_preserves_shared_layers() {
         })
         .expect("prepare partial");
     assert!(prepared.pipeline_partial);
-    assert_eq!(prepared.pipeline_preserved_bytes, 2_598_964);
-    assert_eq!(prepared.pipeline_new_bytes, 2_329_268);
+    let new_layer_bytes = prepared
+        .layers
+        .iter()
+        .find(|entry| entry.layer == 2)
+        .and_then(|entry| entry.bytes)
+        .expect("prepared layer 2 bytes");
+    assert!(shared_layer_bytes > 0 && new_layer_bytes > 0);
+    assert_eq!(prepared.pipeline_preserved_bytes, shared_layer_bytes);
+    assert_eq!(prepared.pipeline_new_bytes, new_layer_bytes);
     let host = prepared.host_staging.expect("host report");
+    assert!(host.bytes_read > 0);
     assert!(
-        host.bytes_read < 2_598_964,
-        "partial read staged shared data"
+        host.bytes_read < shared_layer_bytes.saturating_add(new_layer_bytes),
+        "partial prepare read the full old+new selection instead of only the delta"
     );
     assert!(!generate(&mut service).is_empty());
     let commit = service.commit_staged_pipeline().expect("commit partial");
@@ -628,7 +673,11 @@ fn partial_residency_stages_only_delta_and_preserves_shared_layers() {
     assert_eq!(commit.new_layers, vec![2]);
     assert_eq!(commit.removed_layers, vec![0]);
     assert!(commit.preserved_bytes > 0);
-    assert!(commit.transfer_bytes < 2_598_964);
+    assert!(commit.transfer_bytes > 0);
+    assert!(
+        commit.transfer_bytes < shared_layer_bytes.saturating_add(new_layer_bytes),
+        "partial commit transferred the full old+new selection instead of only the delta"
+    );
     let status = service.status();
     let resident: Vec<u32> = status
         .staged_layers

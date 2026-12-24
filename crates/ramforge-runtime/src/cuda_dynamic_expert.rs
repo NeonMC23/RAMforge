@@ -41,6 +41,10 @@ use crate::expert_cache::{
 };
 use crate::forgecore::{ForgeCoreAdapterError, ForgeCoreModel, ForgeCoreSession};
 use crate::gpu_runtime::R12GpuRuntime;
+use crate::hybrid_pipeline::{
+    HybridPipelineCoordinator, PipelineBackpressureReason, PipelineFailureKind,
+    PipelineSchedulingDecision,
+};
 use crate::shared_budget::{SharedBudgetError, SharedBudgetSnapshot, SharedMemoryBudget};
 
 pub const CUDA_DYNAMIC_EXPERT_SCHEMA_VERSION: u32 = 1;
@@ -659,6 +663,7 @@ struct CudaDynamicExpertHandler {
     /// failed and could not yet be reconciled; retained for retry (and budget
     /// charges remain until native release is proven).
     pending_cleanup: Vec<ActiveCudaResource>,
+    pipeline: Option<Arc<HybridPipelineCoordinator>>,
 }
 
 impl CudaDynamicExpertHandler {
@@ -1843,6 +1848,20 @@ impl CudaDynamicExpertHandler {
                     || staging_outstanding.saturating_add(item.meta.slice_bytes)
                         > policy.max_staging_bytes
                 {
+                    if let Some(pipeline) = &self.pipeline {
+                        let pending_count = pending.iter().filter(|slot| slot.is_some()).count();
+                        let reason = if pending_count >= policy.max_pending_jobs {
+                            PipelineBackpressureReason::ProviderAsyncPendingLimit
+                        } else {
+                            PipelineBackpressureReason::HostStagingBytesLimit
+                        };
+                        pipeline.record_backpressure(
+                            reason,
+                            Some(request.layer),
+                            Some(staging_outstanding),
+                            Some("draining oldest provider async upload before next expert slice"),
+                        );
+                    }
                     let Some(index) = pending.iter().position(|slot| slot.is_some()) else {
                         break;
                     };
@@ -2237,6 +2256,9 @@ impl GpuExpertDemandHandler for CudaDynamicExpertHandler {
                 request.layer
             );
             record_demand_failure(&self.shared, message.clone());
+            if let Some(pipeline) = &self.pipeline {
+                pipeline.record_expert_window_rejected(request.layer, &message);
+            }
             return Err(message);
         }
         if request.unique_experts.is_empty() {
@@ -2245,6 +2267,9 @@ impl GpuExpertDemandHandler for CudaDynamicExpertHandler {
                 request.layer
             );
             record_demand_failure(&self.shared, message.clone());
+            if let Some(pipeline) = &self.pipeline {
+                pipeline.record_expert_window_rejected(request.layer, &message);
+            }
             return Err(message);
         }
         if let Some(gpu_layers) = &self.gpu_layers {
@@ -2273,6 +2298,16 @@ impl GpuExpertDemandHandler for CudaDynamicExpertHandler {
                     stats.last_window_id = Some(window_id);
                     stats.last_error = None;
                 }
+                if let Some(pipeline) = &self.pipeline {
+                    pipeline.record_scheduling(
+                        PipelineSchedulingDecision::SkipCpuFallback,
+                        None,
+                        Some(request.layer),
+                        Some(window_id),
+                        None,
+                        Some("layer is CPU-resident; provider native storage handles demand"),
+                    );
+                }
                 return Ok(window_id);
             }
         }
@@ -2288,6 +2323,9 @@ impl GpuExpertDemandHandler for CudaDynamicExpertHandler {
             Ok(value) => value,
             Err(error) => {
                 record_demand_failure(&self.shared, error.clone());
+                if let Some(pipeline) = &self.pipeline {
+                    pipeline.record_expert_window_rejected(request.layer, &error);
+                }
                 return Err(error);
             }
         };
@@ -2304,6 +2342,9 @@ impl GpuExpertDemandHandler for CudaDynamicExpertHandler {
             }
             let message = errors.join("; ");
             record_demand_failure(&self.shared, message.clone());
+            if let Some(pipeline) = &self.pipeline {
+                pipeline.record_expert_window_rejected(request.layer, &message);
+            }
             return Err(message);
         }
         let Ok(mut state) = lock_shared(&self.shared) else {
@@ -2340,6 +2381,19 @@ impl GpuExpertDemandHandler for CudaDynamicExpertHandler {
         let active_windows_after = self.active.len() as u64 + 1;
         state.stats.active_windows = active_windows_after;
         drop(state);
+        if let Some(pipeline) = &self.pipeline {
+            pipeline.record_expert_window_admitted(
+                request.layer,
+                window_id,
+                cache_window.hits,
+                cache_window.misses,
+                cache_window.evicted_units.len() as u64,
+                cache_window.experts.len() as u64,
+                cache_window.bytes_loaded,
+                summary.provider_staging_bytes,
+                summary.provider_jobs_submitted,
+            );
+        }
         self.active.insert(
             window_id,
             ActiveCudaWindow {
@@ -2393,6 +2447,15 @@ impl GpuExpertDemandHandler for CudaDynamicExpertHandler {
                 stats.last_layer = Some(request.layer);
                 stats.last_window_id = Some(request.window_id);
             }
+            if let Some(pipeline) = &self.pipeline {
+                pipeline.record_expert_window_released(
+                    request.layer,
+                    request.window_id,
+                    matches!(request.outcome, ExpertWindowOutcome::Cancelled),
+                    true,
+                    Some("CPU-resident layer window released without external bridge resources"),
+                );
+            }
             return Ok(());
         }
         let pending_before = self.pending_releases.len();
@@ -2402,6 +2465,9 @@ impl GpuExpertDemandHandler for CudaDynamicExpertHandler {
                 request.window_id, request.layer
             );
             record_release_failure(&self.shared, message.clone());
+            if let Some(pipeline) = &self.pipeline {
+                pipeline.record_expert_window_rejected(request.layer, &message);
+            }
             return Err(message);
         };
         let cache_window = active.token.report.clone();
@@ -2654,6 +2720,15 @@ impl GpuExpertDemandHandler for CudaDynamicExpertHandler {
             }
             state.windows.push_back(report);
         }
+        if let Some(pipeline) = &self.pipeline {
+            pipeline.record_expert_window_released(
+                request.layer,
+                request.window_id,
+                matches!(request.outcome, ExpertWindowOutcome::Cancelled),
+                cleanup_ok,
+                error_text.as_deref(),
+            );
+        }
         if let Some(error) = error_text {
             Err(error)
         } else {
@@ -2710,10 +2785,19 @@ impl Drop for CudaDynamicExpertHandler {
                 || resource_cleanup_failures > 0
                 || !pending_cleanup.is_empty()
             {
-                state.stats.last_error = Some(format!(
+                let message = format!(
                     "CUDA dynamic expert handler dropped with active_windows={dropped}, unreconciled_resources={unreconciled_resources}, pending_cleanup={}, pending_releases={pending_releases}, cancellation_failures={resource_cleanup_failures}; budget charges retained fail-closed until native release/cleanup is verified",
                     pending_cleanup.len()
-                ));
+                );
+                state.stats.last_error = Some(message.clone());
+                if let Some(pipeline) = &self.pipeline {
+                    pipeline.record_failure(
+                        PipelineSchedulingDecision::Fail,
+                        Some(PipelineBackpressureReason::ResidualOperation),
+                        PipelineFailureKind::CleanupResidual,
+                        &message,
+                    );
+                }
             }
         }
     }
@@ -2731,6 +2815,7 @@ pub struct CudaDynamicExpertBridge {
     tensors_by_layer: Arc<BTreeMap<u32, Vec<RoutedTensorMeta>>>,
     shared: Arc<Mutex<CudaDynamicExpertShared>>,
     provider_transfer_policy: Option<ProviderExpertTransferPolicy>,
+    pipeline: Mutex<Option<Arc<HybridPipelineCoordinator>>>,
 }
 
 impl CudaDynamicExpertBridge {
@@ -2796,7 +2881,23 @@ impl CudaDynamicExpertBridge {
             tensors_by_layer: Arc::new(tensors_by_layer),
             shared: Arc::new(Mutex::new(CudaDynamicExpertShared::default())),
             provider_transfer_policy: None,
+            pipeline: Mutex::new(None),
         })
+    }
+
+    /// Attach the RAMforge-owned hybrid pipeline coordinator for diagnostics
+    /// and scheduling decision accounting. Provider ownership is unchanged.
+    pub fn set_pipeline_coordinator(&self, coordinator: Option<Arc<HybridPipelineCoordinator>>) {
+        if let Ok(mut pipeline) = self.pipeline.lock() {
+            *pipeline = coordinator;
+        }
+    }
+
+    fn pipeline_coordinator(&self) -> Option<Arc<HybridPipelineCoordinator>> {
+        self.pipeline
+            .lock()
+            .ok()
+            .and_then(|pipeline| pipeline.clone())
     }
 
     pub fn manager(&self) -> &Arc<ExpertCacheManager> {
@@ -2963,6 +3064,7 @@ impl CudaDynamicExpertBridge {
             binding_generation: 0,
             pending_releases: Vec::new(),
             pending_cleanup: Vec::new(),
+            pipeline: self.pipeline_coordinator(),
         })
     }
 

@@ -1518,6 +1518,8 @@ pub struct BoundedGenerationReport {
     /// hide provider limitations.
     #[serde(default)]
     pub warnings: Vec<String>,
+    #[serde(default)]
+    pub hybrid_pipeline: Option<crate::hybrid_pipeline::HybridPipelineRequestReport>,
     pub prompt_tokens_decoded: u32,
     pub continuation_tokens_decoded: u32,
     pub prefix_reused_tokens: u64,
@@ -1575,6 +1577,7 @@ impl BoundedGenerationReport {
             resource_observations: Vec::new(),
             observation_errors: Vec::new(),
             warnings: Vec::new(),
+            hybrid_pipeline: None,
             prompt_tokens_decoded: 0,
             continuation_tokens_decoded: 0,
             prefix_reused_tokens: 0,
