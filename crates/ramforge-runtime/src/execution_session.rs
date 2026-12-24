@@ -406,6 +406,10 @@ pub fn summarize_session_performance(
     records: &[SessionRequestRecord],
 ) -> SessionPerformanceSummary {
     let mut summary = SessionPerformanceSummary::default();
+    let mut request_total_samples: Vec<u64> = Vec::new();
+    let mut ttft_samples: Vec<u64> = Vec::new();
+    let mut decode_samples: Vec<u64> = Vec::new();
+    let mut generation_samples: Vec<u64> = Vec::new();
     for record in records {
         summary.requests = summary.requests.saturating_add(1);
         if !record.accepted {
@@ -425,6 +429,9 @@ pub fn summarize_session_performance(
             .generated_tokens
             .saturating_add(record.sampled_tokens);
         summary.timing_totals.merge(&record.timing_breakdown);
+        if record.timing_breakdown.total_request_ns > 0 {
+            request_total_samples.push(record.timing_breakdown.total_request_ns);
+        }
         if record.prompt_tokens_decoded > 0 || record.prompt_processing_ns > 0 {
             summary
                 .prompt_processing
@@ -432,12 +439,15 @@ pub fn summarize_session_performance(
         }
         if let Some(ttft_ns) = record.time_to_first_token_ns {
             summary.time_to_first_token.observe(ttft_ns);
+            ttft_samples.push(ttft_ns);
         }
         if let Some(decode_ns) = record.decode_ns {
             summary.decode_phase.observe(decode_ns);
+            decode_samples.push(decode_ns);
         }
         if record.total_generation_ns > 0 {
             summary.total_generation.observe(record.total_generation_ns);
+            generation_samples.push(record.total_generation_ns);
         }
         if let Some(performance) = record.performance_summary.as_ref() {
             summary
@@ -464,6 +474,14 @@ pub fn summarize_session_performance(
             }
         }
     }
+    summary.request_total_latency =
+        crate::performance::LatencyDistributionSummary::from_samples(request_total_samples);
+    summary.time_to_first_token_latency =
+        crate::performance::LatencyDistributionSummary::from_samples(ttft_samples);
+    summary.decode_latency =
+        crate::performance::LatencyDistributionSummary::from_samples(decode_samples);
+    summary.generation_latency =
+        crate::performance::LatencyDistributionSummary::from_samples(generation_samples);
     summary.finalize_rates();
     summary
 }

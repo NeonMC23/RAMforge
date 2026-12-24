@@ -348,6 +348,8 @@ pub struct StagingLifecycleStatus {
     pub resident_layers: Vec<u32>,
     pub resident_bytes: u64,
     pub pending_layers: u32,
+    #[serde(default)]
+    pub pending_layer_ids: Vec<u32>,
     pub pending_bytes: u64,
     pub pool_bytes: u64,
     pub pool_limit_bytes: u64,
@@ -356,6 +358,8 @@ pub struct StagingLifecycleStatus {
     pub standby_bytes: u64,
     pub standby_limit_bytes: u64,
     pub standby_layers: u64,
+    #[serde(default)]
+    pub standby_layer_ids: Vec<u32>,
     pub standby_hits: u64,
     pub allocation_count: u64,
     pub release_count: u64,
@@ -1756,6 +1760,24 @@ fn capture_generation_resource_observation(
     }
 }
 
+/// Cheap boundary observation for `Performance` requests without an active
+/// file-backed limit. It keeps all guard-required process/host fields but
+/// avoids diagnostic-only `/proc/self/smaps*` mapping scans and native memory
+/// breakdown. `Full` and any active file-backed limit keep the complete
+/// boundary sample (`capture_generation_resource_observation`).
+fn capture_generation_guard_boundary_observation(stage: &str) -> GenerationResourceObservation {
+    GenerationResourceObservation {
+        stage: stage.to_string(),
+        resource: crate::bounded_generation::capture_generation_guard_snapshot(),
+        mapping_residency: None,
+        native_memory: None,
+        observation_kind: crate::bounded_generation::ResourceObservationKind::SafetyGuardSample,
+        guard_evaluated: false,
+        mapping_reused: false,
+        mapping_sample_age_ns: None,
+    }
+}
+
 fn bounded_checkpoint(
     monitor: &mut GenerationExecutionMonitor,
     report: &mut BoundedGenerationReport,
@@ -2309,37 +2331,63 @@ impl InferenceService {
         prompt_token_count: Option<usize>,
         options: &GenerationOptions,
     ) -> Result<(), ServiceError> {
-        if let Some(bridge) = self.cuda_dynamic_expert_boundary.as_ref() {
-            let residual = bridge.residual_state();
-            if !residual.is_clean() {
+        self.generation_gate_impl(mode, prompt_token_count, options, true)
+    }
+
+    /// Re-validate request shape after the request's single live
+    /// residual/provider-safety preflight. No provider operation can run
+    /// between tokenization and decode admission on this exclusive service, so
+    /// repeating the live native safety sample would add FFI bookkeeping but
+    /// no safety information.
+    fn generation_gate_static(
+        &self,
+        mode: N3ExperimentInputMode,
+        prompt_token_count: Option<usize>,
+        options: &GenerationOptions,
+    ) -> Result<(), ServiceError> {
+        self.generation_gate_impl(mode, prompt_token_count, options, false)
+    }
+
+    fn generation_gate_impl(
+        &self,
+        mode: N3ExperimentInputMode,
+        prompt_token_count: Option<usize>,
+        options: &GenerationOptions,
+        live_provider_preflight: bool,
+    ) -> Result<(), ServiceError> {
+        if live_provider_preflight {
+            if let Some(bridge) = self.cuda_dynamic_expert_boundary.as_ref() {
+                let residual = bridge.residual_state();
+                if !residual.is_clean() {
+                    let detail = format!(
+                        "hybrid pipeline request rejected: external expert bridge has residual state: {}",
+                        residual.summary()
+                    );
+                    self.hybrid_pipeline.record_scheduling(
+                        PipelineSchedulingDecision::Reject,
+                        Some(PipelineBackpressureReason::ResidualOperation),
+                        None,
+                        None,
+                        None,
+                        Some(&detail),
+                    );
+                    return Err(ServiceError::Execution(detail));
+                }
+            }
+            let safety = self.provider_safety_observation();
+            if safety.requires_recovery() {
                 let detail = format!(
-                    "hybrid pipeline request rejected: external expert bridge has residual state: {}",
-                    residual.summary()
+                    "hybrid pipeline request rejected: provider safety requires recovery: {}",
+                    safety.summary()
                 );
-                self.hybrid_pipeline.record_scheduling(
-                    PipelineSchedulingDecision::Reject,
-                    Some(PipelineBackpressureReason::ResidualOperation),
-                    None,
-                    None,
-                    None,
-                    Some(&detail),
+                self.hybrid_pipeline.record_failure(
+                    PipelineSchedulingDecision::Fail,
+                    Some(PipelineBackpressureReason::ProviderQuarantine),
+                    PipelineFailureKind::ProviderQuarantine,
+                    &detail,
                 );
                 return Err(ServiceError::Execution(detail));
             }
-        }
-        let safety = self.provider_safety_observation();
-        if safety.requires_recovery() {
-            let detail = format!(
-                "hybrid pipeline request rejected: provider safety requires recovery: {}",
-                safety.summary()
-            );
-            self.hybrid_pipeline.record_failure(
-                PipelineSchedulingDecision::Fail,
-                Some(PipelineBackpressureReason::ProviderQuarantine),
-                PipelineFailureKind::ProviderQuarantine,
-                &detail,
-            );
-            return Err(ServiceError::Execution(detail));
         }
         let architecture = self
             .plan
@@ -5834,6 +5882,106 @@ impl InferenceService {
                 notes.push("No bounded CPU or GPU/MoE hybrid strategy policy is attached; pipeline residency is unmanaged/logical intent only.".to_string());
             }
         }
+        if let Some(lifecycle) = self.staging_lifecycle() {
+            for staged in self.current_staged_status() {
+                entries.push(PipelineResidencyEntry {
+                    unit_id: format!("staged_layer:{}", staged.layer),
+                    scope: "staged_device_layer".to_string(),
+                    layers: vec![staged.layer],
+                    layer: Some(staged.layer),
+                    expert: None,
+                    state: PipelineResidencyState::ResidentDevice,
+                    verification: PipelineResidencyVerification::VerifiedNativeReadback,
+                    bytes: Some(staged.device_bytes),
+                    active_refs: None,
+                    source: "native_staged_layer_readback".to_string(),
+                    detail: Some(format!(
+                        "tensor_count={} graph_substitutions={} promoted_from_standby={}",
+                        staged.tensor_count,
+                        staged.graph_substitutions,
+                        staged.promoted_from_standby
+                    )),
+                });
+            }
+            if self.pending_pipeline.is_some()
+                || lifecycle.pending_layers > 0
+                || lifecycle.pending_bytes > 0
+            {
+                let (state, state_detail) = match self.pending_pipeline.as_ref() {
+                    Some(pending) if pending.host.is_some() => (
+                        PipelineResidencyState::Transferring,
+                        "host read complete; H2D batch submitted on staging engine; completion not yet proven",
+                    ),
+                    Some(pending) if pending.read_job.is_some() => (
+                        PipelineResidencyState::StagingHost,
+                        "host read job in progress; device transfer not yet submitted",
+                    ),
+                    _ => (
+                        PipelineResidencyState::PendingCommit,
+                        "native pending slot prepared; awaiting graph invalidation/commit",
+                    ),
+                };
+                entries.push(PipelineResidencyEntry {
+                    unit_id: "staged_layer_pending".to_string(),
+                    scope: "staged_layer_pending".to_string(),
+                    layers: lifecycle.pending_layer_ids.clone(),
+                    layer: None,
+                    expert: None,
+                    state,
+                    verification: PipelineResidencyVerification::VerifiedNativeReadback,
+                    bytes: Some(lifecycle.pending_bytes),
+                    active_refs: None,
+                    source: "native_staging_state".to_string(),
+                    detail: Some(format!(
+                        "pending_layers={} pending_bytes={} state={state_detail}; pending slot is not active graph residency and in-flight transfer is not proof of transfer/compute overlap",
+                        lifecycle.pending_layers, lifecycle.pending_bytes
+                    )),
+                });
+            }
+            if lifecycle.standby_layers > 0 || lifecycle.standby_bytes > 0 {
+                entries.push(PipelineResidencyEntry {
+                    unit_id: "staged_layer_standby".to_string(),
+                    scope: "staged_layer_standby".to_string(),
+                    layers: lifecycle.standby_layer_ids.clone(),
+                    layer: None,
+                    expert: None,
+                    state: PipelineResidencyState::Available,
+                    verification: PipelineResidencyVerification::VerifiedNativeReadback,
+                    bytes: Some(lifecycle.standby_bytes),
+                    active_refs: None,
+                    source: "native_staging_state".to_string(),
+                    detail: Some(format!(
+                        "standby_layers={} standby_bytes={} standby_limit_bytes={} standby_hits={}",
+                        lifecycle.standby_layers,
+                        lifecycle.standby_bytes,
+                        lifecycle.standby_limit_bytes,
+                        lifecycle.standby_hits
+                    )),
+                });
+            }
+            if lifecycle.pool_buffers > 0 || lifecycle.pool_bytes > 0 {
+                entries.push(PipelineResidencyEntry {
+                    unit_id: "staging_pool_buffers".to_string(),
+                    scope: "staged_layer_pool".to_string(),
+                    layers: Vec::new(),
+                    layer: None,
+                    expert: None,
+                    state: PipelineResidencyState::Available,
+                    verification: PipelineResidencyVerification::VerifiedNativeReadback,
+                    bytes: Some(lifecycle.pool_bytes),
+                    active_refs: None,
+                    source: "native_staging_state".to_string(),
+                    detail: Some(format!(
+                        "pool_buffers={} pool_bytes={} pool_limit_bytes={}",
+                        lifecycle.pool_buffers, lifecycle.pool_bytes, lifecycle.pool_limit_bytes
+                    )),
+                });
+            }
+            notes.push(
+                "Staged-layer residency entries come from native staging_state/staged_layer_info/staged_layer_at/standby_layer_at; pending slots are not active graph residency and an in-flight staging transfer is not proof of transfer/compute overlap."
+                    .to_string(),
+            );
+        }
         let entries_total = entries.len();
         let entries_reported = entries_total.min(HYBRID_PIPELINE_RESIDENCY_REPORT_LIMIT);
         let entries_truncated = entries_total > entries_reported;
@@ -5898,18 +6046,20 @@ impl InferenceService {
                                 .iter()
                                 .map(|entry| entry.active_refs as u64)
                                 .sum();
+                            let capacity = snapshot.config.weight.resident_capacity_bytes;
+                            let observed = snapshot.weights.stats.current_bytes;
+                            let observed_capacity_utilization_bps = (capacity > 0).then(|| {
+                                ((u128::from(observed) * 10_000 / u128::from(capacity)).min(10_000))
+                                    as u32
+                            });
                             PipelineCacheSummary {
                                 source: "ramforge_managed_expert_cache_manager".to_string(),
                                 telemetry_available: true,
                                 unavailable_reason: None,
-                                capacity_bytes: Some(
-                                    snapshot.config.weight.resident_capacity_bytes,
-                                ),
-                                configured_bytes: Some(
-                                    snapshot.config.weight.resident_capacity_bytes,
-                                ),
+                                capacity_bytes: Some(capacity),
+                                configured_bytes: Some(capacity),
                                 observed_entries: Some(snapshot.entries.len() as u64),
-                                observed_bytes: Some(snapshot.weights.stats.current_bytes),
+                                observed_bytes: Some(observed),
                                 active_refs: Some(active_refs),
                                 hits: Some(snapshot.stats.demand_hits),
                                 misses: Some(snapshot.stats.demand_misses),
@@ -5920,6 +6070,28 @@ impl InferenceService {
                                 staging_charge_bytes: Some(
                                     snapshot.weights.stats.staging_charge_bytes,
                                 ),
+                                active_windows: Some(snapshot.stats.active_windows),
+                                demand_windows: Some(snapshot.stats.demand_windows),
+                                demand_requests: Some(snapshot.stats.demand_requests),
+                                demand_load_ns: Some(snapshot.stats.demand_load_ns),
+                                mean_demand_load_ns: snapshot.stats.mean_demand_load_ns(),
+                                window_rollbacks: Some(snapshot.stats.window_rollbacks),
+                                prefetch_runs: Some(snapshot.stats.prefetch.runs),
+                                prefetch_attempted: Some(snapshot.stats.prefetch.attempted),
+                                prefetch_loaded_units: Some(snapshot.stats.prefetch.loaded_units),
+                                prefetch_loaded_bytes: Some(snapshot.stats.prefetch.loaded_bytes),
+                                prefetch_useful_bytes: Some(snapshot.stats.prefetch.useful_bytes),
+                                prefetch_wasted_bytes: Some(snapshot.stats.prefetch.wasted_bytes),
+                                prefetch_pending_units: Some(
+                                    snapshot.stats.prefetch.pending_unused_units,
+                                ),
+                                prefetch_pending_bytes: Some(
+                                    snapshot.stats.prefetch.pending_unused_bytes,
+                                ),
+                                prefetch_skipped_backpressure: Some(
+                                    snapshot.stats.prefetch.skipped_backpressure,
+                                ),
+                                observed_capacity_utilization_bps,
                             }
                         }
                         Err(error) => PipelineCacheSummary {
@@ -5973,6 +6145,7 @@ impl InferenceService {
                         .gpu_execution_admission()
                         .map(|decision| decision.host_expert_staging_bytes),
                     staging_charge_bytes: None,
+                    ..PipelineCacheSummary::default()
                 }
             }
             PipelineResidencyBackend::CpuBounded => PipelineCacheSummary {
@@ -6022,6 +6195,23 @@ impl InferenceService {
             })
         };
         let lifecycle = self.staging_lifecycle();
+        let pending_transfer_progress = self.pending_pipeline.as_ref().map(|pending| {
+            if pending.read_job.is_some() {
+                "host_read_job_pending".to_string()
+            } else if pending.host.is_some() {
+                match self.staging_engine.as_ref().map(|engine| engine.query()) {
+                    Some(Ok(Some(_))) => "device_transfer_completed_awaiting_commit".to_string(),
+                    Some(Ok(None)) => "device_transfer_in_flight_unproven_overlap".to_string(),
+                    Some(Err(_)) => "device_transfer_query_unavailable".to_string(),
+                    None => "device_transfer_submitted_no_engine".to_string(),
+                }
+            } else {
+                "prepared_without_submitted_transfer".to_string()
+            }
+        });
+        let provider_transfer_overlap_supported = lifecycle
+            .as_ref()
+            .map(|lifecycle| lifecycle.transfer_compute_overlap_supported);
         let staged_layers = StagedLayerTransferSummary {
             active_pending_pipeline: self.pending_pipeline.is_some(),
             lifecycle,
@@ -6035,10 +6225,13 @@ impl InferenceService {
             transfer_in_flight_at_commit_count: coordinator
                 .scheduling
                 .transfer_in_flight_at_commit_count,
+            pending_transfer_progress,
+            provider_transfer_overlap_supported,
             last_error: coordinator.last_error.clone(),
             notes: vec![
                 "staged-layer pipeline is host/device layer staging, distinct from per-expert external bridge transfers; both are reported separately".to_string(),
                 "provider native completion/lifetime remains authoritative; RAMforge counters are observations and do not infer completion from submission or elapsed time".to_string(),
+                "pending_transfer_progress is a non-blocking staging-engine query snapshot; an in-flight query result is not evidence of transfer/compute overlap and provider reports transfer_compute_overlap_supported separately".to_string(),
             ],
         };
         let mut notes = vec![
@@ -6160,9 +6353,9 @@ impl InferenceService {
             }
             Err(error) => {
                 let detail = error.to_string();
-                let safety = self.provider_safety_observation();
-                let recovery = safety.requires_recovery();
                 let service_failed = self.state == ServiceState::Failed;
+                let recovery = (service_failed || matches!(error, ServiceError::Execution(_)))
+                    && self.provider_safety_observation().requires_recovery();
                 let (outcome, decision, reason, failure) = match error {
                     ServiceError::Cancelled => (
                         PipelineRequestOutcome::Cancelled,
@@ -6216,9 +6409,12 @@ impl InferenceService {
         report: &BoundedGenerationReport,
     ) -> HybridPipelineRequestReport {
         let pending = self.pending_pipeline.is_some();
-        let safety = self.provider_safety_observation();
-        let recovery = safety.requires_recovery();
         let service_failed = report.state_after == ServiceState::Failed;
+        let needs_safety_sample = !report.successful
+            && (service_failed
+                || report.context_disposition == GenerationContextDisposition::ServiceFailed);
+        let recovery =
+            needs_safety_sample && self.provider_safety_observation().requires_recovery();
         let predecode_rejection = !report.successful
             && report.context_disposition == GenerationContextDisposition::Unchanged;
         let (outcome, decision, reason, failure) = if report.successful {
@@ -9712,12 +9908,29 @@ impl InferenceService {
         let resident_layers = (0..state.resident_layers)
             .filter_map(|index| session.staged_layer_at(index).ok().map(|info| info.layer))
             .collect();
+        let pending_layer_ids = if state.pending_layers > 0 {
+            self.pending_pipeline
+                .as_ref()
+                .map(|pending| pending.layers.clone())
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let mut standby_layer_ids = Vec::new();
+        if let Ok(count) = session.standby_layer_count() {
+            for index in 0..count {
+                if let Ok(info) = session.standby_layer_at(index) {
+                    standby_layer_ids.push(info.layer);
+                }
+            }
+        }
         Some(StagingLifecycleStatus {
             graph_phase: state.graph_phase.name().to_string(),
             graph_invalidated: state.graph_invalidated,
             resident_layers,
             resident_bytes: state.resident_bytes,
             pending_layers: state.pending_layers,
+            pending_layer_ids,
             pending_bytes: state.pending_bytes,
             pool_bytes: state.pool_bytes,
             pool_limit_bytes: state.pool_limit_bytes,
@@ -9726,6 +9939,7 @@ impl InferenceService {
             standby_bytes: state.standby_bytes,
             standby_limit_bytes: state.standby_limit_bytes,
             standby_layers: state.standby_layers,
+            standby_layer_ids,
             standby_hits: state.standby_hits,
             allocation_count: state.allocation_count,
             release_count: state.release_count,
@@ -9798,12 +10012,19 @@ impl InferenceService {
     {
         let started = Instant::now();
         let pending_overlap = self.pending_pipeline.is_some();
+        let pipeline_begin_started = Instant::now();
         self.hybrid_pipeline
             .record_request_begin("bounded", pending_overlap);
+        let pipeline_begin_ns = duration_ns(pipeline_begin_started.elapsed());
         let mut report = self.generate_bounded_inner(request, cancel, &mut sink);
+        let pipeline_finish_started = Instant::now();
+        let pipeline_outcome = self.record_bounded_pipeline_outcome(&report);
+        let pipeline_finish_ns = duration_ns(pipeline_finish_started.elapsed());
+        report.hybrid_pipeline = Some(pipeline_outcome);
+        report.timing_breakdown.hybrid_pipeline_ns =
+            pipeline_begin_ns.saturating_add(pipeline_finish_ns);
         report.timing_breakdown.total_request_ns = duration_ns(started.elapsed());
         report.refresh_performance_summary();
-        report.hybrid_pipeline = Some(self.record_bounded_pipeline_outcome(&report));
         report
     }
 
@@ -9816,6 +10037,7 @@ impl InferenceService {
     where
         F: FnMut(&str) -> Result<(), String>,
     {
+        let preflight_started = Instant::now();
         let mut effective_limits = request.resource_limits.clone();
         if self.bounded_cpu_policy.is_some() {
             if let Some(admitted) = self
@@ -9839,12 +10061,23 @@ impl InferenceService {
         let state_before = self.state;
         let mut report =
             BoundedGenerationReport::new(request, state_before, effective_limits.clone());
-        let mapping_paths = self.unload_mapping_paths();
-        let baseline_observation = capture_generation_resource_observation(
-            "before_generation",
-            &mapping_paths,
-            self.memory_observation().ok(),
-        );
+        let full_mapping_boundary = request.observation_profile == ObservationProfile::Full
+            || effective_limits.max_file_backed_resident_bytes.is_some()
+            || effective_limits.max_file_backed_growth_bytes.is_some();
+        let mapping_paths = if full_mapping_boundary {
+            self.unload_mapping_paths()
+        } else {
+            Vec::new()
+        };
+        let baseline_observation = if full_mapping_boundary {
+            capture_generation_resource_observation(
+                "before_generation",
+                &mapping_paths,
+                self.memory_observation().ok(),
+            )
+        } else {
+            capture_generation_guard_boundary_observation("before_generation")
+        };
         report.resource_observations.push(baseline_observation);
 
         macro_rules! fail_predecode {
@@ -9857,14 +10090,13 @@ impl InferenceService {
                 report.successful = false;
                 report.state_after = self.state;
                 report.context_disposition = GenerationContextDisposition::Unchanged;
-                report
-                    .resource_observations
-                    .push(capture_generation_resource_observation(
-                        "after_rejection",
-                        &mapping_paths,
-                        None,
-                    ));
+                report.resource_observations.push(if full_mapping_boundary {
+                    capture_generation_resource_observation("after_rejection", &mapping_paths, None)
+                } else {
+                    capture_generation_guard_boundary_observation("after_rejection")
+                });
                 update_bounded_peaks(&mut report);
+                report.timing_breakdown.preflight_ns = duration_ns(preflight_started.elapsed());
                 return report;
             }};
         }
@@ -9908,6 +10140,7 @@ impl InferenceService {
         if let Err(error) = self.generation_gate(mode, None, &sampling) {
             fail_predecode!(bounded_stop_for_service_error(&error), error.to_string());
         }
+        report.timing_breakdown.preflight_ns = duration_ns(preflight_started.elapsed());
         let tokenization_started = Instant::now();
         let prompt_tokens = if let Some(text) = request.prompt.as_ref() {
             let tokens = match self.encode_prompt_text(text) {
@@ -9922,7 +10155,7 @@ impl InferenceService {
                     "prompt tokenization produced no tokens".to_string()
                 );
             }
-            if let Err(error) = self.generation_gate(mode, Some(tokens.len()), &sampling) {
+            if let Err(error) = self.generation_gate_static(mode, Some(tokens.len()), &sampling) {
                 fail_predecode!(bounded_stop_for_service_error(&error), error.to_string());
             }
             if let Some(limit) = request.max_prompt_tokens {
@@ -9950,7 +10183,7 @@ impl InferenceService {
                     );
                 }
             }
-            if let Err(error) = self.generation_gate(mode, Some(tokens.len()), &sampling) {
+            if let Err(error) = self.generation_gate_static(mode, Some(tokens.len()), &sampling) {
                 fail_predecode!(bounded_stop_for_service_error(&error), error.to_string());
             }
             let vocab_size = self
@@ -10077,13 +10310,11 @@ impl InferenceService {
                     report.stop_detail = Some(message);
                     report.state_after = self.state;
                     report.context_disposition = GenerationContextDisposition::ReusableAfterKvClear;
-                    report
-                        .resource_observations
-                        .push(capture_generation_resource_observation(
-                            "after_stop",
-                            &mapping_paths,
-                            None,
-                        ));
+                    report.resource_observations.push(if full_mapping_boundary {
+                        capture_generation_resource_observation("after_stop", &mapping_paths, None)
+                    } else {
+                        capture_generation_guard_boundary_observation("after_stop")
+                    });
                     update_bounded_peaks(&mut report);
                     return report;
                 }
@@ -10111,13 +10342,15 @@ impl InferenceService {
                             report.state_after = self.state;
                             report.context_disposition =
                                 GenerationContextDisposition::ReusableAfterKvClear;
-                            report.resource_observations.push(
+                            report.resource_observations.push(if full_mapping_boundary {
                                 capture_generation_resource_observation(
                                     "after_stop",
                                     &mapping_paths,
                                     None,
-                                ),
-                            );
+                                )
+                            } else {
+                                capture_generation_guard_boundary_observation("after_stop")
+                            });
                             update_bounded_peaks(&mut report);
                             return report;
                         }
@@ -10209,13 +10442,11 @@ impl InferenceService {
                         provider_safety.summary()
                     ));
                 }
-                report
-                    .resource_observations
-                    .push(capture_generation_resource_observation(
-                        "after_stop",
-                        &mapping_paths,
-                        None,
-                    ));
+                report.resource_observations.push(if full_mapping_boundary {
+                    capture_generation_resource_observation("after_stop", &mapping_paths, None)
+                } else {
+                    capture_generation_guard_boundary_observation("after_stop")
+                });
                 report.emissions = emissions.clone();
                 report.emission_summary = summarize_generation_emissions(
                     &emissions,
@@ -10246,13 +10477,11 @@ impl InferenceService {
                 report.partial_text = Some(text.clone());
                 report.state_after = self.state;
                 report.context_disposition = GenerationContextDisposition::ReusableAfterKvClear;
-                report
-                    .resource_observations
-                    .push(capture_generation_resource_observation(
-                        "after_stop",
-                        &mapping_paths,
-                        None,
-                    ));
+                report.resource_observations.push(if full_mapping_boundary {
+                    capture_generation_resource_observation("after_stop", &mapping_paths, None)
+                } else {
+                    capture_generation_guard_boundary_observation("after_stop")
+                });
                 report.emissions = emissions.clone();
                 report.emission_summary = summarize_generation_emissions(
                     &emissions,
@@ -10815,13 +11044,11 @@ impl InferenceService {
             &sink_accepted_text,
             token_ids.len() as u32,
         );
-        report
-            .resource_observations
-            .push(capture_generation_resource_observation(
-                "after_completion",
-                &mapping_paths,
-                None,
-            ));
+        report.resource_observations.push(if full_mapping_boundary {
+            capture_generation_resource_observation("after_completion", &mapping_paths, None)
+        } else {
+            capture_generation_guard_boundary_observation("after_completion")
+        });
         update_bounded_peaks(&mut report);
         report
     }
@@ -10986,7 +11213,7 @@ impl InferenceService {
                 actual: self.state,
             });
         }
-        self.generation_gate(n3_mode, Some(prompt_tokens.len()), options)?;
+        self.generation_gate_static(n3_mode, Some(prompt_tokens.len()), options)?;
         if cancel.load(Ordering::Relaxed) {
             return Err(ServiceError::Cancelled);
         }
@@ -13271,6 +13498,19 @@ mod tests {
         assert!(!pipeline.cache.telemetry_available);
         assert!(pipeline.cache.unavailable_reason.is_some());
         assert!(!pipeline.transfers.provider_async_available);
+        assert_eq!(pipeline.cache.active_windows, None);
+        assert_eq!(pipeline.cache.observed_capacity_utilization_bps, None);
+        assert_eq!(
+            pipeline.transfers.staged_layers.pending_transfer_progress,
+            None
+        );
+        assert_eq!(
+            pipeline
+                .transfers
+                .staged_layers
+                .provider_transfer_overlap_supported,
+            None
+        );
         assert!(pipeline.provider_safety_ok);
         assert!(pipeline
             .residency

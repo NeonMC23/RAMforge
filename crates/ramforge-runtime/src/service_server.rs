@@ -386,6 +386,7 @@ pub fn serve_stdio(mut service: InferenceService) -> Result<(), ServiceServerErr
             }
             "generate" => {
                 cancel.store(false, Ordering::Relaxed);
+                let request_started = std::time::Instant::now();
                 let mut sink_error = None;
                 let result = if let Some(prompt_tokens) = request.prompt_tokens {
                     if !request.prompt.is_empty() {
@@ -458,6 +459,7 @@ pub fn serve_stdio(mut service: InferenceService) -> Result<(), ServiceServerErr
                             "effective_ubatch_tokens": report.effective_ubatch_tokens,
                             "effective_threads": report.effective_threads,
                             "effective_sequence_max": report.effective_sequence_max,
+                            "request_elapsed_ns": request_started.elapsed().as_nanos() as u64,
                         }),
                     )?,
                     Err(ServiceError::Cancelled) => write_event(

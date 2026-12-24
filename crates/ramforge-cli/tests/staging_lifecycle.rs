@@ -936,3 +936,163 @@ fn hybrid_plan_combines_static_offload_with_cpu_layer_staging() {
     let error = duplicate.create_session().expect_err("duplicate staging");
     assert!(error.to_string().contains("already offloaded"));
 }
+
+#[test]
+#[ignore = "requires FORGE_TEST_MODEL, a CUDA build, and a physical GPU"]
+fn pipeline_residency_reports_pending_standby_progress_without_overlap_claim() {
+    let _guard = env_lock();
+    let Some(path) = fixture() else {
+        eprintln!("SKIP: FORGE_TEST_MODEL not set");
+        return;
+    };
+    let plan = plan_for(&path);
+    let mut service = InferenceService::new(plan)
+        .expect("service")
+        .with_host_staging(
+            ramforge_runtime::HostStagingMode::Direct,
+            ramforge_runtime::ReadBatching::Coalesced,
+            32 * 1024 * 1024,
+        )
+        .with_staging_pool_limit(20 * 1024 * 1024)
+        .with_staging_standby_limit(20 * 1024 * 1024)
+        .with_staging_request(StagingRequest {
+            layers: vec![0, 1],
+            budget_bytes: Some(20 * 1024 * 1024),
+            auto: false,
+            safety_margin_bytes: DEFAULT_STAGING_SAFETY_MARGIN_BYTES,
+        });
+    service.load().expect("load");
+    service.create_session().expect("session");
+    assert!(!generate(&mut service).is_empty());
+    let initial_pipeline = service.status().hybrid_pipeline;
+    assert!(initial_pipeline.residency.entries.iter().any(|entry| {
+        entry.unit_id == "staged_layer:0"
+            && entry.state == ramforge_runtime::PipelineResidencyState::ResidentDevice
+            && entry.verification
+                == ramforge_runtime::PipelineResidencyVerification::VerifiedNativeReadback
+            && entry.bytes.is_some_and(|bytes| bytes > 0)
+    }));
+    assert!(initial_pipeline.residency.entries.iter().any(|entry| {
+        entry.unit_id == "staged_layer:1"
+            && entry.state == ramforge_runtime::PipelineResidencyState::ResidentDevice
+    }));
+
+    let prepared = service
+        .prepare_staged_pipeline(StagingRequest {
+            layers: vec![1, 2],
+            budget_bytes: Some(20 * 1024 * 1024),
+            auto: false,
+            safety_margin_bytes: DEFAULT_STAGING_SAFETY_MARGIN_BYTES,
+        })
+        .expect("prepare pipeline");
+    assert!(prepared.pipeline);
+    let prepared_pipeline = service.status().hybrid_pipeline;
+    let staged_summary = &prepared_pipeline.transfers.staged_layers;
+    assert!(staged_summary.active_pending_pipeline);
+    assert_eq!(
+        staged_summary.provider_transfer_overlap_supported,
+        Some(false)
+    );
+    let progress = staged_summary
+        .pending_transfer_progress
+        .as_deref()
+        .expect("pending transfer progress observation");
+    assert!(
+        progress.starts_with("device_transfer_")
+            || progress == "prepared_without_submitted_transfer",
+        "unexpected pending transfer progress: {progress}"
+    );
+    let pending_entry = prepared_pipeline
+        .residency
+        .entries
+        .iter()
+        .find(|entry| entry.unit_id == "staged_layer_pending")
+        .expect("pending staged residency entry");
+    assert!(
+        matches!(
+            pending_entry.state,
+            ramforge_runtime::PipelineResidencyState::Transferring
+                | ramforge_runtime::PipelineResidencyState::PendingCommit
+        ),
+        "unexpected pending state: {:?}",
+        pending_entry.state
+    );
+    assert_eq!(
+        pending_entry.verification,
+        ramforge_runtime::PipelineResidencyVerification::VerifiedNativeReadback
+    );
+    assert!(pending_entry.bytes.is_some_and(|bytes| bytes > 0));
+    let lifecycle = prepared_pipeline
+        .transfers
+        .staged_layers
+        .lifecycle
+        .as_ref()
+        .expect("staging lifecycle");
+    assert_eq!(lifecycle.pending_layer_ids, vec![1, 2]);
+    assert!(lifecycle.pending_layers >= 2);
+    assert!(lifecycle.pending_bytes > 0);
+
+    assert!(!generate(&mut service).is_empty());
+    let commit = service.commit_staged_pipeline().expect("commit pipeline");
+    assert_eq!(commit.layers, vec![1, 2]);
+    let committed_pipeline = service.status().hybrid_pipeline;
+    assert!(
+        !committed_pipeline
+            .transfers
+            .staged_layers
+            .active_pending_pipeline
+    );
+    assert!(committed_pipeline
+        .residency
+        .entries
+        .iter()
+        .all(|entry| entry.unit_id != "staged_layer_pending"));
+    assert!(committed_pipeline.residency.entries.iter().any(|entry| {
+        entry.unit_id == "staged_layer:2"
+            && entry.state == ramforge_runtime::PipelineResidencyState::ResidentDevice
+            && entry.bytes.is_some_and(|bytes| bytes > 0)
+    }));
+    let lifecycle = committed_pipeline
+        .transfers
+        .staged_layers
+        .lifecycle
+        .as_ref()
+        .expect("committed lifecycle");
+    assert_eq!(lifecycle.pending_layers, 0);
+    assert!(lifecycle.pending_layer_ids.is_empty());
+    assert!(lifecycle.standby_layers > 0);
+    assert!(!lifecycle.standby_layer_ids.is_empty());
+    assert!(committed_pipeline.residency.entries.iter().any(|entry| {
+        entry.unit_id == "staged_layer_standby"
+            && entry.state == ramforge_runtime::PipelineResidencyState::Available
+            && entry.bytes.is_some_and(|bytes| bytes > 0)
+    }));
+
+    // The retired layers are reusable from native standby: the next prepare
+    // should promote rather than read them again, and the pending observation
+    // must remain honest (prepared without a submitted device transfer).
+    let reused = service
+        .prepare_staged_pipeline(StagingRequest {
+            layers: vec![0, 1],
+            budget_bytes: Some(20 * 1024 * 1024),
+            auto: false,
+            safety_margin_bytes: DEFAULT_STAGING_SAFETY_MARGIN_BYTES,
+        })
+        .expect("prepare standby reuse");
+    assert_eq!(reused.host_staging.expect("host report").bytes_read, 0);
+    assert!(!reused.standby_reused_layers.is_empty());
+    let reused_pipeline = service.status().hybrid_pipeline;
+    assert_eq!(
+        reused_pipeline
+            .transfers
+            .staged_layers
+            .pending_transfer_progress
+            .as_deref(),
+        Some("prepared_without_submitted_transfer")
+    );
+    service
+        .abort_staged_pipeline()
+        .expect("abort prepared standby");
+    assert!(!generate(&mut service).is_empty());
+    service.unload();
+}

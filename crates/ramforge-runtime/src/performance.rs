@@ -74,6 +74,15 @@ pub struct GenerationTimingBreakdown {
     pub token_io_observation_ns: u64,
     #[serde(default)]
     pub total_request_ns: u64,
+    /// Pre-decode request setup/validation/preflight time measured inside the
+    /// bounded wrapper (includes the single live provider-safety preflight and
+    /// baseline resource capture; subset of `total_request_ns`).
+    #[serde(default)]
+    pub preflight_ns: u64,
+    /// Time spent in RAMforge hybrid-pipeline request begin/finish bookkeeping
+    /// and bounded event accounting (subset of `total_request_ns`).
+    #[serde(default)]
+    pub hybrid_pipeline_ns: u64,
 }
 
 impl GenerationTimingBreakdown {
@@ -120,11 +129,13 @@ impl GenerationTimingBreakdown {
 
     /// RAMforge-side stages measured separately from provider calls.
     pub fn ramforge_observed_stage_ns(&self) -> u64 {
-        self.prompt_tokenization_ns
+        self.preflight_ns
+            .saturating_add(self.prompt_tokenization_ns)
             .saturating_add(self.sampling_ns)
             .saturating_add(self.tokenizer_decode_ns)
             .saturating_add(self.sink_ns)
             .saturating_add(self.observation_overhead_ns())
+            .saturating_add(self.hybrid_pipeline_ns)
     }
 
     /// Residual inside the request wrapper after provider decode/sync calls
@@ -177,6 +188,51 @@ impl GenerationTimingBreakdown {
             .token_io_observation_ns
             .saturating_add(other.token_io_observation_ns);
         self.total_request_ns = self.total_request_ns.saturating_add(other.total_request_ns);
+        self.preflight_ns = self.preflight_ns.saturating_add(other.preflight_ns);
+        self.hybrid_pipeline_ns = self
+            .hybrid_pipeline_ns
+            .saturating_add(other.hybrid_pipeline_ns);
+    }
+}
+
+/// Deterministic nearest-rank latency distribution over bounded/complete
+/// request samples. Missing samples remain `None` rather than zero.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct LatencyDistributionSummary {
+    pub samples: u64,
+    pub min_ns: Option<u64>,
+    pub p50_ns: Option<u64>,
+    pub p90_ns: Option<u64>,
+    pub p95_ns: Option<u64>,
+    pub p99_ns: Option<u64>,
+    pub max_ns: Option<u64>,
+    pub mean_ns: Option<f64>,
+}
+
+impl LatencyDistributionSummary {
+    pub fn from_samples(mut samples: Vec<u64>) -> Self {
+        if samples.is_empty() {
+            return Self::default();
+        }
+        samples.sort_unstable();
+        let len = samples.len();
+        let total: u128 = samples.iter().map(|sample| u128::from(*sample)).sum();
+        let rank = |percentile: usize| -> u64 {
+            let index = (len.saturating_mul(percentile))
+                .div_ceil(100)
+                .saturating_sub(1);
+            samples[index.min(len - 1)]
+        };
+        Self {
+            samples: len as u64,
+            min_ns: samples.first().copied(),
+            p50_ns: Some(rank(50)),
+            p90_ns: Some(rank(90)),
+            p95_ns: Some(rank(95)),
+            p99_ns: Some(rank(99)),
+            max_ns: samples.last().copied(),
+            mean_ns: Some(total as f64 / len as f64),
+        }
     }
 }
 
@@ -328,6 +384,14 @@ pub struct SessionPerformanceSummary {
     pub generation_tokens_per_second: Option<f64>,
     #[serde(default)]
     pub provider_timing: ProviderTimingObservation,
+    #[serde(default)]
+    pub request_total_latency: LatencyDistributionSummary,
+    #[serde(default)]
+    pub time_to_first_token_latency: LatencyDistributionSummary,
+    #[serde(default)]
+    pub decode_latency: LatencyDistributionSummary,
+    #[serde(default)]
+    pub generation_latency: LatencyDistributionSummary,
 }
 
 impl Default for SessionPerformanceSummary {
@@ -352,6 +416,10 @@ impl Default for SessionPerformanceSummary {
             performance_observation_requests: 0,
             generation_tokens_per_second: None,
             provider_timing: ProviderTimingObservation::default(),
+            request_total_latency: LatencyDistributionSummary::default(),
+            time_to_first_token_latency: LatencyDistributionSummary::default(),
+            decode_latency: LatencyDistributionSummary::default(),
+            generation_latency: LatencyDistributionSummary::default(),
         }
     }
 }
@@ -574,6 +642,24 @@ mod tests {
     }
 
     #[test]
+    fn latency_distribution_uses_nearest_rank_and_preserves_absence() {
+        let empty = LatencyDistributionSummary::from_samples(Vec::new());
+        assert_eq!(empty.samples, 0);
+        assert_eq!(empty.p50_ns, None);
+        assert_eq!(empty.mean_ns, None);
+        let summary =
+            LatencyDistributionSummary::from_samples(vec![100, 10, 40, 30, 20, 90, 80, 70, 60, 50]);
+        assert_eq!(summary.samples, 10);
+        assert_eq!(summary.min_ns, Some(10));
+        assert_eq!(summary.p50_ns, Some(50));
+        assert_eq!(summary.p90_ns, Some(90));
+        assert_eq!(summary.p95_ns, Some(100));
+        assert_eq!(summary.p99_ns, Some(100));
+        assert_eq!(summary.max_ns, Some(100));
+        assert_eq!(summary.mean_ns, Some(55.0));
+    }
+
+    #[test]
     fn timing_breakdown_reports_observation_share_and_merges() {
         let mut timing = GenerationTimingBreakdown {
             prompt_tokenization_ns: 100,
@@ -591,6 +677,8 @@ mod tests {
             decode_resource_observation_ns: 1_500,
             token_io_observation_ns: 500,
             total_request_ns: 35_000,
+            preflight_ns: 0,
+            hybrid_pipeline_ns: 0,
         };
         assert_eq!(timing.observation_overhead_ns(), 3_500);
         assert_eq!(timing.total_native_decode_ns(), 30_000);

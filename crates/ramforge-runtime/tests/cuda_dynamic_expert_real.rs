@@ -15,8 +15,8 @@ use ramforge_runtime::{
     ExecutionConfig, ExpertCacheConfig, FlashAttentionMode, ForgeCoreContextOptions,
     ForgeCoreModel, ForgeCoreModelOptions, ForgeCoreSession, GenerationOptions,
     HybridPipelineCoordinator, HybridPipelineStage, InferenceService, MachineProfileConfig,
-    ModelRequirementConfig, PipelineResidencyBackend, PrefetchConfig, R12GpuRuntime, RuntimePlan,
-    RuntimeProfileKind, SharedMemoryBudget, WeightStreamingConfig,
+    ModelRequirementConfig, PipelineResidencyBackend, PrefetchConfig, ProviderExpertTransferPolicy,
+    R12GpuRuntime, RuntimePlan, RuntimeProfileKind, SharedMemoryBudget, WeightStreamingConfig,
 };
 use serde::Serialize;
 
@@ -947,5 +947,101 @@ fn cuda_dynamic_expert_service_integration_tiny_qwen2moe() {
             "host_budget_used_after_close": host_budget.snapshot().expect("host budget").used_bytes,
         }))
         .expect("serialize service evidence")
+    );
+}
+
+#[test]
+#[ignore = "requires FORGE_TINY_QWEN2MOE=<tiny-qwen2moe GGUF>, CUDA R12.3/0013 native build and RTX 3050"]
+fn cuda_dynamic_expert_tiny_qwen2moe_provider_async_progress_drain() {
+    let Some(path) = std::env::var_os("FORGE_TINY_QWEN2MOE").map(PathBuf::from) else {
+        eprintln!("SKIP: FORGE_TINY_QWEN2MOE not set");
+        return;
+    };
+    if !path.is_file() {
+        eprintln!("SKIP: FORGE_TINY_QWEN2MOE fixture missing");
+        return;
+    }
+    forge_core::model::set_log_quiet(true);
+    let runtime = R12GpuRuntime::open(Some("cuda:0")).expect("R12 GPU runtime");
+    let gpu_model = load_gpu_model(&path, &runtime);
+    let host_budget = Arc::new(SharedMemoryBudget::new(64 * 1024 * 1024).expect("host budget"));
+    let device_budget = Arc::new(
+        DeviceMemoryBudget::new(
+            format!(
+                "cuda:{} {}",
+                runtime.device().ordinal,
+                runtime.device().name
+            ),
+            64 * 1024 * 1024,
+            0,
+        )
+        .expect("device budget"),
+    );
+    let bridge = new_bridge(
+        &path,
+        &runtime,
+        Arc::clone(&host_budget),
+        Arc::clone(&device_budget),
+    )
+    .with_provider_async_transfers(ProviderExpertTransferPolicy {
+        max_pending_jobs: 2,
+        max_staging_bytes: 64 * 1024 * 1024,
+    })
+    .expect("enable provider async expert transfers");
+    let pipeline = Arc::new(HybridPipelineCoordinator::new());
+    bridge.set_pipeline_coordinator(Some(Arc::clone(&pipeline)));
+    let mut session = new_session(&gpu_model, &bridge);
+    let prompt = decode_at(&mut session, &PROMPT_TOKENS, 0);
+    let next = decode_at(&mut session, &[3], 2);
+    assert!(!prompt.is_empty() && !next.is_empty());
+    assert_zero_native_and_budget_residue(&session, &bridge, "async progress drain");
+    drop(session);
+    let stats = bridge.stats();
+    assert!(stats.provider_async_transfers_enabled);
+    assert!(stats.provider_async_submitted_jobs > 0);
+    assert_eq!(
+        stats.provider_async_completed_jobs,
+        stats.provider_async_submitted_jobs
+    );
+    assert_eq!(stats.provider_async_failed_jobs, 0);
+    assert_eq!(stats.provider_async_publication_failures, 0);
+    assert_eq!(stats.provider_async_staging_bytes_outstanding, 0);
+    assert_eq!(
+        stats.provider_async_submitted_jobs.saturating_sub(
+            stats
+                .provider_async_completed_jobs
+                .saturating_add(stats.provider_async_failed_jobs)
+        ),
+        0,
+        "all provider async jobs must be retired with completion proof"
+    );
+    assert!(stats.provider_async_max_pending_observed <= 2);
+    assert!(stats.provider_async_progress_polls > 0);
+    assert!(
+        stats
+            .provider_async_reaped_completed_jobs
+            .saturating_add(stats.provider_async_blocking_drains)
+            > 0
+    );
+    let snapshot = bridge.snapshot().expect("bridge snapshot");
+    assert_eq!(snapshot.stats.active_windows, 0);
+    let close = bridge.close().expect("close bridge");
+    assert_eq!(close.active_windows_cancelled, 0);
+    assert_eq!(host_budget.snapshot().expect("host budget").used_bytes, 0);
+    assert_eq!(
+        device_budget.snapshot().expect("device budget").used_bytes,
+        0
+    );
+    eprintln!(
+        "{}",
+        serde_json::json!({
+            "label": "provider-async-progress-drain",
+            "submitted_jobs": stats.provider_async_submitted_jobs,
+            "completed_jobs": stats.provider_async_completed_jobs,
+            "progress_polls": stats.provider_async_progress_polls,
+            "reaped_completed_jobs": stats.provider_async_reaped_completed_jobs,
+            "blocking_drains": stats.provider_async_blocking_drains,
+            "max_pending_observed": stats.provider_async_max_pending_observed,
+        })
     );
 }

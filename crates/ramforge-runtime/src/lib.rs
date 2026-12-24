@@ -152,13 +152,14 @@ pub mod tokenizer_contract;
 pub use tokenizer_contract::{ProviderStreamingDecoder, TokenizerContract, TokenizerContractError};
 pub use performance::{
     ExecutionConfigurationSummary, GenerationPerformanceSummary, GenerationTimingBreakdown,
-    LatencySummary, ObservationProfile, ProviderTimingObservation, SessionPerformanceSummary,
-    PERFORMANCE_SCHEMA_VERSION,
+    LatencyDistributionSummary, LatencySummary, ObservationProfile, ProviderTimingObservation,
+    SessionPerformanceSummary, PERFORMANCE_SCHEMA_VERSION,
 };
 pub use execution_policy::{
     build_execution_policy_report, ExecutionPolicyReport, ExecutionStrategyDescriptor,
     ExecutionStrategyKind, ExecutionStrategyState, FallbackPolicy, HardwareObservationSummary,
-    PerformancePolicyFoundation, ProviderCapabilitySummary, StrategyAdmissionSummary,
+    PerformancePolicyFoundation, ProviderAsyncExpertSummary, ProviderCapabilitySummary,
+    StrategyAdmissionSummary,
     StrategyMemoryEnvelope, EXECUTION_POLICY_SCHEMA_VERSION,
 };
 pub use hybrid_pipeline::{
@@ -257,7 +258,7 @@ pub use crate::cuda_dynamic_expert::{
     CudaDynamicExpertEvidenceSnapshot, CudaDynamicExpertResourceReport, CudaDynamicExpertStats,
     CudaDynamicExpertWindowReport, CudaExpertFallbackObservationSnapshot,
     CudaExpertFallbackTensorSnapshot, CUDA_DYNAMIC_EXPERT_SCHEMA_VERSION,
-    CudaDynamicExpertResidualState,
+    CudaDynamicExpertResidualState, ProviderExpertTransferPolicy,
 };
 pub use crate::cuda_external_experts::{
     CudaAsyncExpertCancellationReport, CudaAsyncExpertTransferCancellationDisposition,

@@ -222,6 +222,12 @@ pub struct ProviderAsyncExpertSummary {
     pub provider_async_publication_failures: u64,
     pub provider_async_max_pending_jobs_limit: u64,
     pub provider_async_max_staging_bytes_limit: u64,
+    #[serde(default)]
+    pub provider_async_progress_polls: u64,
+    #[serde(default)]
+    pub provider_async_reaped_completed_jobs: u64,
+    #[serde(default)]
+    pub provider_async_blocking_drains: u64,
     pub device_bytes_outstanding: u64,
     pub device_bytes_peak: u64,
     pub host_staging_bytes_outstanding: u64,
@@ -961,6 +967,13 @@ pub(crate) fn build_provider_async_expert_summary(
             .unwrap_or(0),
         provider_async_max_staging_bytes_limit: stats
             .map(|s| s.provider_async_max_staging_bytes_limit)
+            .unwrap_or(0),
+        provider_async_progress_polls: stats.map(|s| s.provider_async_progress_polls).unwrap_or(0),
+        provider_async_reaped_completed_jobs: stats
+            .map(|s| s.provider_async_reaped_completed_jobs)
+            .unwrap_or(0),
+        provider_async_blocking_drains: stats
+            .map(|s| s.provider_async_blocking_drains)
             .unwrap_or(0),
         device_bytes_outstanding: stats.map(|s| s.device_bytes_outstanding).unwrap_or(0),
         device_bytes_peak: stats.map(|s| s.device_bytes_peak).unwrap_or(0),
