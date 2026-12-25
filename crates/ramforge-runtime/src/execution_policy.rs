@@ -1082,6 +1082,17 @@ fn build_placement_summary(
                 .to_string(),
         );
     }
+    if let Some(residency) = residency {
+        if !residency.moe_only_transformer_layers.is_empty() {
+            notes.push(format!(
+                "MoE-balanced placement: native device layers {:?} keep non-expert tensors on host while routed experts use the shared GPU MoE cache; host non-expert verification count={} bytes={} verified={:?}",
+                residency.moe_only_transformer_layers,
+                residency.moe_only_host_tensor_count,
+                residency.moe_only_host_tensor_bytes,
+                residency.moe_only_host_tensors_verified
+            ));
+        }
+    }
     let provider_async_experts = build_provider_async_expert_summary(service);
     ExecutionPlacementSummary {
         selection_mode: policy.map(|policy| policy.layer_selection_mode.label().to_string()),

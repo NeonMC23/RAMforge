@@ -66,9 +66,9 @@ use crate::gpu_admission::{
     GpuAdmissionState, GpuPagedKvAdmissionRequest,
 };
 use crate::gpu_execution::{
-    evaluate_gpu_execution_admission, host_resident_expert_patterns,
-    host_resident_expert_tensor_names, open_gpu_runtime_for_device, validate_gpu_execution_plan,
-    verify_host_resident_expert_residency, GpuDeviceMemoryObservation,
+    evaluate_gpu_execution_admission, host_moe_only_tensor_names, host_moe_only_tensor_patterns,
+    host_resident_expert_patterns, host_resident_expert_tensor_names, open_gpu_runtime_for_device,
+    validate_gpu_execution_plan, verify_host_resident_expert_residency, GpuDeviceMemoryObservation,
     GpuExecutionAdmissionDecision, GpuExecutionPolicy, GpuExecutionRejectionCode,
     GpuExecutionResidencyReport, GpuExpertResidencyStrategy,
 };
@@ -6990,6 +6990,7 @@ impl InferenceService {
         let mut gpu_runtime_for_bridge: Option<R12GpuRuntime> = None;
         let mut gpu_host_resident_patterns: Vec<String> = Vec::new();
         let mut gpu_host_resident_tensor_names: Vec<String> = Vec::new();
+        let mut gpu_moe_only_tensor_names: Vec<String> = Vec::new();
         if let Some(policy) = self.gpu_execution_policy.clone() {
             let plan_result = validate_gpu_execution_plan(&self.plan, Some(&policy));
             let mut device_memory = None;
@@ -7059,7 +7060,7 @@ impl InferenceService {
                 == GpuExpertResidencyStrategy::HostResidentMoeCache
                 && decision.host_resident_routed_layer_count > 0
             {
-                let build = (|| -> Result<(Vec<String>, Vec<String>), String> {
+                let build = (|| -> Result<(Vec<String>, Vec<String>, Vec<String>), String> {
                     let names = host_resident_expert_tensor_names(
                         &gguf,
                         &decision.offloaded_transformer_layers,
@@ -7070,7 +7071,7 @@ impl InferenceService {
                                 .to_string(),
                         );
                     }
-                    let patterns = host_resident_expert_patterns(
+                    let mut patterns = host_resident_expert_patterns(
                         &gguf,
                         &decision.offloaded_transformer_layers,
                     )?;
@@ -7080,12 +7081,27 @@ impl InferenceService {
                                 .to_string(),
                         );
                     }
-                    Ok((patterns, names))
+                    let moe_only_names =
+                        host_moe_only_tensor_names(&gguf, &decision.moe_only_transformer_layers)?;
+                    if !decision.moe_only_transformer_layers.is_empty() {
+                        let extra_patterns = host_moe_only_tensor_patterns(
+                            &gguf,
+                            &decision.moe_only_transformer_layers,
+                        )?;
+                        if !moe_only_names.is_empty() && extra_patterns.is_empty() {
+                            return Err(
+                                "MoE-only host tensor placement produced no patterns".to_string()
+                            );
+                        }
+                        patterns.extend(extra_patterns);
+                    }
+                    Ok((patterns, names, moe_only_names))
                 })();
                 match build {
-                    Ok((patterns, names)) => {
+                    Ok((patterns, names, moe_only_names)) => {
                         gpu_host_resident_patterns = patterns;
                         gpu_host_resident_tensor_names = names;
+                        gpu_moe_only_tensor_names = moe_only_names;
                     }
                     Err(detail) => {
                         let rejected = decision.with_rejection(
@@ -7415,13 +7431,20 @@ impl InferenceService {
                     }
                 }
                 let mut host_resident_failed = false;
-                let host_resident_experts = if decision.expert_residency_strategy
+                let verify_host_tensors = decision.expert_residency_strategy
                     == GpuExpertResidencyStrategy::HostResidentMoeCache
-                    && decision.host_resident_routed_layer_count > 0
-                {
-                    let storage = model
-                        .tensor_storage()
-                        .map_err(|error| ServiceError::Execution(error.to_string()))?;
+                    && (decision.host_resident_routed_layer_count > 0
+                        || !decision.moe_only_transformer_layers.is_empty());
+                let storage = if verify_host_tensors {
+                    Some(
+                        model
+                            .tensor_storage()
+                            .map_err(|error| ServiceError::Execution(error.to_string()))?,
+                    )
+                } else {
+                    None
+                };
+                let host_resident_experts = if decision.host_resident_routed_layer_count > 0 {
                     let routed_layers: Vec<u32> = decision
                         .offloaded_layers
                         .iter()
@@ -7431,7 +7454,7 @@ impl InferenceService {
                         .map(|layer| layer.layer)
                         .collect();
                     let report = verify_host_resident_expert_residency(
-                        &storage,
+                        storage.as_ref().expect("host tensor storage"),
                         &gpu_host_resident_tensor_names,
                         &routed_layers,
                     );
@@ -7446,6 +7469,28 @@ impl InferenceService {
                 } else {
                     None
                 };
+                let mut moe_only_host_tensor_count = 0u32;
+                let mut moe_only_host_tensor_bytes = 0u64;
+                let moe_only_host_tensors_verified =
+                    if decision.moe_only_transformer_layers.is_empty() {
+                        None
+                    } else {
+                        let report = verify_host_resident_expert_residency(
+                            storage.as_ref().expect("host tensor storage"),
+                            &gpu_moe_only_tensor_names,
+                            &decision.moe_only_transformer_layers,
+                        );
+                        moe_only_host_tensor_count = report.tensor_count;
+                        moe_only_host_tensor_bytes = report.tensor_bytes;
+                        if !report.verified {
+                            host_resident_failed = true;
+                            mismatches.push(format!(
+                                "host-resident MoE-only tensor verification failed: {}",
+                                report.detail.join("; ")
+                            ));
+                        }
+                        Some(report.verified)
+                    };
                 let model_breakdown = model
                     .memory_breakdown()
                     .map_err(|error| ServiceError::Execution(error.to_string()))?;
@@ -7507,6 +7552,10 @@ impl InferenceService {
                     native_moe_cache_configured_bytes: decision.projected_moe_cache_bytes,
                     host_resident_routed_expert_bytes: decision.host_resident_routed_expert_bytes,
                     host_resident_experts: host_resident_experts.clone(),
+                    moe_only_transformer_layers: decision.moe_only_transformer_layers.clone(),
+                    moe_only_host_tensor_count,
+                    moe_only_host_tensor_bytes,
+                    moe_only_host_tensors_verified,
                     dynamic_expert_stats: None,
                     detail: vec![
                         "post-load native buffer observation; context/compute buffers and host-pinned allowances are verified again after context creation"
@@ -7527,6 +7576,15 @@ impl InferenceService {
                 };
                 if let Some(report) = host_resident_experts.as_ref() {
                     residency.detail.extend(report.detail.iter().cloned());
+                }
+                if !decision.moe_only_transformer_layers.is_empty() {
+                    residency.detail.push(format!(
+                        "MoE-only device layers {:?}: host-resident non-expert tensor verification count={} bytes={} verified={:?}",
+                        decision.moe_only_transformer_layers,
+                        moe_only_host_tensor_count,
+                        moe_only_host_tensor_bytes,
+                        moe_only_host_tensors_verified
+                    ));
                 }
                 if !mismatches.is_empty() {
                     let detail = mismatches.join("; ");
@@ -8197,6 +8255,10 @@ impl InferenceService {
                         host_resident_routed_expert_bytes: decision
                             .host_resident_routed_expert_bytes,
                         host_resident_experts: None,
+                        moe_only_transformer_layers: decision.moe_only_transformer_layers.clone(),
+                        moe_only_host_tensor_count: 0,
+                        moe_only_host_tensor_bytes: 0,
+                        moe_only_host_tensors_verified: None,
                         dynamic_expert_stats: None,
                         detail: Vec::new(),
                         sampled_at_unix_ms: None,

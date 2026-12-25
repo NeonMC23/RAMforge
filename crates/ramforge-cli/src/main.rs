@@ -3893,19 +3893,24 @@ enum Commands {
         gpu_expert_strategy: Option<String>,
 
         /// Native device MoE cache budget in MiB for host-resident-moe-cache
-        /// (default: automatic minimum for the largest admitted device placement;
-        /// pass a value to pin an explicit budget).
+        /// (default: automatic minimum or auto-balanced decode working-set for
+        /// the largest admitted device placement; pass a value to pin an
+        /// explicit budget).
         #[arg(long, value_name = "MIB")]
         gpu_moe_cache_mib: Option<u64>,
 
         /// Explicitly auto-size the host-resident MoE cache budget from routed
         /// expert geometry and batch/ubatch slots (the default when no explicit
-        /// --gpu-moe-cache-mib is supplied).
+        /// --gpu-moe-cache-mib is supplied). With --gpu-auto-layers, partial
+        /// placements may keep non-expert tensors of lower device layers on
+        /// host to retain a decode working-set MoE cache.
         #[arg(long)]
         gpu_moe_cache_auto: bool,
 
-        /// Select the largest GPU layer count that fits observed free device
-        /// memory and the GPU/MoE policy, then execute with it.
+        /// Select the largest GPU/MoE placement that fits observed free device
+        /// memory and policy, then execute with it; partial host-resident MoE
+        /// placements may balance full GPU layers with a decode working-set
+        /// native MoE cache.
         #[arg(long)]
         gpu_auto_layers: bool,
     },
@@ -7064,6 +7069,14 @@ fn run_service_stdio(
             selection.admission.device_free_bytes.unwrap_or(0),
             selection.admission.is_admitted()
         );
+        if selection.admission.moe_cache_retention_target {
+            eprintln!(
+                "GPU auto placement: MoE-balanced cache target={} admission={} moe_only_device_layers={:?}",
+                selection.admission.moe_cache_retention_target,
+                selection.admission.projected_moe_cache_bytes,
+                selection.admission.moe_only_transformer_layers
+            );
+        }
     }
     let plan = if bounded_cpu {
         RuntimePlan::resolve_bounded_cpu(

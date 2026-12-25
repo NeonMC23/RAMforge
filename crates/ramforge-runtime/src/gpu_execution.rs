@@ -163,10 +163,11 @@ pub struct GpuExecutionPolicy {
     pub moe_cache_bytes: u64,
     /// Opt-in automatic MoE cache budget sizing for `HostResidentMoeCache`.
     /// Admission uses the minimum geometry-derived shared-slot floor for
-    /// partial device placement so `--gpu-auto-layers` can maximize
-    /// device-resident layers without relaxing any floor or memory check,
-    /// while full device placement retains the conservative routed-layer and
-    /// batch-slot floor for cross-layer cache retention.
+    /// partial device placement, and with `layer_selection_mode=Auto` may
+    /// balance full GPU layers against a one-token routed-expert working-set
+    /// cache by keeping lower device layers' non-expert tensors on host while
+    /// their routed experts use the native MoE cache. Full device placement
+    /// retains the conservative routed-layer and batch-slot floor.
     #[serde(default)]
     pub moe_cache_bytes_auto: bool,
     /// Share (`0.0..=1.0`) of native MoE cache misses computed on CPU instead
@@ -330,6 +331,10 @@ pub struct GpuOffloadedLayerAccount {
     pub routed_expert_tensor_count: u32,
     pub routed_expert_bytes: u64,
     pub routed_expert_aligned_bytes: u64,
+    /// True when this native device layer keeps all non-expert tensors on the
+    /// host so only its routed experts use the GPU MoE cache.
+    #[serde(default)]
+    pub moe_only: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -342,6 +347,9 @@ pub struct GpuOffloadProjection {
     pub offloaded_routed_expert_bytes: u64,
     pub offloaded_routed_expert_aligned_bytes: u64,
     pub offloaded_layers: Vec<GpuOffloadedLayerAccount>,
+    /// Native device layers whose non-expert tensors remain on the host.
+    #[serde(default)]
+    pub moe_only_transformer_layers: Vec<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -449,8 +457,15 @@ pub struct GpuExecutionAdmissionDecision {
     /// and batch requirements rather than copying `policy.moe_cache_bytes`.
     #[serde(default)]
     pub moe_cache_bytes_auto: bool,
+    /// True when automatic admission selected a decode working-set cache
+    /// target (balancing full GPU layers against cached routed experts).
+    #[serde(default)]
+    pub moe_cache_retention_target: bool,
     #[serde(default)]
     pub moe_cache_cpu_share: f32,
+    /// Native device layers whose non-expert tensors remain on the host.
+    #[serde(default)]
+    pub moe_only_transformer_layers: Vec<u32>,
     pub offloaded_layers: Vec<GpuOffloadedLayerAccount>,
     pub outcome: String,
     pub rejection: Option<GpuExecutionRejection>,
@@ -518,6 +533,14 @@ pub struct GpuExecutionResidencyReport {
     pub host_resident_routed_expert_bytes: u64,
     #[serde(default)]
     pub host_resident_experts: Option<GpuHostResidentExpertResidencyReport>,
+    #[serde(default)]
+    pub moe_only_transformer_layers: Vec<u32>,
+    #[serde(default)]
+    pub moe_only_host_tensor_count: u32,
+    #[serde(default)]
+    pub moe_only_host_tensor_bytes: u64,
+    #[serde(default)]
+    pub moe_only_host_tensors_verified: Option<bool>,
     pub dynamic_expert_stats: Option<serde_json::Value>,
     pub detail: Vec<String>,
     pub sampled_at_unix_ms: Option<u64>,
@@ -763,6 +786,18 @@ pub fn project_gpu_offload(
     geometry: &GpuModelGeometry,
     requested_gpu_layers: u32,
 ) -> Result<GpuOffloadProjection, String> {
+    project_gpu_offload_with_moe_only(geometry, requested_gpu_layers, &[])
+}
+
+/// Project a device split where `moe_only_transformer_layers` are assigned to
+/// the native device suffix (so their routed experts use the native GPU MoE
+/// cache and their state follows the native device assignment) while their
+/// non-expert tensors remain host-file-backed.
+pub fn project_gpu_offload_with_moe_only(
+    geometry: &GpuModelGeometry,
+    requested_gpu_layers: u32,
+    moe_only_transformer_layers: &[u32],
+) -> Result<GpuOffloadProjection, String> {
     let total_layers = geometry.transformer_layers.saturating_add(1);
     if requested_gpu_layers == 0 || requested_gpu_layers > total_layers {
         return Err(format!(
@@ -776,18 +811,42 @@ pub fn project_gpu_offload(
     } else {
         Vec::new()
     };
+    let moe_only_set: BTreeSet<u32> = moe_only_transformer_layers.iter().copied().collect();
+    for layer in &moe_only_set {
+        if !offloaded_transformer_layers.contains(layer) {
+            return Err(format!(
+                "moe-only layer {layer} is not part of the offloaded transformer layers {:?}",
+                offloaded_transformer_layers
+            ));
+        }
+    }
     let output_layer_on_gpu = true;
     let mut offloaded_layers = Vec::new();
     let mut model_bytes = 0u64;
     let mut routed_bytes = 0u64;
     let mut routed_aligned_bytes = 0u64;
+    let mut resolved_moe_only = Vec::new();
     for layer_index in &offloaded_transformer_layers {
         let layer = geometry
             .layers
             .iter()
             .find(|layer| layer.layer == *layer_index)
             .ok_or_else(|| format!("layer {layer_index} missing from model geometry"))?;
-        let admitted = layer.aligned_bytes.saturating_add(GPU_LAYER_OVERHEAD_BYTES);
+        let moe_only = moe_only_set.contains(layer_index);
+        if moe_only {
+            resolved_moe_only.push(*layer_index);
+        }
+        // Routed-expert bytes are subtracted after projection as host-resident
+        // expert bytes. For a MoE-only layer only routed-expert aligned bytes
+        // and the conservative per-layer overhead remain in the projected
+        // device model; its non-expert tensors stay host-file-backed.
+        let admitted = if moe_only {
+            layer
+                .routed_expert_aligned_bytes
+                .saturating_add(GPU_LAYER_OVERHEAD_BYTES)
+        } else {
+            layer.aligned_bytes.saturating_add(GPU_LAYER_OVERHEAD_BYTES)
+        };
         model_bytes = model_bytes.saturating_add(admitted);
         routed_bytes = routed_bytes.saturating_add(layer.routed_expert_bytes);
         routed_aligned_bytes =
@@ -801,6 +860,7 @@ pub fn project_gpu_offload(
             routed_expert_tensor_count: layer.routed_expert_tensor_count,
             routed_expert_bytes: layer.routed_expert_bytes,
             routed_expert_aligned_bytes: layer.routed_expert_aligned_bytes,
+            moe_only,
         });
     }
     if output_layer_on_gpu {
@@ -817,6 +877,7 @@ pub fn project_gpu_offload(
             routed_expert_tensor_count: 0,
             routed_expert_bytes: 0,
             routed_expert_aligned_bytes: 0,
+            moe_only: false,
         });
     }
     Ok(GpuOffloadProjection {
@@ -828,6 +889,7 @@ pub fn project_gpu_offload(
         offloaded_routed_expert_bytes: routed_bytes,
         offloaded_routed_expert_aligned_bytes: routed_aligned_bytes,
         offloaded_layers,
+        moe_only_transformer_layers: resolved_moe_only,
     })
 }
 
@@ -886,15 +948,9 @@ pub fn host_resident_expert_tensor_names(
     Ok(names)
 }
 
-/// Generic exact-name regex patterns for `tensor_buft_overrides` that keep
-/// routed expert tensors of the offloaded layers in host (CPU) memory.
-pub fn host_resident_expert_patterns(
-    model: &GgufModel,
-    offloaded_transformer_layers: &[u32],
-) -> Result<Vec<String>, String> {
-    let names = host_resident_expert_tensor_names(model, offloaded_transformer_layers)?;
+fn exact_tensor_name_patterns(names: &[String]) -> Vec<String> {
     if names.is_empty() {
-        return Ok(Vec::new());
+        return Vec::new();
     }
     let mut patterns = Vec::new();
     let mut chunk = Vec::new();
@@ -908,7 +964,7 @@ pub fn host_resident_expert_patterns(
         *chunk_len = 0;
     };
     for name in names {
-        let escaped = regex_escape_literal(&name);
+        let escaped = regex_escape_literal(name);
         if !chunk.is_empty() && chunk_len + escaped.len() + 1 > 3600 {
             flush(&mut patterns, &mut chunk, &mut chunk_len);
         }
@@ -916,7 +972,56 @@ pub fn host_resident_expert_patterns(
         chunk.push(escaped);
     }
     flush(&mut patterns, &mut chunk, &mut chunk_len);
-    Ok(patterns)
+    patterns
+}
+
+/// Generic exact-name regex patterns for `tensor_buft_overrides` that keep
+/// routed expert tensors of the offloaded layers in host (CPU) memory.
+pub fn host_resident_expert_patterns(
+    model: &GgufModel,
+    offloaded_transformer_layers: &[u32],
+) -> Result<Vec<String>, String> {
+    let names = host_resident_expert_tensor_names(model, offloaded_transformer_layers)?;
+    Ok(exact_tensor_name_patterns(&names))
+}
+
+/// Tensor names of non-expert host tensors belonging to MoE-only device
+/// layers. These layers stay assigned to the native device so their routed
+/// experts use the GPU MoE cache, while their non-expert tensors are kept in
+/// host file-backed memory through exact `tensor_buft_overrides`.
+pub fn host_moe_only_tensor_names(
+    model: &GgufModel,
+    moe_only_transformer_layers: &[u32],
+) -> Result<Vec<String>, String> {
+    if moe_only_transformer_layers.is_empty() {
+        return Ok(Vec::new());
+    }
+    let layer_set: BTreeSet<u32> = moe_only_transformer_layers.iter().copied().collect();
+    let mut names = Vec::new();
+    for tensor in &model.tensors {
+        if tensor.name.ends_with("_exps.weight") {
+            continue;
+        }
+        let Some(layer) = layer_from_tensor_name(&tensor.name) else {
+            continue;
+        };
+        if layer_set.contains(&layer) {
+            names.push(tensor.name.clone());
+        }
+    }
+    names.sort();
+    names.dedup();
+    Ok(names)
+}
+
+/// Exact-name regex patterns for the non-expert host tensors of MoE-only
+/// device layers.
+pub fn host_moe_only_tensor_patterns(
+    model: &GgufModel,
+    moe_only_transformer_layers: &[u32],
+) -> Result<Vec<String>, String> {
+    let names = host_moe_only_tensor_names(model, moe_only_transformer_layers)?;
+    Ok(exact_tensor_name_patterns(&names))
 }
 
 /// Verify post-load native tensor storage proves the offloaded routed expert
@@ -1161,9 +1266,11 @@ fn rejected_decision(
         projected_moe_cache_bytes: 0,
         moe_cache_required_bytes: 0,
         moe_cache_bytes_auto: policy.is_some_and(|policy| policy.moe_cache_bytes_auto),
+        moe_cache_retention_target: false,
         moe_cache_cpu_share: policy
             .map(|policy| policy.moe_cache_cpu_share)
             .unwrap_or(0.0),
+        moe_only_transformer_layers: Vec::new(),
         offloaded_layers: Vec::new(),
         outcome: "rejected".to_string(),
         rejection: Some(GpuExecutionRejection { code, detail }),
@@ -1242,7 +1349,8 @@ fn host_resident_moe_cache_safe_ubatch_tokens_for_projection(
         if slice_bytes == 0 {
             return 0;
         }
-        let group_budget = policy.moe_cache_bytes.saturating_mul(bytes) / total_bytes;
+        let group_budget = ((u128::from(policy.moe_cache_bytes) * u128::from(bytes))
+            / u128::from(total_bytes)) as u64;
         let slot_units = group_budget / slice_bytes;
         let slots_lower_bound = slot_units.saturating_sub(HOST_RESIDENT_MOE_CACHE_SLOT_MARGIN);
         if slots_lower_bound == 0 {
@@ -1383,6 +1491,265 @@ fn host_resident_moe_cache_required_bytes(
         return Err("MoE cache group slot denominator is zero".to_string());
     }
     Ok(numerator.div_ceil(denominator))
+}
+
+/// Cache bytes that retain one token's worst-case routed-expert selection
+/// across every offloaded routed layer and layout group, plus the existing
+/// slot safety margin. Native shares one slot bank across routed layers, so
+/// one token needs `expert_used` slots per routed layer (split across groups
+/// in proportion to host expert bytes).
+fn host_resident_moe_cache_retention_bytes(
+    geometry: &GpuModelGeometry,
+    projection: &GpuOffloadProjection,
+) -> Result<u64, String> {
+    let experts = u64::from(geometry.expert_used_count.unwrap_or(0));
+    let expert_count = u64::from(geometry.expert_count.unwrap_or(0));
+    if experts == 0 || expert_count == 0 || geometry.max_layer_per_expert_bytes == 0 {
+        return Err(
+            "MoE cache retention sizing requires positive per-expert slice bytes, expert_count and expert_used_count"
+                .to_string(),
+        );
+    }
+    let groups = host_resident_offloaded_group_stats(geometry, projection)?;
+    if groups.is_empty() {
+        return Ok(0);
+    }
+    let total_routed_bytes = groups
+        .iter()
+        .fold(0u64, |acc, (_, bytes, _)| acc.saturating_add(*bytes));
+    // Native splits the configured budget across layout groups in proportion
+    // to each group's host routed-expert bytes. For every group, one token's
+    // working set needs `layers * expert_used + margin` slots, and the group's
+    // proportional share must cover `slots * slice_bytes`. Solve each group's
+    // requirement for the total budget and take the maximum.
+    let mut required_bytes = 0u64;
+    for (layers, bytes, slice_bytes) in groups {
+        let layer_slots = u64::from(layers)
+            .checked_mul(experts)
+            .ok_or_else(|| "MoE cache retention slots overflowed".to_string())?;
+        let slots = layer_slots
+            .checked_add(HOST_RESIDENT_MOE_CACHE_SLOT_MARGIN)
+            .ok_or_else(|| "MoE cache retention slots overflowed".to_string())?;
+        let group_share = slots
+            .checked_mul(slice_bytes)
+            .ok_or_else(|| "MoE cache retention group share overflowed".to_string())?;
+        // The proportional-share solve multiplies by total routed bytes;
+        // perform it in u128 so realistic MoE models (tens of GiB total
+        // routed bytes) do not overflow u64 before dividing by group bytes.
+        let numerator = u128::from(group_share).saturating_mul(u128::from(total_routed_bytes));
+        let group_required_u128 = numerator.div_ceil(u128::from(bytes));
+        let group_required = u64::try_from(group_required_u128)
+            .map_err(|_| "MoE cache retention workspace overflowed".to_string())?;
+        required_bytes = required_bytes.max(group_required);
+    }
+    Ok(required_bytes)
+}
+
+/// Projected GPU model bytes for a layout with native device layers starting
+/// at `device_start` and full-GPU non-expert layers starting at
+/// `full_gpu_start`. Layers in `device_start..full_gpu_start` are MoE-only
+/// (only routed experts use the device cache; non-expert tensors stay host).
+fn projected_model_bytes_for_gpu_layout(
+    geometry: &GpuModelGeometry,
+    device_start: u32,
+    full_gpu_start: u32,
+) -> u64 {
+    let mut bytes = geometry
+        .output_layer_aligned_bytes
+        .saturating_add(GPU_LAYER_OVERHEAD_BYTES);
+    for layer in &geometry.layers {
+        if layer.layer < device_start {
+            continue;
+        }
+        if layer.layer >= full_gpu_start {
+            bytes = bytes
+                .saturating_add(
+                    layer
+                        .aligned_bytes
+                        .saturating_sub(layer.routed_expert_aligned_bytes),
+                )
+                .saturating_add(GPU_LAYER_OVERHEAD_BYTES);
+        } else {
+            bytes = bytes.saturating_add(GPU_LAYER_OVERHEAD_BYTES);
+        }
+    }
+    bytes
+}
+
+struct BalancedMoePlacement {
+    projection: GpuOffloadProjection,
+    cache_bytes: u64,
+    full_gpu_start: u32,
+}
+
+/// Resolve the auto placement that balances full GPU layers against a native
+/// MoE cache sized to retain one token's routed-expert working set. Device
+/// layers below `full_gpu_start` stay assigned to the native device for the
+/// MoE cache, while their non-expert tensors remain on the host. The full GPU
+/// layer count is reduced only while at least half of the model's eligible
+/// non-expert device bytes remain on the device, preventing an auto placement
+/// from moving most compute to the CPU on a low-memory host.
+fn resolve_balanced_host_resident_moe_placement(
+    model: &GgufModel,
+    plan: &RuntimePlan,
+    policy: &GpuExecutionPolicy,
+    geometry: &GpuModelGeometry,
+    projection_device: &GpuOffloadProjection,
+    device_memory: Option<&GpuDeviceMemoryObservation>,
+    host_available_bytes: Option<u64>,
+) -> Option<BalancedMoePlacement> {
+    if policy.expert_residency_strategy != GpuExpertResidencyStrategy::HostResidentMoeCache
+        || !policy.moe_cache_bytes_auto
+        || policy.layer_selection_mode != GpuLayerSelectionMode::Auto
+        || geometry.routed_layer_count == 0
+    {
+        return None;
+    }
+    let memory = device_memory?;
+    if memory.free_bytes == 0 {
+        return None;
+    }
+    let _host_available = host_available_bytes?;
+    let device_start = *projection_device.offloaded_transformer_layers.first()?;
+    let earliest_routed = geometry
+        .layers
+        .iter()
+        .filter(|layer| layer.routed_expert_tensor_count > 0)
+        .map(|layer| layer.layer)
+        .min()?;
+    if device_start < earliest_routed {
+        return None;
+    }
+    let mut requirements = model_requirements(
+        model,
+        ModelRequirementConfig {
+            context_tokens: plan.effective.context_tokens,
+            batch_tokens: plan.effective.batch_tokens,
+            kv_bytes_per_element: 2,
+        },
+    );
+    let kv_type_k = crate::context_config::KvCacheType::parse(&plan.effective.kv_type_k).ok()?;
+    let kv_type_v = crate::context_config::KvCacheType::parse(&plan.effective.kv_type_v).ok()?;
+    requirements
+        .apply_kv_cache_types(kv_type_k, kv_type_v)
+        .ok()?;
+    let context_state_bytes = requirements.kv_cache_bytes.bytes.or_else(|| {
+        requirements
+            .state_breakdown
+            .as_ref()
+            .map(|state| state.total_state_bytes)
+    })?;
+    let mut device_state_bytes = context_state_bytes;
+    let mut compute_allowance_bytes = policy.context_compute_allowance_bytes;
+    match hybrid_state_placement_split(&requirements, plan, projection_device, kv_type_k, kv_type_v)
+    {
+        Ok(Some(split)) => {
+            if split.total_state_bytes != context_state_bytes {
+                return None;
+            }
+            device_state_bytes = split.device_state_bytes;
+            compute_allowance_bytes = policy
+                .context_compute_allowance_bytes
+                .max(split.device_state_bytes);
+        }
+        Ok(None) => {}
+        Err(_) => return None,
+    }
+    let tokens = plan
+        .effective
+        .batch_tokens
+        .max(plan.effective.ubatch_tokens);
+    let floor_bytes =
+        host_resident_moe_cache_required_bytes(geometry, projection_device, tokens).ok()?;
+    let retention_bytes =
+        host_resident_moe_cache_retention_bytes(geometry, projection_device).ok()?;
+    let target_cache_bytes = retention_bytes.max(floor_bytes);
+    let total_nonexpert_bytes = projected_model_bytes_for_gpu_layout(geometry, 0, 0);
+
+    // Preserve the existing full-device-placement behavior when it already fits.
+    if projection_device.offloaded_transformer_layers.len() == geometry.transformer_layers as usize
+    {
+        let old_model_bytes = projected_model_bytes_for_gpu_layout(geometry, 0, 0);
+        let old_cache_bytes =
+            resolve_moe_cache_bytes(policy, geometry, projection_device, plan).ok()?;
+        let old_total = old_model_bytes
+            .saturating_add(device_state_bytes)
+            .saturating_add(compute_allowance_bytes)
+            .saturating_add(old_cache_bytes)
+            .saturating_add(policy.safety_headroom_bytes);
+        if old_total <= memory.free_bytes {
+            return None;
+        }
+    }
+
+    // Largest full-GPU start that still keeps at least half of the model's
+    // eligible non-expert device bytes on the device.
+    let mut full_start_half_max = None;
+    for full_start in device_start..=geometry.transformer_layers {
+        let model_bytes = projected_model_bytes_for_gpu_layout(geometry, device_start, full_start);
+        if model_bytes.saturating_mul(2) >= total_nonexpert_bytes {
+            full_start_half_max = Some(full_start);
+        }
+    }
+    let full_start_max = full_start_half_max?;
+
+    // Prefer the most full GPU layers (smallest full_start) that can hold the
+    // one-token working-set cache target. If that target does not fit even at
+    // the maximum allowed CPU trade-off, use the largest allowed cache that
+    // still satisfies the admission floor.
+    let mut chosen: Option<(u32, u64)> = None;
+    for full_start in device_start..=full_start_max {
+        let model_bytes = projected_model_bytes_for_gpu_layout(geometry, device_start, full_start);
+        let base = model_bytes
+            .saturating_add(device_state_bytes)
+            .saturating_add(compute_allowance_bytes)
+            .saturating_add(policy.safety_headroom_bytes);
+        if base > memory.free_bytes {
+            continue;
+        }
+        let available = memory.free_bytes.saturating_sub(base);
+        if available >= target_cache_bytes {
+            chosen = Some((full_start, target_cache_bytes));
+            break;
+        }
+    }
+    if chosen.is_none() {
+        let model_bytes =
+            projected_model_bytes_for_gpu_layout(geometry, device_start, full_start_max);
+        let base = model_bytes
+            .saturating_add(device_state_bytes)
+            .saturating_add(compute_allowance_bytes)
+            .saturating_add(policy.safety_headroom_bytes);
+        if base <= memory.free_bytes {
+            let available = memory.free_bytes.saturating_sub(base);
+            if available >= floor_bytes {
+                chosen = Some((full_start_max, available.min(target_cache_bytes)));
+            }
+        }
+    }
+    let (full_gpu_start, cache_bytes) = chosen?;
+    if full_gpu_start == device_start {
+        // No non-expert layer needs host offload; keep the existing partial
+        // placement contract and cache floor unchanged.
+        return None;
+    }
+    let moe_only: Vec<u32> = (device_start..full_gpu_start).collect();
+    let projection =
+        project_gpu_offload_with_moe_only(geometry, plan.effective.gpu_layers, &moe_only).ok()?;
+    let expected_model =
+        projected_model_bytes_for_gpu_layout(geometry, device_start, full_gpu_start);
+    if projection
+        .offloaded_model_bytes
+        .saturating_sub(projection.offloaded_routed_expert_aligned_bytes)
+        != expected_model
+    {
+        return None;
+    }
+    Some(BalancedMoePlacement {
+        projection,
+        cache_bytes,
+        full_gpu_start,
+    })
 }
 
 /// Resolve the effective MoE cache budget for host-resident admission.
@@ -1575,7 +1942,7 @@ pub fn evaluate_gpu_execution_admission(
             );
         }
     }
-    let projection = match project_gpu_offload(&geometry, plan.effective.gpu_layers) {
+    let projection_device = match project_gpu_offload(&geometry, plan.effective.gpu_layers) {
         Ok(projection) => projection,
         Err(error) => {
             return rejected_decision(
@@ -1589,20 +1956,43 @@ pub fn evaluate_gpu_execution_admission(
             )
         }
     };
+    let balanced_placement = resolve_balanced_host_resident_moe_placement(
+        model,
+        plan,
+        policy,
+        &geometry,
+        &projection_device,
+        device_memory,
+        host_available_bytes,
+    );
+    let (projection, balanced_cache_bytes, balanced_full_gpu_start, moe_cache_retention_target) =
+        match balanced_placement {
+            Some(balanced) => (
+                balanced.projection,
+                Some(balanced.cache_bytes),
+                Some(balanced.full_gpu_start),
+                true,
+            ),
+            None => (projection_device, None, None, false),
+        };
     let auto_policy;
     let policy = if policy.moe_cache_bytes_auto {
-        let bytes = match resolve_moe_cache_bytes(policy, &geometry, &projection, plan) {
-            Ok(bytes) => bytes,
-            Err(error) => {
-                return rejected_decision(
-                    plan,
-                    Some(&geometry),
-                    Some(policy),
-                    device_memory,
-                    host_available_bytes,
-                    GpuExecutionRejectionCode::InvalidModelGeometry,
-                    error,
-                )
+        let bytes = if let Some(bytes) = balanced_cache_bytes {
+            bytes
+        } else {
+            match resolve_moe_cache_bytes(policy, &geometry, &projection, plan) {
+                Ok(bytes) => bytes,
+                Err(error) => {
+                    return rejected_decision(
+                        plan,
+                        Some(&geometry),
+                        Some(policy),
+                        device_memory,
+                        host_available_bytes,
+                        GpuExecutionRejectionCode::InvalidModelGeometry,
+                        error,
+                    )
+                }
             }
         };
         auto_policy = {
@@ -2040,6 +2430,15 @@ pub fn evaluate_gpu_execution_admission(
                 plan.effective.ubatch_tokens
             ));
         }
+        if moe_cache_retention_target {
+            notes.push(format!(
+                "MoE cache auto-balanced placement: target one-token routed-expert working-set cache budget {} bytes (admitted {} bytes); full-GPU non-expert layers start at layer {}; MoE-only device layers {:?} keep non-expert tensors on host while their routed experts use the shared native GPU cache; at least half of model non-expert device-eligible bytes remain on device",
+                host_resident_moe_cache_retention_bytes(&geometry, &projection).unwrap_or(0),
+                policy.moe_cache_bytes,
+                balanced_full_gpu_start.unwrap_or(0),
+                projection.moe_only_transformer_layers,
+            ));
+        }
         if let Some(max_tokens) = max_prefill_ubatch_tokens {
             let lookup_window = if max_tokens > HOST_RESIDENT_MOE_CACHE_MAX_IN_GRAPH_UBATCH_TOKENS {
                 format!(
@@ -2130,7 +2529,9 @@ pub fn evaluate_gpu_execution_admission(
         projected_moe_cache_bytes,
         moe_cache_required_bytes,
         moe_cache_bytes_auto: policy.moe_cache_bytes_auto,
+        moe_cache_retention_target,
         moe_cache_cpu_share: policy.moe_cache_cpu_share,
+        moe_only_transformer_layers: projection.moe_only_transformer_layers.clone(),
         offloaded_layers: projection.offloaded_layers.clone(),
         outcome: if rejection.is_none() {
             "admitted".to_string()
@@ -2580,6 +2981,318 @@ mod tests {
         assert_eq!(
             rejected.rejection.unwrap().code,
             GpuExecutionRejectionCode::MoeCacheBudgetTooSmall
+        );
+    }
+
+    #[test]
+    fn moe_only_projection_and_patterns_account_host_tensors_exactly() {
+        let model = synthetic_moe_model(4);
+        let geometry = gpu_model_geometry(&model).expect("geometry");
+        let full = project_gpu_offload(&geometry, 5).expect("full projection");
+        let moe_only =
+            project_gpu_offload_with_moe_only(&geometry, 5, &[1, 2]).expect("moe-only projection");
+        assert_eq!(moe_only.moe_only_transformer_layers, vec![1, 2]);
+        assert_eq!(
+            moe_only.offloaded_routed_expert_aligned_bytes,
+            full.offloaded_routed_expert_aligned_bytes
+        );
+        let full_model = full
+            .offloaded_model_bytes
+            .saturating_sub(full.offloaded_routed_expert_aligned_bytes);
+        let moe_only_model = moe_only
+            .offloaded_model_bytes
+            .saturating_sub(moe_only.offloaded_routed_expert_aligned_bytes);
+        let expected_saved: u64 = [1u32, 2]
+            .iter()
+            .map(|layer| {
+                let entry = geometry.layers[*layer as usize].clone();
+                entry
+                    .aligned_bytes
+                    .saturating_sub(entry.routed_expert_aligned_bytes)
+            })
+            .sum();
+        assert_eq!(full_model - moe_only_model, expected_saved);
+        let moe_only_accounted: Vec<u32> = moe_only
+            .offloaded_layers
+            .iter()
+            .filter(|account| account.moe_only)
+            .map(|account| account.layer)
+            .collect();
+        assert_eq!(moe_only_accounted, vec![1, 2]);
+        assert!(moe_only
+            .offloaded_layers
+            .iter()
+            .find(|account| account.is_output_layer)
+            .is_some_and(|account| !account.moe_only));
+
+        let names = host_moe_only_tensor_names(&model, &[1, 2]).expect("names");
+        assert!(names.iter().any(|name| name == "blk.1.attn_q.weight"));
+        assert!(names.iter().any(|name| name == "blk.2.attn_q.weight"));
+        assert!(!names.iter().any(|name| name.ends_with("_exps.weight")));
+        assert!(!names.iter().any(|name| name.starts_with("blk.0.")));
+        let patterns = host_moe_only_tensor_patterns(&model, &[1, 2]).expect("patterns");
+        assert!(!patterns.is_empty());
+        assert!(patterns.iter().all(|pattern| pattern.starts_with("^(?:")));
+
+        assert!(project_gpu_offload_with_moe_only(&geometry, 2, &[1]).is_err());
+    }
+
+    #[test]
+    fn retention_target_covers_every_layout_group_one_token_working_set() {
+        let mut model = synthetic_moe_model(8);
+        for layer in 5..=7 {
+            for tensor in &mut model.tensors {
+                if tensor.name.starts_with(&format!("blk.{layer}."))
+                    && tensor.name.ends_with("_exps.weight")
+                {
+                    tensor.ggml_type = GgmlType::Q8_0;
+                    tensor.byte_length = Some(1024);
+                }
+            }
+        }
+        let geometry = gpu_model_geometry(&model).expect("geometry");
+        assert_eq!(geometry.routed_expert_layout_groups.len(), 2);
+        assert_eq!(geometry.routed_layer_count, 7);
+        let projection = project_gpu_offload(&geometry, 8).expect("projection");
+        let floor =
+            host_resident_moe_cache_required_bytes(&geometry, &projection, 1).expect("floor");
+        let target =
+            host_resident_moe_cache_retention_bytes(&geometry, &projection).expect("target");
+        // Group 0: 4 layers * 2 used + 2 margin = 10 slots * 136 B, group
+        // bytes 4 * 8 * 136 = 4352 B, six? total group bytes = 4352 + 6144 =
+        // 10496 B -> ceil(10 * 136 * 10496 / 4352) = 3280 B.
+        // Group 1: (3 * 2 + 2) * 256 * 10496 / 6144 = ceil(3498.67) = 3499 B.
+        assert_eq!(target, 3499);
+        assert!(target > floor, "target {target} floor {floor}");
+        assert_eq!(floor, 1750);
+    }
+
+    #[test]
+    fn retention_target_does_not_overflow_on_large_projected_models() {
+        let model = synthetic_moe_model(20);
+        let mut geometry = gpu_model_geometry(&model).expect("geometry");
+        // Scale only aggregate routed bytes while keeping slices consistent;
+        // the old u64 proportional solve overflowed on realistic multi-GiB
+        // MoE projections even though the ratio itself is well-defined.
+        for layer in &mut geometry.layers {
+            if layer.routed_expert_tensor_count > 0 {
+                layer.routed_expert_bytes = 1_000_000_000_000_000;
+                layer.routed_expert_aligned_bytes = 1_000_000_000_000_000;
+            }
+        }
+        let projection = project_gpu_offload(&geometry, 20).expect("projection");
+        let target =
+            host_resident_moe_cache_retention_bytes(&geometry, &projection).expect("target");
+        // One layout group: aggregate bytes cancel, so the target depends only
+        // on the 19 routed layers, 2 used experts and 136-byte expert slice.
+        assert_eq!(target, (19 * 2 + HOST_RESIDENT_MOE_CACHE_SLOT_MARGIN) * 136);
+    }
+
+    #[test]
+    fn balanced_placement_preserves_full_placement_and_low_memory_fallback() {
+        let model = synthetic_moe_model(4);
+        let geometry = gpu_model_geometry(&model).expect("geometry");
+        let policy = GpuExecutionPolicy {
+            safety_headroom_bytes: 1024,
+            context_compute_allowance_bytes: 1024,
+            require_expert_residency: true,
+            expert_residency_strategy: GpuExpertResidencyStrategy::HostResidentMoeCache,
+            moe_cache_bytes: 256,
+            moe_cache_bytes_auto: true,
+            layer_selection_mode: GpuLayerSelectionMode::Auto,
+            ..GpuExecutionPolicy::default()
+        };
+        let mut plan = base_plan();
+        plan.architecture = Some(crate::model_architecture::inspect_architecture(&model));
+        plan.effective.gpu_layers = 5;
+        plan.effective.execution_mode = ExecutionMode::Hybrid;
+
+        // Full placement (all transformer layers plus output) already fits:
+        // balanced placement must not engage or change the retained cache.
+        let large_device = GpuDeviceMemoryObservation {
+            device_id: "cuda:0".to_string(),
+            total_bytes: 1 << 40,
+            free_bytes: 1 << 40,
+            source: "test".to_string(),
+        };
+        let full = evaluate_gpu_execution_admission(
+            &model,
+            &plan,
+            &policy,
+            Some(&large_device),
+            Some(1 << 40),
+        );
+        assert!(full.is_admitted(), "{:?}", full.rejection);
+        assert!(!full.moe_cache_retention_target);
+        assert!(full.moe_only_transformer_layers.is_empty());
+        let legacy_full = resolve_moe_cache_bytes(
+            &policy,
+            &geometry,
+            &project_gpu_offload(&geometry, 5).expect("full projection"),
+            &plan,
+        )
+        .expect("legacy full cache");
+        assert_eq!(full.projected_moe_cache_bytes, legacy_full);
+
+        // Too little free device memory for the balanced target or the legacy
+        // floor must fall back without panicking and fail closed at admission.
+        let tiny_device = GpuDeviceMemoryObservation {
+            device_id: "cuda:0".to_string(),
+            total_bytes: 1 << 30,
+            free_bytes: 1,
+            source: "test".to_string(),
+        };
+        let tight = evaluate_gpu_execution_admission(
+            &model,
+            &plan,
+            &policy,
+            Some(&tiny_device),
+            Some(1 << 40),
+        );
+        assert!(!tight.is_admitted());
+        assert_eq!(
+            tight.rejection.unwrap().code,
+            GpuExecutionRejectionCode::InsufficientDeviceMemory
+        );
+        assert!(!tight.moe_cache_retention_target);
+        assert!(tight.moe_only_transformer_layers.is_empty());
+    }
+
+    #[test]
+    fn balanced_host_moe_auto_placement_targets_one_token_working_set_generically() {
+        let model = synthetic_moe_model(20);
+        let geometry = gpu_model_geometry(&model).expect("geometry");
+        let policy = GpuExecutionPolicy {
+            safety_headroom_bytes: 1024,
+            context_compute_allowance_bytes: 1024,
+            require_expert_residency: true,
+            expert_residency_strategy: GpuExpertResidencyStrategy::HostResidentMoeCache,
+            moe_cache_bytes: 256,
+            moe_cache_bytes_auto: true,
+            layer_selection_mode: GpuLayerSelectionMode::Auto,
+            ..GpuExecutionPolicy::default()
+        };
+        let mut plan = base_plan();
+        plan.architecture = Some(crate::model_architecture::inspect_architecture(&model));
+        plan.effective.gpu_layers = 20;
+        plan.effective.execution_mode = ExecutionMode::Hybrid;
+        let projection_device = project_gpu_offload(&geometry, 20).expect("projection");
+        assert_eq!(projection_device.offloaded_transformer_layers[0], 1);
+        let total_nonexpert = projected_model_bytes_for_gpu_layout(&geometry, 0, 0);
+        let mut full_start_max = None;
+        for full_start in 1..=geometry.transformer_layers {
+            let model_bytes = projected_model_bytes_for_gpu_layout(&geometry, 1, full_start);
+            if model_bytes.saturating_mul(2) >= total_nonexpert {
+                full_start_max = Some(full_start);
+            }
+        }
+        let full_start_max = full_start_max.expect("half-non-expert placement exists");
+        assert!(full_start_max > 1);
+
+        let mut requirements = model_requirements(
+            &model,
+            ModelRequirementConfig {
+                context_tokens: plan.effective.context_tokens,
+                batch_tokens: plan.effective.batch_tokens,
+                kv_bytes_per_element: 2,
+            },
+        );
+        let kv_k =
+            crate::context_config::KvCacheType::parse(&plan.effective.kv_type_k).expect("kv k");
+        let kv_v =
+            crate::context_config::KvCacheType::parse(&plan.effective.kv_type_v).expect("kv v");
+        requirements
+            .apply_kv_cache_types(kv_k, kv_v)
+            .expect("apply kv");
+        let split =
+            hybrid_state_placement_split(&requirements, &plan, &projection_device, kv_k, kv_v)
+                .expect("split")
+                .expect("hybrid split");
+        let state = split.device_state_bytes;
+        let compute = policy.context_compute_allowance_bytes.max(state);
+        let floor = host_resident_moe_cache_required_bytes(&geometry, &projection_device, 1)
+            .expect("floor");
+        let target = host_resident_moe_cache_retention_bytes(&geometry, &projection_device)
+            .expect("target")
+            .max(floor);
+        let model_bytes = projected_model_bytes_for_gpu_layout(&geometry, 1, full_start_max);
+        let free = model_bytes
+            .saturating_add(state)
+            .saturating_add(compute)
+            .saturating_add(policy.safety_headroom_bytes)
+            .saturating_add(target);
+        let device = GpuDeviceMemoryObservation {
+            device_id: "cuda:0".to_string(),
+            total_bytes: free + (1 << 30),
+            free_bytes: free,
+            source: "test".to_string(),
+        };
+        let selection = select_gpu_layers(&model, &plan, &policy, &device, Some(1 << 40))
+            .expect("auto selection");
+        assert_eq!(selection.gpu_layers, 20);
+        assert!(selection.admission.moe_cache_retention_target);
+        assert_eq!(
+            selection.admission.moe_only_transformer_layers,
+            (1..full_start_max).collect::<Vec<_>>()
+        );
+        assert_eq!(selection.admission.projected_moe_cache_bytes, target);
+        assert_eq!(selection.admission.projected_model_bytes, model_bytes);
+        assert_eq!(
+            selection.admission.max_prefill_ubatch_tokens,
+            Some(HOST_RESIDENT_MOE_CACHE_MAX_HOST_UBATCH_TOKENS)
+        );
+        assert!(selection
+            .admission
+            .notes
+            .iter()
+            .any(|note| note.contains("MoE cache auto-balanced placement")));
+
+        // Explicit layer selection keeps the legacy full-layer partial
+        // placement and cache floor, even with auto cache sizing.
+        let mut explicit_policy = policy.clone();
+        explicit_policy.layer_selection_mode = GpuLayerSelectionMode::Explicit;
+        let explicit_floor = host_resident_moe_cache_required_bytes(
+            &geometry,
+            &project_gpu_offload(&geometry, 20).expect("explicit projection"),
+            1,
+        )
+        .expect("explicit floor");
+        let explicit_model = projected_model_bytes_for_gpu_layout(&geometry, 1, 1);
+        let explicit_free = explicit_model
+            .saturating_add(state)
+            .saturating_add(compute)
+            .saturating_add(explicit_policy.safety_headroom_bytes)
+            .saturating_add(explicit_floor);
+        let explicit_device = GpuDeviceMemoryObservation {
+            device_id: "cuda:0".to_string(),
+            total_bytes: explicit_free + (1 << 30),
+            free_bytes: explicit_free,
+            source: "test".to_string(),
+        };
+        let mut explicit_plan = plan.clone();
+        explicit_plan.effective.gpu_layers = 20;
+        let explicit = evaluate_gpu_execution_admission(
+            &model,
+            &explicit_plan,
+            &explicit_policy,
+            Some(&explicit_device),
+            Some(1 << 40),
+        );
+        assert!(explicit.is_admitted(), "{:?}", explicit.rejection);
+        assert!(!explicit.moe_cache_retention_target);
+        assert!(explicit.moe_only_transformer_layers.is_empty());
+        assert_eq!(explicit.projected_moe_cache_bytes, explicit_floor);
+
+        // Large group budgets must not overflow the proportional split.
+        let mut huge_policy = policy.clone();
+        huge_policy.moe_cache_bytes = u64::MAX;
+        assert_eq!(
+            host_resident_moe_cache_safe_ubatch_tokens_for_projection(
+                &huge_policy,
+                &geometry,
+                &projection_device
+            ),
+            HOST_RESIDENT_MOE_CACHE_MAX_HOST_UBATCH_TOKENS
         );
     }
 
