@@ -1,0 +1,29 @@
+N3.7 exploratory/contended/pre-rebase evidence index (excluded from acceptance)
+generated: 2026-12-25T03:20:29+01:00
+Reason classes: pre-rebase (FC-ASYNC-10) evidence, external local-session GPU/host contention, aborted orchestrator attempts, host-contended rebased runs superseded by clean reruns. None is used in the report tables.
+
+Top-level dirs:
+auto-010035
+auto-010221
+auto-010440
+auto-010857
+auto-011045
+auto-011507
+auto-011838
+auto-012004
+auto-012438
+auto-012603
+auto-013041
+auto-014427
+auto-015749
+auto-020338
+auto-020501
+auto-020639
+deepseek-contention-0045
+fixture-contended-0023
+gpu-contention-0039
+gpu-contention-0056
+pre-rebase-fc-async10
+rebased-host-contention-0305
+
+Total run-like dirs with wrapper.json: 41

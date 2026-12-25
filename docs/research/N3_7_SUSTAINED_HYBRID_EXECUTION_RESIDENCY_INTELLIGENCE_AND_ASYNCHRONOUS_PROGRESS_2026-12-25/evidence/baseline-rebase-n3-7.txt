@@ -1,0 +1,22 @@
+timestamp: 2026-12-25T02:55:00+01:00
+mission_start_ramforge_public_head: b67e56eb8108922612921e585ae1680d21c814c4
+mission_start_forgecore_public_head: fce6ffce74214aef90be996d4854395aaf85ca02
+concurrent_public_advancement:
+  docs_head: 0a5c3ac6f8fb5a3df310a9dd0fb9eb2714ed0106
+  code_commit: b668801b83e1b8c67d3bee7bfb5e69ef891522f8
+  docs_commit: f5285e8
+  subject: "FC-ASYNC-10 bounded host-side MoE cache lookup ubatch admission + evidence"
+  scope: "crates/ramforge-runtime/src/gpu_execution.rs + inference_service.rs test updates; README/docs/evidence; provider/native untouched"
+provider_native_baseline_unchanged:
+  forgecore_pin: fce6ffce74214aef90be996d4854395aaf85ca02
+  native_pin: 517de4be6d22b2a9d6612a384d8d4520ba519cd5
+  native_manifest: c6a3ac772b6828d941c0095bb9c30700a15397338966987d911af40b3866aa9c
+  native_verifier: CPU-only verification complete (exit 0)
+  artifacts: NemoChonk/DeepSeek sizes+mtimes+SHA-256 unchanged
+rebase:
+  pre_rebase_implementation: 66d08739a827d16225d6e5af9d1e246f8ab488bd
+  pre_rebase_binary_sha256: d836d682908ee0ac504653f9bfa63af7bec91e8b0a1ef4d532284c46c8ff58e3
+  rebased_implementation: 285495747d2cd5f2c1506486ca619fad24390bd6
+  rebased_binary_sha256: 516b006e8c4d21dcab51186ad054d32c2d94351296e25fb4b9bca27693dd5fef
+  conflicts: none; clean rebase onto 0a5c3ac
+  evidence_policy: all official N3.7 evidence recollected on the rebased final tree; pre-rebase evidence archived under n3-7-evidence/exploratory-contended/pre-rebase-fc-async10/ and excluded

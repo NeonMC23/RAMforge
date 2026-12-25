@@ -1,0 +1,22 @@
+timestamp: 2026-12-25T00:15:00+01:00
+ramforge_n3_6_implementation: 00ff65dcf51ee558dd0f66f41d10ff464a83df64
+ramforge_n3_6_docs_public_baseline: b67e56eb8108922612921e585ae1680d21c814c4
+ramforge_public_head_at_start: b67e56eb8108922612921e585ae1680d21c814c4
+forgecore_public_head_at_start: fce6ffce74214aef90be996d4854395aaf85ca02
+forgecore_issue_20_state: OPEN (FC-N3.6-01 native MoE cache residency/telemetry observation and staged-layer observability)
+forgecore_issue_19_state: OPEN (FC-N3.5-01 provider timing/transfer phase accounting/safety atomicity)
+forgecore_pin: fce6ffce74214aef90be996d4854395aaf85ca02
+native_pin: 517de4be6d22b2a9d6612a384d8d4520ba519cd5
+native_manifest: c6a3ac772b6828d941c0095bb9c30700a15397338966987d911af40b3866aa9c
+native_verifier: CPU-only verification complete (exit 0)
+artifact_stat:
+49524185280 2026-12-19 22:54:26.424055346 +0100 /home/neon/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00001-of-00002.gguf
+3858659584 2026-12-19 22:47:23.885159254 +0100 /home/neon/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00002-of-00002.gguf
+10364416768 2026-10-25 00:16:28.370064700 +0200 /mnt/ssd-2tb/models/DeepSeek-Coder-V2-Lite-Instruct-Q4_K_M/DeepSeek-Coder-V2-Lite-Instruct-Q4_K_M.gguf
+artifact_sha256:
+acaa1922b5c5ec587179a7781ae1d144a985b7929406e9a21c4d59dc0a594c8d  /home/neon/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00001-of-00002.gguf
+c874ab8b2eac25887ac94889ef1bf966f91945e35f107f020d1f1b84b94ff5c4  /home/neon/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00002-of-00002.gguf
+603bd3f8a0281d16571da7c08bd661ee17ff0d1be6fcbd1b42242da257ef0bb8  /mnt/ssd-2tb/models/DeepSeek-Coder-V2-Lite-Instruct-Q4_K_M/DeepSeek-Coder-V2-Lite-Instruct-Q4_K_M.gguf
+reference_binaries:
+f4c2e4ddfd91f9b73022ec12ed2779c152babfa6541e5dedbba584d4ff3c90cb  /home/neon/Documents/CODE LOCAL/forge/n3-7-evidence/bin/ramforge-n3.6-baseline
+3d741e2842429006508d1a873c48207b95743d5dfa9aa964324d3714294e00c0  /home/neon/Documents/CODE LOCAL/forge/n3-5-evidence/bin/ramforge-n3.5

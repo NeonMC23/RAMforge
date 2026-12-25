@@ -1,0 +1,20 @@
+all_runs_ok True
+nemochonk-cpu-bounded                        trials=2 ok=True elapsed=[117.006, 112.675] unload_clean=True
+  measured request p50/p90/p95 ns: 11207.02 11969.43 11969.43 ms; tokens/s wall 0.3545
+  deterministic: {'measured_token_ids_identical': True, 'measured_text_identical': True, 'measured_token_ids': (1035, 1032, 1050, 1046), 'measured_text': '# 2.', 'all_measured_done': True}
+nemochonk-gpu-external-auto                  trials=2 ok=True elapsed=[89.865, 85.542] unload_clean=True
+  measured request p50/p90/p95 ns: 7666.45 9026.7 9026.7 ms; tokens/s wall 0.4895
+  deterministic: {'measured_token_ids_identical': True, 'measured_text_identical': True, 'measured_token_ids': (1035, 1032, 1050, 1046), 'measured_text': '# 2.', 'all_measured_done': True}
+nemochonk-gpu-host-auto-cache256             trials=2 ok=True elapsed=[40.09, 36.231] unload_clean=True
+  measured request p50/p90/p95 ns: 1444.44 5156.92 5156.92 ms; tokens/s wall 1.6193
+  deterministic: {'measured_token_ids_identical': True, 'measured_text_identical': True, 'measured_token_ids': (1035, 1032, 1050, 1046), 'measured_text': '# 2.', 'all_measured_done': True}
+nemochonk-gpu-host-auto-cache512             trials=2 ok=True elapsed=[26.784, 25.118] unload_clean=True
+  measured request p50/p90/p95 ns: 1205.73 2498.57 2498.57 ms; tokens/s wall 2.8255
+  deterministic: {'measured_token_ids_identical': True, 'measured_text_identical': True, 'measured_token_ids': (1035, 1032, 1050, 1046), 'measured_text': '# 2.', 'all_measured_done': True}
+nemochonk-gpu-host-auto-default              trials=2 ok=True elapsed=[25.581, 25.025] unload_clean=True
+  measured request p50/p90/p95 ns: 1240.1 2467.06 2467.06 ms; tokens/s wall 2.8273
+  deterministic: {'measured_token_ids_identical': True, 'measured_text_identical': True, 'measured_token_ids': (1035, 1032, 1050, 1046), 'measured_text': '# 2.', 'all_measured_done': True}
+nemochonk-gpu-host-layers8-cache256          trials=2 ok=True elapsed=[74.211, 73.17] unload_clean=True
+  measured request p50/p90/p95 ns: 7075.99 7305.42 7305.42 ms; tokens/s wall 0.5748
+  deterministic: {'measured_token_ids_identical': True, 'measured_text_identical': True, 'measured_token_ids': (1035, 1032, 1050, 1046), 'measured_text': '# 2.', 'all_measured_done': True}
+written gpu/official/analysis.json

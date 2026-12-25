@@ -1,0 +1,14 @@
+1-full request_ms (131.21, 177.04, 34.9) unattributed_ms (8.17, 5.03, -38.5) checkpoint_ms (41.52, 59.91, 44.3) gen_tps 32.98 24.76 prev_p50_ms 177.04
+  n37 semantics {'checkpoint_full_snapshots': [18, 18, 18], 'checkpoint_safety_snapshots': [0, 0, 0], 'mapping_fresh_samples': [18, 18, 18], 'mapping_reused_samples': [0, 0, 0], 'mapping_observations_skipped_without_active_limit': [0, 0, 0], 'guard_observation_unavailable_breaches': [0, 0, 0]}
+1-performance request_ms (64.75, 64.42, -0.5) unattributed_ms (9.5, 2.18, -77.1) checkpoint_ms (0.87, 0.95, 9.8) gen_tps 71.94 64.23 prev_p50_ms 62.64
+  n37 semantics {'checkpoint_full_snapshots': [0, 0, 0], 'checkpoint_safety_snapshots': [12, 12, 12], 'mapping_fresh_samples': [0, 0, 0], 'mapping_reused_samples': [0, 0, 0], 'mapping_observations_skipped_without_active_limit': [12, 12, 12], 'guard_observation_unavailable_breaches': [0, 0, 0]}
+2-full request_ms (122.82, 186.8, 52.1) unattributed_ms (8.35, 5.83, -30.1) checkpoint_ms (42.33, 68.95, 62.9) gen_tps 35.51 25.17 prev_p50_ms 186.8
+  n37 semantics {'checkpoint_full_snapshots': [18, 18, 18], 'checkpoint_safety_snapshots': [0, 0, 0], 'mapping_fresh_samples': [18, 18, 18], 'mapping_reused_samples': [0, 0, 0], 'mapping_observations_skipped_without_active_limit': [0, 0, 0], 'guard_observation_unavailable_breaches': [0, 0, 0]}
+2-performance request_ms (54.09, 54.3, 0.4) unattributed_ms (9.56, 2.33, -75.6) checkpoint_ms (0.82, 1.06, 28.9) gen_tps 89.78 76.87 prev_p50_ms 54.1
+  n37 semantics {'checkpoint_full_snapshots': [0, 0, 0], 'checkpoint_safety_snapshots': [12, 12, 12], 'mapping_fresh_samples': [0, 0, 0], 'mapping_reused_samples': [0, 0, 0], 'mapping_observations_skipped_without_active_limit': [12, 12, 12], 'guard_observation_unavailable_breaches': [0, 0, 0]}
+4-full request_ms (119.7, 192.09, 60.5) unattributed_ms (8.27, 6.63, -19.8) checkpoint_ms (43.38, 75.62, 74.3) gen_tps 36.5 23.57 prev_p50_ms 206.28
+  n37 semantics {'checkpoint_full_snapshots': [18, 18, 18], 'checkpoint_safety_snapshots': [0, 0, 0], 'mapping_fresh_samples': [18, 18, 18], 'mapping_reused_samples': [0, 0, 0], 'mapping_observations_skipped_without_active_limit': [0, 0, 0], 'guard_observation_unavailable_breaches': [0, 0, 0]}
+4-performance request_ms (48.6, 52.57, 8.1) unattributed_ms (9.74, 2.41, -75.2) checkpoint_ms (0.87, 1.09, 25.3) gen_tps 102.34 79.24 prev_p50_ms 49.8
+  n37 semantics {'checkpoint_full_snapshots': [0, 0, 0], 'checkpoint_safety_snapshots': [12, 12, 12], 'mapping_fresh_samples': [0, 0, 0], 'mapping_reused_samples': [0, 0, 0], 'mapping_observations_skipped_without_active_limit': [12, 12, 12], 'guard_observation_unavailable_breaches': [0, 0, 0]}
+outputs_equal True
+written diagnosis/fixture_n36_vs_n37.json

@@ -1,0 +1,8 @@
+all_runs_ok True
+deepseek-cpu-bounded                         trials=2 ok=True elapsed=[12.877, 10.559] unload_clean=True
+  measured request p50/p90/p95 ns: 450.42 1178.81 1178.81 ms; tokens/s wall 6.76
+  deterministic: {'measured_token_ids_identical': True, 'measured_text_identical': True, 'measured_token_ids': (185, 185, 2, 5301), 'measured_text': '\n\n#include', 'all_measured_done': True}
+deepseek-gpu-host-auto                       trials=2 ok=True elapsed=[11.232, 10.632] unload_clean=True
+  measured request p50/p90/p95 ns: 885.09 927.9 927.9 ms; tokens/s wall 4.5788
+  deterministic: {'measured_token_ids_identical': True, 'measured_text_identical': True, 'measured_token_ids': (185, 300, 17827, 185), 'measured_text': '\n    ],\n', 'all_measured_done': True}
+written gpu/deepseek-official/analysis.json
