@@ -1,0 +1,52 @@
+   Compiling ramforge-runtime v0.1.0 (/var/tmp/ramforge-fc-async-12/crates/ramforge-runtime)
+warning: variable does not need to be mutable
+   --> crates/ramforge-runtime/src/execution_intel/preflight.rs:440:13
+    |
+440 |         let mut model = crate::profiling::ModelProfile {
+    |             ----^^^^^
+    |             |
+    |             help: remove this `mut`
+    |
+    = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: `ramforge-runtime` (lib test) generated 1 warning (run `cargo fix --lib -p ramforge-runtime --tests` to apply 1 suggestion)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 15.89s
+     Running unittests src/lib.rs (/var/tmp/ramforge-fc-async-05-target-cuda/debug/build/ramforge-runtime/b565667fa60ae158/out/ramforge_runtime-b565667fa60ae158)
+
+running 16 tests
+test gpu_execution::tests::geometry_derives_per_layer_and_expert_bytes_from_quantized_tensors ... ok
+test gpu_execution::tests::layer_selection_mode_is_explicit_in_policy_serde_and_defaults_explicit ... ok
+test gpu_execution::tests::host_resident_patterns_are_exact_and_residency_verification_is_fail_closed ... ok
+test gpu_execution::tests::projection_includes_output_layer_and_offloads_last_layers_like_native ... ok
+test gpu_execution::tests::moe_only_projection_and_patterns_account_host_tensors_exactly ... ok
+test gpu_execution::tests::retention_target_covers_every_layout_group_one_token_working_set ... ok
+test gpu_execution::tests::retention_target_does_not_overflow_on_large_projected_models ... FAILED
+ggml_cuda_init: found 1 CUDA devices (Total VRAM: 3790 MiB):
+  Device 0: NVIDIA GeForce RTX 3050 Laptop GPU, compute capability 8.6, VMM: yes, VRAM: 3790 MiB
+test gpu_execution::tests::balanced_placement_preserves_full_placement_and_low_memory_fallback ... ok
+test gpu_execution::tests::routed_expert_layout_groups_split_cache_floor_and_bound_generically ... ok
+test gpu_execution::tests::admission_rejects_output_only_expert_residency_and_small_expert_budget ... ok
+test gpu_execution::tests::host_resident_admission_removes_routed_experts_and_accounts_moe_cache ... ok
+test gpu_execution::tests::host_resident_prefill_batch_bound_derives_from_cache_geometry_and_fails_closed ... ok
+test gpu_execution::tests::admission_accounts_for_model_context_compute_expert_budget_and_headroom ... ok
+test gpu_execution::tests::balanced_host_moe_auto_placement_targets_one_token_working_set_generically ... ok
+test gpu_execution::tests::auto_moe_cache_budget_uses_routed_floor_and_batch_slots_generically ... ok
+test gpu_execution::tests::selection_picks_largest_fitting_layer_count_from_actual_free_memory ... ok
+
+failures:
+
+---- gpu_execution::tests::retention_target_does_not_overflow_on_large_projected_models stdout ----
+
+thread 'gpu_execution::tests::retention_target_does_not_overflow_on_large_projected_models' (1489530) panicked at crates/ramforge-runtime/src/gpu_execution.rs:3087:9:
+assertion `left == right` failed
+  left: 100000000000000000
+ right: 5440
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    gpu_execution::tests::retention_target_does_not_overflow_on_large_projected_models
+
+test result: FAILED. 15 passed; 1 failed; 0 ignored; 0 measured; 1072 filtered out; finished in 0.59s
+
+error: test failed, to rerun pass `-p ramforge-runtime --lib`

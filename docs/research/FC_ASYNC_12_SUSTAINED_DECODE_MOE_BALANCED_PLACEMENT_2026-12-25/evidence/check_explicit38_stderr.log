@@ -1,0 +1,3 @@
+ggml_cuda_init: found 1 CUDA devices (Total VRAM: 3790 MiB):
+  Device 0: NVIDIA GeForce RTX 3050 Laptop GPU, compute capability 8.6, VMM: yes, VRAM: 3790 MiB
+Error: GPU execution admission rejected (InsufficientDeviceMemory): projected GPU requirement 5047740416 bytes exceeds observed free device memory 3722772480 bytes (model=4234475520 model_before_host_residency=52150204416 host_resident_routed_experts=47915728896 context_state_total=140705792 context_state_device=135378944 context_state_host=5326848 compute=135378944 moe_cache=274071552 expert_device_budget=0 headroom=268435456)

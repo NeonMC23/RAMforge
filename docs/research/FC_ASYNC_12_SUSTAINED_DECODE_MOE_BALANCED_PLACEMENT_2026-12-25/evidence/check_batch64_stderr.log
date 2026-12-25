@@ -1,0 +1,4 @@
+ggml_cuda_init: found 1 CUDA devices (Total VRAM: 3790 MiB):
+  Device 0: NVIDIA GeForce RTX 3050 Laptop GPU, compute capability 8.6, VMM: yes, VRAM: 3790 MiB
+GPU auto placement: selected gpu_layers=3 strategy=host-resident-moe-cache moe_cache_bytes=0 host_resident_routed_expert_bytes=0 (model_bytes=1147667584 model_bytes_before_host_residency=1147667584 projected_total_device_bytes=1486763136 free_device_bytes=3646095360 admitted=true)
+Error: GPU execution admission rejected (InvalidPlan): GPU MoE execution requires sequence_max=1 with batch/ubatch in 1..=16 for this strategy/geometry; got sequence_max=1 batch=64 ubatch=8
