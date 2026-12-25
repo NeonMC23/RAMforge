@@ -1,0 +1,53 @@
+{
+  "schema_version": 1,
+  "experiment_id": "n3-7-sustained-hybrid-workload",
+  "date": "2026-12-25",
+  "models": {
+    "dense_fixture": "pythia-70m.Q8_0.gguf",
+    "primary_hybrid": "NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL",
+    "moe_regression": "DeepSeek-Coder-V2-Lite-Instruct-Q4_K_M"
+  },
+  "sustained_fixture": {
+    "profiles": ["performance", "full"],
+    "threads": 2,
+    "warmup_requests": 2,
+    "measured_requests": 8,
+    "context_reset_after_measured_index": 4,
+    "max_tokens": 4,
+    "prompt": "The capital of France is",
+    "context_tokens": 256
+  },
+  "sustained_gpu_serve": {
+    "requests_file": "requests/requests-n37-sustained.jsonl",
+    "warmup_generate_ids": [7, 8],
+    "measured_generate_ids": [9, 10, 11, 12, 13, 14],
+    "max_tokens": 4,
+    "temperature": 0.0,
+    "context_tokens": 64,
+    "threads": 2,
+    "strategies": [
+      "nemochonk-cpu-bounded",
+      "nemochonk-gpu-host-auto-default",
+      "nemochonk-gpu-host-auto-cache256",
+      "nemochonk-gpu-host-auto-cache512",
+      "nemochonk-gpu-host-layers8-cache256",
+      "nemochonk-gpu-external-auto"
+    ],
+    "deepseek_strategies": ["deepseek-cpu-bounded", "deepseek-gpu-host-auto"]
+  },
+  "lifecycle": {
+    "requests_file": "requests/requests-n37-lifecycle.jsonl",
+    "strategies": [
+      "nemochonk-cpu-bounded-lifecycle",
+      "nemochonk-gpu-host-cache256-lifecycle",
+      "nemochonk-gpu-external-lifecycle"
+    ]
+  },
+  "guards": {
+    "timeout_s": 600,
+    "host_available_stop_bytes": 1073741824,
+    "gpu_free_stop_bytes": 268435456,
+    "anonymous_default_bytes": 2147483648
+  },
+  "notes": "Warm-up requests are excluded from measured distributions. All official N3.7 evidence must be produced on the final rebased tree and quiet GPU; no automatic strategy/thread tuning is used."
+}

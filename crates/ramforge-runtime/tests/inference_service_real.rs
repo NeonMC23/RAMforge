@@ -1604,15 +1604,19 @@ fn execution_session_fixture_performance_skips_optional_mapping_without_file_lim
             .all(|observation| observation.mapping_residency.is_none()
                 && observation.observation_kind
                     == ramforge_runtime::ResourceObservationKind::SafetyGuardSample));
-        // Boundary observations remain full diagnostics (including optional
-        // mapping residency) even when in-request safety checkpoints skip it.
+        // Performance boundary observations also use the cheap guard snapshot
+        // (no optional smaps/native diagnostics) when no file-backed limit is
+        // active; required process/host guard fields remain present.
         assert!(report
             .resource_observations
             .iter()
             .filter(|observation| !observation.guard_evaluated)
             .all(|observation| {
                 observation.observation_kind
-                    == ramforge_runtime::ResourceObservationKind::FullSample
+                    == ramforge_runtime::ResourceObservationKind::SafetyGuardSample
+                    && observation.mapping_residency.is_none()
+                    && observation.resource.host_mem_available_bytes.is_some()
+                    && observation.resource.anonymous_footprint_bytes().is_some()
             }));
     }
     let status = service.status();
@@ -2329,4 +2333,139 @@ fn observability_sampling_overhead_is_bounded() {
         "observability snapshot too slow: {average:?}"
     );
     service.unload();
+}
+
+#[test]
+#[ignore = "requires FORGE_TEST_MODEL and a native build"]
+fn execution_session_fixture_sustained_workload_matrix() {
+    let Some(path) = fixture() else {
+        eprintln!("SKIP: FORGE_TEST_MODEL not set");
+        return;
+    };
+    let prompt = "The capital of France is";
+    for profile in [ObservationProfile::Performance, ObservationProfile::Full] {
+        let service = service_for_threads(&path, 256, false, 2);
+        let mut session = ExecutionSession::open(
+            service,
+            session_policy(24, None, SessionContextReusePolicy::FullKvResetPerRequest),
+        );
+        assert_eq!(session.state(), ExecutionSessionState::Ready);
+        let cancel = AtomicBool::new(false);
+        let mut samples: Vec<serde_json::Value> = Vec::new();
+        let mut expected: Option<(Vec<u32>, String, Vec<String>)> = None;
+        let mut reset_report = serde_json::Value::Null;
+        let total_requests = 10u32;
+        let warmup_requests = 2u32;
+        for index in 0..total_requests {
+            if index == warmup_requests + 4 {
+                let reset = session.reset_context();
+                assert!(reset.success, "reset failed: {:?}", reset.error);
+                reset_report = serde_json::json!({
+                    "success": reset.success,
+                    "elapsed_ms": reset.elapsed_ms,
+                    "context_id_before": reset.context_id_before,
+                    "context_id_after": reset.context_id_after,
+                });
+            }
+            let mut request = session_text_request(prompt, 4, ContextReusePolicy::FullKvReset);
+            request.observation_profile = profile;
+            let outcome = session.execute_bounded(request, &cancel, |_| Ok(()));
+            assert!(outcome.accepted && outcome.record.successful);
+            let bounded = outcome.bounded.as_ref().expect("bounded report");
+            let generation = bounded.generation.as_ref().expect("generation");
+            let checksums: Vec<String> = bounded
+                .observations
+                .iter()
+                .map(|observation| observation.logits_checksum_fnv1a64.clone())
+                .collect();
+            if let Some((tokens, text, hashes)) = expected.as_ref() {
+                assert_eq!(&generation.token_ids, tokens);
+                assert_eq!(&generation.text, text);
+                assert_eq!(&checksums, hashes);
+            } else {
+                expected = Some((
+                    generation.token_ids.clone(),
+                    generation.text.clone(),
+                    checksums.clone(),
+                ));
+            }
+            let timing = &bounded.timing_breakdown;
+            let stats = &generation.stats;
+            let pipeline = bounded
+                .hybrid_pipeline
+                .as_ref()
+                .expect("bounded pipeline report");
+            let warmup = index < warmup_requests;
+            if warmup {
+                continue;
+            }
+            samples.push(serde_json::json!({
+                "measured_index": index - warmup_requests,
+                "total_request_ns": timing.total_request_ns,
+                "preflight_ns": timing.preflight_ns,
+                "hybrid_pipeline_ns": timing.hybrid_pipeline_ns,
+                "checkpoint_observation_ns": timing.checkpoint_observation_ns,
+                "decode_observation_ns": timing.decode_observation_ns,
+                "decode_resource_observation_ns": timing.decode_resource_observation_ns,
+                "token_io_observation_ns": timing.token_io_observation_ns,
+                "observation_overhead_ns": timing.observation_overhead_ns(),
+                "provider_decode_call_ns": timing.provider_decode_call_ns(),
+                "provider_synchronize_ns": timing.provider_synchronize_ns(),
+                "ramforge_observed_stage_ns": timing.ramforge_observed_stage_ns(),
+                "unattributed_request_ns": timing.unattributed_request_ns(),
+                "prompt_tokens": stats.prompt_tokens,
+                "generated_tokens": stats.generated_tokens,
+                "time_to_first_token_ns": stats.time_to_first_token_ns,
+                "decode_ns": stats.decode_ns,
+                "generation_tokens_per_second": stats.generation_tokens_per_second,
+                "storage_read_bytes": stats.storage_read_bytes,
+                "minor_faults": stats.minor_faults,
+                "major_faults": stats.major_faults,
+                "anonymous_bytes": stats.anonymous_bytes,
+                "rss_after_bytes": stats.rss_after_bytes,
+                "pipeline_outcome": pipeline.outcome,
+                "pipeline_decision": pipeline.decision,
+                "pipeline_backpressure_waits": pipeline.backpressure_waits,
+            }));
+        }
+        let snapshot = session.snapshot();
+        let performance = snapshot.performance_summary.clone();
+        let pipeline = snapshot.hybrid_pipeline.clone().expect("pipeline snapshot");
+        let unload = session.unload();
+        assert_eq!(unload.state_after, ServiceState::Terminated);
+        assert!(unload.errors.is_empty());
+        println!(
+            "SUSTAINED_MATRIX {}",
+            serde_json::json!({
+                "profile": profile,
+                "threads_requested": 2,
+                "total_requests": total_requests,
+                "warmup_requests": warmup_requests,
+                "measured_requests": samples.len(),
+                "token_ids": expected.as_ref().map(|value| value.0.clone()),
+                "text": expected.as_ref().map(|value| value.1.clone()),
+                "context_reset": reset_report,
+                "samples": samples,
+                "session_performance": {
+                    "requests": performance.requests,
+                    "accepted_requests": performance.accepted_requests,
+                    "completed_requests": performance.completed_requests,
+                    "generation_tokens_per_second": performance.generation_tokens_per_second,
+                    "request_total_latency": performance.request_total_latency,
+                    "time_to_first_token_latency": performance.time_to_first_token_latency,
+                    "decode_latency": performance.decode_latency,
+                    "generation_latency": performance.generation_latency,
+                    "timing_totals": performance.timing_totals,
+                    "storage_read_bytes": performance.storage_read_bytes,
+                    "major_faults": performance.major_faults,
+                    "minor_faults": performance.minor_faults,
+                },
+                "peaks": snapshot.peaks,
+                "pipeline_scheduling": pipeline.scheduling,
+                "pipeline_lifecycle": pipeline.lifecycle,
+                "unload_state_after": unload.state_after,
+                "unload_errors": unload.errors,
+            })
+        );
+    }
 }

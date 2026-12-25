@@ -204,6 +204,7 @@ pub enum PipelineResidencyState {
     InUseDevice,
     StagingHost,
     Transferring,
+    PendingCommit,
     Available,
     Evicted,
     Released,
@@ -221,6 +222,7 @@ impl PipelineResidencyState {
             Self::InUseDevice => "in_use_device",
             Self::StagingHost => "staging_host",
             Self::Transferring => "transferring",
+            Self::PendingCommit => "pending_commit",
             Self::Available => "available",
             Self::Evicted => "evicted",
             Self::Released => "released",
@@ -311,6 +313,38 @@ pub struct PipelineCacheSummary {
     pub configured_bytes: Option<u64>,
     pub staging_capacity_bytes: Option<u64>,
     pub staging_charge_bytes: Option<u64>,
+    #[serde(default)]
+    pub active_windows: Option<u64>,
+    #[serde(default)]
+    pub demand_windows: Option<u64>,
+    #[serde(default)]
+    pub demand_requests: Option<u64>,
+    #[serde(default)]
+    pub demand_load_ns: Option<u64>,
+    #[serde(default)]
+    pub mean_demand_load_ns: Option<u64>,
+    #[serde(default)]
+    pub window_rollbacks: Option<u64>,
+    #[serde(default)]
+    pub prefetch_runs: Option<u64>,
+    #[serde(default)]
+    pub prefetch_attempted: Option<u64>,
+    #[serde(default)]
+    pub prefetch_loaded_units: Option<u64>,
+    #[serde(default)]
+    pub prefetch_loaded_bytes: Option<u64>,
+    #[serde(default)]
+    pub prefetch_useful_bytes: Option<u64>,
+    #[serde(default)]
+    pub prefetch_wasted_bytes: Option<u64>,
+    #[serde(default)]
+    pub prefetch_pending_units: Option<u64>,
+    #[serde(default)]
+    pub prefetch_pending_bytes: Option<u64>,
+    #[serde(default)]
+    pub prefetch_skipped_backpressure: Option<u64>,
+    #[serde(default)]
+    pub observed_capacity_utilization_bps: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -325,6 +359,16 @@ pub struct StagedLayerTransferSummary {
     pub transfer_bytes_total: u64,
     pub transfer_wait_ns_total: u64,
     pub transfer_in_flight_at_commit_count: u64,
+    /// Non-blocking staging-engine query observation for the current pending
+    /// pipeline. `device_transfer_in_flight_unproven_overlap` is intentionally
+    /// not an overlap claim: the pinned provider does not expose or guarantee
+    /// transfer/compute overlap/completion ordering.
+    #[serde(default)]
+    pub pending_transfer_progress: Option<String>,
+    /// Provider-reported overlap capability (from native staging_state), not
+    /// inferred from submission or timing.
+    #[serde(default)]
+    pub provider_transfer_overlap_supported: Option<bool>,
     pub last_error: Option<String>,
     pub notes: Vec<String>,
 }

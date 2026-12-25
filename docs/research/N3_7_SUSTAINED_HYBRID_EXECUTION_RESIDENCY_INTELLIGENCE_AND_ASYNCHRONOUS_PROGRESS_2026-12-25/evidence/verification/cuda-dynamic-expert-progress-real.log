@@ -1,0 +1,9 @@
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.02s
+     Running tests/cuda_dynamic_expert_real.rs (target/debug/build/ramforge-runtime/457d63c2396763f9/out/cuda_dynamic_expert_real-457d63c2396763f9)
+
+running 1 test
+test cuda_dynamic_expert_tiny_qwen2moe_provider_async_progress_drain ... {"blocking_drains":2,"completed_jobs":27,"label":"provider-async-progress-drain","max_pending_observed":2,"progress_polls":21,"reaped_completed_jobs":17,"submitted_jobs":27}
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 2 filtered out; finished in 0.35s
+

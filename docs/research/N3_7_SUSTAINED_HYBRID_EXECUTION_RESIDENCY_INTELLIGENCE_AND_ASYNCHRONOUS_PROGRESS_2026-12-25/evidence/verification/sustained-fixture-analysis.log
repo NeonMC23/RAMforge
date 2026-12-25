@@ -1,0 +1,18 @@
+files 3 profiles ['full', 'performance']
+full trials 3 samples/trial [8, 8, 8] identical True True
+  total_request_ns trial_medians [181.67, 166.565, 169.057] pooled p50/p90/p95/p99 [170.583, 196.614, 197.694, 212.102]
+  preflight_ns trial_medians [8.295, 6.584, 6.3] pooled p50/p90/p95/p99 [6.846, 8.75, 9.207, 10.968]
+  hybrid_pipeline_ns trial_medians [0.026, 0.021, 0.023] pooled p50/p90/p95/p99 [0.022, 0.027, 0.029, 0.061]
+  observation_overhead_ns trial_medians [141.266, 130.64, 130.847] pooled p50/p90/p95/p99 [131.532, 151.985, 154.537, 168.527]
+  checkpoint_observation_ns trial_medians [69.692, 61.908, 60.912] pooled p50/p90/p95/p99 [61.932, 74.411, 79.219, 82.059]
+  unattributed_request_ns trial_medians [7.289, 6.318, 5.893] pooled p50/p90/p95/p99 [6.467, 7.714, 9.357, 11.183]
+  generation_tokens_per_second trial_medians [24.493, 26.506, 26.437] pooled p50/p90/p95/p99 [26.209, 27.468, 27.571, 27.826]
+performance trials 3 samples/trial [8, 8, 8] identical True True
+  total_request_ns trial_medians [53.381, 56.803, 51.933] pooled p50/p90/p95/p99 [53.908, 58.436, 71.7, 80.541]
+  preflight_ns trial_medians [0.104, 0.094, 0.093] pooled p50/p90/p95/p99 [0.096, 0.129, 0.162, 0.265]
+  hybrid_pipeline_ns trial_medians [0.026, 0.025, 0.022] pooled p50/p90/p95/p99 [0.025, 0.031, 0.031, 0.032]
+  observation_overhead_ns trial_medians [25.011, 25.797, 25.631] pooled p50/p90/p95/p99 [25.571, 27.106, 31.115, 40.387]
+  checkpoint_observation_ns trial_medians [1.024, 1.113, 0.975] pooled p50/p90/p95/p99 [1.024, 1.187, 1.254, 1.675]
+  unattributed_request_ns trial_medians [2.158, 2.633, 2.124] pooled p50/p90/p95/p99 [2.194, 2.737, 3.147, 3.476]
+  generation_tokens_per_second trial_medians [78.223, 73.708, 80.099] pooled p50/p90/p95/p99 [77.516, 82.388, 82.478, 82.859]
+written verification/sustained-fixture-analysis.json

@@ -25,7 +25,7 @@ use forge_core::{
     DType, ExpertDemandRequest, ExpertFallbackObservation, ExpertReleaseRequest,
     ExpertWindowOutcome, GpuBuffer, GpuExpertBufferDescriptor, GpuExpertDemandExecution,
     GpuExpertDemandHandler, GpuExpertDemandTransferReport, GpuExpertPendingUpload,
-    GpuExpertUploadReport, GpuMemoryAccess, NativeStreamingPlacement,
+    GpuExpertTransferState, GpuExpertUploadReport, GpuMemoryAccess, NativeStreamingPlacement,
     NativeStreamingReleaseCompletion, NativeStreamingResourceRef,
     CUDA_EXPERT_DEMAND_STREAMING_CONTRACT_VERSION,
 };
@@ -247,6 +247,18 @@ pub struct CudaDynamicExpertStats {
     pub provider_async_max_pending_jobs_limit: u64,
     #[serde(default)]
     pub provider_async_max_staging_bytes_limit: u64,
+    /// Non-blocking provider job state polls performed while draining bounded
+    /// provider async backpressure.
+    #[serde(default)]
+    pub provider_async_progress_polls: u64,
+    /// Pending provider uploads already terminal-completed when polled; their
+    /// completion proof is still collected with `wait()` before release.
+    #[serde(default)]
+    pub provider_async_reaped_completed_jobs: u64,
+    /// Times the bounded drain had to block on the oldest pending upload
+    /// because no pending job was observed completed by polling.
+    #[serde(default)]
+    pub provider_async_blocking_drains: u64,
 }
 
 /// Residual provider/bridge state that must be drained before a context can be
@@ -1862,9 +1874,44 @@ impl CudaDynamicExpertHandler {
                             Some("draining oldest provider async upload before next expert slice"),
                         );
                     }
-                    let Some(index) = pending.iter().position(|slot| slot.is_some()) else {
-                        break;
+                    // Progress-aware bounded drain: poll pending provider jobs
+                    // for terminal completion proof before blocking. Any job
+                    // reported Completed is still retired through `wait()` so
+                    // provider completion invariants and source release are
+                    // proven; if none completed, block on the oldest pending
+                    // upload (deterministic FIFO fallback).
+                    let mut polled = 0u64;
+                    let mut completed_index = None;
+                    for (index, slot) in pending.iter_mut().enumerate() {
+                        if let Some(upload) = slot.as_mut() {
+                            polled = polled.saturating_add(1);
+                            if matches!(upload.query(), Ok(GpuExpertTransferState::Completed)) {
+                                completed_index = Some(index);
+                                break;
+                            }
+                        }
+                    }
+                    let index = match completed_index
+                        .or_else(|| pending.iter().position(|slot| slot.is_some()))
+                    {
+                        Some(index) => index,
+                        None => break,
                     };
+                    if let Ok(mut state) = lock_shared(&self.shared) {
+                        state.stats.provider_async_progress_polls = state
+                            .stats
+                            .provider_async_progress_polls
+                            .saturating_add(polled);
+                        if completed_index.is_some() {
+                            state.stats.provider_async_reaped_completed_jobs = state
+                                .stats
+                                .provider_async_reaped_completed_jobs
+                                .saturating_add(1);
+                        } else {
+                            state.stats.provider_async_blocking_drains =
+                                state.stats.provider_async_blocking_drains.saturating_add(1);
+                        }
+                    }
                     let upload = pending[index].take().expect("pending upload");
                     let staging_name = staging_names[index].take();
                     let resource = resources.get_mut(index).expect("resource index");
