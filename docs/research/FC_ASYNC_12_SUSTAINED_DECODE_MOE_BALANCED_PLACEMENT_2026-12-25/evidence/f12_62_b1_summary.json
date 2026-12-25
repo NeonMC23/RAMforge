@@ -1,0 +1,5505 @@
+{
+  "command": [
+    "/var/tmp/fc-async12-evidence/candidate12_ramforge",
+    "serve",
+    "/mnt/ssd-2tb/models/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00001-of-00002.gguf",
+    "--device",
+    "gpu",
+    "--gpu-auto-layers",
+    "--gpu-expert-residency",
+    "--context",
+    "8192",
+    "--threads",
+    "2",
+    "--batch",
+    "8",
+    "--ubatch",
+    "8",
+    "--ram",
+    "8G",
+    "--no-repack",
+    "--no-prefetch",
+    "--kv-type-k",
+    "f16",
+    "--kv-type-v",
+    "f16",
+    "--flash-attn",
+    "off"
+  ],
+  "exit_code": 0,
+  "timeout": true,
+  "breach": null,
+  "elapsed_seconds": 22.645,
+  "cpu_seconds_total": 20.09,
+  "thread_cpu_ticks_by_comm": {
+    "candidate12_ram": {
+      "user": 1618,
+      "sys": 378
+    }
+  },
+  "load_start": [
+    "5.06",
+    "5.38",
+    "6.23",
+    "2/1584",
+    "1457534"
+  ],
+  "mem_start": {
+    "MemFree": 7789916160,
+    "MemAvailable": 8864268288,
+    "Cached": 1613635584,
+    "SwapFree": 1657966592
+  },
+  "gpu_start": {
+    "gpu_util": "0",
+    "mem_util": "0",
+    "mem_used": "164",
+    "mem_free": "3627",
+    "power_w": "11.50",
+    "sm_mhz": "270",
+    "temp_c": "72.62"
+  },
+  "generate_sent_t": 5.589968620915897,
+  "done_t": 21.476018644985743,
+  "token_times": [
+    18.937,
+    19.394,
+    19.749,
+    20.094,
+    20.435,
+    20.755,
+    21.068,
+    21.441
+  ],
+  "token_texts": [
+    " The",
+    " quick",
+    " brown",
+    " fox",
+    " jumps",
+    " over",
+    " the",
+    " lazy"
+  ],
+  "events": [
+    [
+      5.588,
+      1,
+      "result"
+    ],
+    [
+      5.59,
+      2,
+      "result"
+    ],
+    [
+      18.937,
+      3,
+      "token"
+    ],
+    [
+      19.394,
+      3,
+      "token"
+    ],
+    [
+      19.749,
+      3,
+      "token"
+    ],
+    [
+      20.094,
+      3,
+      "token"
+    ],
+    [
+      20.435,
+      3,
+      "token"
+    ],
+    [
+      20.755,
+      3,
+      "token"
+    ],
+    [
+      21.068,
+      3,
+      "token"
+    ],
+    [
+      21.441,
+      3,
+      "token"
+    ],
+    [
+      21.476,
+      3,
+      "done"
+    ],
+    [
+      21.491,
+      4,
+      "result"
+    ],
+    [
+      21.516,
+      5,
+      "result"
+    ],
+    [
+      22.167,
+      6,
+      "result"
+    ],
+    [
+      22.169,
+      7,
+      "result"
+    ]
+  ],
+  "samples": [
+    {
+      "t": 0.0292,
+      "cpu_ticks": 1,
+      "cpu_hz": 100,
+      "threads": 1,
+      "rss_pages": 3088,
+      "status_mem": {
+        "VmSize": 932798464,
+        "VmRSS": 14741504,
+        "RssAnon": 4714496,
+        "RssFile": 10027008,
+        "VmSwap": 0
+      },
+      "io": {
+        "rchar": 19100,
+        "wchar": 0,
+        "syscr": 22,
+        "syscw": 0,
+        "read_bytes": 26603520,
+        "write_bytes": 0,
+        "cancelled_write_bytes": 0
+      },
+      "gpu": {
+        "gpu_util": "0",
+        "mem_util": "0",
+        "mem_used": "164",
+        "mem_free": "3627",
+        "power_w": "11.50",
+        "sm_mhz": "270",
+        "temp_c": "72.62"
+      },
+      "thread_deltas": {
+        "1457533": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        }
+      },
+      "mem": {
+        "MemFree": 7737847808,
+        "MemAvailable": 8842563584,
+        "Cached": 1644118016,
+        "SwapFree": 1656315904
+      },
+      "load": [
+        "5.06",
+        "5.38",
+        "6.23"
+      ]
+    },
+    {
+      "t": 0.3055,
+      "cpu_ticks": 18,
+      "cpu_hz": 100,
+      "threads": 1,
+      "rss_pages": 64318,
+      "status_mem": {
+        "VmSize": 1016111104,
+        "VmRSS": 285667328,
+        "RssAnon": 193818624,
+        "RssFile": 91848704,
+        "VmSwap": 0
+      },
+      "io": {
+        "rchar": 14778361,
+        "wchar": 0,
+        "syscr": 1837,
+        "syscw": 0,
+        "read_bytes": 182767616,
+        "write_bytes": 0,
+        "cancelled_write_bytes": 0
+      },
+      "gpu": {
+        "gpu_util": "0",
+        "mem_util": "0",
+        "mem_used": "164",
+        "mem_free": "3627",
+        "power_w": "10.44",
+        "sm_mhz": "270",
+        "temp_c": "72.62"
+      },
+      "thread_deltas": {
+        "1457533": {
+          "comm": "candidate12_ram",
+          "ticks": 18,
+          "user": 9,
+          "sys": 9
+        }
+      },
+      "mem": {
+        "MemFree": 7591981056,
+        "MemAvailable": 8703541248,
+        "Cached": 1643651072,
+        "SwapFree": 1624621056
+      },
+      "load": [
+        "5.06",
+        "5.38",
+        "6.23"
+      ]
+    },
+    {
+      "t": 0.5949,
+      "cpu_ticks": 27,
+      "cpu_hz": 100,
+      "threads": 2,
+      "rss_pages": 90465,
+      "status_mem": {
+        "VmSize": 5791432704,
+        "VmRSS": 402300928,
+        "RssAnon": 268898304,
+        "RssFile": 115003392,
+        "VmSwap": 0
+      },
+      "io": {
+        "rchar": 38718058,
+        "wchar": 23,
+        "syscr": 4900,
+        "syscw": 2,
+        "read_bytes": 194875392,
+        "write_bytes": 32768,
+        "cancelled_write_bytes": 0
+      },
+      "gpu": {
+        "gpu_util": "0",
+        "mem_util": "0",
+        "mem_used": "167",
+        "mem_free": "3624",
+        "power_w": "10.41",
+        "sm_mhz": "210",
+        "temp_c": "72.16"
+      },
+      "thread_deltas": {
+        "1457533": {
+          "comm": "candidate12_ram",
+          "ticks": 27,
+          "user": 20,
+          "sys": 7
+        }
+      },
+      "mem": {
+        "MemFree": 7576399872,
+        "MemAvailable": 8636944384,
+        "Cached": 1571946496,
+        "SwapFree": 1594011648
+      },
+      "load": [
+        "5.06",
+        "5.38",
+        "6.23"
+      ]
+    },
+    {
+      "t": 0.9683,
+      "cpu_ticks": 28,
+      "cpu_hz": 100,
+      "threads": 4,
+      "rss_pages": 145444,
+      "status_mem": {
+        "VmSize": 6542127104,
+        "VmRSS": 599257088,
+        "RssAnon": 292708352,
+        "RssFile": 213303296,
+        "VmSwap": 0
+      },
+      "io": {
+        "rchar": 40501049,
+        "wchar": 422,
+        "syscr": 5055,
+        "syscw": 35,
+        "read_bytes": 220123136,
+        "write_bytes": 36864,
+        "cancelled_write_bytes": 0
+      },
+      "gpu": {
+        "gpu_util": "0",
+        "mem_util": "0",
+        "mem_used": "240",
+        "mem_free": "3551",
+        "power_w": "10.49",
+        "sm_mhz": "210",
+        "temp_c": "71.91"
+      },
+      "thread_deltas": {
+        "1457533": {
+          "comm": "candidate12_ram",
+          "ticks": 28,
+          "user": 3,
+          "sys": 25
+        }
+      },
+      "mem": {
+        "MemFree": 7485792256,
+        "MemAvailable": 8536477696,
+        "Cached": 1569935360,
+        "SwapFree": 1593860096
+      },
+      "load": [
+        "5.06",
+        "5.38",
+        "6.23"
+      ]
+    },
+    {
+      "t": 1.2486,
+      "cpu_ticks": 28,
+      "cpu_hz": 100,
+      "threads": 4,
+      "rss_pages": 175357,
+      "status_mem": {
+        "VmSize": 6673809408,
+        "VmRSS": 733114368,
+        "RssAnon": 423448576,
+        "RssFile": 216420352,
+        "VmSwap": 0
+      },
+      "io": {
+        "rchar": 74664646,
+        "wchar": 896,
+        "syscr": 9271,
+        "syscw": 103,
+        "read_bytes": 220160000,
+        "write_bytes": 36864,
+        "cancelled_write_bytes": 0
+      },
+      "gpu": {
+        "gpu_util": "0",
+        "mem_util": "0",
+        "mem_used": "240",
+        "mem_free": "3551",
+        "power_w": "10.49",
+        "sm_mhz": "210",
+        "temp_c": "71.91"
+      },
+      "thread_deltas": {
+        "1457533": {
+          "comm": "candidate12_ram",
+          "ticks": 28,
+          "user": 24,
+          "sys": 4
+        }
+      },
+      "mem": {
+        "MemFree": 7434473472,
+        "MemAvailable": 8403341312,
+        "Cached": 1488166912,
+        "SwapFree": 1594036224
+      },
+      "load": [
+        "5.06",
+        "5.38",
+        "6.23"
+      ]
+    },
+    {
+      "t": 1.5255,
+      "cpu_ticks": 23,
+      "cpu_hz": 100,
+      "threads": 4,
+      "rss_pages": 195517,
+      "status_mem": {
+        "VmSize": 6747865088,
+        "VmRSS": 808095744,
+        "RssAnon": 498163712,
+        "RssFile": 216686592,
+        "VmSwap": 0
+      },
+      "io": {
+        "rchar": 79587383,
+        "wchar": 1035,
+        "syscr": 10110,
+        "syscw": 122,
+        "read_bytes": 220160000,
+        "write_bytes": 36864,
+        "cancelled_write_bytes": 0
+      },
+      "gpu": {
+        "gpu_util": "0",
+        "mem_util": "0",
+        "mem_used": "240",
+        "mem_free": "3551",
+        "power_w": "10.48",
+        "sm_mhz": "210",
+        "temp_c": "71.81"
+      },
+      "thread_deltas": {
+        "1457533": {
+          "comm": "candidate12_ram",
+          "ticks": 23,
+          "user": 20,
+          "sys": 3
+        }
+      },
+      "mem": {
+        "MemFree": 7536140288,
+        "MemAvailable": 8329117696,
+        "Cached": 1305374720,
+        "SwapFree": 1576062976
+      },
+      "load": [
+        "5.06",
+        "5.38",
+        "6.23"
+      ]
+    },
+    {
+      "t": 1.8023,
+      "cpu_ticks": 28,
+      "cpu_hz": 100,
+      "threads": 4,
+      "rss_pages": 203837,
+      "status_mem": {
+        "VmSize": 6786797568,
+        "VmRSS": 844271616,
+        "RssAnon": 534339584,
+        "RssFile": 216686592,
+        "VmSwap": 0
+      },
+      "io": {
+        "rchar": 79587383,
+        "wchar": 1035,
+        "syscr": 10110,
+        "syscw": 122,
+        "read_bytes": 220160000,
+        "write_bytes": 36864,
+        "cancelled_write_bytes": 0
+      },
+      "gpu": {
+        "gpu_util": "0",
+        "mem_util": "0",
+        "mem_used": "240",
+        "mem_free": "3551",
+        "power_w": "10.48",
+        "sm_mhz": "210",
+        "temp_c": "71.88"
+      },
+      "thread_deltas": {
+        "1457533": {
+          "comm": "candidate12_ram",
+          "ticks": 28,
+          "user": 27,
+          "sys": 1
+        }
+      },
+      "mem": {
+        "MemFree": 7598219264,
+        "MemAvailable": 8324206592,
+        "Cached": 1226072064,
+        "SwapFree": 1554145280
+      },
+      "load": [
+        "5.06",
+        "5.38",
+        "6.23"
+      ]
+    },
+    {
+      "t": 2.0793,
+      "cpu_ticks": 27,
+      "cpu_hz": 100,
+      "threads": 4,
+      "rss_pages": 214013,
+      "status_mem": {
+        "VmSize": 6816686080,
+        "VmRSS": 877101056,
+        "RssAnon": 567169024,
+        "RssFile": 216686592,
+        "VmSwap": 0
+      },
+      "io": {
+        "rchar": 79587383,
+        "wchar": 1035,
+        "syscr": 10110,
+        "syscw": 122,
+        "read_bytes": 220160000,
+        "write_bytes": 36864,
+        "cancelled_write_bytes": 0
+      },
+      "gpu": {
+        "gpu_util": "0",
+        "mem_util": "0",
+        "mem_used": "240",
+        "mem_free": "3551",
+        "power_w": "10.48",
+        "sm_mhz": "210",
+        "temp_c": "71.75"
+      },
+      "thread_deltas": {
+        "1457533": {
+          "comm": "candidate12_ram",
+          "ticks": 27,
+          "user": 26,
+          "sys": 1
+        }
+      },
+      "mem": {
+        "MemFree": 7679012864,
+        "MemAvailable": 8322957312,
+        "Cached": 1123614720,
+        "SwapFree": 1519386624
+      },
+      "load": [
+        "5.06",
+        "5.38",
+        "6.23"
+      ]
+    },
+    {
+      "t": 2.3584,
+      "cpu_ticks": 28,
+      "cpu_hz": 100,
+      "threads": 4,
+      "rss_pages": 223581,
+      "status_mem": {
+        "VmSize": 6876459008,
+        "VmRSS": 924626944,
+        "RssAnon": 614694912,
+        "RssFile": 216686592,
+        "VmSwap": 0
+      },
+      "io": {
+        "rchar": 79587383,
+        "wchar": 1035,
+        "syscr": 10110,
+        "syscw": 122,
+        "read_bytes": 220160000,
+        "write_bytes": 36864,
+        "cancelled_write_bytes": 0
+      },
+      "gpu": {
+        "gpu_util": "0",
+        "mem_util": "0",
+        "mem_used": "240",
+        "mem_free": "3551",
+        "power_w": "10.48",
+        "sm_mhz": "210",
+        "temp_c": "71.75"
+      },
+      "thread_deltas": {
+        "1457533": {
+          "comm": "candidate12_ram",
+          "ticks": 28,
+          "user": 27,
+          "sys": 1
+        }
+      },
+      "mem": {
+        "MemFree": 7708880896,
+        "MemAvailable": 8301416448,
+        "Cached": 1049198592,
+        "SwapFree": 1481924608
+      },
+      "load": [
+        "5.06",
+        "5.38",
+        "6.23"
+      ]
+    },
+    {
+      "t": 2.6352,
+      "cpu_ticks": 26,
+      "cpu_hz": 100,
+      "threads": 4,
+      "rss_pages": 234031,
+      "status_mem": {
+        "VmSize": 6915448832,
+        "VmRSS": 976842752,
+        "RssAnon": 665845760,
+        "RssFile": 217751552,
+        "VmSwap": 0
+      },
+      "io": {
+        "rchar": 98872762,
+        "wchar": 8838,
+        "syscr": 14825,
+        "syscw": 199,
+        "read_bytes": 235433984,
+        "write_bytes": 45056,
+        "cancelled_write_bytes": 0
+      },
+      "gpu": {
+        "gpu_util": "0",
+        "mem_util": "0",
+        "mem_used": "240",
+        "mem_free": "3551",
+        "power_w": "10.48",
+        "sm_mhz": "210",
+        "temp_c": "71.75"
+      },
+      "thread_deltas": {
+        "1457533": {
+          "comm": "candidate12_ram",
+          "ticks": 26,
+          "user": 24,
+          "sys": 2
+        }
+      },
+      "mem": {
+        "MemFree": 7696285696,
+        "MemAvailable": 8280403968,
+        "Cached": 1021128704,
+        "SwapFree": 1451110400
+      },
+      "load": [
+        "5.06",
+        "5.38",
+        "6.23"
+      ]
+    },
+    {
+      "t": 2.9252,
+      "cpu_ticks": 29,
+      "cpu_hz": 100,
+      "threads": 4,
+      "rss_pages": 260026,
+      "status_mem": {
+        "VmSize": 7004815360,
+        "VmRSS": 1065566208,
+        "RssAnon": 754520064,
+        "RssFile": 217800704,
+        "VmSwap": 0
+      },
+      "io": {
+        "rchar": 98872762,
+        "wchar": 8910,
+        "syscr": 14825,
+        "syscw": 201,
+        "read_bytes": 236040192,
+        "write_bytes": 45056,
+        "cancelled_write_bytes": 0
+      },
+      "gpu": {
+        "gpu_util": "0",
+        "mem_util": "0",
+        "mem_used": "240",
+        "mem_free": "3551",
+        "power_w": "10.43",
+        "sm_mhz": "210",
+        "temp_c": "71.66"
+      },
+      "thread_deltas": {
+        "1457533": {
+          "comm": "candidate12_ram",
+          "ticks": 29,
+          "user": 26,
+          "sys": 3
+        }
+      },
+      "mem": {
+        "MemFree": 7655235584,
+        "MemAvailable": 8203374592,
+        "Cached": 972623872,
+        "SwapFree": 1433079808
+      },
+      "load": [
+        "5.06",
+        "5.38",
+        "6.23"
+      ]
+    },
+    {
+      "t": 3.2017,
+      "cpu_ticks": 26,
+      "cpu_hz": 100,
+      "threads": 4,
+      "rss_pages": 262560,
+      "status_mem": {
+        "VmSize": 7015297024,
+        "VmRSS": 1075916800,
+        "RssAnon": 764862464,
+        "RssFile": 217808896,
+        "VmSwap": 0
+      },
+      "io": {
+        "rchar": 98872865,
+        "wchar": 96832,
+        "syscr": 14826,
+        "syscw": 1573,
+        "read_bytes": 237101056,
+        "write_bytes": 131072,
+        "cancelled_write_bytes": 0
+      },
+      "gpu": {
+        "gpu_util": "0",
+        "mem_util": "0",
+        "mem_used": "240",
+        "mem_free": "3551",
+        "power_w": "10.43",
+        "sm_mhz": "210",
+        "temp_c": "71.66"
+      },
+      "thread_deltas": {
+        "1457533": {
+          "comm": "candidate12_ram",
+          "ticks": 26,
+          "user": 26,
+          "sys": 0
+        }
+      },
+      "mem": {
+        "MemFree": 7644315648,
+        "MemAvailable": 8171077632,
+        "Cached": 940843008,
+        "SwapFree": 1414012928
+      },
+      "load": [
+        "5.06",
+        "5.38",
+        "6.23"
+      ]
+    },
+    {
+      "t": 3.4861,
+      "cpu_ticks": 29,
+      "cpu_hz": 100,
+      "threads": 4,
+      "rss_pages": 262560,
+      "status_mem": {
+        "VmSize": 7015297024,
+        "VmRSS": 1075965952,
+        "RssAnon": 764911616,
+        "RssFile": 217808896,
+        "VmSwap": 0
+      },
+      "io": {
+        "rchar": 98872865,
+        "wchar": 148826,
+        "syscr": 14826,
+        "syscw": 2337,
+        "read_bytes": 237101056,
+        "write_bytes": 184320,
+        "cancelled_write_bytes": 0
+      },
+      "gpu": {
+        "gpu_util": "0",
+        "mem_util": "0",
+        "mem_used": "240",
+        "mem_free": "3551",
+        "power_w": "10.43",
+        "sm_mhz": "210",
+        "temp_c": "71.66"
+      },
+      "thread_deltas": {
+        "1457533": {
+          "comm": "candidate12_ram",
+          "ticks": 29,
+          "user": 29,
+          "sys": 0
+        }
+      },
+      "mem": {
+        "MemFree": 7683977216,
+        "MemAvailable": 8203472896,
+        "Cached": 929763328,
+        "SwapFree": 1407385600
+      },
+      "load": [
+        "5.06",
+        "5.38",
+        "6.23"
+      ]
+    },
+    {
+      "t": 3.7646,
+      "cpu_ticks": 28,
+      "cpu_hz": 100,
+      "threads": 4,
+      "rss_pages": 262560,
+      "status_mem": {
+        "VmSize": 7015297024,
+        "VmRSS": 1075982336,
+        "RssAnon": 764928000,
+        "RssFile": 217808896,
+        "VmSwap": 0
+      },
+      "io": {
+        "rchar": 98872865,
+        "wchar": 169407,
+        "syscr": 14826,
+        "syscw": 2665,
+        "read_bytes": 237101056,
+        "write_bytes": 204800,
+        "cancelled_write_bytes": 0
+      },
+      "gpu": {
+        "gpu_util": "0",
+        "mem_util": "0",
+        "mem_used": "240",
+        "mem_free": "3551",
+        "power_w": "10.43",
+        "sm_mhz": "210",
+        "temp_c": "71.66"
+      },
+      "thread_deltas": {
+        "1457533": {
+          "comm": "candidate12_ram",
+          "ticks": 27,
+          "user": 27,
+          "sys": 0
+        }
+      },
+      "mem": {
+        "MemFree": 7687327744,
+        "MemAvailable": 8207187968,
+        "Cached": 929345536,
+        "SwapFree": 1403068416
+      },
+      "load": [
+        "5.06",
+        "5.38",
+        "6.23"
+      ]
+    },
+    {
+      "t": 4.0527,
+      "cpu_ticks": 29,
+      "cpu_hz": 100,
+      "threads": 4,
+      "rss_pages": 262592,
+      "status_mem": {
+        "VmSize": 7015297024,
+        "VmRSS": 1076002816,
+        "RssAnon": 764948480,
+        "RssFile": 217808896,
+        "VmSwap": 0
+      },
+      "io": {
+        "rchar": 98872865,
+        "wchar": 183056,
+        "syscr": 14826,
+        "syscw": 2903,
+        "read_bytes": 237101056,
+        "write_bytes": 221184,
+        "cancelled_write_bytes": 0
+      },
+      "gpu": {
+        "gpu_util": "0",
+        "mem_util": "0",
+        "mem_used": "240",
+        "mem_free": "3551",
+        "power_w": "10.43",
+        "sm_mhz": "210",
+        "temp_c": "71.53"
+      },
+      "thread_deltas": {
+        "1457533": {
+          "comm": "candidate12_ram",
+          "ticks": 29,
+          "user": 29,
+          "sys": 0
+        }
+      },
+      "mem": {
+        "MemFree": 7702843392,
+        "MemAvailable": 8221515776,
+        "Cached": 919420928,
+        "SwapFree": 1390161920
+      },
+      "load": [
+        "5.06",
+        "5.38",
+        "6.23"
+      ]
+    },
+    {
+      "t": 4.3397,
+      "cpu_ticks": 26,
+      "cpu_hz": 100,
+      "threads": 4,
+      "rss_pages": 353648,
+      "status_mem": {
+        "VmSize": 63082500096,
+        "VmRSS": 1509277696,
+        "RssAnon": 764948480,
+        "RssFile": 651083776,
+        "VmSwap": 0
+      },
+      "io": {
+        "rchar": 98872968,
+        "wchar": 199773,
+        "syscr": 14827,
+        "syscw": 3258,
+        "read_bytes": 619675648,
+        "write_bytes": 237568,
+        "cancelled_write_bytes": 0
+      },
+      "gpu": {
+        "gpu_util": "99",
+        "mem_util": "15",
+        "mem_used": "2512",
+        "mem_free": "1279",
+        "power_w": "10.51",
+        "sm_mhz": "1500",
+        "temp_c": "71.62"
+      },
+      "thread_deltas": {
+        "1457533": {
+          "comm": "candidate12_ram",
+          "ticks": 27,
+          "user": 22,
+          "sys": 5
+        }
+      },
+      "mem": {
+        "MemFree": 7257600000,
+        "MemAvailable": 8229044224,
+        "Cached": 1362145280,
+        "SwapFree": 1368637440
+      },
+      "load": [
+        "5.06",
+        "5.38",
+        "6.23"
+      ]
+    },
+    {
+      "t": 4.6227,
+      "cpu_ticks": 23,
+      "cpu_hz": 100,
+      "threads": 4,
+      "rss_pages": 496928,
+      "status_mem": {
+        "VmSize": 63082500096,
+        "VmRSS": 2106638336,
+        "RssAnon": 764948480,
+        "RssFile": 1248444416,
+        "VmSwap": 0
+      },
+      "io": {
+        "rchar": 98872968,
+        "wchar": 199774,
+        "syscr": 14827,
+        "syscw": 3259,
+        "read_bytes": 1268719616,
+        "write_bytes": 237568,
+        "cancelled_write_bytes": 0
+      },
+      "gpu": {
+        "gpu_util": "21",
+        "mem_util": "1",
+        "mem_used": "2512",
+        "mem_free": "1279",
+        "power_w": "18.23",
+        "sm_mhz": "1500",
+        "temp_c": "73.03"
+      },
+      "thread_deltas": {
+        "1457533": {
+          "comm": "candidate12_ram",
+          "ticks": 23,
+          "user": 9,
+          "sys": 14
+        }
+      },
+      "mem": {
+        "MemFree": 6649540608,
+        "MemAvailable": 8282832896,
+        "Cached": 1998970880,
+        "SwapFree": 1319133184
+      },
+      "load": [
+        "5.06",
+        "5.38",
+        "6.23"
+      ]
+    },
+    {
+      "t": 4.9108,
+      "cpu_ticks": 18,
+      "cpu_hz": 100,
+      "threads": 4,
+      "rss_pages": 617042,
+      "status_mem": {
+        "VmSize": 63082500096,
+        "VmRSS": 2559688704,
+        "RssAnon": 764948480,
+        "RssFile": 1701494784,
+        "VmSwap": 0
+      },
+      "io": {
+        "rchar": 98872968,
+        "wchar": 199775,
+        "syscr": 14827,
+        "syscw": 3260,
+        "read_bytes": 1891328000,
+        "write_bytes": 237568,
+        "cancelled_write_bytes": 0
+      },
+      "gpu": {
+        "gpu_util": "17",
+        "mem_util": "1",
+        "mem_used": "2512",
+        "mem_free": "1279",
+        "power_w": "18.13",
+        "sm_mhz": "1500",
+        "temp_c": "73.50"
+      },
+      "thread_deltas": {
+        "1457533": {
+          "comm": "candidate12_ram",
+          "ticks": 18,
+          "user": 7,
+          "sys": 11
+        }
+      },
+      "mem": {
+        "MemFree": 6109310976,
+        "MemAvailable": 8306794496,
+        "Cached": 2559938560,
+        "SwapFree": 1293164544
+      },
+      "load": [
+        "4.89",
+        "5.34",
+        "6.21"
+      ]
+    },
+    {
+      "t": 5.1856,
+      "cpu_ticks": 18,
+      "cpu_hz": 100,
+      "threads": 4,
+      "rss_pages": 721006,
+      "status_mem": {
+        "VmSize": 63082500096,
+        "VmRSS": 3025330176,
+        "RssAnon": 764948480,
+        "RssFile": 2167136256,
+        "VmSwap": 0
+      },
+      "io": {
+        "rchar": 98872968,
+        "wchar": 199776,
+        "syscr": 14827,
+        "syscw": 3261,
+        "read_bytes": 2451017728,
+        "write_bytes": 237568,
+        "cancelled_write_bytes": 0
+      },
+      "gpu": {
+        "gpu_util": "15",
+        "mem_util": "1",
+        "mem_used": "2512",
+        "mem_free": "1279",
+        "power_w": "18.09",
+        "sm_mhz": "1500",
+        "temp_c": "73.75"
+      },
+      "thread_deltas": {
+        "1457533": {
+          "comm": "candidate12_ram",
+          "ticks": 18,
+          "user": 8,
+          "sys": 10
+        }
+      },
+      "mem": {
+        "MemFree": 5434175488,
+        "MemAvailable": 8296247296,
+        "Cached": 3218083840,
+        "SwapFree": 1290989568
+      },
+      "load": [
+        "4.89",
+        "5.34",
+        "6.21"
+      ]
+    },
+    {
+      "t": 5.4653,
+      "cpu_ticks": 19,
+      "cpu_hz": 100,
+      "threads": 4,
+      "rss_pages": 534420,
+      "status_mem": {
+        "VmSize": 61793456128,
+        "VmRSS": 2189570048,
+        "RssAnon": 764948480,
+        "RssFile": 1331376128,
+        "VmSwap": 0
+      },
+      "io": {
+        "rchar": 98872968,
+        "wchar": 199778,
+        "syscr": 14827,
+        "syscw": 3263,
+        "read_bytes": 2963488768,
+        "write_bytes": 237568,
+        "cancelled_write_bytes": 0
+      },
+      "gpu": {
+        "gpu_util": "17",
+        "mem_util": "1",
+        "mem_used": "2512",
+        "mem_free": "1279",
+        "power_w": "18.13",
+        "sm_mhz": "1500",
+        "temp_c": "73.72"
+      },
+      "thread_deltas": {
+        "1457533": {
+          "comm": "candidate12_ram",
+          "ticks": 19,
+          "user": 7,
+          "sys": 12
+        }
+      },
+      "mem": {
+        "MemFree": 5001461760,
+        "MemAvailable": 8309907456,
+        "Cached": 3654291456,
+        "SwapFree": 1275629568
+      },
+      "load": [
+        "4.89",
+        "5.34",
+        "6.21"
+      ]
+    },
+    {
+      "t": 5.7382,
+      "cpu_ticks": 22,
+      "cpu_hz": 100,
+      "threads": 14,
+      "rss_pages": 571084,
+      "status_mem": {
+        "VmSize": 63282831360,
+        "VmRSS": 2403979264,
+        "RssAnon": 767074304,
+        "RssFile": 1470136320,
+        "VmSwap": 0
+      },
+      "io": {
+        "rchar": 98884835,
+        "wchar": 299178,
+        "syscr": 14934,
+        "syscw": 3805,
+        "read_bytes": 3157250048,
+        "write_bytes": 303104,
+        "cancelled_write_bytes": 0
+      },
+      "gpu": {
+        "gpu_util": "5",
+        "mem_util": "6",
+        "mem_used": "3430",
+        "mem_free": "361",
+        "power_w": "18.16",
+        "sm_mhz": "1500",
+        "temp_c": "73.78"
+      },
+      "thread_deltas": {
+        "1457533": {
+          "comm": "candidate12_ram",
+          "ticks": 19,
+          "user": 13,
+          "sys": 6
+        },
+        "1457614": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 1,
+          "sys": 0
+        }
+      },
+      "mem": {
+        "MemFree": 4635275264,
+        "MemAvailable": 8232222720,
+        "Cached": 4016410624,
+        "SwapFree": 1272967168
+      },
+      "load": [
+        "4.89",
+        "5.34",
+        "6.21"
+      ]
+    },
+    {
+      "t": 6.0142,
+      "cpu_ticks": 31,
+      "cpu_hz": 100,
+      "threads": 14,
+      "rss_pages": 663865,
+      "status_mem": {
+        "VmSize": 97649389568,
+        "VmRSS": 2766016512,
+        "RssAnon": 773726208,
+        "RssFile": 1823424512,
+        "VmSwap": 0
+      },
+      "io": {
+        "rchar": 333364459,
+        "wchar": 299186,
+        "syscr": 15075,
+        "syscw": 3806,
+        "read_bytes": 3804790784,
+        "write_bytes": 303104,
+        "cancelled_write_bytes": 0
+      },
+      "gpu": {
+        "gpu_util": "0",
+        "mem_util": "0",
+        "mem_used": "3440",
+        "mem_free": "351",
+        "power_w": "18.18",
+        "sm_mhz": "1500",
+        "temp_c": "74.00"
+      },
+      "thread_deltas": {
+        "1457533": {
+          "comm": "candidate12_ram",
+          "ticks": 17,
+          "user": 12,
+          "sys": 5
+        },
+        "1457614": {
+          "comm": "candidate12_ram",
+          "ticks": 15,
+          "user": 10,
+          "sys": 5
+        }
+      },
+      "mem": {
+        "MemFree": 4260409344,
+        "MemAvailable": 8258371584,
+        "Cached": 4419383296,
+        "SwapFree": 1244790784
+      },
+      "load": [
+        "4.89",
+        "5.34",
+        "6.21"
+      ]
+    },
+    {
+      "t": 6.2873,
+      "cpu_ticks": 30,
+      "cpu_hz": 100,
+      "threads": 14,
+      "rss_pages": 708985,
+      "status_mem": {
+        "VmSize": 97652707328,
+        "VmRSS": 2941366272,
+        "RssAnon": 776978432,
+        "RssFile": 1995522048,
+        "VmSwap": 0
+      },
+      "io": {
+        "rchar": 795614443,
+        "wchar": 299186,
+        "syscr": 15351,
+        "syscw": 3806,
+        "read_bytes": 4484300800,
+        "write_bytes": 303104,
+        "cancelled_write_bytes": 0
+      },
+      "gpu": {
+        "gpu_util": "12",
+        "mem_util": "1",
+        "mem_used": "3440",
+        "mem_free": "351",
+        "power_w": "13.99",
+        "sm_mhz": "1500",
+        "temp_c": "74.06"
+      },
+      "thread_deltas": {
+        "1457533": {
+          "comm": "candidate12_ram",
+          "ticks": 19,
+          "user": 17,
+          "sys": 2
+        },
+        "1457614": {
+          "comm": "candidate12_ram",
+          "ticks": 8,
+          "user": 6,
+          "sys": 2
+        }
+      },
+      "mem": {
+        "MemFree": 4057718784,
+        "MemAvailable": 8288997376,
+        "Cached": 4652871680,
+        "SwapFree": 1214054400
+      },
+      "load": [
+        "4.89",
+        "5.34",
+        "6.21"
+      ]
+    },
+    {
+      "t": 6.5669,
+      "cpu_ticks": 27,
+      "cpu_hz": 100,
+      "threads": 14,
+      "rss_pages": 774900,
+      "status_mem": {
+        "VmSize": 97652985856,
+        "VmRSS": 3229925376,
+        "RssAnon": 777248768,
+        "RssFile": 2283810816,
+        "VmSwap": 0
+      },
+      "io": {
+        "rchar": 1227644139,
+        "wchar": 299186,
+        "syscr": 15609,
+        "syscw": 3806,
+        "read_bytes": 5286948864,
+        "write_bytes": 303104,
+        "cancelled_write_bytes": 0
+      },
+      "gpu": {
+        "gpu_util": "86",
+        "mem_util": "22",
+        "mem_used": "3440",
+        "mem_free": "351",
+        "power_w": "18.10",
+        "sm_mhz": "1500",
+        "temp_c": "73.09"
+      },
+      "thread_deltas": {
+        "1457533": {
+          "comm": "candidate12_ram",
+          "ticks": 13,
+          "user": 9,
+          "sys": 4
+        },
+        "1457614": {
+          "comm": "candidate12_ram",
+          "ticks": 12,
+          "user": 8,
+          "sys": 4
+        }
+      },
+      "mem": {
+        "MemFree": 3778285568,
+        "MemAvailable": 8349450240,
+        "Cached": 4992757760,
+        "SwapFree": 1148932096
+      },
+      "load": [
+        "4.89",
+        "5.34",
+        "6.21"
+      ]
+    },
+    {
+      "t": 6.8453,
+      "cpu_ticks": 27,
+      "cpu_hz": 100,
+      "threads": 14,
+      "rss_pages": 845273,
+      "status_mem": {
+        "VmSize": 97653268480,
+        "VmRSS": 3463593984,
+        "RssAnon": 777482240,
+        "RssFile": 2517245952,
+        "VmSwap": 0
+      },
+      "io": {
+        "rchar": 1674833131,
+        "wchar": 299186,
+        "syscr": 15876,
+        "syscw": 3806,
+        "read_bytes": 6068178944,
+        "write_bytes": 303104,
+        "cancelled_write_bytes": 0
+      },
+      "gpu": {
+        "gpu_util": "18",
+        "mem_util": "3",
+        "mem_used": "3440",
+        "mem_free": "351",
+        "power_w": "18.13",
+        "sm_mhz": "1432",
+        "temp_c": "73.94"
+      },
+      "thread_deltas": {
+        "1457533": {
+          "comm": "candidate12_ram",
+          "ticks": 12,
+          "user": 9,
+          "sys": 3
+        },
+        "1457614": {
+          "comm": "candidate12_ram",
+          "ticks": 11,
+          "user": 8,
+          "sys": 3
+        }
+      },
+      "mem": {
+        "MemFree": 3491491840,
+        "MemAvailable": 8357089280,
+        "Cached": 5285429248,
+        "SwapFree": 1133826048
+      },
+      "load": [
+        "4.89",
+        "5.34",
+        "6.21"
+      ]
+    },
+    {
+      "t": 7.1199,
+      "cpu_ticks": 25,
+      "cpu_hz": 100,
+      "threads": 14,
+      "rss_pages": 911490,
+      "status_mem": {
+        "VmSize": 97653538816,
+        "VmRSS": 3779375104,
+        "RssAnon": 777773056,
+        "RssFile": 2832736256,
+        "VmSwap": 0
+      },
+      "io": {
+        "rchar": 2078514411,
+        "wchar": 299186,
+        "syscr": 16117,
+        "syscw": 3806,
+        "read_bytes": 6839132160,
+        "write_bytes": 303104,
+        "cancelled_write_bytes": 0
+      },
+      "gpu": {
+        "gpu_util": "13",
+        "mem_util": "2",
+        "mem_used": "3440",
+        "mem_free": "351",
+        "power_w": "17.96",
+        "sm_mhz": "1432",
+        "temp_c": "74.06"
+      },
+      "thread_deltas": {
+        "1457533": {
+          "comm": "candidate12_ram",
+          "ticks": 12,
+          "user": 8,
+          "sys": 4
+        },
+        "1457605": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457606": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457607": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457608": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457609": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457610": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457611": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457612": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457614": {
+          "comm": "candidate12_ram",
+          "ticks": 12,
+          "user": 8,
+          "sys": 4
+        }
+      },
+      "mem": {
+        "MemFree": 3079262208,
+        "MemAvailable": 8357306368,
+        "Cached": 5695746048,
+        "SwapFree": 1120333824
+      },
+      "load": [
+        "4.89",
+        "5.34",
+        "6.21"
+      ]
+    },
+    {
+      "t": 7.3949,
+      "cpu_ticks": 26,
+      "cpu_hz": 100,
+      "threads": 14,
+      "rss_pages": 980340,
+      "status_mem": {
+        "VmSize": 97653821440,
+        "VmRSS": 4056547328,
+        "RssAnon": 778063872,
+        "RssFile": 3109617664,
+        "VmSwap": 0
+      },
+      "io": {
+        "rchar": 2490555627,
+        "wchar": 299186,
+        "syscr": 16363,
+        "syscw": 3806,
+        "read_bytes": 7580594176,
+        "write_bytes": 303104,
+        "cancelled_write_bytes": 0
+      },
+      "gpu": {
+        "gpu_util": "10",
+        "mem_util": "1",
+        "mem_used": "3440",
+        "mem_free": "351",
+        "power_w": "17.81",
+        "sm_mhz": "1432",
+        "temp_c": "74.22"
+      },
+      "thread_deltas": {
+        "1457533": {
+          "comm": "candidate12_ram",
+          "ticks": 11,
+          "user": 8,
+          "sys": 3
+        },
+        "1457614": {
+          "comm": "candidate12_ram",
+          "ticks": 13,
+          "user": 9,
+          "sys": 4
+        }
+      },
+      "mem": {
+        "MemFree": 2736115712,
+        "MemAvailable": 8371331072,
+        "Cached": 6053404672,
+        "SwapFree": 1098891264
+      },
+      "load": [
+        "4.89",
+        "5.34",
+        "6.21"
+      ]
+    },
+    {
+      "t": 7.6707,
+      "cpu_ticks": 30,
+      "cpu_hz": 100,
+      "threads": 14,
+      "rss_pages": 1059720,
+      "status_mem": {
+        "VmSize": 97654108160,
+        "VmRSS": 4351107072,
+        "RssAnon": 775233536,
+        "RssFile": 3407007744,
+        "VmSwap": 3088384
+      },
+      "io": {
+        "rchar": 2785311979,
+        "wchar": 299186,
+        "syscr": 16539,
+        "syscw": 3806,
+        "read_bytes": 8271638528,
+        "write_bytes": 303104,
+        "cancelled_write_bytes": 0
+      },
+      "gpu": {
+        "gpu_util": "15",
+        "mem_util": "2",
+        "mem_used": "3440",
+        "mem_free": "351",
+        "power_w": "17.73",
+        "sm_mhz": "1432",
+        "temp_c": "74.22"
+      },
+      "thread_deltas": {
+        "1457533": {
+          "comm": "candidate12_ram",
+          "ticks": 14,
+          "user": 9,
+          "sys": 5
+        },
+        "1457614": {
+          "comm": "candidate12_ram",
+          "ticks": 14,
+          "user": 9,
+          "sys": 5
+        }
+      },
+      "mem": {
+        "MemFree": 2378088448,
+        "MemAvailable": 8387530752,
+        "Cached": 6427607040,
+        "SwapFree": 1071169536
+      },
+      "load": [
+        "4.89",
+        "5.34",
+        "6.21"
+      ]
+    },
+    {
+      "t": 7.9492,
+      "cpu_ticks": 23,
+      "cpu_hz": 100,
+      "threads": 14,
+      "rss_pages": 1104542,
+      "status_mem": {
+        "VmSize": 97681051648,
+        "VmRSS": 4525625344,
+        "RssAnon": 801443840,
+        "RssFile": 3555315712,
+        "VmSwap": 3088384
+      },
+      "io": {
+        "rchar": 3371535595,
+        "wchar": 299186,
+        "syscr": 16889,
+        "syscw": 3806,
+        "read_bytes": 9041203200,
+        "write_bytes": 303104,
+        "cancelled_write_bytes": 0
+      },
+      "gpu": {
+        "gpu_util": "16",
+        "mem_util": "2",
+        "mem_used": "3440",
+        "mem_free": "351",
+        "power_w": "17.78",
+        "sm_mhz": "1432",
+        "temp_c": "74.16"
+      },
+      "thread_deltas": {
+        "1457533": {
+          "comm": "candidate12_ram",
+          "ticks": 12,
+          "user": 9,
+          "sys": 3
+        },
+        "1457614": {
+          "comm": "candidate12_ram",
+          "ticks": 9,
+          "user": 7,
+          "sys": 2
+        }
+      },
+      "mem": {
+        "MemFree": 2481029120,
+        "MemAvailable": 8355397632,
+        "Cached": 6292295680,
+        "SwapFree": 1061253120
+      },
+      "load": [
+        "4.89",
+        "5.34",
+        "6.21"
+      ]
+    },
+    {
+      "t": 8.2326,
+      "cpu_ticks": 12,
+      "cpu_hz": 100,
+      "threads": 14,
+      "rss_pages": 1104798,
+      "status_mem": {
+        "VmSize": 97682112512,
+        "VmRSS": 4526645248,
+        "RssAnon": 802463744,
+        "RssFile": 3555315712,
+        "VmSwap": 3088384
+      },
+      "io": {
+        "rchar": 4301106411,
+        "wchar": 299186,
+        "syscr": 17442,
+        "syscw": 3806,
+        "read_bytes": 9977307136,
+        "write_bytes": 303104,
+        "cancelled_write_bytes": 0
+      },
+      "gpu": {
+        "gpu_util": "32",
+        "mem_util": "6",
+        "mem_used": "3440",
+        "mem_free": "351",
+        "power_w": "18.15",
+        "sm_mhz": "1432",
+        "temp_c": "74.47"
+      },
+      "thread_deltas": {
+        "1457533": {
+          "comm": "candidate12_ram",
+          "ticks": 8,
+          "user": 7,
+          "sys": 1
+        },
+        "1457605": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457606": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457607": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457608": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457609": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457610": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457611": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457612": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        }
+      },
+      "mem": {
+        "MemFree": 2510213120,
+        "MemAvailable": 8359387136,
+        "Cached": 6267813888,
+        "SwapFree": 1058811904
+      },
+      "load": [
+        "4.89",
+        "5.34",
+        "6.21"
+      ]
+    },
+    {
+      "t": 8.5079,
+      "cpu_ticks": 23,
+      "cpu_hz": 100,
+      "threads": 14,
+      "rss_pages": 1105631,
+      "status_mem": {
+        "VmSize": 97684955136,
+        "VmRSS": 4530028544,
+        "RssAnon": 805249024,
+        "RssFile": 3555913728,
+        "VmSwap": 3088384
+      },
+      "io": {
+        "rchar": 4899011819,
+        "wchar": 299186,
+        "syscr": 17799,
+        "syscw": 3806,
+        "read_bytes": 10605113344,
+        "write_bytes": 303104,
+        "cancelled_write_bytes": 0
+      },
+      "gpu": {
+        "gpu_util": "32",
+        "mem_util": "4",
+        "mem_used": "3442",
+        "mem_free": "349",
+        "power_w": "18.28",
+        "sm_mhz": "1432",
+        "temp_c": "74.25"
+      },
+      "thread_deltas": {
+        "1457533": {
+          "comm": "candidate12_ram",
+          "ticks": 13,
+          "user": 12,
+          "sys": 1
+        },
+        "1457614": {
+          "comm": "candidate12_ram",
+          "ticks": 7,
+          "user": 7,
+          "sys": 0
+        }
+      },
+      "mem": {
+        "MemFree": 2490077184,
+        "MemAvailable": 8365056000,
+        "Cached": 6293139456,
+        "SwapFree": 1052790784
+      },
+      "load": [
+        "4.89",
+        "5.34",
+        "6.21"
+      ]
+    },
+    {
+      "t": 8.791,
+      "cpu_ticks": 21,
+      "cpu_hz": 100,
+      "threads": 14,
+      "rss_pages": 1105855,
+      "status_mem": {
+        "VmSize": 97685970944,
+        "VmRSS": 4530937856,
+        "RssAnon": 806158336,
+        "RssFile": 3555913728,
+        "VmSwap": 3088384
+      },
+      "io": {
+        "rchar": 5731339499,
+        "wchar": 299186,
+        "syscr": 18296,
+        "syscw": 3806,
+        "read_bytes": 11438112768,
+        "write_bytes": 303104,
+        "cancelled_write_bytes": 0
+      },
+      "gpu": {
+        "gpu_util": "27",
+        "mem_util": "4",
+        "mem_used": "3446",
+        "mem_free": "345",
+        "power_w": "17.94",
+        "sm_mhz": "1432",
+        "temp_c": "74.25"
+      },
+      "thread_deltas": {
+        "1457533": {
+          "comm": "candidate12_ram",
+          "ticks": 11,
+          "user": 11,
+          "sys": 0
+        },
+        "1457605": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457606": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457607": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457608": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457609": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457611": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457614": {
+          "comm": "candidate12_ram",
+          "ticks": 7,
+          "user": 7,
+          "sys": 0
+        }
+      },
+      "mem": {
+        "MemFree": 2529792000,
+        "MemAvailable": 8369848320,
+        "Cached": 6258241536,
+        "SwapFree": 1049137152
+      },
+      "load": [
+        "4.89",
+        "5.34",
+        "6.21"
+      ]
+    },
+    {
+      "t": 9.0713,
+      "cpu_ticks": 24,
+      "cpu_hz": 100,
+      "threads": 14,
+      "rss_pages": 1106271,
+      "status_mem": {
+        "VmSize": 97687560192,
+        "VmRSS": 4532617216,
+        "RssAnon": 807837696,
+        "RssFile": 3555913728,
+        "VmSwap": 3088384
+      },
+      "io": {
+        "rchar": 6483352811,
+        "wchar": 299186,
+        "syscr": 18745,
+        "syscw": 3806,
+        "read_bytes": 12177633280,
+        "write_bytes": 303104,
+        "cancelled_write_bytes": 0
+      },
+      "gpu": {
+        "gpu_util": "27",
+        "mem_util": "3",
+        "mem_used": "3452",
+        "mem_free": "339",
+        "power_w": "17.32",
+        "sm_mhz": "1432",
+        "temp_c": "74.16"
+      },
+      "thread_deltas": {
+        "1457533": {
+          "comm": "candidate12_ram",
+          "ticks": 11,
+          "user": 11,
+          "sys": 0
+        },
+        "1457610": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457612": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457614": {
+          "comm": "candidate12_ram",
+          "ticks": 10,
+          "user": 10,
+          "sys": 0
+        }
+      },
+      "mem": {
+        "MemFree": 2557747200,
+        "MemAvailable": 8364748800,
+        "Cached": 6232547328,
+        "SwapFree": 1055731712
+      },
+      "load": [
+        "4.89",
+        "5.34",
+        "6.21"
+      ]
+    },
+    {
+      "t": 9.3478,
+      "cpu_ticks": 28,
+      "cpu_hz": 100,
+      "threads": 14,
+      "rss_pages": 1106751,
+      "status_mem": {
+        "VmSize": 97689755648,
+        "VmRSS": 4534693888,
+        "RssAnon": 809914368,
+        "RssFile": 3555913728,
+        "VmSwap": 3088384
+      },
+      "io": {
+        "rchar": 7170120939,
+        "wchar": 299186,
+        "syscr": 19155,
+        "syscw": 3806,
+        "read_bytes": 12875665408,
+        "write_bytes": 303104,
+        "cancelled_write_bytes": 0
+      },
+      "gpu": {
+        "gpu_util": "25",
+        "mem_util": "3",
+        "mem_used": "3460",
+        "mem_free": "331",
+        "power_w": "16.75",
+        "sm_mhz": "1050",
+        "temp_c": "73.88"
+      },
+      "thread_deltas": {
+        "1457533": {
+          "comm": "candidate12_ram",
+          "ticks": 12,
+          "user": 12,
+          "sys": 0
+        },
+        "1457614": {
+          "comm": "candidate12_ram",
+          "ticks": 13,
+          "user": 13,
+          "sys": 0
+        }
+      },
+      "mem": {
+        "MemFree": 2573643776,
+        "MemAvailable": 8369160192,
+        "Cached": 6221041664,
+        "SwapFree": 1053249536
+      },
+      "load": [
+        "4.89",
+        "5.34",
+        "6.21"
+      ]
+    },
+    {
+      "t": 9.6239,
+      "cpu_ticks": 21,
+      "cpu_hz": 100,
+      "threads": 14,
+      "rss_pages": 1107039,
+      "status_mem": {
+        "VmSize": 97690570752,
+        "VmRSS": 4535689216,
+        "RssAnon": 810909696,
+        "RssFile": 3555913728,
+        "VmSwap": 3088384
+      },
+      "io": {
+        "rchar": 7918849259,
+        "wchar": 299186,
+        "syscr": 19602,
+        "syscw": 3806,
+        "read_bytes": 13628805120,
+        "write_bytes": 303104,
+        "cancelled_write_bytes": 0
+      },
+      "gpu": {
+        "gpu_util": "34",
+        "mem_util": "7",
+        "mem_used": "3464",
+        "mem_free": "327",
+        "power_w": "16.25",
+        "sm_mhz": "1050",
+        "temp_c": "73.94"
+      },
+      "thread_deltas": {
+        "1457533": {
+          "comm": "candidate12_ram",
+          "ticks": 10,
+          "user": 9,
+          "sys": 1
+        },
+        "1457605": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457606": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457607": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457608": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457609": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457610": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457611": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457612": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457614": {
+          "comm": "candidate12_ram",
+          "ticks": 9,
+          "user": 9,
+          "sys": 0
+        }
+      },
+      "mem": {
+        "MemFree": 2585243648,
+        "MemAvailable": 8356978688,
+        "Cached": 6197354496,
+        "SwapFree": 1050705920
+      },
+      "load": [
+        "4.89",
+        "5.34",
+        "6.21"
+      ]
+    },
+    {
+      "t": 9.9009,
+      "cpu_ticks": 12,
+      "cpu_hz": 100,
+      "threads": 14,
+      "rss_pages": 1107039,
+      "status_mem": {
+        "VmSize": 97690570752,
+        "VmRSS": 4535689216,
+        "RssAnon": 810909696,
+        "RssFile": 3555913728,
+        "VmSwap": 3088384
+      },
+      "io": {
+        "rchar": 8809954539,
+        "wchar": 299186,
+        "syscr": 20134,
+        "syscw": 3806,
+        "read_bytes": 14520905728,
+        "write_bytes": 303104,
+        "cancelled_write_bytes": 0
+      },
+      "gpu": {
+        "gpu_util": "36",
+        "mem_util": "7",
+        "mem_used": "3464",
+        "mem_free": "327",
+        "power_w": "16.22",
+        "sm_mhz": "1050",
+        "temp_c": "73.94"
+      },
+      "thread_deltas": {
+        "1457533": {
+          "comm": "candidate12_ram",
+          "ticks": 7,
+          "user": 7,
+          "sys": 0
+        }
+      },
+      "mem": {
+        "MemFree": 2620481536,
+        "MemAvailable": 8375844864,
+        "Cached": 6181113856,
+        "SwapFree": 1048342528
+      },
+      "load": [
+        "5.22",
+        "5.40",
+        "6.23"
+      ]
+    },
+    {
+      "t": 10.1773,
+      "cpu_ticks": 27,
+      "cpu_hz": 100,
+      "threads": 14,
+      "rss_pages": 1107551,
+      "status_mem": {
+        "VmSize": 97692782592,
+        "VmRSS": 4537823232,
+        "RssAnon": 813043712,
+        "RssFile": 3555913728,
+        "VmSwap": 3088384
+      },
+      "io": {
+        "rchar": 9461460203,
+        "wchar": 299186,
+        "syscr": 20523,
+        "syscw": 3806,
+        "read_bytes": 15172665344,
+        "write_bytes": 303104,
+        "cancelled_write_bytes": 0
+      },
+      "gpu": {
+        "gpu_util": "25",
+        "mem_util": "3",
+        "mem_used": "3464",
+        "mem_free": "327",
+        "power_w": "16.23",
+        "sm_mhz": "1050",
+        "temp_c": "74.12"
+      },
+      "thread_deltas": {
+        "1457533": {
+          "comm": "candidate12_ram",
+          "ticks": 14,
+          "user": 14,
+          "sys": 0
+        },
+        "1457605": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457606": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457607": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457611": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457614": {
+          "comm": "candidate12_ram",
+          "ticks": 10,
+          "user": 10,
+          "sys": 0
+        }
+      },
+      "mem": {
+        "MemFree": 2755149824,
+        "MemAvailable": 8371937280,
+        "Cached": 6042386432,
+        "SwapFree": 1048469504
+      },
+      "load": [
+        "5.22",
+        "5.40",
+        "6.23"
+      ]
+    },
+    {
+      "t": 10.4543,
+      "cpu_ticks": 21,
+      "cpu_hz": 100,
+      "threads": 14,
+      "rss_pages": 1107551,
+      "status_mem": {
+        "VmSize": 97692782592,
+        "VmRSS": 4537864192,
+        "RssAnon": 813084672,
+        "RssFile": 3555913728,
+        "VmSwap": 3088384
+      },
+      "io": {
+        "rchar": 10238590187,
+        "wchar": 299186,
+        "syscr": 20987,
+        "syscw": 3806,
+        "read_bytes": 15936540672,
+        "write_bytes": 303104,
+        "cancelled_write_bytes": 0
+      },
+      "gpu": {
+        "gpu_util": "28",
+        "mem_util": "3",
+        "mem_used": "3466",
+        "mem_free": "325",
+        "power_w": "15.59",
+        "sm_mhz": "1050",
+        "temp_c": "73.94"
+      },
+      "thread_deltas": {
+        "1457533": {
+          "comm": "candidate12_ram",
+          "ticks": 11,
+          "user": 11,
+          "sys": 0
+        },
+        "1457608": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457609": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457610": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457612": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457614": {
+          "comm": "candidate12_ram",
+          "ticks": 8,
+          "user": 8,
+          "sys": 0
+        }
+      },
+      "mem": {
+        "MemFree": 2758082560,
+        "MemAvailable": 8367951872,
+        "Cached": 6035574784,
+        "SwapFree": 1047277568
+      },
+      "load": [
+        "5.22",
+        "5.40",
+        "6.23"
+      ]
+    },
+    {
+      "t": 10.7311,
+      "cpu_ticks": 29,
+      "cpu_hz": 100,
+      "threads": 14,
+      "rss_pages": 1107551,
+      "status_mem": {
+        "VmSize": 97692782592,
+        "VmRSS": 4537868288,
+        "RssAnon": 813088768,
+        "RssFile": 3555913728,
+        "VmSwap": 3088384
+      },
+      "io": {
+        "rchar": 10930425067,
+        "wchar": 299186,
+        "syscr": 21400,
+        "syscw": 3806,
+        "read_bytes": 16642203648,
+        "write_bytes": 303104,
+        "cancelled_write_bytes": 0
+      },
+      "gpu": {
+        "gpu_util": "26",
+        "mem_util": "3",
+        "mem_used": "3468",
+        "mem_free": "323",
+        "power_w": "15.26",
+        "sm_mhz": "1050",
+        "temp_c": "73.91"
+      },
+      "thread_deltas": {
+        "1457533": {
+          "comm": "candidate12_ram",
+          "ticks": 12,
+          "user": 11,
+          "sys": 1
+        },
+        "1457614": {
+          "comm": "candidate12_ram",
+          "ticks": 13,
+          "user": 13,
+          "sys": 0
+        }
+      },
+      "mem": {
+        "MemFree": 2738171904,
+        "MemAvailable": 8347222016,
+        "Cached": 6034853888,
+        "SwapFree": 1046155264
+      },
+      "load": [
+        "5.22",
+        "5.40",
+        "6.23"
+      ]
+    },
+    {
+      "t": 11.008,
+      "cpu_ticks": 26,
+      "cpu_hz": 100,
+      "threads": 14,
+      "rss_pages": 1107551,
+      "status_mem": {
+        "VmSize": 97692782592,
+        "VmRSS": 4537872384,
+        "RssAnon": 813092864,
+        "RssFile": 3555913728,
+        "VmSwap": 3088384
+      },
+      "io": {
+        "rchar": 11615591659,
+        "wchar": 299186,
+        "syscr": 21809,
+        "syscw": 3806,
+        "read_bytes": 17314574336,
+        "write_bytes": 303104,
+        "cancelled_write_bytes": 0
+      },
+      "gpu": {
+        "gpu_util": "27",
+        "mem_util": "4",
+        "mem_used": "3468",
+        "mem_free": "323",
+        "power_w": "15.16",
+        "sm_mhz": "1050",
+        "temp_c": "73.72"
+      },
+      "thread_deltas": {
+        "1457533": {
+          "comm": "candidate12_ram",
+          "ticks": 12,
+          "user": 12,
+          "sys": 0
+        },
+        "1457606": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457607": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457609": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457614": {
+          "comm": "candidate12_ram",
+          "ticks": 14,
+          "user": 14,
+          "sys": 0
+        }
+      },
+      "mem": {
+        "MemFree": 2727206912,
+        "MemAvailable": 8333012992,
+        "Cached": 6031486976,
+        "SwapFree": 1047093248
+      },
+      "load": [
+        "5.22",
+        "5.40",
+        "6.23"
+      ]
+    },
+    {
+      "t": 11.2858,
+      "cpu_ticks": 12,
+      "cpu_hz": 100,
+      "threads": 14,
+      "rss_pages": 1108223,
+      "status_mem": {
+        "VmSize": 97695588352,
+        "VmRSS": 4540706816,
+        "RssAnon": 815927296,
+        "RssFile": 3555913728,
+        "VmSwap": 3088384
+      },
+      "io": {
+        "rchar": 12478336235,
+        "wchar": 299186,
+        "syscr": 22324,
+        "syscw": 3806,
+        "read_bytes": 18191818752,
+        "write_bytes": 303104,
+        "cancelled_write_bytes": 0
+      },
+      "gpu": {
+        "gpu_util": "34",
+        "mem_util": "6",
+        "mem_used": "3472",
+        "mem_free": "319",
+        "power_w": "15.30",
+        "sm_mhz": "1050",
+        "temp_c": "73.72"
+      },
+      "thread_deltas": {
+        "1457533": {
+          "comm": "candidate12_ram",
+          "ticks": 7,
+          "user": 7,
+          "sys": 0
+        },
+        "1457605": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457608": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457610": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457611": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457612": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        }
+      },
+      "mem": {
+        "MemFree": 2695417856,
+        "MemAvailable": 8303218688,
+        "Cached": 6033473536,
+        "SwapFree": 1045618688
+      },
+      "load": [
+        "5.22",
+        "5.40",
+        "6.23"
+      ]
+    },
+    {
+      "t": 11.5658,
+      "cpu_ticks": 23,
+      "cpu_hz": 100,
+      "threads": 14,
+      "rss_pages": 1109279,
+      "status_mem": {
+        "VmSize": 97699831808,
+        "VmRSS": 4544868352,
+        "RssAnon": 820088832,
+        "RssFile": 3555913728,
+        "VmSwap": 3088384
+      },
+      "io": {
+        "rchar": 13180271851,
+        "wchar": 299186,
+        "syscr": 22743,
+        "syscw": 3806,
+        "read_bytes": 18893422592,
+        "write_bytes": 303104,
+        "cancelled_write_bytes": 0
+      },
+      "gpu": {
+        "gpu_util": "36",
+        "mem_util": "8",
+        "mem_used": "3476",
+        "mem_free": "315",
+        "power_w": "15.35",
+        "sm_mhz": "1050",
+        "temp_c": "73.72"
+      },
+      "thread_deltas": {
+        "1457533": {
+          "comm": "candidate12_ram",
+          "ticks": 13,
+          "user": 13,
+          "sys": 0
+        },
+        "1457614": {
+          "comm": "candidate12_ram",
+          "ticks": 7,
+          "user": 7,
+          "sys": 0
+        }
+      },
+      "mem": {
+        "MemFree": 2654711808,
+        "MemAvailable": 8273883136,
+        "Cached": 6044590080,
+        "SwapFree": 1045422080
+      },
+      "load": [
+        "5.22",
+        "5.40",
+        "6.23"
+      ]
+    },
+    {
+      "t": 11.8458,
+      "cpu_ticks": 21,
+      "cpu_hz": 100,
+      "threads": 14,
+      "rss_pages": 1109279,
+      "status_mem": {
+        "VmSize": 97699831808,
+        "VmRSS": 4544868352,
+        "RssAnon": 820088832,
+        "RssFile": 3555913728,
+        "VmSwap": 3088384
+      },
+      "io": {
+        "rchar": 13974346987,
+        "wchar": 299186,
+        "syscr": 23217,
+        "syscw": 3806,
+        "read_bytes": 19674869760,
+        "write_bytes": 303104,
+        "cancelled_write_bytes": 0
+      },
+      "gpu": {
+        "gpu_util": "27",
+        "mem_util": "5",
+        "mem_used": "3476",
+        "mem_free": "315",
+        "power_w": "15.28",
+        "sm_mhz": "810",
+        "temp_c": "73.69"
+      },
+      "thread_deltas": {
+        "1457533": {
+          "comm": "candidate12_ram",
+          "ticks": 11,
+          "user": 10,
+          "sys": 1
+        },
+        "1457606": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457608": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457609": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457611": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457614": {
+          "comm": "candidate12_ram",
+          "ticks": 8,
+          "user": 8,
+          "sys": 0
+        }
+      },
+      "mem": {
+        "MemFree": 2518630400,
+        "MemAvailable": 8169041920,
+        "Cached": 6155878400,
+        "SwapFree": 1133535232
+      },
+      "load": [
+        "5.22",
+        "5.40",
+        "6.23"
+      ]
+    },
+    {
+      "t": 12.1225,
+      "cpu_ticks": 27,
+      "cpu_hz": 100,
+      "threads": 14,
+      "rss_pages": 1109279,
+      "status_mem": {
+        "VmSize": 97699831808,
+        "VmRSS": 4544872448,
+        "RssAnon": 820092928,
+        "RssFile": 3555913728,
+        "VmSwap": 3088384
+      },
+      "io": {
+        "rchar": 14664547563,
+        "wchar": 299186,
+        "syscr": 23629,
+        "syscw": 3806,
+        "read_bytes": 20365545472,
+        "write_bytes": 303104,
+        "cancelled_write_bytes": 0
+      },
+      "gpu": {
+        "gpu_util": "29",
+        "mem_util": "4",
+        "mem_used": "3476",
+        "mem_free": "315",
+        "power_w": "15.16",
+        "sm_mhz": "810",
+        "temp_c": "73.56"
+      },
+      "thread_deltas": {
+        "1457533": {
+          "comm": "candidate12_ram",
+          "ticks": 12,
+          "user": 12,
+          "sys": 0
+        },
+        "1457605": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457607": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457610": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457612": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457614": {
+          "comm": "candidate12_ram",
+          "ticks": 11,
+          "user": 11,
+          "sys": 0
+        }
+      },
+      "mem": {
+        "MemFree": 2507100160,
+        "MemAvailable": 8157868032,
+        "Cached": 6155907072,
+        "SwapFree": 1131032576
+      },
+      "load": [
+        "5.22",
+        "5.40",
+        "6.23"
+      ]
+    },
+    {
+      "t": 12.3998,
+      "cpu_ticks": 31,
+      "cpu_hz": 100,
+      "threads": 14,
+      "rss_pages": 1109279,
+      "status_mem": {
+        "VmSize": 97699831808,
+        "VmRSS": 4544872448,
+        "RssAnon": 820092928,
+        "RssFile": 3555913728,
+        "VmSwap": 3088384
+      },
+      "io": {
+        "rchar": 15257591019,
+        "wchar": 299186,
+        "syscr": 23983,
+        "syscw": 3806,
+        "read_bytes": 20970971136,
+        "write_bytes": 303104,
+        "cancelled_write_bytes": 0
+      },
+      "gpu": {
+        "gpu_util": "26",
+        "mem_util": "3",
+        "mem_used": "3476",
+        "mem_free": "315",
+        "power_w": "14.77",
+        "sm_mhz": "810",
+        "temp_c": "73.38"
+      },
+      "thread_deltas": {
+        "1457533": {
+          "comm": "candidate12_ram",
+          "ticks": 13,
+          "user": 13,
+          "sys": 0
+        },
+        "1457614": {
+          "comm": "candidate12_ram",
+          "ticks": 16,
+          "user": 16,
+          "sys": 0
+        }
+      },
+      "mem": {
+        "MemFree": 2500481024,
+        "MemAvailable": 8167415808,
+        "Cached": 6172680192,
+        "SwapFree": 1130536960
+      },
+      "load": [
+        "5.22",
+        "5.40",
+        "6.23"
+      ]
+    },
+    {
+      "t": 12.6764,
+      "cpu_ticks": 25,
+      "cpu_hz": 100,
+      "threads": 14,
+      "rss_pages": 1109279,
+      "status_mem": {
+        "VmSize": 97699831808,
+        "VmRSS": 4544876544,
+        "RssAnon": 820097024,
+        "RssFile": 3555913728,
+        "VmSwap": 3088384
+      },
+      "io": {
+        "rchar": 15853976811,
+        "wchar": 299186,
+        "syscr": 24339,
+        "syscw": 3806,
+        "read_bytes": 21555990528,
+        "write_bytes": 303104,
+        "cancelled_write_bytes": 0
+      },
+      "gpu": {
+        "gpu_util": "89",
+        "mem_util": "34",
+        "mem_used": "3476",
+        "mem_free": "315",
+        "power_w": "14.43",
+        "sm_mhz": "810",
+        "temp_c": "73.06"
+      },
+      "thread_deltas": {
+        "1457533": {
+          "comm": "candidate12_ram",
+          "ticks": 18,
+          "user": 18,
+          "sys": 0
+        },
+        "1457606": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457611": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457614": {
+          "comm": "candidate12_ram",
+          "ticks": 4,
+          "user": 4,
+          "sys": 0
+        }
+      },
+      "mem": {
+        "MemFree": 2518872064,
+        "MemAvailable": 8194756608,
+        "Cached": 6181605376,
+        "SwapFree": 1130971136
+      },
+      "load": [
+        "5.22",
+        "5.40",
+        "6.23"
+      ]
+    },
+    {
+      "t": 12.9661,
+      "cpu_ticks": 12,
+      "cpu_hz": 100,
+      "threads": 14,
+      "rss_pages": 1109279,
+      "status_mem": {
+        "VmSize": 97699831808,
+        "VmRSS": 4544876544,
+        "RssAnon": 820097024,
+        "RssFile": 3555913728,
+        "VmSwap": 3088384
+      },
+      "io": {
+        "rchar": 16772021483,
+        "wchar": 299186,
+        "syscr": 24887,
+        "syscw": 3806,
+        "read_bytes": 22474444800,
+        "write_bytes": 303104,
+        "cancelled_write_bytes": 0
+      },
+      "gpu": {
+        "gpu_util": "40",
+        "mem_util": "7",
+        "mem_used": "3476",
+        "mem_free": "315",
+        "power_w": "25.29",
+        "sm_mhz": "810",
+        "temp_c": "74.34"
+      },
+      "thread_deltas": {
+        "1457533": {
+          "comm": "candidate12_ram",
+          "ticks": 9,
+          "user": 9,
+          "sys": 0
+        },
+        "1457605": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457607": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457608": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457609": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457610": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457612": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        }
+      },
+      "mem": {
+        "MemFree": 2497626112,
+        "MemAvailable": 8173043712,
+        "Cached": 6181171200,
+        "SwapFree": 1128947712
+      },
+      "load": [
+        "5.22",
+        "5.40",
+        "6.23"
+      ]
+    },
+    {
+      "t": 13.2416,
+      "cpu_ticks": 28,
+      "cpu_hz": 100,
+      "threads": 14,
+      "rss_pages": 1109279,
+      "status_mem": {
+        "VmSize": 97699831808,
+        "VmRSS": 4544876544,
+        "RssAnon": 820097024,
+        "RssFile": 3555913728,
+        "VmSwap": 3088384
+      },
+      "io": {
+        "rchar": 17433742571,
+        "wchar": 299186,
+        "syscr": 25282,
+        "syscw": 3806,
+        "read_bytes": 23149568000,
+        "write_bytes": 303104,
+        "cancelled_write_bytes": 0
+      },
+      "gpu": {
+        "gpu_util": "21",
+        "mem_util": "3",
+        "mem_used": "3476",
+        "mem_free": "315",
+        "power_w": "23.77",
+        "sm_mhz": "810",
+        "temp_c": "75.16"
+      },
+      "thread_deltas": {
+        "1457533": {
+          "comm": "candidate12_ram",
+          "ticks": 14,
+          "user": 13,
+          "sys": 1
+        },
+        "1457606": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457614": {
+          "comm": "candidate12_ram",
+          "ticks": 12,
+          "user": 12,
+          "sys": 0
+        }
+      },
+      "mem": {
+        "MemFree": 2487201792,
+        "MemAvailable": 8162607104,
+        "Cached": 6180704256,
+        "SwapFree": 1129357312
+      },
+      "load": [
+        "5.22",
+        "5.40",
+        "6.23"
+      ]
+    },
+    {
+      "t": 13.5172,
+      "cpu_ticks": 23,
+      "cpu_hz": 100,
+      "threads": 14,
+      "rss_pages": 1109279,
+      "status_mem": {
+        "VmSize": 97699831808,
+        "VmRSS": 4544880640,
+        "RssAnon": 820101120,
+        "RssFile": 3555913728,
+        "VmSwap": 3088384
+      },
+      "io": {
+        "rchar": 18209373419,
+        "wchar": 299186,
+        "syscr": 25745,
+        "syscw": 3806,
+        "read_bytes": 23923654656,
+        "write_bytes": 303104,
+        "cancelled_write_bytes": 0
+      },
+      "gpu": {
+        "gpu_util": "29",
+        "mem_util": "4",
+        "mem_used": "3476",
+        "mem_free": "315",
+        "power_w": "23.26",
+        "sm_mhz": "810",
+        "temp_c": "75.19"
+      },
+      "thread_deltas": {
+        "1457533": {
+          "comm": "candidate12_ram",
+          "ticks": 11,
+          "user": 11,
+          "sys": 0
+        },
+        "1457608": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457611": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457614": {
+          "comm": "candidate12_ram",
+          "ticks": 10,
+          "user": 10,
+          "sys": 0
+        }
+      },
+      "mem": {
+        "MemFree": 2474545152,
+        "MemAvailable": 8149614592,
+        "Cached": 6180143104,
+        "SwapFree": 1127428096
+      },
+      "load": [
+        "5.22",
+        "5.40",
+        "6.23"
+      ]
+    },
+    {
+      "t": 13.7901,
+      "cpu_ticks": 27,
+      "cpu_hz": 100,
+      "threads": 14,
+      "rss_pages": 1109279,
+      "status_mem": {
+        "VmSize": 97699831808,
+        "VmRSS": 4544880640,
+        "RssAnon": 820101120,
+        "RssFile": 3555913728,
+        "VmSwap": 3088384
+      },
+      "io": {
+        "rchar": 18902924523,
+        "wchar": 299186,
+        "syscr": 26159,
+        "syscw": 3806,
+        "read_bytes": 24605790208,
+        "write_bytes": 303104,
+        "cancelled_write_bytes": 0
+      },
+      "gpu": {
+        "gpu_util": "25",
+        "mem_util": "4",
+        "mem_used": "3476",
+        "mem_free": "315",
+        "power_w": "23.08",
+        "sm_mhz": "810",
+        "temp_c": "75.34"
+      },
+      "thread_deltas": {
+        "1457533": {
+          "comm": "candidate12_ram",
+          "ticks": 11,
+          "user": 11,
+          "sys": 0
+        },
+        "1457605": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457607": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457609": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457610": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457612": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457614": {
+          "comm": "candidate12_ram",
+          "ticks": 12,
+          "user": 12,
+          "sys": 0
+        }
+      },
+      "mem": {
+        "MemFree": 2461999104,
+        "MemAvailable": 8136753152,
+        "Cached": 6176608256,
+        "SwapFree": 1125548032
+      },
+      "load": [
+        "5.22",
+        "5.40",
+        "6.23"
+      ]
+    },
+    {
+      "t": 14.0661,
+      "cpu_ticks": 22,
+      "cpu_hz": 100,
+      "threads": 14,
+      "rss_pages": 1109279,
+      "status_mem": {
+        "VmSize": 97699831808,
+        "VmRSS": 4544880640,
+        "RssAnon": 820101120,
+        "RssFile": 3555913728,
+        "VmSwap": 3088384
+      },
+      "io": {
+        "rchar": 19690298603,
+        "wchar": 299186,
+        "syscr": 26629,
+        "syscw": 3806,
+        "read_bytes": 25393786880,
+        "write_bytes": 303104,
+        "cancelled_write_bytes": 0
+      },
+      "gpu": {
+        "gpu_util": "24",
+        "mem_util": "3",
+        "mem_used": "3476",
+        "mem_free": "315",
+        "power_w": "22.65",
+        "sm_mhz": "810",
+        "temp_c": "75.19"
+      },
+      "thread_deltas": {
+        "1457533": {
+          "comm": "candidate12_ram",
+          "ticks": 9,
+          "user": 9,
+          "sys": 0
+        },
+        "1457614": {
+          "comm": "candidate12_ram",
+          "ticks": 10,
+          "user": 10,
+          "sys": 0
+        }
+      },
+      "mem": {
+        "MemFree": 2440208384,
+        "MemAvailable": 8116285440,
+        "Cached": 6177787904,
+        "SwapFree": 1123983360
+      },
+      "load": [
+        "5.22",
+        "5.40",
+        "6.23"
+      ]
+    },
+    {
+      "t": 14.3408,
+      "cpu_ticks": 11,
+      "cpu_hz": 100,
+      "threads": 14,
+      "rss_pages": 1109279,
+      "status_mem": {
+        "VmSize": 97699831808,
+        "VmRSS": 4544880640,
+        "RssAnon": 820101120,
+        "RssFile": 3555913728,
+        "VmSwap": 3088384
+      },
+      "io": {
+        "rchar": 20591590635,
+        "wchar": 299186,
+        "syscr": 27167,
+        "syscw": 3806,
+        "read_bytes": 26309136384,
+        "write_bytes": 303104,
+        "cancelled_write_bytes": 0
+      },
+      "gpu": {
+        "gpu_util": "34",
+        "mem_util": "6",
+        "mem_used": "3476",
+        "mem_free": "315",
+        "power_w": "22.90",
+        "sm_mhz": "810",
+        "temp_c": "75.31"
+      },
+      "thread_deltas": {
+        "1457533": {
+          "comm": "candidate12_ram",
+          "ticks": 8,
+          "user": 7,
+          "sys": 1
+        },
+        "1457606": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457607": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457608": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457610": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        }
+      },
+      "mem": {
+        "MemFree": 2417369088,
+        "MemAvailable": 8099794944,
+        "Cached": 6184235008,
+        "SwapFree": 1122222080
+      },
+      "load": [
+        "5.22",
+        "5.40",
+        "6.23"
+      ]
+    },
+    {
+      "t": 14.6145,
+      "cpu_ticks": 22,
+      "cpu_hz": 100,
+      "threads": 14,
+      "rss_pages": 1109279,
+      "status_mem": {
+        "VmSize": 97699831808,
+        "VmRSS": 4544880640,
+        "RssAnon": 820101120,
+        "RssFile": 3555913728,
+        "VmSwap": 3088384
+      },
+      "io": {
+        "rchar": 21298552043,
+        "wchar": 299186,
+        "syscr": 27589,
+        "syscw": 3806,
+        "read_bytes": 27002957824,
+        "write_bytes": 303104,
+        "cancelled_write_bytes": 0
+      },
+      "gpu": {
+        "gpu_util": "17",
+        "mem_util": "3",
+        "mem_used": "3476",
+        "mem_free": "315",
+        "power_w": "23.20",
+        "sm_mhz": "810",
+        "temp_c": "76.16"
+      },
+      "thread_deltas": {
+        "1457533": {
+          "comm": "candidate12_ram",
+          "ticks": 12,
+          "user": 12,
+          "sys": 0
+        },
+        "1457605": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457609": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457611": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457612": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457614": {
+          "comm": "candidate12_ram",
+          "ticks": 7,
+          "user": 7,
+          "sys": 0
+        }
+      },
+      "mem": {
+        "MemFree": 2376896512,
+        "MemAvailable": 8082358272,
+        "Cached": 6207115264,
+        "SwapFree": 1120727040
+      },
+      "load": [
+        "5.22",
+        "5.40",
+        "6.23"
+      ]
+    },
+    {
+      "t": 14.8899,
+      "cpu_ticks": 23,
+      "cpu_hz": 100,
+      "threads": 14,
+      "rss_pages": 1109279,
+      "status_mem": {
+        "VmSize": 97699831808,
+        "VmRSS": 4544880640,
+        "RssAnon": 820101120,
+        "RssFile": 3555913728,
+        "VmSwap": 3088384
+      },
+      "io": {
+        "rchar": 22060797163,
+        "wchar": 299186,
+        "syscr": 28044,
+        "syscw": 3806,
+        "read_bytes": 27776929792,
+        "write_bytes": 303104,
+        "cancelled_write_bytes": 0
+      },
+      "gpu": {
+        "gpu_util": "24",
+        "mem_util": "3",
+        "mem_used": "3476",
+        "mem_free": "315",
+        "power_w": "22.50",
+        "sm_mhz": "810",
+        "temp_c": "75.12"
+      },
+      "thread_deltas": {
+        "1457533": {
+          "comm": "candidate12_ram",
+          "ticks": 11,
+          "user": 11,
+          "sys": 0
+        },
+        "1457614": {
+          "comm": "candidate12_ram",
+          "ticks": 9,
+          "user": 9,
+          "sys": 0
+        }
+      },
+      "mem": {
+        "MemFree": 2381357056,
+        "MemAvailable": 8085839872,
+        "Cached": 6206345216,
+        "SwapFree": 1118081024
+      },
+      "load": [
+        "5.44",
+        "5.44",
+        "6.24"
+      ]
+    },
+    {
+      "t": 15.1626,
+      "cpu_ticks": 28,
+      "cpu_hz": 100,
+      "threads": 14,
+      "rss_pages": 1109279,
+      "status_mem": {
+        "VmSize": 97699831808,
+        "VmRSS": 4544880640,
+        "RssAnon": 820101120,
+        "RssFile": 3555913728,
+        "VmSwap": 3088384
+      },
+      "io": {
+        "rchar": 22712474859,
+        "wchar": 299186,
+        "syscr": 28433,
+        "syscw": 3806,
+        "read_bytes": 28417060864,
+        "write_bytes": 303104,
+        "cancelled_write_bytes": 0
+      },
+      "gpu": {
+        "gpu_util": "22",
+        "mem_util": "3",
+        "mem_used": "3476",
+        "mem_free": "315",
+        "power_w": "21.40",
+        "sm_mhz": "810",
+        "temp_c": "74.91"
+      },
+      "thread_deltas": {
+        "1457533": {
+          "comm": "candidate12_ram",
+          "ticks": 13,
+          "user": 13,
+          "sys": 0
+        },
+        "1457606": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457607": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457608": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457610": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457614": {
+          "comm": "candidate12_ram",
+          "ticks": 13,
+          "user": 13,
+          "sys": 0
+        }
+      },
+      "mem": {
+        "MemFree": 2404188160,
+        "MemAvailable": 8113885184,
+        "Cached": 6211551232,
+        "SwapFree": 1120505856
+      },
+      "load": [
+        "5.44",
+        "5.44",
+        "6.24"
+      ]
+    },
+    {
+      "t": 15.4386,
+      "cpu_ticks": 31,
+      "cpu_hz": 100,
+      "threads": 14,
+      "rss_pages": 1109279,
+      "status_mem": {
+        "VmSize": 97699831808,
+        "VmRSS": 4544880640,
+        "RssAnon": 820101120,
+        "RssFile": 3555913728,
+        "VmSwap": 3088384
+      },
+      "io": {
+        "rchar": 23354100971,
+        "wchar": 299186,
+        "syscr": 28816,
+        "syscw": 3806,
+        "read_bytes": 29072318464,
+        "write_bytes": 303104,
+        "cancelled_write_bytes": 0
+      },
+      "gpu": {
+        "gpu_util": "24",
+        "mem_util": "3",
+        "mem_used": "3476",
+        "mem_free": "315",
+        "power_w": "20.41",
+        "sm_mhz": "810",
+        "temp_c": "74.59"
+      },
+      "thread_deltas": {
+        "1457533": {
+          "comm": "candidate12_ram",
+          "ticks": 13,
+          "user": 12,
+          "sys": 1
+        },
+        "1457605": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457609": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457611": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457612": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457614": {
+          "comm": "candidate12_ram",
+          "ticks": 15,
+          "user": 15,
+          "sys": 0
+        }
+      },
+      "mem": {
+        "MemFree": 2305441792,
+        "MemAvailable": 8118968320,
+        "Cached": 6322118656,
+        "SwapFree": 1133961216
+      },
+      "load": [
+        "5.44",
+        "5.44",
+        "6.24"
+      ]
+    },
+    {
+      "t": 15.7115,
+      "cpu_ticks": 21,
+      "cpu_hz": 100,
+      "threads": 14,
+      "rss_pages": 1109279,
+      "status_mem": {
+        "VmSize": 97699831808,
+        "VmRSS": 4544880640,
+        "RssAnon": 820101120,
+        "RssFile": 3555913728,
+        "VmSwap": 3088384
+      },
+      "io": {
+        "rchar": 24094567659,
+        "wchar": 299186,
+        "syscr": 29258,
+        "syscw": 3806,
+        "read_bytes": 29813080064,
+        "write_bytes": 303104,
+        "cancelled_write_bytes": 0
+      },
+      "gpu": {
+        "gpu_util": "25",
+        "mem_util": "4",
+        "mem_used": "3476",
+        "mem_free": "315",
+        "power_w": "18.95",
+        "sm_mhz": "810",
+        "temp_c": "74.59"
+      },
+      "thread_deltas": {
+        "1457533": {
+          "comm": "candidate12_ram",
+          "ticks": 10,
+          "user": 10,
+          "sys": 0
+        },
+        "1457614": {
+          "comm": "candidate12_ram",
+          "ticks": 8,
+          "user": 8,
+          "sys": 0
+        }
+      },
+      "mem": {
+        "MemFree": 2286043136,
+        "MemAvailable": 8098930688,
+        "Cached": 6325387264,
+        "SwapFree": 1133682688
+      },
+      "load": [
+        "5.44",
+        "5.44",
+        "6.24"
+      ]
+    },
+    {
+      "t": 15.986,
+      "cpu_ticks": 11,
+      "cpu_hz": 100,
+      "threads": 14,
+      "rss_pages": 1109279,
+      "status_mem": {
+        "VmSize": 97699831808,
+        "VmRSS": 4544880640,
+        "RssAnon": 820101120,
+        "RssFile": 3555913728,
+        "VmSwap": 3088384
+      },
+      "io": {
+        "rchar": 24994184427,
+        "wchar": 299186,
+        "syscr": 29795,
+        "syscw": 3806,
+        "read_bytes": 30712877056,
+        "write_bytes": 303104,
+        "cancelled_write_bytes": 0
+      },
+      "gpu": {
+        "gpu_util": "34",
+        "mem_util": "6",
+        "mem_used": "3476",
+        "mem_free": "315",
+        "power_w": "18.47",
+        "sm_mhz": "810",
+        "temp_c": "74.50"
+      },
+      "thread_deltas": {
+        "1457533": {
+          "comm": "candidate12_ram",
+          "ticks": 7,
+          "user": 7,
+          "sys": 0
+        },
+        "1457606": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457607": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457608": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457610": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        }
+      },
+      "mem": {
+        "MemFree": 2272940032,
+        "MemAvailable": 8104062976,
+        "Cached": 6343344128,
+        "SwapFree": 1174675456
+      },
+      "load": [
+        "5.44",
+        "5.44",
+        "6.24"
+      ]
+    },
+    {
+      "t": 16.2693,
+      "cpu_ticks": 27,
+      "cpu_hz": 100,
+      "threads": 14,
+      "rss_pages": 1109279,
+      "status_mem": {
+        "VmSize": 97699831808,
+        "VmRSS": 4544880640,
+        "RssAnon": 820101120,
+        "RssFile": 3555913728,
+        "VmSwap": 3088384
+      },
+      "io": {
+        "rchar": 25664290027,
+        "wchar": 299186,
+        "syscr": 30195,
+        "syscw": 3806,
+        "read_bytes": 31379664896,
+        "write_bytes": 303104,
+        "cancelled_write_bytes": 0
+      },
+      "gpu": {
+        "gpu_util": "21",
+        "mem_util": "10",
+        "mem_used": "3476",
+        "mem_free": "315",
+        "power_w": "18.07",
+        "sm_mhz": "810",
+        "temp_c": "74.41"
+      },
+      "thread_deltas": {
+        "1457533": {
+          "comm": "candidate12_ram",
+          "ticks": 14,
+          "user": 14,
+          "sys": 0
+        },
+        "1457605": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457609": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457611": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457612": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457614": {
+          "comm": "candidate12_ram",
+          "ticks": 11,
+          "user": 11,
+          "sys": 0
+        }
+      },
+      "mem": {
+        "MemFree": 2283814912,
+        "MemAvailable": 8119009280,
+        "Cached": 6347468800,
+        "SwapFree": 1173946368
+      },
+      "load": [
+        "5.44",
+        "5.44",
+        "6.24"
+      ]
+    },
+    {
+      "t": 16.5445,
+      "cpu_ticks": 23,
+      "cpu_hz": 100,
+      "threads": 14,
+      "rss_pages": 1109279,
+      "status_mem": {
+        "VmSize": 97699831808,
+        "VmRSS": 4544880640,
+        "RssAnon": 820101120,
+        "RssFile": 3555913728,
+        "VmSwap": 3088384
+      },
+      "io": {
+        "rchar": 26431560939,
+        "wchar": 299186,
+        "syscr": 30653,
+        "syscw": 3806,
+        "read_bytes": 32140251136,
+        "write_bytes": 303104,
+        "cancelled_write_bytes": 0
+      },
+      "gpu": {
+        "gpu_util": "28",
+        "mem_util": "4",
+        "mem_used": "3476",
+        "mem_free": "315",
+        "power_w": "17.83",
+        "sm_mhz": "810",
+        "temp_c": "74.28"
+      },
+      "thread_deltas": {
+        "1457533": {
+          "comm": "candidate12_ram",
+          "ticks": 12,
+          "user": 11,
+          "sys": 1
+        },
+        "1457608": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457614": {
+          "comm": "candidate12_ram",
+          "ticks": 9,
+          "user": 9,
+          "sys": 0
+        }
+      },
+      "mem": {
+        "MemFree": 2300403712,
+        "MemAvailable": 8143097856,
+        "Cached": 6355017728,
+        "SwapFree": 1172369408
+      },
+      "load": [
+        "5.44",
+        "5.44",
+        "6.24"
+      ]
+    },
+    {
+      "t": 16.8198,
+      "cpu_ticks": 28,
+      "cpu_hz": 100,
+      "threads": 14,
+      "rss_pages": 1109279,
+      "status_mem": {
+        "VmSize": 97699831808,
+        "VmRSS": 4544880640,
+        "RssAnon": 820101120,
+        "RssFile": 3555913728,
+        "VmSwap": 3088384
+      },
+      "io": {
+        "rchar": 27098316011,
+        "wchar": 299186,
+        "syscr": 31051,
+        "syscw": 3806,
+        "read_bytes": 32815480832,
+        "write_bytes": 303104,
+        "cancelled_write_bytes": 0
+      },
+      "gpu": {
+        "gpu_util": "27",
+        "mem_util": "4",
+        "mem_used": "3476",
+        "mem_free": "315",
+        "power_w": "16.03",
+        "sm_mhz": "810",
+        "temp_c": "74.09"
+      },
+      "thread_deltas": {
+        "1457533": {
+          "comm": "candidate12_ram",
+          "ticks": 12,
+          "user": 12,
+          "sys": 0
+        },
+        "1457606": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457607": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457610": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457614": {
+          "comm": "candidate12_ram",
+          "ticks": 14,
+          "user": 14,
+          "sys": 0
+        }
+      },
+      "mem": {
+        "MemFree": 2318778368,
+        "MemAvailable": 8142315520,
+        "Cached": 6336049152,
+        "SwapFree": 1172398080
+      },
+      "load": [
+        "5.44",
+        "5.44",
+        "6.24"
+      ]
+    },
+    {
+      "t": 17.0955,
+      "cpu_ticks": 25,
+      "cpu_hz": 100,
+      "threads": 14,
+      "rss_pages": 1109279,
+      "status_mem": {
+        "VmSize": 97699831808,
+        "VmRSS": 4544880640,
+        "RssAnon": 820101120,
+        "RssFile": 3555913728,
+        "VmSwap": 3088384
+      },
+      "io": {
+        "rchar": 27835432171,
+        "wchar": 299186,
+        "syscr": 31491,
+        "syscw": 3806,
+        "read_bytes": 33552728064,
+        "write_bytes": 303104,
+        "cancelled_write_bytes": 0
+      },
+      "gpu": {
+        "gpu_util": "29",
+        "mem_util": "5",
+        "mem_used": "3476",
+        "mem_free": "315",
+        "power_w": "16.25",
+        "sm_mhz": "1065",
+        "temp_c": "73.91"
+      },
+      "thread_deltas": {
+        "1457533": {
+          "comm": "candidate12_ram",
+          "ticks": 10,
+          "user": 10,
+          "sys": 0
+        },
+        "1457605": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457609": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457611": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457612": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457614": {
+          "comm": "candidate12_ram",
+          "ticks": 11,
+          "user": 11,
+          "sys": 0
+        }
+      },
+      "mem": {
+        "MemFree": 2313121792,
+        "MemAvailable": 8140165120,
+        "Cached": 6339403776,
+        "SwapFree": 1174781952
+      },
+      "load": [
+        "5.44",
+        "5.44",
+        "6.24"
+      ]
+    },
+    {
+      "t": 17.3734,
+      "cpu_ticks": 10,
+      "cpu_hz": 100,
+      "threads": 14,
+      "rss_pages": 1109279,
+      "status_mem": {
+        "VmSize": 97699831808,
+        "VmRSS": 4544880640,
+        "RssAnon": 820101120,
+        "RssFile": 3555913728,
+        "VmSwap": 3088384
+      },
+      "io": {
+        "rchar": 28736724203,
+        "wchar": 299186,
+        "syscr": 32029,
+        "syscw": 3806,
+        "read_bytes": 34455793664,
+        "write_bytes": 303104,
+        "cancelled_write_bytes": 0
+      },
+      "gpu": {
+        "gpu_util": "35",
+        "mem_util": "7",
+        "mem_used": "3476",
+        "mem_free": "315",
+        "power_w": "16.44",
+        "sm_mhz": "1065",
+        "temp_c": "74.06"
+      },
+      "thread_deltas": {
+        "1457533": {
+          "comm": "candidate12_ram",
+          "ticks": 8,
+          "user": 8,
+          "sys": 0
+        },
+        "1457608": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        }
+      },
+      "mem": {
+        "MemFree": 2303275008,
+        "MemAvailable": 8145428480,
+        "Cached": 6354206720,
+        "SwapFree": 1174802432
+      },
+      "load": [
+        "5.44",
+        "5.44",
+        "6.24"
+      ]
+    },
+    {
+      "t": 17.648,
+      "cpu_ticks": 25,
+      "cpu_hz": 100,
+      "threads": 14,
+      "rss_pages": 1109412,
+      "status_mem": {
+        "VmSize": 97699831808,
+        "VmRSS": 4545486848,
+        "RssAnon": 820101120,
+        "RssFile": 3556519936,
+        "VmSwap": 3088384
+      },
+      "io": {
+        "rchar": 29398453483,
+        "wchar": 299186,
+        "syscr": 32424,
+        "syscw": 3806,
+        "read_bytes": 35117522944,
+        "write_bytes": 303104,
+        "cancelled_write_bytes": 0
+      },
+      "gpu": {
+        "gpu_util": "20",
+        "mem_util": "8",
+        "mem_used": "3476",
+        "mem_free": "315",
+        "power_w": "16.55",
+        "sm_mhz": "1065",
+        "temp_c": "73.81"
+      },
+      "thread_deltas": {
+        "1457533": {
+          "comm": "candidate12_ram",
+          "ticks": 12,
+          "user": 12,
+          "sys": 0
+        },
+        "1457606": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457610": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457614": {
+          "comm": "candidate12_ram",
+          "ticks": 8,
+          "user": 8,
+          "sys": 0
+        }
+      },
+      "mem": {
+        "MemFree": 2330128384,
+        "MemAvailable": 8170049536,
+        "Cached": 6352093184,
+        "SwapFree": 1172652032
+      },
+      "load": [
+        "5.44",
+        "5.44",
+        "6.24"
+      ]
+    },
+    {
+      "t": 17.9232,
+      "cpu_ticks": 27,
+      "cpu_hz": 100,
+      "threads": 14,
+      "rss_pages": 1107332,
+      "status_mem": {
+        "VmSize": 97699831808,
+        "VmRSS": 4533309440,
+        "RssAnon": 808148992,
+        "RssFile": 3556294656,
+        "VmSwap": 15040512
+      },
+      "io": {
+        "rchar": 30073584875,
+        "wchar": 299186,
+        "syscr": 32827,
+        "syscw": 3806,
+        "read_bytes": 35789402112,
+        "write_bytes": 303104,
+        "cancelled_write_bytes": 0
+      },
+      "gpu": {
+        "gpu_util": "28",
+        "mem_util": "4",
+        "mem_used": "3476",
+        "mem_free": "315",
+        "power_w": "16.31",
+        "sm_mhz": "1065",
+        "temp_c": "73.72"
+      },
+      "thread_deltas": {
+        "1457533": {
+          "comm": "candidate12_ram",
+          "ticks": 13,
+          "user": 13,
+          "sys": 0
+        },
+        "1457605": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457607": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457609": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457611": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457612": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457614": {
+          "comm": "candidate12_ram",
+          "ticks": 13,
+          "user": 13,
+          "sys": 0
+        }
+      },
+      "mem": {
+        "MemFree": 2457989120,
+        "MemAvailable": 8294768640,
+        "Cached": 6348460032,
+        "SwapFree": 1123696640
+      },
+      "load": [
+        "5.44",
+        "5.44",
+        "6.24"
+      ]
+    },
+    {
+      "t": 18.2006,
+      "cpu_ticks": 31,
+      "cpu_hz": 100,
+      "threads": 14,
+      "rss_pages": 1100292,
+      "status_mem": {
+        "VmSize": 97699831808,
+        "VmRSS": 4507082752,
+        "RssAnon": 781922304,
+        "RssFile": 3556294656,
+        "VmSwap": 41267200
+      },
+      "io": {
+        "rchar": 30683380971,
+        "wchar": 299186,
+        "syscr": 33191,
+        "syscw": 3806,
+        "read_bytes": 36402647040,
+        "write_bytes": 303104,
+        "cancelled_write_bytes": 0
+      },
+      "gpu": {
+        "gpu_util": "25",
+        "mem_util": "4",
+        "mem_used": "3476",
+        "mem_free": "315",
+        "power_w": "16.20",
+        "sm_mhz": "1065",
+        "temp_c": "73.78"
+      },
+      "thread_deltas": {
+        "1457533": {
+          "comm": "candidate12_ram",
+          "ticks": 13,
+          "user": 13,
+          "sys": 0
+        },
+        "1457608": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457614": {
+          "comm": "candidate12_ram",
+          "ticks": 16,
+          "user": 16,
+          "sys": 0
+        }
+      },
+      "mem": {
+        "MemFree": 2512715776,
+        "MemAvailable": 8349589504,
+        "Cached": 6340145152,
+        "SwapFree": 1090002944
+      },
+      "load": [
+        "5.44",
+        "5.44",
+        "6.24"
+      ]
+    },
+    {
+      "t": 18.4818,
+      "cpu_ticks": 29,
+      "cpu_hz": 100,
+      "threads": 14,
+      "rss_pages": 1099492,
+      "status_mem": {
+        "VmSize": 97699831808,
+        "VmRSS": 4499709952,
+        "RssAnon": 774561792,
+        "RssFile": 3556282368,
+        "VmSwap": 48627712
+      },
+      "io": {
+        "rchar": 31323331819,
+        "wchar": 299186,
+        "syscr": 33573,
+        "syscw": 3806,
+        "read_bytes": 37042716672,
+        "write_bytes": 303104,
+        "cancelled_write_bytes": 0
+      },
+      "gpu": {
+        "gpu_util": "25",
+        "mem_util": "4",
+        "mem_used": "3476",
+        "mem_free": "315",
+        "power_w": "15.93",
+        "sm_mhz": "1065",
+        "temp_c": "73.53"
+      },
+      "thread_deltas": {
+        "1457533": {
+          "comm": "candidate12_ram",
+          "ticks": 13,
+          "user": 13,
+          "sys": 0
+        },
+        "1457606": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457610": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457614": {
+          "comm": "candidate12_ram",
+          "ticks": 13,
+          "user": 13,
+          "sys": 0
+        }
+      },
+      "mem": {
+        "MemFree": 2379223040,
+        "MemAvailable": 8268828672,
+        "Cached": 6423764992,
+        "SwapFree": 1257545728
+      },
+      "load": [
+        "5.44",
+        "5.44",
+        "6.24"
+      ]
+    },
+    {
+      "t": 18.796,
+      "cpu_ticks": 22,
+      "cpu_hz": 100,
+      "threads": 14,
+      "rss_pages": 1080292,
+      "status_mem": {
+        "VmSize": 97699831808,
+        "VmRSS": 4418310144,
+        "RssAnon": 697458688,
+        "RssFile": 3556282368,
+        "VmSwap": 125734912
+      },
+      "io": {
+        "rchar": 32072174827,
+        "wchar": 299186,
+        "syscr": 34020,
+        "syscw": 3806,
+        "read_bytes": 37790015488,
+        "write_bytes": 303104,
+        "cancelled_write_bytes": 0
+      },
+      "gpu": {
+        "gpu_util": "87",
+        "mem_util": "36",
+        "mem_used": "3476",
+        "mem_free": "315",
+        "power_w": "33.57",
+        "sm_mhz": "1065",
+        "temp_c": "73.22"
+      },
+      "thread_deltas": {
+        "1457533": {
+          "comm": "candidate12_ram",
+          "ticks": 19,
+          "user": 19,
+          "sys": 0
+        },
+        "1457607": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457609": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457611": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457612": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        }
+      },
+      "mem": {
+        "MemFree": 2425520128,
+        "MemAvailable": 8337555456,
+        "Cached": 6446383104,
+        "SwapFree": 1195667456
+      },
+      "load": [
+        "5.44",
+        "5.44",
+        "6.24"
+      ]
+    },
+    {
+      "t": 19.0719,
+      "cpu_ticks": 25,
+      "cpu_hz": 100,
+      "threads": 14,
+      "rss_pages": 1083891,
+      "status_mem": {
+        "VmSize": 97746591744,
+        "VmRSS": 4436811776,
+        "RssAnon": 714661888,
+        "RssFile": 3557580800,
+        "VmSwap": 154468352
+      },
+      "io": {
+        "rchar": 32656842927,
+        "wchar": 299225,
+        "syscr": 34389,
+        "syscw": 3807,
+        "read_bytes": 38367612928,
+        "write_bytes": 303104,
+        "cancelled_write_bytes": 0
+      },
+      "gpu": {
+        "gpu_util": "38",
+        "mem_util": "14",
+        "mem_used": "3476",
+        "mem_free": "315",
+        "power_w": "33.44",
+        "sm_mhz": "1065",
+        "temp_c": "75.34"
+      },
+      "thread_deltas": {
+        "1457533": {
+          "comm": "candidate12_ram",
+          "ticks": 12,
+          "user": 11,
+          "sys": 1
+        },
+        "1457605": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457608": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457614": {
+          "comm": "candidate12_ram",
+          "ticks": 11,
+          "user": 11,
+          "sys": 0
+        }
+      },
+      "mem": {
+        "MemFree": 2382950400,
+        "MemAvailable": 8301862912,
+        "Cached": 6453006336,
+        "SwapFree": 1166704640
+      },
+      "load": [
+        "5.44",
+        "5.44",
+        "6.24"
+      ]
+    },
+    {
+      "t": 19.3448,
+      "cpu_ticks": 31,
+      "cpu_hz": 100,
+      "threads": 14,
+      "rss_pages": 1069651,
+      "status_mem": {
+        "VmSize": 97749643264,
+        "VmRSS": 4376948736,
+        "RssAnon": 654667776,
+        "RssFile": 3557711872,
+        "VmSwap": 217300992
+      },
+      "io": {
+        "rchar": 33311871151,
+        "wchar": 299225,
+        "syscr": 34780,
+        "syscw": 3807,
+        "read_bytes": 39036112896,
+        "write_bytes": 303104,
+        "cancelled_write_bytes": 0
+      },
+      "gpu": {
+        "gpu_util": "19",
+        "mem_util": "3",
+        "mem_used": "3476",
+        "mem_free": "315",
+        "power_w": "32.77",
+        "sm_mhz": "1065",
+        "temp_c": "76.72"
+      },
+      "thread_deltas": {
+        "1457533": {
+          "comm": "candidate12_ram",
+          "ticks": 8,
+          "user": 8,
+          "sys": 0
+        },
+        "1457606": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457610": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457614": {
+          "comm": "candidate12_ram",
+          "ticks": 20,
+          "user": 20,
+          "sys": 0
+        }
+      },
+      "mem": {
+        "MemFree": 2431475712,
+        "MemAvailable": 8350408704,
+        "Cached": 6453039104,
+        "SwapFree": 1103798272
+      },
+      "load": [
+        "5.44",
+        "5.44",
+        "6.24"
+      ]
+    },
+    {
+      "t": 19.6205,
+      "cpu_ticks": 38,
+      "cpu_hz": 100,
+      "threads": 14,
+      "rss_pages": 1068243,
+      "status_mem": {
+        "VmSize": 97755721728,
+        "VmRSS": 4373954560,
+        "RssAnon": 651702272,
+        "RssFile": 3557683200,
+        "VmSwap": 226451456
+      },
+      "io": {
+        "rchar": 33829528689,
+        "wchar": 299266,
+        "syscr": 35109,
+        "syscw": 3808,
+        "read_bytes": 39540502528,
+        "write_bytes": 303104,
+        "cancelled_write_bytes": 0
+      },
+      "gpu": {
+        "gpu_util": "19",
+        "mem_util": "3",
+        "mem_used": "3494",
+        "mem_free": "297",
+        "power_w": "33.57",
+        "sm_mhz": "1927",
+        "temp_c": "77.66"
+      },
+      "thread_deltas": {
+        "1457533": {
+          "comm": "candidate12_ram",
+          "ticks": 13,
+          "user": 12,
+          "sys": 1
+        },
+        "1457607": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457609": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457611": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457614": {
+          "comm": "candidate12_ram",
+          "ticks": 23,
+          "user": 23,
+          "sys": 0
+        }
+      },
+      "mem": {
+        "MemFree": 2442174464,
+        "MemAvailable": 8348880896,
+        "Cached": 6438383616,
+        "SwapFree": 1093746688
+      },
+      "load": [
+        "5.44",
+        "5.44",
+        "6.24"
+      ]
+    },
+    {
+      "t": 19.894,
+      "cpu_ticks": 30,
+      "cpu_hz": 100,
+      "threads": 14,
+      "rss_pages": 1057171,
+      "status_mem": {
+        "VmSize": 97762779136,
+        "VmRSS": 4326313984,
+        "RssAnon": 604061696,
+        "RssFile": 3557683200,
+        "VmSwap": 281018368
+      },
+      "io": {
+        "rchar": 34405820469,
+        "wchar": 299307,
+        "syscr": 35473,
+        "syscw": 3809,
+        "read_bytes": 40116871168,
+        "write_bytes": 303104,
+        "cancelled_write_bytes": 0
+      },
+      "gpu": {
+        "gpu_util": "28",
+        "mem_util": "16",
+        "mem_used": "3502",
+        "mem_free": "289",
+        "power_w": "34.02",
+        "sm_mhz": "1927",
+        "temp_c": "78.34"
+      },
+      "thread_deltas": {
+        "1457533": {
+          "comm": "candidate12_ram",
+          "ticks": 11,
+          "user": 11,
+          "sys": 0
+        },
+        "1457605": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457608": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457612": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457614": {
+          "comm": "candidate12_ram",
+          "ticks": 17,
+          "user": 17,
+          "sys": 0
+        }
+      },
+      "mem": {
+        "MemFree": 2463789056,
+        "MemAvailable": 8370462720,
+        "Cached": 6438162432,
+        "SwapFree": 1059237888
+      },
+      "load": [
+        "5.81",
+        "5.52",
+        "6.26"
+      ]
+    },
+    {
+      "t": 20.1706,
+      "cpu_ticks": 32,
+      "cpu_hz": 100,
+      "threads": 14,
+      "rss_pages": 1049939,
+      "status_mem": {
+        "VmSize": 97763827712,
+        "VmRSS": 4285243392,
+        "RssAnon": 579174400,
+        "RssFile": 3541499904,
+        "VmSwap": 306954240
+      },
+      "io": {
+        "rchar": 34992163833,
+        "wchar": 299346,
+        "syscr": 35843,
+        "syscw": 3810,
+        "read_bytes": 40703266816,
+        "write_bytes": 303104,
+        "cancelled_write_bytes": 0
+      },
+      "gpu": {
+        "gpu_util": "36",
+        "mem_util": "15",
+        "mem_used": "3502",
+        "mem_free": "289",
+        "power_w": "34.53",
+        "sm_mhz": "1927",
+        "temp_c": "79.12"
+      },
+      "thread_deltas": {
+        "1457533": {
+          "comm": "candidate12_ram",
+          "ticks": 10,
+          "user": 10,
+          "sys": 0
+        },
+        "1457606": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457614": {
+          "comm": "candidate12_ram",
+          "ticks": 19,
+          "user": 19,
+          "sys": 0
+        }
+      },
+      "mem": {
+        "MemFree": 2510819328,
+        "MemAvailable": 8399339520,
+        "Cached": 6403043328,
+        "SwapFree": 1035337728
+      },
+      "load": [
+        "5.81",
+        "5.52",
+        "6.26"
+      ]
+    },
+    {
+      "t": 20.4447,
+      "cpu_ticks": 32,
+      "cpu_hz": 100,
+      "threads": 14,
+      "rss_pages": 1046000,
+      "status_mem": {
+        "VmSize": 97763827712,
+        "VmRSS": 4239446016,
+        "RssAnon": 579174400,
+        "RssFile": 3495702528,
+        "VmSwap": 306950144
+      },
+      "io": {
+        "rchar": 35568455611,
+        "wchar": 299387,
+        "syscr": 36207,
+        "syscw": 3811,
+        "read_bytes": 41279594496,
+        "write_bytes": 303104,
+        "cancelled_write_bytes": 0
+      },
+      "gpu": {
+        "gpu_util": "19",
+        "mem_util": "3",
+        "mem_used": "3502",
+        "mem_free": "289",
+        "power_w": "34.87",
+        "sm_mhz": "1927",
+        "temp_c": "78.31"
+      },
+      "thread_deltas": {
+        "1457533": {
+          "comm": "candidate12_ram",
+          "ticks": 11,
+          "user": 11,
+          "sys": 0
+        },
+        "1457609": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457610": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457611": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457614": {
+          "comm": "candidate12_ram",
+          "ticks": 18,
+          "user": 18,
+          "sys": 0
+        }
+      },
+      "mem": {
+        "MemFree": 2591784960,
+        "MemAvailable": 8401125376,
+        "Cached": 6323822592,
+        "SwapFree": 1034850304
+      },
+      "load": [
+        "5.81",
+        "5.52",
+        "6.26"
+      ]
+    },
+    {
+      "t": 20.7188,
+      "cpu_ticks": 37,
+      "cpu_hz": 100,
+      "threads": 14,
+      "rss_pages": 1034820,
+      "status_mem": {
+        "VmSize": 97763827712,
+        "VmRSS": 4239450112,
+        "RssAnon": 579178496,
+        "RssFile": 3495702528,
+        "VmSwap": 306946048
+      },
+      "io": {
+        "rchar": 36127993787,
+        "wchar": 299387,
+        "syscr": 36541,
+        "syscw": 3811,
+        "read_bytes": 41852567552,
+        "write_bytes": 303104,
+        "cancelled_write_bytes": 0
+      },
+      "gpu": {
+        "gpu_util": "21",
+        "mem_util": "3",
+        "mem_used": "3502",
+        "mem_free": "289",
+        "power_w": "32.70",
+        "sm_mhz": "1927",
+        "temp_c": "77.03"
+      },
+      "thread_deltas": {
+        "1457533": {
+          "comm": "candidate12_ram",
+          "ticks": 11,
+          "user": 11,
+          "sys": 0
+        },
+        "1457605": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457607": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457608": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457612": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457614": {
+          "comm": "candidate12_ram",
+          "ticks": 23,
+          "user": 23,
+          "sys": 0
+        }
+      },
+      "mem": {
+        "MemFree": 2703994880,
+        "MemAvailable": 8415813632,
+        "Cached": 6226333696,
+        "SwapFree": 1033580544
+      },
+      "load": [
+        "5.81",
+        "5.52",
+        "6.26"
+      ]
+    },
+    {
+      "t": 20.9933,
+      "cpu_ticks": 39,
+      "cpu_hz": 100,
+      "threads": 14,
+      "rss_pages": 1034820,
+      "status_mem": {
+        "VmSize": 97763827712,
+        "VmRSS": 4239454208,
+        "RssAnon": 579182592,
+        "RssFile": 3495702528,
+        "VmSwap": 306941952
+      },
+      "io": {
+        "rchar": 36640625535,
+        "wchar": 299427,
+        "syscr": 36867,
+        "syscw": 3812,
+        "read_bytes": 42361917440,
+        "write_bytes": 303104,
+        "cancelled_write_bytes": 0
+      },
+      "gpu": {
+        "gpu_util": "33",
+        "mem_util": "18",
+        "mem_used": "3502",
+        "mem_free": "289",
+        "power_w": "18.69",
+        "sm_mhz": "1927",
+        "temp_c": "76.38"
+      },
+      "thread_deltas": {
+        "1457533": {
+          "comm": "candidate12_ram",
+          "ticks": 13,
+          "user": 13,
+          "sys": 0
+        },
+        "1457614": {
+          "comm": "candidate12_ram",
+          "ticks": 24,
+          "user": 24,
+          "sys": 0
+        }
+      },
+      "mem": {
+        "MemFree": 2776485888,
+        "MemAvailable": 8394477568,
+        "Cached": 6123868160,
+        "SwapFree": 1034121216
+      },
+      "load": [
+        "5.81",
+        "5.52",
+        "6.26"
+      ]
+    },
+    {
+      "t": 21.2711,
+      "cpu_ticks": 35,
+      "cpu_hz": 100,
+      "threads": 14,
+      "rss_pages": 1034820,
+      "status_mem": {
+        "VmSize": 97763827712,
+        "VmRSS": 4239462400,
+        "RssAnon": 579190784,
+        "RssFile": 3495702528,
+        "VmSwap": 306933760
+      },
+      "io": {
+        "rchar": 37168334657,
+        "wchar": 299466,
+        "syscr": 37202,
+        "syscw": 3813,
+        "read_bytes": 42887970816,
+        "write_bytes": 303104,
+        "cancelled_write_bytes": 0
+      },
+      "gpu": {
+        "gpu_util": "36",
+        "mem_util": "19",
+        "mem_used": "3502",
+        "mem_free": "289",
+        "power_w": "19.44",
+        "sm_mhz": "1927",
+        "temp_c": "75.88"
+      },
+      "thread_deltas": {
+        "1457533": {
+          "comm": "candidate12_ram",
+          "ticks": 12,
+          "user": 12,
+          "sys": 0
+        },
+        "1457606": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457610": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457611": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457614": {
+          "comm": "candidate12_ram",
+          "ticks": 20,
+          "user": 20,
+          "sys": 0
+        }
+      },
+      "mem": {
+        "MemFree": 2864074752,
+        "MemAvailable": 8411561984,
+        "Cached": 6053306368,
+        "SwapFree": 1034805248
+      },
+      "load": [
+        "5.81",
+        "5.52",
+        "6.26"
+      ]
+    },
+    {
+      "t": 21.5503,
+      "cpu_ticks": 24,
+      "cpu_hz": 100,
+      "threads": 14,
+      "rss_pages": 1035526,
+      "status_mem": {
+        "VmSize": 97763827712,
+        "VmRSS": 4242456576,
+        "RssAnon": 579264512,
+        "RssFile": 3498622976,
+        "VmSwap": 306860032
+      },
+      "io": {
+        "rchar": 37575599132,
+        "wchar": 334033,
+        "syscr": 37548,
+        "syscw": 3850,
+        "read_bytes": 43296694272,
+        "write_bytes": 303104,
+        "cancelled_write_bytes": 0
+      },
+      "gpu": {
+        "gpu_util": "19",
+        "mem_util": "3",
+        "mem_used": "3502",
+        "mem_free": "289",
+        "power_w": "19.62",
+        "sm_mhz": "1927",
+        "temp_c": "75.28"
+      },
+      "thread_deltas": {
+        "1457533": {
+          "comm": "candidate12_ram",
+          "ticks": 16,
+          "user": 8,
+          "sys": 8
+        },
+        "1457612": {
+          "comm": "candidate12_ram",
+          "ticks": 1,
+          "user": 0,
+          "sys": 1
+        },
+        "1457614": {
+          "comm": "candidate12_ram",
+          "ticks": 7,
+          "user": 7,
+          "sys": 0
+        }
+      },
+      "mem": {
+        "MemFree": 2870861824,
+        "MemAvailable": 8388378624,
+        "Cached": 6023274496,
+        "SwapFree": 1034067968
+      },
+      "load": [
+        "5.81",
+        "5.52",
+        "6.26"
+      ]
+    },
+    {
+      "t": 21.8244,
+      "cpu_ticks": 26,
+      "cpu_hz": 100,
+      "threads": 6,
+      "rss_pages": 219498,
+      "status_mem": {
+        "VmSize": 8799625216,
+        "VmRSS": 909910016,
+        "RssAnon": 638500864,
+        "RssFile": 180363264,
+        "VmSwap": 246325248
+      },
+      "io": {
+        "rchar": 37575599855,
+        "wchar": 334395,
+        "syscr": 37560,
+        "syscw": 3854,
+        "read_bytes": 43348504576,
+        "write_bytes": 307200,
+        "cancelled_write_bytes": 0
+      },
+      "gpu": {
+        "gpu_util": "0",
+        "mem_util": "0",
+        "mem_used": "310",
+        "mem_free": "3481",
+        "power_w": "19.08",
+        "sm_mhz": "1927",
+        "temp_c": "75.06"
+      },
+      "thread_deltas": {
+        "1457533": {
+          "comm": "candidate12_ram",
+          "ticks": 27,
+          "user": 6,
+          "sys": 21
+        }
+      },
+      "mem": {
+        "MemFree": 3010166784,
+        "MemAvailable": 8438145024,
+        "Cached": 5859389440,
+        "SwapFree": 1093083136
+      },
+      "load": [
+        "5.81",
+        "5.52",
+        "6.26"
+      ]
+    },
+    {
+      "t": 22.0974,
+      "cpu_ticks": 28,
+      "cpu_hz": 100,
+      "threads": 6,
+      "rss_pages": 232030,
+      "status_mem": {
+        "VmSize": 8782319616,
+        "VmRSS": 954933248,
+        "RssAnon": 683507712,
+        "RssFile": 180379648,
+        "VmSwap": 184012800
+      },
+      "io": {
+        "rchar": 37575599855,
+        "wchar": 334395,
+        "syscr": 37560,
+        "syscw": 3854,
+        "read_bytes": 43417292800,
+        "write_bytes": 307200,
+        "cancelled_write_bytes": 0
+      },
+      "gpu": {
+        "gpu_util": "20",
+        "mem_util": "4",
+        "mem_used": "310",
+        "mem_free": "3481",
+        "power_w": "18.55",
+        "sm_mhz": "1927",
+        "temp_c": "74.56"
+      },
+      "thread_deltas": {
+        "1457533": {
+          "comm": "candidate12_ram",
+          "ticks": 27,
+          "user": 17,
+          "sys": 10
+        }
+      },
+      "mem": {
+        "MemFree": 3091640320,
+        "MemAvailable": 8428949504,
+        "Cached": 5768499200,
+        "SwapFree": 1152475136
+      },
+      "load": [
+        "5.81",
+        "5.52",
+        "6.26"
+      ]
+    },
+    {
+      "t": 22.3723,
+      "cpu_ticks": 23,
+      "cpu_hz": 100,
+      "threads": 5,
+      "rss_pages": 227997,
+      "status_mem": {
+        "VmSize": 8680316928,
+        "VmRSS": 938369024,
+        "RssAnon": 648204288,
+        "RssFile": 199118848,
+        "VmSwap": 117325824
+      },
+      "io": {
+        "rchar": 37575773212,
+        "wchar": 372238,
+        "syscr": 37640,
+        "syscw": 3893,
+        "read_bytes": 43527856128,
+        "write_bytes": 307200,
+        "cancelled_write_bytes": 0
+      },
+      "gpu": {
+        "gpu_util": "0",
+        "mem_util": "0",
+        "mem_used": "310",
+        "mem_free": "3481",
+        "power_w": "17.69",
+        "sm_mhz": "1432",
+        "temp_c": "74.47"
+      },
+      "thread_deltas": {
+        "1457533": {
+          "comm": "candidate12_ram",
+          "ticks": 22,
+          "user": 8,
+          "sys": 14
+        }
+      },
+      "mem": {
+        "MemFree": 3130232832,
+        "MemAvailable": 8442970112,
+        "Cached": 5744218112,
+        "SwapFree": 1217306624
+      },
+      "load": [
+        "5.81",
+        "5.52",
+        "6.26"
+      ]
+    }
+  ],
+  "proc_io_start": {
+    "rchar": 1692,
+    "wchar": 0,
+    "syscr": 5,
+    "syscw": 0,
+    "read_bytes": 77824,
+    "write_bytes": 0,
+    "cancelled_write_bytes": 0
+  },
+  "proc_io_end": null,
+  "load_end": [
+    "5.81",
+    "5.52",
+    "6.26",
+    "1/1558",
+    "1458046"
+  ],
+  "mem_end": {
+    "MemFree": 3870666752,
+    "MemAvailable": 9227530240,
+    "Cached": 5778038784,
+    "SwapFree": 1334767616
+  },
+  "peaks": {
+    "rss_anon_bytes": 820101120,
+    "rss_file_bytes": 3557711872,
+    "rss_bytes": 4545486848,
+    "swap_bytes": 306954240,
+    "anon_plus_swap_bytes": 886128640,
+    "gpu_mem_used_max": 3672113152.0,
+    "gpu_util_max": 99.0
+  },
+  "prompt_s_from_events": 13.347,
+  "decode_s_from_events": 2.539,
+  "token_intervals_s": [
+    0.457,
+    0.355,
+    0.345,
+    0.341,
+    0.32,
+    0.314,
+    0.373
+  ],
+  "prompt_samples": {
+    "n": 48,
+    "gpu_util_avg": 28.73,
+    "gpu_util_max": 89.0,
+    "mem_util_avg": 5.85,
+    "gpu_mem_used_max": 3476.0,
+    "power_avg": 18.34,
+    "cpu_cores_avg": 0.87,
+    "io_read_bytes": 34632765440,
+    "io_rchar": 31973289992
+  },
+  "decode_samples": {
+    "n": 9,
+    "gpu_util_avg": 27.67,
+    "gpu_util_max": 38.0,
+    "mem_util_avg": 10.44,
+    "gpu_mem_used_max": 3502.0,
+    "power_avg": 30.45,
+    "cpu_cores_avg": 1.36,
+    "io_read_bytes": 4520357888,
+    "io_rchar": 4511491730
+  }
+}

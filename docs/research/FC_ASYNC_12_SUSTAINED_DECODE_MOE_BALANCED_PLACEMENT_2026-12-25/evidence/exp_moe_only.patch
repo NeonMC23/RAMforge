@@ -1,0 +1,85 @@
+diff --git a/crates/ramforge-runtime/src/gpu_execution.rs b/crates/ramforge-runtime/src/gpu_execution.rs
+index fb1c91b..7a72f3e 100644
+--- a/crates/ramforge-runtime/src/gpu_execution.rs
++++ b/crates/ramforge-runtime/src/gpu_execution.rs
+@@ -919,6 +919,35 @@ pub fn host_resident_expert_patterns(
+     Ok(patterns)
+ }
+ 
++/// Temporary FC-ASYNC-12 experiment: keep non-expert tensors of offloaded
++/// layers up to max_layer on host CPU memory.
++pub fn experimental_host_non_expert_patterns(
++    model: &GgufModel,
++    max_layer: u32,
++) -> Vec<String> {
++    let mut patterns = Vec::new();
++    let mut chunk = Vec::new();
++    let mut chunk_len = 0usize;
++    let flush = |patterns: &mut Vec<String>, chunk: &mut Vec<String>, chunk_len: &mut usize| {
++        if chunk.is_empty() { return; }
++        patterns.push(format!("^(?:{})$", chunk.join("|")));
++        chunk.clear(); *chunk_len = 0;
++    };
++    for tensor in &model.tensors {
++        if tensor.name.ends_with("_exps.weight") { continue; }
++        let Some(layer) = layer_from_tensor_name(&tensor.name) else { continue; };
++        if layer > max_layer { continue; }
++        let escaped = regex_escape_literal(&tensor.name);
++        if !chunk.is_empty() && chunk_len + escaped.len() + 1 > 3600 {
++            flush(&mut patterns, &mut chunk, &mut chunk_len);
++        }
++        chunk_len += escaped.len() + 1;
++        chunk.push(escaped);
++    }
++    flush(&mut patterns, &mut chunk, &mut chunk_len);
++    patterns
++}
++
+ /// Verify post-load native tensor storage proves the offloaded routed expert
+ /// tensors stayed host-resident and file-backed, not in a CUDA model buffer.
+ pub fn verify_host_resident_expert_residency(
+@@ -1714,8 +1743,22 @@ pub fn evaluate_gpu_execution_admission(
+         0
+     };
+     let projected_model_before_host_residency = projection.offloaded_model_bytes;
+-    let projected_model_bytes =
++    let mut projected_model_bytes =
+         projected_model_before_host_residency.saturating_sub(host_resident_routed_expert_bytes);
++    if let Ok(v) = std::env::var("FC12_EXP_CPU_NONEXPERT_UNTIL") {
++        if let Ok(max_layer) = v.parse::<u32>() {
++            let mut saved = 0u64;
++            for account in &projection.offloaded_layers {
++                if account.is_output_layer || account.layer > max_layer {
++                    continue;
++                }
++                if let Some(layer) = geometry.layers.get(account.layer as usize) {
++                    saved = saved.saturating_add(layer.aligned_bytes.saturating_sub(layer.routed_expert_aligned_bytes));
++                }
++            }
++            projected_model_bytes = projected_model_bytes.saturating_sub(saved);
++        }
++    }
+     let expert_device_budget = if is_moe && !host_resident {
+         policy.expert_device_budget_bytes
+     } else {
+diff --git a/crates/ramforge-runtime/src/inference_service.rs b/crates/ramforge-runtime/src/inference_service.rs
+index 33ce1b8..e221ab9 100644
+--- a/crates/ramforge-runtime/src/inference_service.rs
++++ b/crates/ramforge-runtime/src/inference_service.rs
+@@ -7070,10 +7070,15 @@ impl InferenceService {
+                                 .to_string(),
+                         );
+                     }
+-                    let patterns = host_resident_expert_patterns(
++                    let mut patterns = host_resident_expert_patterns(
+                         &gguf,
+                         &decision.offloaded_transformer_layers,
+                     )?;
++                    if let Ok(v) = std::env::var("FC12_EXP_CPU_NONEXPERT_UNTIL") {
++                        if let Ok(max_layer) = v.parse::<u32>() {
++                            patterns.extend(crate::gpu_execution::experimental_host_non_expert_patterns(&gguf, max_layer));
++                        }
++                    }
+                     if patterns.is_empty() {
+                         return Err(
+                             "host-resident MoE cache strategy produced no tensor placement patterns"
