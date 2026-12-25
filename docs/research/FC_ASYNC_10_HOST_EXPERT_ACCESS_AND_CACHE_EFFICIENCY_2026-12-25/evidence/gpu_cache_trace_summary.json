@@ -1,0 +1,16 @@
+{
+  "trace_file": "trace_base_b67_prompt61.mct",
+  "records": 225,
+  "layers": 15,
+  "steps": 15,
+  "request_occurrences": 10350,
+  "unique_experts_per_record_sum": 5700,
+  "unique_experts_ever_sum": 1506,
+  "slot_bytes": 3342336,
+  "cold_uploads_mib_without_reuse": 18168.75,
+  "uploads_mib_with_unbounded_per_layer_cache": 4800.38,
+  "actual_ubatch8_hits": 438,
+  "actual_ubatch8_misses": 5262,
+  "actual_ubatch8_uploaded_mib": 16772.62,
+  "note": "trace captured with LLAMA_MOE_CACHE_TRACE on baseline b67 ubatch8 prompt61; 7 prompt batches of 8 + one of 6 + 7 single-token decode steps"
+}

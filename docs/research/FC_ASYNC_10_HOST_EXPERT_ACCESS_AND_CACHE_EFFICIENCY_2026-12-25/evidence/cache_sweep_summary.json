@@ -1,0 +1,83 @@
+{
+  "load_base_cache480": {
+    "exit_code": 0,
+    "layers": 22,
+    "routed": 15,
+    "cache_bytes": 503316480,
+    "projected_total_device_bytes": 3743823360,
+    "remaining": 101894656,
+    "observed_gpu_total_bytes": 3413393280
+  },
+  "load_base_cache496": {
+    "exit_code": 0,
+    "layers": 22,
+    "routed": 15,
+    "cache_bytes": 520093696,
+    "projected_total_device_bytes": 3760600576,
+    "remaining": 85117440,
+    "observed_gpu_total_bytes": 3430104960
+  },
+  "load_base_cache512": {
+    "exit_code": 0,
+    "layers": 22,
+    "routed": 15,
+    "cache_bytes": 536870912,
+    "projected_total_device_bytes": 3777377792,
+    "remaining": 68340224,
+    "observed_gpu_total_bytes": 3446816640
+  },
+  "load_base_cache528": {
+    "exit_code": 0,
+    "layers": 22,
+    "routed": 15,
+    "cache_bytes": 553648128,
+    "projected_total_device_bytes": 3794155008,
+    "remaining": 51563008,
+    "observed_gpu_total_bytes": 3463528320
+  },
+  "load_base_cache544": {
+    "exit_code": 0,
+    "layers": 22,
+    "routed": 15,
+    "cache_bytes": 570425344,
+    "projected_total_device_bytes": 3810932224,
+    "remaining": 34785792,
+    "observed_gpu_total_bytes": 3480240000
+  },
+  "load_base_cache560": {
+    "exit_code": 0,
+    "layers": 22,
+    "routed": 15,
+    "cache_bytes": 587202560,
+    "projected_total_device_bytes": 3827709440,
+    "remaining": 18008576,
+    "observed_gpu_total_bytes": 3496951680
+  },
+  "load_base_cache576": {
+    "exit_code": 0,
+    "layers": 22,
+    "routed": 15,
+    "cache_bytes": 603979776,
+    "projected_total_device_bytes": 3844486656,
+    "remaining": 1231360,
+    "observed_gpu_total_bytes": 3513663360
+  },
+  "load_base_cache592": {
+    "exit_code": 0,
+    "layers": 21,
+    "routed": 14,
+    "cache_bytes": 620756992,
+    "projected_total_device_bytes": 3753859456,
+    "remaining": 91858560,
+    "observed_gpu_total_bytes": 3424746880
+  },
+  "load_base_cache608": {
+    "exit_code": 0,
+    "layers": 21,
+    "routed": 14,
+    "cache_bytes": 637534208,
+    "projected_total_device_bytes": 3770636672,
+    "remaining": 75081344,
+    "observed_gpu_total_bytes": 3441458560
+  }
+}

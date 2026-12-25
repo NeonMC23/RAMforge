@@ -1,0 +1,227 @@
+=== final10_base1
+GPU auto placement: selected gpu_layers=22 strategy=host-resident-moe-cache moe_cache_bytes=501350400 host_resident_routed_expert_bytes=25669140480 (model_bytes=2827814400 model_bytes_before_host_residency=28496954880 projected_total_device_bytes=3741857280 free_device_bytes=3845718016 admitted=true)
+load_tensors: offloaded 22/41 layers to GPU
+impl: 23.91 GiB of mmap'd host experts, 5.27 GiB of memory available, direct I/O on
+moe_cache_reader: reading the uploaded experts with direct I/O, 8 threads, 32 pinned slots of 2 MiB per device
+impl:      CUDA0 MoE cache size =   478.13 MiB for 24480.00 MiB of host experts, 0% of the misses on the CPU
+impl: 15 layers, mxfp4:   149 slots (1.9%, 1.0 tokens worth)
+sched_reserve:      CUDA0 compute buffer size =    11.56 MiB
+sched_reserve:  CUDA_Host compute buffer size =     5.09 MiB
+llama_moe_cache: ubatch <= 8: hits = 438, misses = 5262 (0 on the CPU), hit rate = 7.68%, uploaded = 16772.62 MiB
+llama_moe_cache: direct I/O: 16772.62 MiB read
+~llama_context:      CUDA0 compute buffer size is  11.5552 MiB, matches expectation of  11.5552 MiB
+~llama_context:  CUDA_Host compute buffer size is   5.0940 MiB, matches expectation of   5.0940 MiB
+=== final10_cand1
+GPU auto placement: selected gpu_layers=22 strategy=host-resident-moe-cache moe_cache_bytes=541458432 host_resident_routed_expert_bytes=25669140480 (model_bytes=2827814400 model_bytes_before_host_residency=28496954880 projected_total_device_bytes=3781965312 free_device_bytes=3845718016 admitted=true)
+load_tensors: offloaded 22/41 layers to GPU
+impl: 23.91 GiB of mmap'd host experts, 5.17 GiB of memory available, direct I/O on
+moe_cache_reader: reading the uploaded experts with direct I/O, 8 threads, 32 pinned slots of 2 MiB per device
+impl:      CUDA0 MoE cache size =   516.38 MiB for 24480.00 MiB of host experts, 0% of the misses on the CPU
+impl: 15 layers, mxfp4:   161 slots (2.1%, 1.1 tokens worth)
+sched_reserve:      CUDA0 compute buffer size =    17.18 MiB
+sched_reserve:  CUDA_Host compute buffer size =     9.97 MiB
+llama_moe_cache: ubatch <= 8: hits = 440, misses = 610 (0 on the CPU), hit rate = 41.90%, uploaded = 1944.38 MiB
+llama_moe_cache: ubatch  > 8: hits = 0, misses = 3230 (0 on the CPU), hit rate = 0.00%, uploaded = 10295.62 MiB
+llama_moe_cache: direct I/O: 12240.00 MiB read
+~llama_context:      CUDA0 compute buffer size is  17.1803 MiB, matches expectation of  17.1803 MiB
+~llama_context:  CUDA_Host compute buffer size is   9.9692 MiB, matches expectation of   9.9692 MiB
+=== long132_base1
+GPU auto placement: selected gpu_layers=22 strategy=host-resident-moe-cache moe_cache_bytes=501350400 host_resident_routed_expert_bytes=25669140480 (model_bytes=2827814400 model_bytes_before_host_residency=28496954880 projected_total_device_bytes=3741857280 free_device_bytes=3845718016 admitted=true)
+load_tensors: offloaded 22/41 layers to GPU
+impl: 23.91 GiB of mmap'd host experts, 5.43 GiB of memory available, direct I/O on
+moe_cache_reader: reading the uploaded experts with direct I/O, 8 threads, 32 pinned slots of 2 MiB per device
+impl:      CUDA0 MoE cache size =   478.13 MiB for 24480.00 MiB of host experts, 0% of the misses on the CPU
+impl: 15 layers, mxfp4:   149 slots (1.9%, 1.0 tokens worth)
+sched_reserve:      CUDA0 compute buffer size =    11.56 MiB
+sched_reserve:  CUDA_Host compute buffer size =     5.09 MiB
+llama_moe_cache: ubatch <= 8: hits = 418, misses = 10352 (0 on the CPU), hit rate = 3.88%, uploaded = 32997.00 MiB
+llama_moe_cache: direct I/O: 32997.00 MiB read
+~llama_context:      CUDA0 compute buffer size is  11.5552 MiB, matches expectation of  11.5552 MiB
+~llama_context:  CUDA_Host compute buffer size is   5.0940 MiB, matches expectation of   5.0940 MiB
+=== long132_cand1
+GPU auto placement: selected gpu_layers=22 strategy=host-resident-moe-cache moe_cache_bytes=541458432 host_resident_routed_expert_bytes=25669140480 (model_bytes=2827814400 model_bytes_before_host_residency=28496954880 projected_total_device_bytes=3781965312 free_device_bytes=3845718016 admitted=true)
+load_tensors: offloaded 22/41 layers to GPU
+impl: 23.91 GiB of mmap'd host experts, 5.49 GiB of memory available, direct I/O on
+moe_cache_reader: reading the uploaded experts with direct I/O, 8 threads, 32 pinned slots of 2 MiB per device
+impl:      CUDA0 MoE cache size =   516.38 MiB for 24480.00 MiB of host experts, 0% of the misses on the CPU
+impl: 15 layers, mxfp4:   161 slots (2.1%, 1.1 tokens worth)
+sched_reserve:      CUDA0 compute buffer size =    17.18 MiB
+sched_reserve:  CUDA_Host compute buffer size =     9.97 MiB
+llama_moe_cache: ubatch <= 8: hits = 435, misses = 1004 (0 on the CPU), hit rate = 30.23%, uploaded = 3200.25 MiB
+llama_moe_cache: ubatch  > 8: hits = 0, misses = 6204 (0 on the CPU), hit rate = 0.00%, uploaded = 19775.25 MiB
+llama_moe_cache: direct I/O: 22975.50 MiB read
+~llama_context:      CUDA0 compute buffer size is  17.1803 MiB, matches expectation of  17.1803 MiB
+~llama_context:  CUDA_Host compute buffer size is   9.9692 MiB, matches expectation of   9.9692 MiB
+=== long132_cand2
+GPU auto placement: selected gpu_layers=22 strategy=host-resident-moe-cache moe_cache_bytes=541458432 host_resident_routed_expert_bytes=25669140480 (model_bytes=2827814400 model_bytes_before_host_residency=28496954880 projected_total_device_bytes=3781965312 free_device_bytes=3845718016 admitted=true)
+load_tensors: offloaded 22/41 layers to GPU
+impl: 23.91 GiB of mmap'd host experts, 5.24 GiB of memory available, direct I/O on
+moe_cache_reader: reading the uploaded experts with direct I/O, 8 threads, 32 pinned slots of 2 MiB per device
+impl:      CUDA0 MoE cache size =   516.38 MiB for 24480.00 MiB of host experts, 0% of the misses on the CPU
+impl: 15 layers, mxfp4:   161 slots (2.1%, 1.1 tokens worth)
+sched_reserve:      CUDA0 compute buffer size =    17.18 MiB
+sched_reserve:  CUDA_Host compute buffer size =     9.97 MiB
+llama_moe_cache: ubatch <= 8: hits = 435, misses = 1004 (0 on the CPU), hit rate = 30.23%, uploaded = 3200.25 MiB
+llama_moe_cache: ubatch  > 8: hits = 0, misses = 6204 (0 on the CPU), hit rate = 0.00%, uploaded = 19775.25 MiB
+llama_moe_cache: direct I/O: 22975.50 MiB read
+~llama_context:      CUDA0 compute buffer size is  17.1803 MiB, matches expectation of  17.1803 MiB
+~llama_context:  CUDA_Host compute buffer size is   9.9692 MiB, matches expectation of   9.9692 MiB
+=== long532_base1
+GPU auto placement: selected gpu_layers=22 strategy=host-resident-moe-cache moe_cache_bytes=501350400 host_resident_routed_expert_bytes=25669140480 (model_bytes=2827814400 model_bytes_before_host_residency=28496954880 projected_total_device_bytes=3741857280 free_device_bytes=3845718016 admitted=true)
+load_tensors: offloaded 22/41 layers to GPU
+impl: 23.91 GiB of mmap'd host experts, 5.50 GiB of memory available, direct I/O on
+moe_cache_reader: reading the uploaded experts with direct I/O, 8 threads, 32 pinned slots of 2 MiB per device
+impl:      CUDA0 MoE cache size =   478.13 MiB for 24480.00 MiB of host experts, 0% of the misses on the CPU
+impl: 15 layers, mxfp4:   149 slots (1.9%, 1.0 tokens worth)
+sched_reserve:      CUDA0 compute buffer size =    11.56 MiB
+sched_reserve:  CUDA_Host compute buffer size =     5.09 MiB
+llama_moe_cache: ubatch <= 8: hits = 3334, misses = 40636 (0 on the CPU), hit rate = 7.58%, uploaded = 129527.25 MiB
+llama_moe_cache: direct I/O: 129527.25 MiB read
+~llama_context:      CUDA0 compute buffer size is  11.5552 MiB, matches expectation of  11.5552 MiB
+~llama_context:  CUDA_Host compute buffer size is   5.0940 MiB, matches expectation of   5.0940 MiB
+=== long532_cand1
+GPU auto placement: selected gpu_layers=22 strategy=host-resident-moe-cache moe_cache_bytes=541458432 host_resident_routed_expert_bytes=25669140480 (model_bytes=2827814400 model_bytes_before_host_residency=28496954880 projected_total_device_bytes=3781965312 free_device_bytes=3845718016 admitted=true)
+load_tensors: offloaded 22/41 layers to GPU
+impl: 23.91 GiB of mmap'd host experts, 5.44 GiB of memory available, direct I/O on
+moe_cache_reader: reading the uploaded experts with direct I/O, 8 threads, 32 pinned slots of 2 MiB per device
+impl:      CUDA0 MoE cache size =   516.38 MiB for 24480.00 MiB of host experts, 0% of the misses on the CPU
+impl: 15 layers, mxfp4:   161 slots (2.1%, 1.1 tokens worth)
+sched_reserve:      CUDA0 compute buffer size =    17.18 MiB
+sched_reserve:  CUDA_Host compute buffer size =     9.97 MiB
+llama_moe_cache: ubatch <= 8: hits = 552, misses = 2079 (0 on the CPU), hit rate = 20.98%, uploaded = 6626.81 MiB
+llama_moe_cache: ubatch  > 8: hits = 29, misses = 31772 (0 on the CPU), hit rate = 0.09%, uploaded = 101273.25 MiB
+llama_moe_cache: direct I/O: 107900.06 MiB read
+~llama_context:      CUDA0 compute buffer size is  17.1803 MiB, matches expectation of  17.1803 MiB
+~llama_context:  CUDA_Host compute buffer size is   9.9692 MiB, matches expectation of   9.9692 MiB
+=== final10_deepseek
+GPU auto placement: selected gpu_layers=28 strategy=host-resident-moe-cache moe_cache_bytes=984023040 host_resident_routed_expert_bytes=9527361536 (model_bytes=715122688 model_bytes_before_host_residency=10242484224 projected_total_device_bytes=2105468928 free_device_bytes=3845718016 admitted=true)
+load_tensors: offloaded 28/28 layers to GPU
+impl: 8.87 GiB of mmap'd host experts, 5.74 GiB of memory available, direct I/O on
+moe_cache_reader: reading the uploaded experts with direct I/O, 8 threads, 32 pinned slots of 2 MiB per device
+impl:      CUDA0 MoE cache size =   933.80 MiB for 9086.00 MiB of host experts, 0% of the misses on the CPU
+impl: 12 layers, q8_0:    78 slots (10.2%, 1.1 tokens worth)
+impl: 14 layers, q5_0:    91 slots (10.2%, 1.1 tokens worth)
+sched_reserve:      CUDA0 compute buffer size =     0.51 MiB
+sched_reserve:  CUDA_Host compute buffer size =     0.06 MiB
+llama_moe_cache: ubatch <= 8: hits = 338, misses = 910 (0 on the CPU), hit rate = 27.08%, uploaded = 4974.06 MiB
+llama_moe_cache: direct I/O: 4974.06 MiB read
+~llama_context:      CUDA0 compute buffer size is   0.5087 MiB, matches expectation of   0.5087 MiB
+~llama_context:  CUDA_Host compute buffer size is   0.0558 MiB, matches expectation of   0.0558 MiB
+=== ds16_batch1
+GPU auto placement: selected gpu_layers=28 strategy=host-resident-moe-cache moe_cache_bytes=984023040 host_resident_routed_expert_bytes=9527361536 (model_bytes=715122688 model_bytes_before_host_residency=10242484224 projected_total_device_bytes=2105468928 free_device_bytes=3845718016 admitted=true)
+load_tensors: offloaded 28/28 layers to GPU
+impl: 8.87 GiB of mmap'd host experts, 5.64 GiB of memory available, direct I/O on
+moe_cache_reader: reading the uploaded experts with direct I/O, 8 threads, 32 pinned slots of 2 MiB per device
+impl:      CUDA0 MoE cache size =   933.80 MiB for 9086.00 MiB of host experts, 0% of the misses on the CPU
+impl: 12 layers, q8_0:    78 slots (10.2%, 1.1 tokens worth)
+impl: 14 layers, q5_0:    91 slots (10.2%, 1.1 tokens worth)
+sched_reserve:      CUDA0 compute buffer size =     0.51 MiB
+sched_reserve:  CUDA_Host compute buffer size =     0.06 MiB
+llama_moe_cache: ubatch <= 8: hits = 2415, misses = 549 (0 on the CPU), hit rate = 81.48%, uploaded = 2990.11 MiB
+llama_moe_cache: direct I/O: 2990.11 MiB read
+~llama_context:      CUDA0 compute buffer size is   0.5087 MiB, matches expectation of   0.5087 MiB
+~llama_context:  CUDA_Host compute buffer size is   0.0558 MiB, matches expectation of   0.0558 MiB
+=== ds16_batch16
+GPU auto placement: selected gpu_layers=28 strategy=host-resident-moe-cache moe_cache_bytes=984023040 host_resident_routed_expert_bytes=9527361536 (model_bytes=715122688 model_bytes_before_host_residency=10242484224 projected_total_device_bytes=2105468928 free_device_bytes=3845718016 admitted=true)
+load_tensors: offloaded 28/28 layers to GPU
+impl: 8.87 GiB of mmap'd host experts, 5.81 GiB of memory available, direct I/O on
+moe_cache_reader: reading the uploaded experts with direct I/O, 8 threads, 32 pinned slots of 2 MiB per device
+impl:      CUDA0 MoE cache size =   933.80 MiB for 9086.00 MiB of host experts, 0% of the misses on the CPU
+impl: 12 layers, q8_0:    78 slots (10.2%, 1.1 tokens worth)
+impl: 14 layers, q5_0:    91 slots (10.2%, 1.1 tokens worth)
+sched_reserve:      CUDA0 compute buffer size =     8.14 MiB
+sched_reserve:  CUDA_Host compute buffer size =     0.89 MiB
+llama_moe_cache: ubatch <= 8: hits = 175, misses = 299 (0 on the CPU), hit rate = 36.92%, uploaded = 1633.67 MiB
+llama_moe_cache: ubatch  > 8: hits = 0, misses = 150 (0 on the CPU), hit rate = 0.00%, uploaded = 815.72 MiB
+llama_moe_cache: direct I/O: 2449.39 MiB read
+~llama_context:      CUDA0 compute buffer size is   8.1371 MiB, matches expectation of   8.1371 MiB
+~llama_context:  CUDA_Host compute buffer size is   0.8911 MiB, matches expectation of   0.8911 MiB
+=== final10_external
+GPU auto placement: selected gpu_layers=4 strategy=device-model-external-residency moe_cache_bytes=0 host_resident_routed_expert_bytes=0 (model_bytes=2962796800 model_bytes_before_host_residency=2962796800 projected_total_device_bytes=3572103424 free_device_bytes=3845718016 admitted=true)
+load_tensors: offloaded 4/41 layers to GPU
+sched_reserve:      CUDA0 compute buffer size =     1.95 MiB
+sched_reserve:  CUDA_Host compute buffer size =     1.97 MiB
+~llama_context:      CUDA0 compute buffer size is   1.9493 MiB, matches expectation of   1.9493 MiB
+~llama_context:  CUDA_Host compute buffer size is   1.9660 MiB, matches expectation of   1.9660 MiB
+=== exp_ub14_cold1
+GPU auto placement: selected gpu_layers=22 strategy=host-resident-moe-cache moe_cache_bytes=501350400 host_resident_routed_expert_bytes=25669140480 (model_bytes=2827814400 model_bytes_before_host_residency=28496954880 projected_total_device_bytes=3741857280 free_device_bytes=3845718016 admitted=true)
+load_tensors: offloaded 22/41 layers to GPU
+impl: 23.91 GiB of mmap'd host experts, 6.91 GiB of memory available, direct I/O on
+moe_cache_reader: reading the uploaded experts with direct I/O, 8 threads, 32 pinned slots of 2 MiB per device
+impl:      CUDA0 MoE cache size =   478.13 MiB for 24480.00 MiB of host experts, 0% of the misses on the CPU
+impl: 15 layers, mxfp4:   149 slots (1.9%, 1.0 tokens worth)
+sched_reserve:      CUDA0 compute buffer size =    15.78 MiB
+sched_reserve:  CUDA_Host compute buffer size =     8.72 MiB
+llama_moe_cache: ubatch <= 8: hits = 440, misses = 1090 (0 on the CPU), hit rate = 28.76%, uploaded = 3474.38 MiB
+llama_moe_cache: ubatch  > 8: hits = 0, misses = 3093 (0 on the CPU), hit rate = 0.00%, uploaded = 9858.94 MiB
+llama_moe_cache: direct I/O: 13333.31 MiB read
+~llama_context:      CUDA0 compute buffer size is  15.7799 MiB, matches expectation of  15.7799 MiB
+~llama_context:  CUDA_Host compute buffer size is   8.7231 MiB, matches expectation of   8.7231 MiB
+=== exp_ub15_cold1
+GPU auto placement: selected gpu_layers=22 strategy=host-resident-moe-cache moe_cache_bytes=508035072 host_resident_routed_expert_bytes=25669140480 (model_bytes=2827814400 model_bytes_before_host_residency=28496954880 projected_total_device_bytes=3748541952 free_device_bytes=3845718016 admitted=true)
+load_tensors: offloaded 22/41 layers to GPU
+impl: 23.91 GiB of mmap'd host experts, 5.92 GiB of memory available, direct I/O on
+moe_cache_reader: reading the uploaded experts with direct I/O, 8 threads, 32 pinned slots of 2 MiB per device
+impl:      CUDA0 MoE cache size =   484.50 MiB for 24480.00 MiB of host experts, 0% of the misses on the CPU
+impl: 15 layers, mxfp4:   151 slots (2.0%, 1.0 tokens worth)
+sched_reserve:      CUDA0 compute buffer size =    16.48 MiB
+sched_reserve:  CUDA_Host compute buffer size =     9.35 MiB
+llama_moe_cache: ubatch <= 8: hits = 495, misses = 770 (0 on the CPU), hit rate = 39.13%, uploaded = 2454.38 MiB
+llama_moe_cache: ubatch  > 8: hits = 0, misses = 3187 (0 on the CPU), hit rate = 0.00%, uploaded = 10158.56 MiB
+llama_moe_cache: direct I/O: 12612.94 MiB read
+~llama_context:      CUDA0 compute buffer size is  16.4801 MiB, matches expectation of  16.4801 MiB
+~llama_context:  CUDA_Host compute buffer size is   9.3462 MiB, matches expectation of   9.3462 MiB
+=== exp_ub16_cold1
+GPU auto placement: selected gpu_layers=22 strategy=host-resident-moe-cache moe_cache_bytes=541458432 host_resident_routed_expert_bytes=25669140480 (model_bytes=2827814400 model_bytes_before_host_residency=28496954880 projected_total_device_bytes=3781965312 free_device_bytes=3845718016 admitted=true)
+load_tensors: offloaded 22/41 layers to GPU
+impl: 23.91 GiB of mmap'd host experts, 5.75 GiB of memory available, direct I/O on
+moe_cache_reader: reading the uploaded experts with direct I/O, 8 threads, 32 pinned slots of 2 MiB per device
+impl:      CUDA0 MoE cache size =   516.38 MiB for 24480.00 MiB of host experts, 0% of the misses on the CPU
+impl: 15 layers, mxfp4:   161 slots (2.1%, 1.1 tokens worth)
+sched_reserve:      CUDA0 compute buffer size =    17.18 MiB
+sched_reserve:  CUDA_Host compute buffer size =     9.97 MiB
+llama_moe_cache: ubatch <= 8: hits = 440, misses = 610 (0 on the CPU), hit rate = 41.90%, uploaded = 1944.38 MiB
+llama_moe_cache: ubatch  > 8: hits = 0, misses = 3230 (0 on the CPU), hit rate = 0.00%, uploaded = 10295.62 MiB
+llama_moe_cache: direct I/O: 12240.00 MiB read
+~llama_context:      CUDA0 compute buffer size is  17.1803 MiB, matches expectation of  17.1803 MiB
+~llama_context:  CUDA_Host compute buffer size is   9.9692 MiB, matches expectation of   9.9692 MiB
+=== exp_ub17_cold1
+GPU auto placement: selected gpu_layers=22 strategy=host-resident-moe-cache moe_cache_bytes=574881792 host_resident_routed_expert_bytes=25669140480 (model_bytes=2827814400 model_bytes_before_host_residency=28496954880 projected_total_device_bytes=3815388672 free_device_bytes=3845718016 admitted=true)
+load_tensors: offloaded 22/41 layers to GPU
+impl: 23.91 GiB of mmap'd host experts, 5.93 GiB of memory available, direct I/O on
+moe_cache_reader: reading the uploaded experts with direct I/O, 8 threads, 32 pinned slots of 2 MiB per device
+impl:      CUDA0 MoE cache size =   548.25 MiB for 24480.00 MiB of host experts, 0% of the misses on the CPU
+impl: 15 layers, mxfp4:   171 slots (2.2%, 1.1 tokens worth)
+sched_reserve:      CUDA0 compute buffer size =    17.88 MiB
+sched_reserve:  CUDA_Host compute buffer size =    10.59 MiB
+llama_moe_cache: ubatch <= 8: hits = 451, misses = 599 (0 on the CPU), hit rate = 42.95%, uploaded = 1909.31 MiB
+llama_moe_cache: ubatch  > 8: hits = 0, misses = 3242 (0 on the CPU), hit rate = 0.00%, uploaded = 10333.88 MiB
+llama_moe_cache: direct I/O: 12243.19 MiB read
+~llama_context:      CUDA0 compute buffer size is  17.8807 MiB, matches expectation of  17.8807 MiB
+~llama_context:  CUDA_Host compute buffer size is  10.5924 MiB, matches expectation of  10.5924 MiB
+=== base_b67_cache512_prompt61
+GPU auto placement: selected gpu_layers=22 strategy=host-resident-moe-cache moe_cache_bytes=536870912 host_resident_routed_expert_bytes=25669140480 (model_bytes=2827814400 model_bytes_before_host_residency=28496954880 projected_total_device_bytes=3777377792 free_device_bytes=3845718016 admitted=true)
+load_tensors: offloaded 22/41 layers to GPU
+impl: 23.91 GiB of mmap'd host experts, 5.85 GiB of memory available, direct I/O on
+moe_cache_reader: reading the uploaded experts with direct I/O, 8 threads, 32 pinned slots of 2 MiB per device
+impl:      CUDA0 MoE cache size =   510.00 MiB for 24480.00 MiB of host experts, 0% of the misses on the CPU
+impl: 15 layers, mxfp4:   159 slots (2.1%, 1.1 tokens worth)
+sched_reserve:      CUDA0 compute buffer size =    11.56 MiB
+sched_reserve:  CUDA_Host compute buffer size =     5.09 MiB
+llama_moe_cache: ubatch <= 8: hits = 458, misses = 5242 (0 on the CPU), hit rate = 8.04%, uploaded = 16708.88 MiB
+llama_moe_cache: direct I/O: 16708.88 MiB read
+~llama_context:      CUDA0 compute buffer size is  11.5552 MiB, matches expectation of  11.5552 MiB
+~llama_context:  CUDA_Host compute buffer size is   5.0940 MiB, matches expectation of   5.0940 MiB
+=== base_b67_cache576_prompt61
+GPU auto placement: selected gpu_layers=22 strategy=host-resident-moe-cache moe_cache_bytes=603979776 host_resident_routed_expert_bytes=25669140480 (model_bytes=2827814400 model_bytes_before_host_residency=28496954880 projected_total_device_bytes=3844486656 free_device_bytes=3845718016 admitted=true)
+load_tensors: offloaded 22/41 layers to GPU
+impl: 23.91 GiB of mmap'd host experts, 5.76 GiB of memory available, direct I/O on
+moe_cache_reader: reading the uploaded experts with direct I/O, 8 threads, 32 pinned slots of 2 MiB per device
+impl:      CUDA0 MoE cache size =   573.75 MiB for 24480.00 MiB of host experts, 0% of the misses on the CPU
+impl: 15 layers, mxfp4:   179 slots (2.3%, 1.2 tokens worth)
+sched_reserve:      CUDA0 compute buffer size =    11.56 MiB
+sched_reserve:  CUDA_Host compute buffer size =     5.09 MiB
+llama_moe_cache: ubatch <= 8: hits = 490, misses = 5210 (0 on the CPU), hit rate = 8.60%, uploaded = 16606.88 MiB
+llama_moe_cache: direct I/O: 16606.88 MiB read
+~llama_context:      CUDA0 compute buffer size is  11.5552 MiB, matches expectation of  11.5552 MiB
+~llama_context:  CUDA_Host compute buffer size is   5.0940 MiB, matches expectation of   5.0940 MiB
