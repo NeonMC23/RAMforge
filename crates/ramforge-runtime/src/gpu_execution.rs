@@ -28,9 +28,14 @@ pub const GPU_EXECUTION_DEFAULT_MOE_CACHE_BYTES: u64 = 256 * 1024 * 1024;
 pub const GPU_EXECUTION_DEFAULT_MOE_CACHE_CPU_SHARE: f32 = 0.0;
 /// Adopted native b13531 `llama_moe_cache` performs its slot lookup inside the
 /// graph only for ubatches up to this many tokens. Larger ubatches use the
-/// host-side path, which is outside the bounded in-graph prompt-prefill
-/// contract admitted here.
+/// native host-side slot-map lookup path.
 pub const HOST_RESIDENT_MOE_CACHE_MAX_IN_GRAPH_UBATCH_TOKENS: u32 = 8;
+/// Conservative RAMforge ceiling for the native host-side MoE-cache lookup
+/// path (native `max_batch` is 32). Twice the in-graph window captures the
+/// measured routing-deduplication/read reduction, stays below native's
+/// ubatch >31 compute-bank borrow path, and bounds transient host workspace
+/// inside the admitted host runtime allowance.
+pub const HOST_RESIDENT_MOE_CACHE_MAX_HOST_UBATCH_TOKENS: u32 = 16;
 /// Native allocates one additional bank slot beyond the advertised slot count
 /// (`n_slots + n_zero + 1`) and pads each bank tensor to backend alignment.
 /// Keep two slot units of margin when deriving a lower bound on native slots.
@@ -1091,12 +1096,14 @@ fn rejected_decision(
     }
 }
 
-/// Derive a conservative in-graph ubatch bound for the native host-resident
-/// MoE cache from the admitted cache budget and metadata-derived expert
-/// geometry. The native cache shares its slot bank across the offloaded
-/// host-resident routed layers, requires at least one extra bank slot, and
-/// accepts an ubatch inside the graph only when each layer's selected experts
-/// fit its slots. Unknown geometry returns zero rather than a guess.
+/// Derive a conservative prompt-prefill ubatch bound for the native
+/// host-resident MoE cache from the admitted cache budget and metadata-derived
+/// expert geometry. The native cache shares its slot bank across the
+/// offloaded host-resident routed layers, requires at least one extra bank
+/// slot, and accepts a ubatch when each layer's selected experts fit its
+/// slots: inside the graph up to 8 tokens, or through the host-side lookup
+/// path up to the bounded RAMforge ceiling of 16 tokens. Unknown geometry
+/// returns zero rather than a guess.
 pub fn host_resident_moe_cache_safe_ubatch_tokens(
     policy: &GpuExecutionPolicy,
     geometry: &GpuModelGeometry,
@@ -1117,15 +1124,14 @@ pub fn host_resident_moe_cache_safe_ubatch_tokens(
     if slots_lower_bound == 0 {
         return 0;
     }
+    let cap = u64::from(HOST_RESIDENT_MOE_CACHE_MAX_HOST_UBATCH_TOKENS);
     let tokens = if geometry
         .expert_count
         .is_some_and(|count| count > 0 && slots_lower_bound >= u64::from(count))
     {
-        u64::from(HOST_RESIDENT_MOE_CACHE_MAX_IN_GRAPH_UBATCH_TOKENS)
+        cap
     } else {
-        (slots_lower_bound / u64::from(experts_used)).min(u64::from(
-            HOST_RESIDENT_MOE_CACHE_MAX_IN_GRAPH_UBATCH_TOKENS,
-        ))
+        (slots_lower_bound / u64::from(experts_used)).min(cap)
     };
     u32::try_from(tokens).unwrap_or(0)
 }
@@ -1140,7 +1146,7 @@ fn structural_gpu_batch_limit(plan: &RuntimePlan, policy: &GpuExecutionPolicy) -
                 && architecture.expert_used_count.unwrap_or(0) > 0
         });
     if host_resident_moe {
-        HOST_RESIDENT_MOE_CACHE_MAX_IN_GRAPH_UBATCH_TOKENS
+        HOST_RESIDENT_MOE_CACHE_MAX_HOST_UBATCH_TOKENS
     } else {
         1
     }
@@ -1779,15 +1785,27 @@ pub fn evaluate_gpu_execution_admission(
             ));
         }
         if let Some(max_tokens) = max_prefill_ubatch_tokens {
+            let lookup_window = if max_tokens > HOST_RESIDENT_MOE_CACHE_MAX_IN_GRAPH_UBATCH_TOKENS {
+                format!(
+                    "inside the admitted host-side MoE-cache lookup window of {} tokens (native in-graph limit {}; larger ubatches use the host slot-map path)",
+                    HOST_RESIDENT_MOE_CACHE_MAX_HOST_UBATCH_TOKENS,
+                    HOST_RESIDENT_MOE_CACHE_MAX_IN_GRAPH_UBATCH_TOKENS
+                )
+            } else {
+                format!(
+                    "inside the adopted native in-graph lookup window of {} tokens",
+                    HOST_RESIDENT_MOE_CACHE_MAX_IN_GRAPH_UBATCH_TOKENS
+                )
+            };
             notes.push(format!(
-                "host-resident MoE cache prompt-prefill bound = {} token(s): derived from cache budget {} bytes, slot bytes {}, expert_used {}, expert_count {}, routed layers {}, inside the adopted native in-graph lookup window of {} tokens",
+                "host-resident MoE cache prompt-prefill bound = {} token(s): derived from cache budget {} bytes, slot bytes {}, expert_used {}, expert_count {}, routed layers {}, {}",
                 max_tokens,
                 policy.moe_cache_bytes,
                 geometry.max_layer_per_expert_bytes,
                 geometry.expert_used_count.unwrap_or(0),
                 geometry.expert_count.unwrap_or(0),
                 host_resident_routed_layer_count,
-                HOST_RESIDENT_MOE_CACHE_MAX_IN_GRAPH_UBATCH_TOKENS
+                lookup_window
             ));
         }
     } else {
@@ -2578,12 +2596,13 @@ mod tests {
             host_resident_moe_cache_safe_ubatch_tokens(&policy, &geometry, 3),
             2
         );
-        // Once the slot lower bound reaches expert_count, the native in-graph
-        // ceiling of 8 tokens is the bound instead of dividing by experts.
+        // Once the slot lower bound reaches expert_count, every expert fits;
+        // the bounded host-side lookup window of 16 tokens applies (native
+        // in-graph limit is 8; host lookup is capped at 16).
         policy.moe_cache_bytes = 136 * 10;
         assert_eq!(
             host_resident_moe_cache_safe_ubatch_tokens(&policy, &geometry, 3),
-            8
+            HOST_RESIDENT_MOE_CACHE_MAX_HOST_UBATCH_TOKENS
         );
         policy.moe_cache_bytes = 136;
         assert_eq!(
@@ -2629,7 +2648,25 @@ mod tests {
         let mut plan_nine = plan.clone();
         plan_nine.effective.batch_tokens = 9;
         plan_nine.effective.ubatch_tokens = 9;
-        assert!(validate_gpu_execution_plan(&plan_nine, Some(&policy)).is_err());
+        validate_gpu_execution_plan(&plan_nine, Some(&policy))
+            .expect("structural bound allows the bounded host-side lookup window");
+        let rejected_nine = evaluate_gpu_execution_admission(
+            &model,
+            &plan_nine,
+            &policy,
+            Some(&device),
+            Some(1 << 30),
+        );
+        assert!(!rejected_nine.is_admitted());
+        assert_eq!(
+            rejected_nine.rejection.unwrap().code,
+            GpuExecutionRejectionCode::PrefillBatchAboveMoeCacheLimit
+        );
+
+        let mut plan_seventeen = plan.clone();
+        plan_seventeen.effective.batch_tokens = 17;
+        plan_seventeen.effective.ubatch_tokens = 17;
+        assert!(validate_gpu_execution_plan(&plan_seventeen, Some(&policy)).is_err());
 
         let mut external_policy = policy.clone();
         external_policy.expert_residency_strategy =
@@ -2699,8 +2736,42 @@ mod tests {
         );
         assert_eq!(batch_decision.projected_moe_cache_bytes, 1360);
         // 8 slots reach the synthetic model's entire expert_count=8 set, so
-        // the native in-graph ceiling of 8 tokens applies.
-        assert_eq!(batch_decision.max_prefill_ubatch_tokens, Some(8));
+        // the bounded host-side lookup cap of 16 tokens applies.
+        assert_eq!(
+            batch_decision.max_prefill_ubatch_tokens,
+            Some(HOST_RESIDENT_MOE_CACHE_MAX_HOST_UBATCH_TOKENS)
+        );
+        assert!(batch_decision
+            .notes
+            .iter()
+            .any(|note| note.contains("host-side MoE-cache lookup window")));
+
+        // Batch=16 still fits the bounded host-side lookup window; auto sizing
+        // raises the cache to (16*2+2)*136 = 4624 B, and a request above the
+        // bounded cap fails closed at admission.
+        plan.effective.batch_tokens = 16;
+        plan.effective.ubatch_tokens = 16;
+        let lookup_decision =
+            evaluate_gpu_execution_admission(&model, &plan, &policy, Some(&device), Some(1 << 40));
+        assert!(
+            lookup_decision.is_admitted(),
+            "{:?}",
+            lookup_decision.rejection
+        );
+        assert_eq!(lookup_decision.projected_moe_cache_bytes, 4624);
+        assert_eq!(
+            lookup_decision.max_prefill_ubatch_tokens,
+            Some(HOST_RESIDENT_MOE_CACHE_MAX_HOST_UBATCH_TOKENS)
+        );
+        plan.effective.batch_tokens = 17;
+        plan.effective.ubatch_tokens = 17;
+        let above_lookup_cap =
+            evaluate_gpu_execution_admission(&model, &plan, &policy, Some(&device), Some(1 << 40));
+        assert!(!above_lookup_cap.is_admitted());
+        assert_eq!(
+            above_lookup_cap.rejection.unwrap().code,
+            GpuExecutionRejectionCode::PrefillBatchAboveMoeCacheLimit
+        );
 
         // Automatic layer selection picks the largest admitted count with the
         // auto-sized budget rather than a fixed cache budget.

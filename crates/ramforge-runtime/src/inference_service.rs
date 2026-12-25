@@ -13875,14 +13875,22 @@ mod tests {
             .with_gpu_execution(crate::gpu_execution::GpuExecutionPolicy::default())
             .expect("policy");
         assert!(!repacked.capabilities().gpu_inference_supported);
-        let mut wide = plan;
-        wide.effective.batch_tokens = 9;
-        wide.effective.ubatch_tokens = 9;
+        let mut wide = plan.clone();
+        wide.effective.batch_tokens = 16;
+        wide.effective.ubatch_tokens = 16;
         let wide = InferenceService::new(wide)
             .expect("service")
             .with_gpu_execution(crate::gpu_execution::GpuExecutionPolicy::default())
             .expect("policy");
-        assert!(!wide.capabilities().gpu_inference_supported);
+        assert!(wide.capabilities().gpu_inference_supported);
+        let mut too_wide = plan;
+        too_wide.effective.batch_tokens = 17;
+        too_wide.effective.ubatch_tokens = 17;
+        let too_wide = InferenceService::new(too_wide)
+            .expect("service")
+            .with_gpu_execution(crate::gpu_execution::GpuExecutionPolicy::default())
+            .expect("policy");
+        assert!(!too_wide.capabilities().gpu_inference_supported);
     }
 
     fn n3_plan() -> RuntimePlan {
