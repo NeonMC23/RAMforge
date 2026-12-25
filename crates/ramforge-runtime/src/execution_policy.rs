@@ -14,7 +14,8 @@ use serde::{Deserialize, Serialize};
 use crate::bounded_cpu::validate_bounded_cpu_inference_plan;
 use crate::forgecore::ProviderSafetyObservation;
 use crate::gpu_execution::{
-    validate_gpu_execution_plan, GpuExecutionPolicy, GpuExpertResidencyStrategy,
+    validate_gpu_execution_plan, AdaptiveResidencyPolicy, GpuExecutionPolicy,
+    GpuExpertResidencyStrategy,
 };
 use crate::hybrid_pipeline::HybridPipelineReport;
 use crate::inference_service::{InferenceService, ServiceState};
@@ -228,6 +229,26 @@ pub struct ProviderAsyncExpertSummary {
     pub provider_async_reaped_completed_jobs: u64,
     #[serde(default)]
     pub provider_async_blocking_drains: u64,
+    #[serde(default)]
+    pub provider_async_adaptive_residency_enabled: bool,
+    #[serde(default)]
+    pub provider_async_adaptive_min_pending_jobs_limit: u64,
+    #[serde(default)]
+    pub provider_async_adaptive_max_pending_jobs_limit: u64,
+    #[serde(default)]
+    pub provider_async_effective_pending_limit: u64,
+    #[serde(default)]
+    pub provider_async_effective_pending_limit_min: u64,
+    #[serde(default)]
+    pub provider_async_effective_pending_limit_max: u64,
+    #[serde(default)]
+    pub provider_async_adaptive_windows: u64,
+    #[serde(default)]
+    pub provider_async_adaptive_grow_steps: u64,
+    #[serde(default)]
+    pub provider_async_adaptive_shrink_steps: u64,
+    #[serde(default)]
+    pub provider_async_adaptive_last_decision: Option<String>,
     pub device_bytes_outstanding: u64,
     pub device_bytes_peak: u64,
     pub host_staging_bytes_outstanding: u64,
@@ -276,6 +297,8 @@ pub struct ExecutionPlacementSummary {
     pub native_layer_devices: Vec<String>,
     pub native_placement_verified: Option<bool>,
     pub expert_residency_strategy: Option<String>,
+    #[serde(default)]
+    pub adaptive_residency: Option<AdaptiveResidencyPolicy>,
     pub native_expert_residency_strategy: Option<String>,
     pub native_moe_cache_configured_bytes: Option<u64>,
     pub host_resident_routed_layers: Vec<u32>,
@@ -915,6 +938,12 @@ pub(crate) fn build_provider_async_expert_summary(
                 .to_string(),
         );
     }
+    if stats.is_some_and(|s| s.provider_async_adaptive_residency_enabled) {
+        notes.push(
+            "provider_async_effective_pending_limit is the runtime-selected bounded adaptive pending depth (static admitted limit remains provider_async_max_pending_jobs_limit); adaptive decisions use observed completion reaping and blocking/failure counters only within admitted bounds and staging bytes"
+                .to_string(),
+        );
+    }
     Some(ProviderAsyncExpertSummary {
         bridge_attached: true,
         provider_async_transfers_enabled: bridge.provider_async_transfers_enabled(),
@@ -975,6 +1004,35 @@ pub(crate) fn build_provider_async_expert_summary(
         provider_async_blocking_drains: stats
             .map(|s| s.provider_async_blocking_drains)
             .unwrap_or(0),
+        provider_async_adaptive_residency_enabled: stats
+            .map(|s| s.provider_async_adaptive_residency_enabled)
+            .unwrap_or(false),
+        provider_async_adaptive_min_pending_jobs_limit: stats
+            .map(|s| s.provider_async_adaptive_min_pending_jobs_limit)
+            .unwrap_or(0),
+        provider_async_adaptive_max_pending_jobs_limit: stats
+            .map(|s| s.provider_async_adaptive_max_pending_jobs_limit)
+            .unwrap_or(0),
+        provider_async_effective_pending_limit: stats
+            .map(|s| s.provider_async_effective_pending_limit)
+            .unwrap_or(0),
+        provider_async_effective_pending_limit_min: stats
+            .map(|s| s.provider_async_effective_pending_limit_min)
+            .unwrap_or(0),
+        provider_async_effective_pending_limit_max: stats
+            .map(|s| s.provider_async_effective_pending_limit_max)
+            .unwrap_or(0),
+        provider_async_adaptive_windows: stats
+            .map(|s| s.provider_async_adaptive_windows)
+            .unwrap_or(0),
+        provider_async_adaptive_grow_steps: stats
+            .map(|s| s.provider_async_adaptive_grow_steps)
+            .unwrap_or(0),
+        provider_async_adaptive_shrink_steps: stats
+            .map(|s| s.provider_async_adaptive_shrink_steps)
+            .unwrap_or(0),
+        provider_async_adaptive_last_decision: stats
+            .and_then(|s| s.provider_async_adaptive_last_decision.clone()),
         device_bytes_outstanding: stats.map(|s| s.device_bytes_outstanding).unwrap_or(0),
         device_bytes_peak: stats.map(|s| s.device_bytes_peak).unwrap_or(0),
         host_staging_bytes_outstanding: stats
@@ -1101,6 +1159,7 @@ fn build_placement_summary(
         native_placement_verified: configuration.gpu_placement_verified,
         expert_residency_strategy: policy
             .map(|policy| policy.expert_residency_strategy.label().to_string()),
+        adaptive_residency: policy.map(|policy| policy.adaptive_residency),
         native_expert_residency_strategy: residency
             .and_then(|residency| residency.expert_residency_strategy)
             .map(|strategy| strategy.label().to_string()),

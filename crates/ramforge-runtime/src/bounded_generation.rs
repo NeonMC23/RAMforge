@@ -235,35 +235,37 @@ pub struct LogitsAnalysis {
 /// identical to the original separate passes; non-finite inputs still use the
 /// shared validator for its exact typed message.
 pub fn analyze_logits(values: &[f32]) -> LogitsAnalysis {
-    let mut hash = 0xcbf29ce484222325u64;
+    const FNV_OFFSET_BASIS: u64 = 0xcbf29ce484222325;
+    const FNV_PRIME: u64 = 0x100000001b3;
+    let mut hash = FNV_OFFSET_BASIS;
     let mut finite_ok = true;
     let mut min = f32::INFINITY;
     let mut max = f32::NEG_INFINITY;
     let mut argmax_index = 0usize;
-    let mut first = true;
-    for (index, value) in values.iter().enumerate() {
+    let mut argmax_value = f32::NEG_INFINITY;
+    for (index, &value) in values.iter().enumerate() {
         if !value.is_finite() {
             finite_ok = false;
         }
-        if first {
-            min = *value;
-            max = *value;
-            first = false;
-        } else {
-            if *value < min {
-                min = *value;
-            }
-            if *value > max {
-                max = *value;
-            }
+        if value < min {
+            min = value;
         }
-        if *value > values[argmax_index] {
+        if value > max {
+            max = value;
+        }
+        if value > argmax_value {
+            argmax_value = value;
             argmax_index = index;
         }
-        for byte in value.to_le_bytes() {
-            hash ^= u64::from(byte);
-            hash = hash.wrapping_mul(0x100000001b3);
-        }
+        // FNV-1a over the f32 little-endian bytes. Unrolling the four byte
+        // steps and deriving bytes from the bit pattern removes the per-value
+        // temporary array and inner iterator overhead while preserving the
+        // exact checksum, including NaN payloads and signed zero.
+        let bits = value.to_bits();
+        hash = (hash ^ u64::from(bits as u8)).wrapping_mul(FNV_PRIME);
+        hash = (hash ^ u64::from((bits >> 8) as u8)).wrapping_mul(FNV_PRIME);
+        hash = (hash ^ u64::from((bits >> 16) as u8)).wrapping_mul(FNV_PRIME);
+        hash = (hash ^ u64::from((bits >> 24) as u8)).wrapping_mul(FNV_PRIME);
     }
     let (finite_ok, finite_check) = if finite_ok {
         (true, "passed".to_string())
@@ -2301,6 +2303,49 @@ mod tests {
         assert_eq!(bad.argmax_token, None);
         assert_eq!(bad.logits_min, None);
         assert_eq!(bad.logits_max, None);
+
+        // Empty, signed zero, NaN payloads, infinities, ties and a larger
+        // deterministic vector all preserve the legacy checksum/argmax/min/max.
+        for values in [
+            vec![],
+            vec![0.0f32, -0.0, 1.0, -1.0, 3.5, 3.5],
+            vec![f32::NEG_INFINITY, 0.0, f32::INFINITY],
+            vec![f32::from_bits(0x7fc0_0001), 1.0, -2.0],
+            (0..1024)
+                .map(|index| ((index as f32) * 0.125 - 64.0).sin())
+                .collect(),
+        ] {
+            let legacy = logits_checksum(&values);
+            let analysis = analyze_logits(&values);
+            assert_eq!(analysis.checksum_fnv1a64, legacy);
+            let finite_expected = values.iter().all(|value| value.is_finite());
+            assert_eq!(analysis.finite_ok, finite_expected);
+            if finite_expected {
+                let expected_argmax = values
+                    .iter()
+                    .enumerate()
+                    .fold((0usize, f32::NEG_INFINITY), |best, (index, value)| {
+                        if *value > best.1 {
+                            (index, *value)
+                        } else {
+                            best
+                        }
+                    })
+                    .0;
+                assert_eq!(
+                    analysis.argmax_token,
+                    (!values.is_empty()).then_some(expected_argmax as u32)
+                );
+                if !values.is_empty() {
+                    assert_eq!(analysis.logits_min, values.iter().cloned().reduce(f32::min));
+                    assert_eq!(analysis.logits_max, values.iter().cloned().reduce(f32::max));
+                }
+            } else {
+                assert_eq!(analysis.argmax_token, None);
+                assert_eq!(analysis.logits_min, None);
+                assert_eq!(analysis.logits_max, None);
+            }
+        }
     }
 
     #[test]

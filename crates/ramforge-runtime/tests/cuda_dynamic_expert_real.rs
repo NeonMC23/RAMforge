@@ -10,13 +10,14 @@ use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
 use ramforge_runtime::{
-    collect_machine_profile, model_requirements, AsyncStreamingConfig, CudaDynamicExpertBridge,
-    CustomRuntimeRequest, DeviceKind, DeviceMemoryBudget, DeviceRegistry, DeviceSelection,
-    ExecutionConfig, ExpertCacheConfig, FlashAttentionMode, ForgeCoreContextOptions,
-    ForgeCoreModel, ForgeCoreModelOptions, ForgeCoreSession, GenerationOptions,
-    HybridPipelineCoordinator, HybridPipelineStage, InferenceService, MachineProfileConfig,
-    ModelRequirementConfig, PipelineResidencyBackend, PrefetchConfig, ProviderExpertTransferPolicy,
-    R12GpuRuntime, RuntimePlan, RuntimeProfileKind, SharedMemoryBudget, WeightStreamingConfig,
+    collect_machine_profile, model_requirements, AdaptiveResidencyPolicy, AsyncStreamingConfig,
+    CudaDynamicExpertBridge, CustomRuntimeRequest, DeviceKind, DeviceMemoryBudget, DeviceRegistry,
+    DeviceSelection, ExecutionConfig, ExpertCacheConfig, FlashAttentionMode,
+    ForgeCoreContextOptions, ForgeCoreModel, ForgeCoreModelOptions, ForgeCoreSession,
+    GenerationOptions, HybridPipelineCoordinator, HybridPipelineStage, InferenceService,
+    MachineProfileConfig, ModelRequirementConfig, PipelineResidencyBackend, PrefetchConfig,
+    ProviderExpertTransferPolicy, R12GpuRuntime, RuntimePlan, RuntimeProfileKind,
+    SharedMemoryBudget, WeightStreamingConfig,
 };
 use serde::Serialize;
 
@@ -1016,6 +1017,9 @@ fn cuda_dynamic_expert_tiny_qwen2moe_provider_async_progress_drain() {
         "all provider async jobs must be retired with completion proof"
     );
     assert!(stats.provider_async_max_pending_observed <= 2);
+    assert!(!stats.provider_async_adaptive_residency_enabled);
+    assert_eq!(stats.provider_async_adaptive_windows, 0);
+    assert_eq!(stats.provider_async_effective_pending_limit, 2);
     assert!(stats.provider_async_progress_polls > 0);
     assert!(
         stats
@@ -1042,6 +1046,109 @@ fn cuda_dynamic_expert_tiny_qwen2moe_provider_async_progress_drain() {
             "reaped_completed_jobs": stats.provider_async_reaped_completed_jobs,
             "blocking_drains": stats.provider_async_blocking_drains,
             "max_pending_observed": stats.provider_async_max_pending_observed,
+        })
+    );
+}
+
+#[test]
+#[ignore = "requires FORGE_TINY_QWEN2MOE=<tiny-qwen2moe GGUF>, CUDA R12.3/0013 native build and RTX 3050"]
+fn cuda_dynamic_expert_tiny_qwen2moe_adaptive_provider_async_drain() {
+    let Some(path) = std::env::var_os("FORGE_TINY_QWEN2MOE").map(PathBuf::from) else {
+        eprintln!("SKIP: FORGE_TINY_QWEN2MOE not set");
+        return;
+    };
+    if !path.is_file() {
+        eprintln!("SKIP: FORGE_TINY_QWEN2MOE fixture missing");
+        return;
+    }
+    forge_core::model::set_log_quiet(true);
+    let runtime = R12GpuRuntime::open(Some("cuda:0")).expect("R12 GPU runtime");
+    let gpu_model = load_gpu_model(&path, &runtime);
+    let host_budget = Arc::new(SharedMemoryBudget::new(64 * 1024 * 1024).expect("host budget"));
+    let device_budget = Arc::new(
+        DeviceMemoryBudget::new(
+            format!(
+                "cuda:{} {}",
+                runtime.device().ordinal,
+                runtime.device().name
+            ),
+            64 * 1024 * 1024,
+            0,
+        )
+        .expect("device budget"),
+    );
+    let adaptive = AdaptiveResidencyPolicy {
+        enabled: true,
+        min_pending_expert_transfers: 1,
+        max_pending_expert_transfers: 4,
+    };
+    let bridge = new_bridge(
+        &path,
+        &runtime,
+        Arc::clone(&host_budget),
+        Arc::clone(&device_budget),
+    )
+    .with_provider_async_transfers(ProviderExpertTransferPolicy {
+        max_pending_jobs: 2,
+        max_staging_bytes: 64 * 1024 * 1024,
+    })
+    .expect("enable provider async expert transfers")
+    .with_adaptive_residency(adaptive)
+    .expect("enable adaptive residency policy");
+    assert_eq!(bridge.adaptive_residency_policy(), Some(adaptive));
+    let pipeline = Arc::new(HybridPipelineCoordinator::new());
+    bridge.set_pipeline_coordinator(Some(Arc::clone(&pipeline)));
+    let mut session = new_session(&gpu_model, &bridge);
+    let prompt = decode_at(&mut session, &PROMPT_TOKENS, 0);
+    let next = decode_at(&mut session, &[3], 2);
+    let third = decode_at(&mut session, &[4], 3);
+    assert!(!prompt.is_empty() && !next.is_empty() && !third.is_empty());
+    assert_zero_native_and_budget_residue(&session, &bridge, "adaptive async drain");
+    drop(session);
+    let stats = bridge.stats();
+    assert!(stats.provider_async_transfers_enabled);
+    assert!(stats.provider_async_adaptive_residency_enabled);
+    assert!(stats.provider_async_submitted_jobs > 0);
+    assert_eq!(
+        stats.provider_async_completed_jobs,
+        stats.provider_async_submitted_jobs
+    );
+    assert_eq!(stats.provider_async_failed_jobs, 0);
+    assert_eq!(stats.provider_async_publication_failures, 0);
+    assert_eq!(stats.provider_async_staging_bytes_outstanding, 0);
+    assert!(stats.provider_async_adaptive_windows > 0);
+    assert!(stats.provider_async_adaptive_min_pending_jobs_limit == 1);
+    assert!(stats.provider_async_adaptive_max_pending_jobs_limit == 4);
+    assert!(stats.provider_async_effective_pending_limit >= 1);
+    assert!(stats.provider_async_effective_pending_limit <= 4);
+    assert!(stats.provider_async_effective_pending_limit_max <= 4);
+    assert!(stats.provider_async_adaptive_last_decision.is_some());
+    let snapshot = bridge.snapshot().expect("bridge snapshot");
+    assert_eq!(snapshot.stats.active_windows, 0);
+    let close = bridge.close().expect("close bridge");
+    assert_eq!(close.active_windows_cancelled, 0);
+    assert_eq!(host_budget.snapshot().expect("host budget").used_bytes, 0);
+    assert_eq!(
+        device_budget.snapshot().expect("device budget").used_bytes,
+        0
+    );
+    eprintln!(
+        "{}",
+        serde_json::json!({
+            "label": "adaptive-provider-async-drain",
+            "submitted_jobs": stats.provider_async_submitted_jobs,
+            "completed_jobs": stats.provider_async_completed_jobs,
+            "progress_polls": stats.provider_async_progress_polls,
+            "reaped_completed_jobs": stats.provider_async_reaped_completed_jobs,
+            "blocking_drains": stats.provider_async_blocking_drains,
+            "max_pending_observed": stats.provider_async_max_pending_observed,
+            "adaptive_windows": stats.provider_async_adaptive_windows,
+            "adaptive_grow_steps": stats.provider_async_adaptive_grow_steps,
+            "adaptive_shrink_steps": stats.provider_async_adaptive_shrink_steps,
+            "effective_pending_limit": stats.provider_async_effective_pending_limit,
+            "effective_pending_limit_min": stats.provider_async_effective_pending_limit_min,
+            "effective_pending_limit_max": stats.provider_async_effective_pending_limit_max,
+            "last_decision": stats.provider_async_adaptive_last_decision,
         })
     );
 }
