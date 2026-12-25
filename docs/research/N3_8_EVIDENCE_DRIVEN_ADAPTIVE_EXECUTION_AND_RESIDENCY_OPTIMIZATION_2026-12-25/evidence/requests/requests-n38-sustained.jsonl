@@ -1,0 +1,22 @@
+{"id": 1, "command": "capabilities"}
+{"id": 2, "command": "bounded_cpu"}
+{"id": 3, "command": "gpu_execution"}
+{"id": 4, "command": "status"}
+{"id": 5, "command": "execution_policy"}
+{"id": 6, "command": "hybrid_pipeline"}
+{"id": 7, "command": "generate", "prompt_tokens": [1], "max_tokens": 4, "temperature": 0.0}
+{"id": 8, "command": "generate", "prompt": "café naïve — résumé", "max_tokens": 4, "temperature": 0.0}
+{"id": 9, "command": "generate", "prompt_tokens": [1], "max_tokens": 4, "temperature": 0.0}
+{"id": 10, "command": "generate", "prompt_tokens": [1], "max_tokens": 4, "temperature": 0.0}
+{"id": 11, "command": "generate", "prompt_tokens": [1], "max_tokens": 4, "temperature": 0.0}
+{"id": 12, "command": "generate", "prompt_tokens": [1], "max_tokens": 4, "temperature": 0.0}
+{"id": 13, "command": "generate", "prompt_tokens": [1], "max_tokens": 4, "temperature": 0.0}
+{"id": 14, "command": "generate", "prompt_tokens": [1], "max_tokens": 4, "temperature": 0.0}
+{"id": 15, "command": "execution_policy"}
+{"id": 16, "command": "hybrid_pipeline"}
+{"id": 17, "command": "provider_safety"}
+{"id": 18, "command": "memory"}
+{"id": 19, "command": "unload"}
+{"id": 20, "command": "hybrid_pipeline"}
+{"id": 21, "command": "status"}
+{"id": 22, "command": "execution_policy"}

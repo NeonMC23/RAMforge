@@ -1,0 +1,9 @@
+N3.8 baseline / rebase record
+timestamp: 2026-12-25T12:28:05+01:00
+mission_start_public_head: a3e8121bf7cd8c98f68ecdd25db27147fcc34ab1 (FC-ASYNC-11 merged integration tree: code 80a5f7f91d854dc3269b1e2f2167aec21f6da7dd, docs 03d09c0)
+published_n3_7_head: 5fb9fdf9b291606ba915350a5f0795c0901d3bba (implementation 285495747d2cd5f2c1506486ca619fad24390bd6)
+n3_8_base_head: a3e8121bf7cd8c98f68ecdd25db27147fcc34ab1
+n3_8_implementation_commit: 6f046a4481a153566e8e5dae40be30fccd5e48e1
+public_main_rechecked_before_publication: a3e8121bf7cd8c98f68ecdd25db27147fcc34ab1
+rebase_required: no
+note: N3.8 was implemented directly on top of public a3e8121 (FC-ASYNC-11 merged tree) without modifying FC-ASYNC-11 or N3.7 behavior outside the N3.8 feature changes; all official N3.8 evidence was collected on final implementation tree 6f046a4 with official binary c939dab3c343a9f675cb1ceffc4beb8d11c82818f2f1c0b2571df30edf164caf. Public main was rechecked before publication and had not advanced.
