@@ -1,0 +1,2 @@
+/mnt/ssd-2tb/models/DeepSeek-Coder-V2-Lite-Instruct-Q4_K_M/DeepSeek-Coder-V2-Lite-Instruct-Q4_K_M.gguf: resident=0.000 GiB / 9.653 GiB (0.0%, 2530376 pages)
+TOTAL resident=0.000 GiB / 9.653 GiB (0.0%)
