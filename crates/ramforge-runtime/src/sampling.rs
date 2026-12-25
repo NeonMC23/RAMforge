@@ -46,6 +46,12 @@ impl Sampler {
         }
     }
 
+    /// True when this sampler uses the greedy argmax path regardless of
+    /// top-k/top-p settings (matching `sample_checked_with_rng` semantics).
+    pub fn is_greedy(&self) -> bool {
+        self.temperature <= 0.0
+    }
+
     /// Compatibility sampler API. Managed execution should use
     /// [`Self::sample_checked`] so non-finite logits and scratch-buffer
     /// reservation failures become ordinary runtime errors instead of panics
@@ -110,10 +116,7 @@ impl Sampler {
                     .try_reserve_exact(scaled.len())
                     .map_err(|error| format!("failed to reserve sampler index table: {error}"))?;
                 indexed.extend(scaled.iter().enumerate().map(|(i, &v)| (i, v)));
-                indexed.sort_by(|a, b| {
-                    b.1.partial_cmp(&a.1)
-                        .unwrap_or(std::cmp::Ordering::Equal)
-                });
+                indexed.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
                 indexed.truncate(k);
                 for v in scaled.iter_mut() {
                     *v = f32::NEG_INFINITY;
@@ -150,10 +153,7 @@ impl Sampler {
                     .map_err(|error| format!("failed to reserve sampler index table: {error}"))?;
                 indexed.clear();
                 indexed.extend(scaled.iter().enumerate().map(|(i, &v)| (i, v)));
-                indexed.sort_by(|a, b| {
-                    b.1.partial_cmp(&a.1)
-                        .unwrap_or(std::cmp::Ordering::Equal)
-                });
+                indexed.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
                 let mut cumsum = 0.0;
                 let mut cutoff = scaled.len();
                 for (i, (_, prob)) in indexed.iter().enumerate() {
@@ -186,13 +186,11 @@ impl Sampler {
         for (i, &prob) in scaled.iter().enumerate() {
             cumsum += prob;
             if r <= cumsum {
-                return u32::try_from(i)
-                    .map_err(|_| "sampled token index exceeds u32".to_string());
+                return u32::try_from(i).map_err(|_| "sampled token index exceeds u32".to_string());
             }
         }
         // Fallback to last
-        u32::try_from(scaled.len() - 1)
-            .map_err(|_| "sampled token index exceeds u32".to_string())
+        u32::try_from(scaled.len() - 1).map_err(|_| "sampled token index exceeds u32".to_string())
     }
 }
 
@@ -232,8 +230,12 @@ mod tests {
         let mut first = rand::rngs::StdRng::seed_from_u64(42);
         let mut second = rand::rngs::StdRng::seed_from_u64(42);
         assert_eq!(
-            sampler.sample_checked_with_rng(&logits, &mut first).unwrap(),
-            sampler.sample_checked_with_rng(&logits, &mut second).unwrap()
+            sampler
+                .sample_checked_with_rng(&logits, &mut first)
+                .unwrap(),
+            sampler
+                .sample_checked_with_rng(&logits, &mut second)
+                .unwrap()
         );
     }
 

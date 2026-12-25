@@ -5,7 +5,7 @@ index fb1c91b..7a72f3e 100644
 @@ -919,6 +919,35 @@ pub fn host_resident_expert_patterns(
      Ok(patterns)
  }
- 
+
 +/// Temporary FC-ASYNC-12 experiment: keep non-expert tensors of offloaded
 +/// layers up to max_layer on host CPU memory.
 +pub fn experimental_host_non_expert_patterns(

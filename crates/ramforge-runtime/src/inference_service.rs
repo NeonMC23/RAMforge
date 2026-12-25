@@ -6052,6 +6052,12 @@ impl InferenceService {
                                 ((u128::from(observed) * 10_000 / u128::from(capacity)).min(10_000))
                                     as u32
                             });
+                            let observed_working_set_capacity_bps = (capacity > 0).then(|| {
+                                let ratio = u128::from(snapshot.stats.observed_unique_demand_bytes)
+                                    .saturating_mul(10_000)
+                                    / u128::from(capacity);
+                                u32::try_from(ratio).unwrap_or(u32::MAX)
+                            });
                             PipelineCacheSummary {
                                 source: "ramforge_managed_expert_cache_manager".to_string(),
                                 telemetry_available: true,
@@ -6092,6 +6098,16 @@ impl InferenceService {
                                     snapshot.stats.prefetch.skipped_backpressure,
                                 ),
                                 observed_capacity_utilization_bps,
+                                observed_unique_demand_experts: Some(
+                                    snapshot.stats.observed_unique_demand_experts,
+                                ),
+                                observed_unique_demand_bytes: Some(
+                                    snapshot.stats.observed_unique_demand_bytes,
+                                ),
+                                observed_peak_resident_bytes: Some(
+                                    snapshot.stats.peak_resident_bytes,
+                                ),
+                                observed_working_set_capacity_bps,
                             }
                         }
                         Err(error) => PipelineCacheSummary {
@@ -6301,6 +6317,9 @@ impl InferenceService {
         if backend == PipelineResidencyBackend::RamforgeManagedExternalBridge {
             notes.push(
                 "RAMforge-managed cache hits/misses/evictions/bytes are host expert-cache manager observations, not provider-native device MoE cache telemetry; device residency is callback-scoped and provider job completion/release remains provider-owned.".to_string(),
+            );
+            notes.push(
+                "observed_unique_demand_experts/bytes and observed_peak_resident_bytes are observed RAMforge-managed demand working-set facts since cache creation, not native occupancy or predictions; observed_working_set_capacity_bps above 10,000 means the observed working set exceeds configured capacity.".to_string(),
             );
         }
         if let Some(last_error) = coordinator.last_error.as_ref() {
@@ -7655,14 +7674,23 @@ impl InferenceService {
                             runtime,
                         )
                         .map_err(|error| format!("construct dynamic expert bridge: {error}"))?;
-                        bridge
+                        let bridge = bridge
                             .with_provider_async_transfers(ProviderExpertTransferPolicy {
                                 max_pending_jobs: policy.max_pending_expert_transfers as usize,
                                 max_staging_bytes: policy.expert_host_staging_bytes,
                             })
                             .map_err(|error| {
                                 format!("configure provider async expert transfers: {error}")
-                            })
+                            })?;
+                        if policy.adaptive_residency.enabled {
+                            bridge
+                                .with_adaptive_residency(policy.adaptive_residency)
+                                .map_err(|error| {
+                                    format!("configure adaptive residency policy: {error}")
+                                })
+                        } else {
+                            Ok(bridge)
+                        }
                     })();
                     match build {
                         Ok(bridge) => {
@@ -10562,6 +10590,7 @@ impl InferenceService {
         let cache_store_split =
             (native_cache.is_some() && prompt_total_tokens >= 2).then_some(last_prompt_index);
         let mut next_prompt_position = reused;
+        let mut validated_greedy_argmax: Option<u32> = None;
         while next_prompt_position < prompt_total_tokens {
             if let Some(split) = cache_store_split {
                 if next_prompt_position == split
@@ -10682,6 +10711,10 @@ impl InferenceService {
                     ),
                 }
             }
+            validated_greedy_argmax = report
+                .observations
+                .last()
+                .and_then(|observation| observation.argmax_token);
             if next_prompt_position == last_prompt_index {
                 prompt_logits = Some(decoded);
             }
@@ -10732,13 +10765,31 @@ impl InferenceService {
                 break;
             }
             let sampling_started = Instant::now();
-            let next = match sample_generation_token(&sampler, logits.values()) {
-                Ok(token) => token,
-                Err(error) => fail_after_decode!(
-                    GenerationStopReason::ObservationError,
-                    error.to_string(),
-                    ServiceState::Ready
-                ),
+            // The validated per-decode observation already computed the exact
+            // greedy argmax and finite-logit check in the same pass. Reuse it
+            // once for greedy sampling instead of rescanning the vocabulary in
+            // the sampler; non-greedy sampling still performs its full path.
+            let next = if sampler.is_greedy() {
+                match validated_greedy_argmax.take() {
+                    Some(token) => token,
+                    None => match sample_generation_token(&sampler, logits.values()) {
+                        Ok(token) => token,
+                        Err(error) => fail_after_decode!(
+                            GenerationStopReason::ObservationError,
+                            error.to_string(),
+                            ServiceState::Ready
+                        ),
+                    },
+                }
+            } else {
+                match sample_generation_token(&sampler, logits.values()) {
+                    Ok(token) => token,
+                    Err(error) => fail_after_decode!(
+                        GenerationStopReason::ObservationError,
+                        error.to_string(),
+                        ServiceState::Ready
+                    ),
+                }
             };
             report.timing_breakdown.sampling_ns = report
                 .timing_breakdown
@@ -10948,6 +10999,10 @@ impl InferenceService {
                     ),
                 }
             }
+            validated_greedy_argmax = report
+                .observations
+                .last()
+                .and_then(|observation| observation.argmax_token);
             logits = next_logits;
             if let Err(abort) = bounded_checkpoint(
                 &mut monitor,
@@ -13562,6 +13617,10 @@ mod tests {
         assert!(!pipeline.transfers.provider_async_available);
         assert_eq!(pipeline.cache.active_windows, None);
         assert_eq!(pipeline.cache.observed_capacity_utilization_bps, None);
+        assert_eq!(pipeline.cache.observed_unique_demand_experts, None);
+        assert_eq!(pipeline.cache.observed_unique_demand_bytes, None);
+        assert_eq!(pipeline.cache.observed_peak_resident_bytes, None);
+        assert_eq!(pipeline.cache.observed_working_set_capacity_bps, None);
         assert_eq!(
             pipeline.transfers.staged_layers.pending_transfer_progress,
             None

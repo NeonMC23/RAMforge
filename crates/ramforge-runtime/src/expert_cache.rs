@@ -559,6 +559,17 @@ pub struct ExpertCacheStats {
     pub window_rollbacks: u64,
     pub window_rollback_evictions: u64,
     pub prefetch: PrefetchStats,
+    /// Distinct experts and expert bytes observed across all completed or
+    /// active demand windows since the manager was created. This is an
+    /// observed working-set fact, not a native cache occupancy estimate.
+    #[serde(default)]
+    pub observed_unique_demand_experts: u64,
+    #[serde(default)]
+    pub observed_unique_demand_bytes: u64,
+    /// Peak resident host-cache bytes observed while a demand window was
+    /// active. Distinct from configured capacity.
+    #[serde(default)]
+    pub peak_resident_bytes: u64,
 }
 
 impl ExpertCacheStats {
@@ -1312,8 +1323,22 @@ impl ExpertCacheManager {
             state.stats.demand_bytes_loaded.saturating_add(bytes_loaded);
         state.stats.demand_load_ns = state.stats.demand_load_ns.saturating_add(load_ns);
         for expert in &experts {
+            let was_new = !state.demand_counts.contains_key(expert);
+            if was_new {
+                let bytes = self.expert_bytes_known(expert)?;
+                state.stats.observed_unique_demand_experts =
+                    state.stats.observed_unique_demand_experts.saturating_add(1);
+                state.stats.observed_unique_demand_bytes = state
+                    .stats
+                    .observed_unique_demand_bytes
+                    .saturating_add(bytes);
+            }
             *state.demand_counts.entry(expert.clone()).or_insert(0) += 1;
         }
+        state.stats.peak_resident_bytes = state
+            .stats
+            .peak_resident_bytes
+            .max(weights_guard.stats().current_bytes);
         let history_limit = self.config.prefetch.history_windows as usize;
         state.recent_windows.push_front(experts.clone());
         while state.recent_windows.len() > history_limit {
@@ -1983,8 +2008,21 @@ impl ExpertCacheManager {
             .saturating_add(bytes_loaded);
         state.stats.demand_load_ns = state.stats.demand_load_ns.saturating_add(load_ns);
         for expert in &experts {
+            let was_new = !state.demand_counts.contains_key(expert);
+            if was_new {
+                let bytes = self.expert_bytes_known(expert)?;
+                state.stats.observed_unique_demand_experts =
+                    state.stats.observed_unique_demand_experts.saturating_add(1);
+                state.stats.observed_unique_demand_bytes = state
+                    .stats
+                    .observed_unique_demand_bytes
+                    .saturating_add(bytes);
+            }
             *state.demand_counts.entry(expert.clone()).or_insert(0) += 1;
         }
+        let weights_arc = Arc::clone(&state.weights);
+        let resident_bytes = lock_weights(&weights_arc)?.stats().current_bytes;
+        state.stats.peak_resident_bytes = state.stats.peak_resident_bytes.max(resident_bytes);
         let history_limit = self.config.prefetch.history_windows as usize;
         state.recent_windows.push_front(experts.clone());
         while state.recent_windows.len() > history_limit {
@@ -3691,6 +3729,62 @@ mod tests {
         manager.close(&budget).unwrap();
         assert_eq!(budget.snapshot().unwrap().used_bytes, 0);
     }
+
+    #[test]
+    fn observed_working_set_and_peak_resident_bytes_are_factual_and_idempotent() {
+        let model = make_expert_model();
+        let source = GgufDataSource::open(model.file.path()).unwrap();
+        let (manager, budget) = cache_and_budget(
+            source.model(),
+            config(128, 16, PrefetchPolicy::DemandOnly),
+            256,
+        );
+        let layer1_bytes = manager.catalog().layer(1).unwrap().expert_bytes;
+        let layer2_bytes = manager.catalog().layer(2).unwrap().expert_bytes;
+        let initial = manager.stats().unwrap();
+        assert_eq!(initial.observed_unique_demand_experts, 0);
+        assert_eq!(initial.observed_unique_demand_bytes, 0);
+        assert_eq!(initial.peak_resident_bytes, 0);
+
+        let token = manager
+            .begin_expert_window(
+                &source,
+                &budget,
+                ExpertDemand::new(1, vec![0, 1], DemandProvenance::CallerSupplied),
+            )
+            .unwrap();
+        let stats = manager.stats().unwrap();
+        assert_eq!(stats.observed_unique_demand_experts, 2);
+        assert_eq!(stats.observed_unique_demand_bytes, layer1_bytes * 2);
+        assert!(stats.peak_resident_bytes > 0);
+        manager.complete_expert_window(token).unwrap();
+
+        let token = manager
+            .begin_expert_window(
+                &source,
+                &budget,
+                ExpertDemand::new(2, vec![0], DemandProvenance::CallerSupplied),
+            )
+            .unwrap();
+        manager.complete_expert_window(token).unwrap();
+        let token = manager
+            .begin_expert_window(
+                &source,
+                &budget,
+                ExpertDemand::new(1, vec![0, 1], DemandProvenance::CallerSupplied),
+            )
+            .unwrap();
+        manager.complete_expert_window(token).unwrap();
+        let stats = manager.stats().unwrap();
+        assert_eq!(stats.observed_unique_demand_experts, 3);
+        assert_eq!(
+            stats.observed_unique_demand_bytes,
+            layer1_bytes * 2 + layer2_bytes
+        );
+        assert!(stats.peak_resident_bytes >= layer1_bytes * 2);
+        manager.close(&budget).unwrap();
+        assert_eq!(budget.snapshot().unwrap().used_bytes, 0);
+    }
 }
 
 #[cfg(test)]
@@ -3871,6 +3965,8 @@ mod async_integration_tests {
         assert_eq!(budget.snapshot().unwrap().used_bytes, 0);
         let _ = source;
     }
+
+
 }
 
 #[cfg(test)]

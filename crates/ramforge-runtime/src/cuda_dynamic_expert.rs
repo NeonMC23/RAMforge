@@ -40,6 +40,9 @@ use crate::expert_cache::{
     ExpertCacheManager, ExpertDemand, ExpertWindowReport, ExpertWindowToken,
 };
 use crate::forgecore::{ForgeCoreAdapterError, ForgeCoreModel, ForgeCoreSession};
+use crate::gpu_execution::{
+    AdaptiveResidencyPolicy, GPU_EXECUTION_ADAPTIVE_HARD_MAX_PENDING_EXPERT_TRANSFERS,
+};
 use crate::gpu_runtime::R12GpuRuntime;
 use crate::hybrid_pipeline::{
     HybridPipelineCoordinator, PipelineBackpressureReason, PipelineFailureKind,
@@ -259,6 +262,31 @@ pub struct CudaDynamicExpertStats {
     /// because no pending job was observed completed by polling.
     #[serde(default)]
     pub provider_async_blocking_drains: u64,
+    /// True when the explicit opt-in adaptive residency policy selected pending
+    /// depth at runtime. False preserves the static N3.7 behavior.
+    #[serde(default)]
+    pub provider_async_adaptive_residency_enabled: bool,
+    #[serde(default)]
+    pub provider_async_adaptive_min_pending_jobs_limit: u64,
+    #[serde(default)]
+    pub provider_async_adaptive_max_pending_jobs_limit: u64,
+    /// Most recent runtime-selected provider async pending depth and the
+    /// observed range over adaptive windows. The static admitted limit remains
+    /// `provider_async_max_pending_jobs_limit`.
+    #[serde(default)]
+    pub provider_async_effective_pending_limit: u64,
+    #[serde(default)]
+    pub provider_async_effective_pending_limit_min: u64,
+    #[serde(default)]
+    pub provider_async_effective_pending_limit_max: u64,
+    #[serde(default)]
+    pub provider_async_adaptive_windows: u64,
+    #[serde(default)]
+    pub provider_async_adaptive_grow_steps: u64,
+    #[serde(default)]
+    pub provider_async_adaptive_shrink_steps: u64,
+    #[serde(default)]
+    pub provider_async_adaptive_last_decision: Option<String>,
 }
 
 /// Residual provider/bridge state that must be drained before a context can be
@@ -393,6 +421,10 @@ pub struct CudaDynamicExpertWindowReport {
     pub provider_wait_ns_total: u64,
     #[serde(default)]
     pub provider_publication_ready: bool,
+    #[serde(default)]
+    pub adaptive_pending_limit: Option<u32>,
+    #[serde(default)]
+    pub adaptive_decision: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -458,6 +490,11 @@ struct CudaDynamicExpertShared {
     corrupt_layer: Option<u32>,
     max_experts_per_tensor: Option<u32>,
     last_fallback: Option<CudaExpertFallbackObservationSnapshot>,
+    adaptive_effective_pending_limit: Option<u32>,
+    adaptive_prev_blocking_drains: u64,
+    adaptive_prev_failed_jobs: u64,
+    adaptive_prev_publication_failures: u64,
+    adaptive_prev_reaped_completed_jobs: u64,
 }
 
 fn lock_shared(
@@ -653,6 +690,8 @@ struct ActiveCudaWindow {
     provider_staging_bytes: u64,
     provider_wait_ns: u64,
     provider_publication_ready: bool,
+    adaptive_pending_limit: Option<u32>,
+    adaptive_decision: Option<String>,
 }
 
 struct CudaDynamicExpertHandler {
@@ -667,6 +706,7 @@ struct CudaDynamicExpertHandler {
     /// layers stay on native model storage and are reported as fallback.
     gpu_layers: Option<Arc<BTreeSet<u32>>>,
     provider_transfer_policy: Option<ProviderExpertTransferPolicy>,
+    adaptive_residency_policy: Option<AdaptiveResidencyPolicy>,
     active: HashMap<u64, ActiveCudaWindow>,
     skipped_cpu_windows: HashMap<u64, u32>,
     binding_generation: u64,
@@ -1041,6 +1081,125 @@ fn finalize_destroyed_resource(
     Ok(())
 }
 
+fn choose_provider_effective_pending_limit(
+    static_policy: &ProviderExpertTransferPolicy,
+    adaptive: Option<&AdaptiveResidencyPolicy>,
+    prepared_items: usize,
+    max_slice_bytes: u64,
+    shared: &Arc<Mutex<CudaDynamicExpertShared>>,
+) -> (usize, Option<u32>, Option<String>) {
+    let Some(adaptive) = adaptive.filter(|policy| policy.enabled) else {
+        return (static_policy.max_pending_jobs, None, None);
+    };
+    let static_limit = static_policy.max_pending_jobs as u32;
+    if prepared_items == 0 || max_slice_bytes == 0 {
+        return (
+            static_policy.max_pending_jobs,
+            Some(static_limit),
+            Some("hold: empty window or unknown slice geometry; static pending depth".to_string()),
+        );
+    }
+    let staging_slots = static_policy.max_staging_bytes / max_slice_bytes;
+    let item_cap = u32::try_from(prepared_items).unwrap_or(u32::MAX);
+    let ceiling = adaptive
+        .max_pending_expert_transfers
+        .min(u32::try_from(staging_slots).unwrap_or(u32::MAX))
+        .min(item_cap)
+        .clamp(1, GPU_EXECUTION_ADAPTIVE_HARD_MAX_PENDING_EXPERT_TRANSFERS);
+    let floor = adaptive.min_pending_expert_transfers.min(ceiling).max(1);
+    let Ok(mut state) = shared.lock() else {
+        return (
+            static_policy.max_pending_jobs,
+            Some(static_limit),
+            Some("hold: adaptive state lock unavailable; static pending depth".to_string()),
+        );
+    };
+    let previous = state
+        .adaptive_effective_pending_limit
+        .unwrap_or(static_limit)
+        .clamp(floor, ceiling);
+    let delta_blocking = state
+        .stats
+        .provider_async_blocking_drains
+        .saturating_sub(state.adaptive_prev_blocking_drains);
+    let delta_failed = state
+        .stats
+        .provider_async_failed_jobs
+        .saturating_sub(state.adaptive_prev_failed_jobs);
+    let delta_publication_failed = state
+        .stats
+        .provider_async_publication_failures
+        .saturating_sub(state.adaptive_prev_publication_failures);
+    let delta_reaped = state
+        .stats
+        .provider_async_reaped_completed_jobs
+        .saturating_sub(state.adaptive_prev_reaped_completed_jobs);
+    // Snapshot counters at the start of this window so the next decision
+    // observes exactly the work/reaping/blocking performed by this window.
+    state.adaptive_prev_blocking_drains = state.stats.provider_async_blocking_drains;
+    state.adaptive_prev_failed_jobs = state.stats.provider_async_failed_jobs;
+    state.adaptive_prev_publication_failures = state.stats.provider_async_publication_failures;
+    state.adaptive_prev_reaped_completed_jobs = state.stats.provider_async_reaped_completed_jobs;
+    let (next, reason) = if delta_blocking > 0 || delta_failed > 0 || delta_publication_failed > 0 {
+        let next = (previous / 2).max(floor);
+        let reason = if next < previous {
+            format!(
+                "shrink: blocking_drains_delta={delta_blocking} failed_jobs_delta={delta_failed} publication_failures_delta={delta_publication_failed}"
+            )
+        } else {
+            format!(
+                "hold: minimum pending depth after blocking_drains_delta={delta_blocking} failed_jobs_delta={delta_failed} publication_failures_delta={delta_publication_failed}"
+            )
+        };
+        (next, reason)
+    } else if previous < ceiling && delta_reaped > 0 {
+        let next = previous.saturating_mul(2).min(ceiling);
+        (
+            next,
+            format!("grow: reaped_completed_jobs_delta={delta_reaped} with no blocking/failure"),
+        )
+    } else if previous < ceiling {
+        (
+            previous,
+            "hold: awaiting non-blocking completion-reaping evidence".to_string(),
+        )
+    } else {
+        (
+            previous,
+            "hold: at window/staging/admitted ceiling".to_string(),
+        )
+    };
+    state.adaptive_effective_pending_limit = Some(next);
+    let stats = &mut state.stats;
+    stats.provider_async_adaptive_residency_enabled = true;
+    stats.provider_async_effective_pending_limit = u64::from(next);
+    stats.provider_async_effective_pending_limit_min =
+        if stats.provider_async_effective_pending_limit_min == 0 {
+            u64::from(next)
+        } else {
+            stats
+                .provider_async_effective_pending_limit_min
+                .min(u64::from(next))
+        };
+    stats.provider_async_effective_pending_limit_max = stats
+        .provider_async_effective_pending_limit_max
+        .max(u64::from(next));
+    stats.provider_async_adaptive_windows = stats.provider_async_adaptive_windows.saturating_add(1);
+    if next > previous {
+        stats.provider_async_adaptive_grow_steps =
+            stats.provider_async_adaptive_grow_steps.saturating_add(1);
+    } else if next < previous {
+        stats.provider_async_adaptive_shrink_steps =
+            stats.provider_async_adaptive_shrink_steps.saturating_add(1);
+    }
+    let decision = format!(
+        "effective_pending_jobs={next} bounds={floor}..={ceiling} previous={previous} {reason}"
+    );
+    stats.provider_async_adaptive_last_decision = Some(decision.clone());
+    drop(state);
+    (next as usize, Some(next), Some(decision))
+}
+
 struct BuildSummary {
     upload_reports: Vec<GpuExpertUploadReport>,
     bound_experts: Vec<u32>,
@@ -1051,6 +1210,8 @@ struct BuildSummary {
     provider_staging_bytes: u64,
     provider_wait_ns: u64,
     provider_publication_ready: bool,
+    adaptive_pending_limit: Option<u32>,
+    adaptive_decision: Option<String>,
 }
 
 impl CudaDynamicExpertHandler {
@@ -1563,6 +1724,8 @@ impl CudaDynamicExpertHandler {
             provider_staging_bytes: 0,
             provider_wait_ns: 0,
             provider_publication_ready: true,
+            adaptive_pending_limit: None,
+            adaptive_decision: None,
         };
         Ok((token, cache_window, resources, summary))
     }
@@ -1843,6 +2006,19 @@ impl CudaDynamicExpertHandler {
                 ));
             }
         }
+        let max_slice_bytes = prepared
+            .iter()
+            .map(|item| item.meta.slice_bytes)
+            .max()
+            .unwrap_or(0);
+        let (effective_pending_jobs, adaptive_pending_limit, adaptive_decision) =
+            choose_provider_effective_pending_limit(
+                &policy,
+                self.adaptive_residency_policy.as_ref(),
+                prepared.len(),
+                max_slice_bytes,
+                &self.shared,
+            );
 
         let device_index = execution.device().index();
         let mut resources: Vec<ActiveCudaResource> = Vec::new();
@@ -1855,14 +2031,13 @@ impl CudaDynamicExpertHandler {
 
         let prepare_result: Result<(), String> = (|| {
             for item in prepared {
-                while pending.iter().filter(|slot| slot.is_some()).count()
-                    >= policy.max_pending_jobs
+                while pending.iter().filter(|slot| slot.is_some()).count() >= effective_pending_jobs
                     || staging_outstanding.saturating_add(item.meta.slice_bytes)
                         > policy.max_staging_bytes
                 {
                     if let Some(pipeline) = &self.pipeline {
                         let pending_count = pending.iter().filter(|slot| slot.is_some()).count();
-                        let reason = if pending_count >= policy.max_pending_jobs {
+                        let reason = if pending_count >= effective_pending_jobs {
                             PipelineBackpressureReason::ProviderAsyncPendingLimit
                         } else {
                             PipelineBackpressureReason::HostStagingBytesLimit
@@ -2274,6 +2449,8 @@ impl CudaDynamicExpertHandler {
             provider_staging_bytes: totals.staging_bytes,
             provider_wait_ns: totals.wait_ns,
             provider_publication_ready: true,
+            adaptive_pending_limit,
+            adaptive_decision,
         };
         Ok((token, cache_window, resources, summary))
     }
@@ -2459,6 +2636,8 @@ impl GpuExpertDemandHandler for CudaDynamicExpertHandler {
                 provider_staging_bytes: summary.provider_staging_bytes,
                 provider_wait_ns: summary.provider_wait_ns,
                 provider_publication_ready: summary.provider_publication_ready,
+                adaptive_pending_limit: summary.adaptive_pending_limit,
+                adaptive_decision: summary.adaptive_decision,
             },
         );
         Ok(window_id)
@@ -2735,6 +2914,8 @@ impl GpuExpertDemandHandler for CudaDynamicExpertHandler {
             provider_staging_bytes: active.provider_staging_bytes,
             provider_wait_ns_total: active.provider_wait_ns,
             provider_publication_ready: active.provider_publication_ready,
+            adaptive_pending_limit: active.adaptive_pending_limit,
+            adaptive_decision: active.adaptive_decision.clone(),
         };
         if let Ok(mut state) = lock_shared(&self.shared) {
             let stats = &mut state.stats;
@@ -2862,6 +3043,7 @@ pub struct CudaDynamicExpertBridge {
     tensors_by_layer: Arc<BTreeMap<u32, Vec<RoutedTensorMeta>>>,
     shared: Arc<Mutex<CudaDynamicExpertShared>>,
     provider_transfer_policy: Option<ProviderExpertTransferPolicy>,
+    adaptive_residency_policy: Option<AdaptiveResidencyPolicy>,
     pipeline: Mutex<Option<Arc<HybridPipelineCoordinator>>>,
 }
 
@@ -2928,6 +3110,7 @@ impl CudaDynamicExpertBridge {
             tensors_by_layer: Arc::new(tensors_by_layer),
             shared: Arc::new(Mutex::new(CudaDynamicExpertShared::default())),
             provider_transfer_policy: None,
+            adaptive_residency_policy: None,
             pipeline: Mutex::new(None),
         })
     }
@@ -3078,11 +3261,63 @@ impl CudaDynamicExpertBridge {
         policy.validate()?;
         self.provider_transfer_policy = Some(policy);
         if let Ok(mut state) = lock_shared(&self.shared) {
+            let limit = policy.max_pending_jobs as u64;
             state.stats.provider_async_transfers_enabled = true;
-            state.stats.provider_async_max_pending_jobs_limit = policy.max_pending_jobs as u64;
+            state.stats.provider_async_max_pending_jobs_limit = limit;
             state.stats.provider_async_max_staging_bytes_limit = policy.max_staging_bytes;
+            state.stats.provider_async_effective_pending_limit = limit;
+            state.stats.provider_async_effective_pending_limit_min = limit;
+            state.stats.provider_async_effective_pending_limit_max = limit;
         }
         Ok(self)
+    }
+
+    /// Enable the explicit opt-in bounded adaptive provider-transfer pending
+    /// depth policy. Requires static provider async transfers already enabled
+    /// and the policy bounds to contain the static initial limit. Disabled
+    /// policy is a no-op and preserves static behavior.
+    pub fn with_adaptive_residency(
+        mut self,
+        policy: AdaptiveResidencyPolicy,
+    ) -> Result<Self, CudaDynamicExpertError> {
+        policy.validate().map_err(CudaDynamicExpertError::Invalid)?;
+        if !policy.enabled {
+            self.adaptive_residency_policy = None;
+            return Ok(self);
+        }
+        let Some(static_policy) = self.provider_transfer_policy else {
+            return Err(CudaDynamicExpertError::Invalid(
+                "adaptive_residency requires provider async expert transfers enabled".to_string(),
+            ));
+        };
+        if static_policy.max_pending_jobs < policy.min_pending_expert_transfers as usize
+            || static_policy.max_pending_jobs > policy.max_pending_expert_transfers as usize
+        {
+            return Err(CudaDynamicExpertError::Invalid(format!(
+                "adaptive_residency enabled: static max_pending_jobs {} must lie within adaptive bounds {}..={}",
+                static_policy.max_pending_jobs,
+                policy.min_pending_expert_transfers,
+                policy.max_pending_expert_transfers
+            )));
+        }
+        self.adaptive_residency_policy = Some(policy);
+        if let Ok(mut state) = lock_shared(&self.shared) {
+            let static_limit = static_policy.max_pending_jobs as u64;
+            state.stats.provider_async_adaptive_residency_enabled = true;
+            state.stats.provider_async_adaptive_min_pending_jobs_limit =
+                u64::from(policy.min_pending_expert_transfers);
+            state.stats.provider_async_adaptive_max_pending_jobs_limit =
+                u64::from(policy.max_pending_expert_transfers);
+            state.adaptive_effective_pending_limit = Some(static_policy.max_pending_jobs as u32);
+            state.stats.provider_async_effective_pending_limit = static_limit;
+            state.stats.provider_async_effective_pending_limit_min = static_limit;
+            state.stats.provider_async_effective_pending_limit_max = static_limit;
+        }
+        Ok(self)
+    }
+
+    pub fn adaptive_residency_policy(&self) -> Option<AdaptiveResidencyPolicy> {
+        self.adaptive_residency_policy
     }
 
     pub fn provider_async_transfers_enabled(&self) -> bool {
@@ -3106,6 +3341,7 @@ impl CudaDynamicExpertBridge {
             tensors_by_layer: Arc::clone(&self.tensors_by_layer),
             gpu_layers: gpu_layers.map(Arc::new),
             provider_transfer_policy: self.provider_transfer_policy,
+            adaptive_residency_policy: self.adaptive_residency_policy,
             active: HashMap::new(),
             skipped_cpu_windows: HashMap::new(),
             binding_generation: 0,
@@ -3544,5 +3780,114 @@ mod residual_state_tests {
         let residual = CudaDynamicExpertResidualState::from_stats(&finished);
         assert!(residual.is_clean(), "{}", residual.summary());
         assert_eq!(residual.provider_async_failed_jobs, 1);
+    }
+}
+
+#[cfg(test)]
+mod adaptive_transfer_tests {
+    use super::*;
+
+    #[test]
+    fn adaptive_pending_limit_grows_shrinks_and_respects_staging_ceiling() {
+        let static_policy = ProviderExpertTransferPolicy {
+            max_pending_jobs: 2,
+            max_staging_bytes: 16 * 1024,
+        };
+        let adaptive = AdaptiveResidencyPolicy {
+            enabled: true,
+            min_pending_expert_transfers: 1,
+            max_pending_expert_transfers: 8,
+        };
+        let shared = Arc::new(Mutex::new(CudaDynamicExpertShared::default()));
+        // 20 items * 1 KiB, staging limit 16 KiB -> staging slots 16, item
+        // cap 20, adaptive max 8, so ceiling is 8 and initial static depth 2.
+        let (limit, reported, decision) = choose_provider_effective_pending_limit(
+            &static_policy,
+            Some(&adaptive),
+            20,
+            1024,
+            &shared,
+        );
+        assert_eq!(limit, 2);
+        assert_eq!(reported, Some(2));
+        assert!(decision.unwrap().contains("hold"));
+
+        {
+            let mut state = shared.lock().unwrap();
+            state.stats.provider_async_reaped_completed_jobs = 3;
+        }
+        let (limit, _, decision) = choose_provider_effective_pending_limit(
+            &static_policy,
+            Some(&adaptive),
+            20,
+            1024,
+            &shared,
+        );
+        assert_eq!(limit, 4);
+        assert!(decision.unwrap().contains("grow"));
+        {
+            let mut state = shared.lock().unwrap();
+            state.stats.provider_async_reaped_completed_jobs = 5;
+        }
+        let (limit, _, _) = choose_provider_effective_pending_limit(
+            &static_policy,
+            Some(&adaptive),
+            20,
+            1024,
+            &shared,
+        );
+        assert_eq!(limit, 8); // reached adaptive ceiling
+        {
+            let mut state = shared.lock().unwrap();
+            state.stats.provider_async_blocking_drains = 1;
+        }
+        let (limit, _, decision) = choose_provider_effective_pending_limit(
+            &static_policy,
+            Some(&adaptive),
+            20,
+            1024,
+            &shared,
+        );
+        assert_eq!(limit, 4);
+        assert!(decision.unwrap().contains("shrink"));
+        let stats = shared.lock().unwrap().stats.clone();
+        assert!(stats.provider_async_adaptive_residency_enabled);
+        assert_eq!(stats.provider_async_adaptive_windows, 4);
+        assert_eq!(stats.provider_async_adaptive_grow_steps, 2);
+        assert_eq!(stats.provider_async_adaptive_shrink_steps, 1);
+        assert_eq!(stats.provider_async_effective_pending_limit, 4);
+        assert_eq!(stats.provider_async_effective_pending_limit_min, 2);
+        assert_eq!(stats.provider_async_effective_pending_limit_max, 8);
+        assert!(stats.provider_async_adaptive_last_decision.is_some());
+
+        // Staging byte budget caps the ceiling below the adaptive bound.
+        let tight_static = ProviderExpertTransferPolicy {
+            max_pending_jobs: 2,
+            max_staging_bytes: 4 * 1024,
+        };
+        let shared_tight = Arc::new(Mutex::new(CudaDynamicExpertShared::default()));
+        let (limit, _, decision) = choose_provider_effective_pending_limit(
+            &tight_static,
+            Some(&adaptive),
+            20,
+            1024,
+            &shared_tight,
+        );
+        assert_eq!(limit, 2);
+        assert!(decision.is_some());
+
+        // Disabled adaptive policy preserves static behavior exactly.
+        let mut disabled = adaptive;
+        disabled.enabled = false;
+        let (limit, reported, decision) = choose_provider_effective_pending_limit(
+            &static_policy,
+            Some(&disabled),
+            20,
+            1024,
+            &shared,
+        );
+        assert_eq!(limit, static_policy.max_pending_jobs);
+        assert_eq!(reported, None);
+        assert!(decision.is_none());
     }
 }

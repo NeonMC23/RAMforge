@@ -1,0 +1,25 @@
+N3.8 official run config / binary / guard verification
+timestamp: 2026-12-25T12:25:51+01:00
+official_binary_sha256: c939dab3c343a9f675cb1ceffc4beb8d11c82818f2f1c0b2571df30edf164caf
+target_debug_binary_sha256: c939dab3c343a9f675cb1ceffc4beb8d11c82818f2f1c0b2571df30edf164caf
+official_matches_target: True
+gpu/official/trial1/nemochonk-cpu-bounded/config.json: binary_sha256=MATCH exit_code=0 breach=None gpu_before=166 MiB, 4096 MiB gpu_after=166 MiB, 4096 MiB load_before=6.07 load_after=4.93
+gpu/official/trial1/nemochonk-gpu-external-adaptive/config.json: binary_sha256=MATCH exit_code=0 breach=None gpu_before=166 MiB, 4096 MiB gpu_after=166 MiB, 4096 MiB load_before=4.77 load_after=7.31
+gpu/official/trial1/nemochonk-gpu-external-auto/config.json: binary_sha256=MATCH exit_code=0 breach=None gpu_before=166 MiB, 4096 MiB gpu_after=166 MiB, 4096 MiB load_before=5.03 load_after=4.77
+gpu/official/trial1/nemochonk-gpu-host-auto-cache512/config.json: binary_sha256=MATCH exit_code=0 breach=None gpu_before=166 MiB, 4096 MiB gpu_after=166 MiB, 4096 MiB load_before=4.81 load_after=5.03
+gpu/official/trial1/nemochonk-gpu-host-auto-default/config.json: binary_sha256=MATCH exit_code=0 breach=None gpu_before=166 MiB, 4096 MiB gpu_after=166 MiB, 4096 MiB load_before=4.93 load_after=4.81
+gpu/official/trial2/nemochonk-cpu-bounded/config.json: binary_sha256=MATCH exit_code=0 breach=None gpu_before=166 MiB, 4096 MiB gpu_after=166 MiB, 4096 MiB load_before=5.17 load_after=6.51
+gpu/official/trial2/nemochonk-gpu-external-adaptive/config.json: binary_sha256=MATCH exit_code=0 breach=None gpu_before=166 MiB, 4096 MiB gpu_after=166 MiB, 4096 MiB load_before=3.91 load_after=3.22
+gpu/official/trial2/nemochonk-gpu-external-auto/config.json: binary_sha256=MATCH exit_code=0 breach=None gpu_before=166 MiB, 4096 MiB gpu_after=166 MiB, 4096 MiB load_before=3.22 load_after=3.38
+gpu/official/trial2/nemochonk-gpu-host-auto-cache512/config.json: binary_sha256=MATCH exit_code=0 breach=None gpu_before=166 MiB, 4096 MiB gpu_after=166 MiB, 4096 MiB load_before=3.38 load_after=3.85
+gpu/official/trial2/nemochonk-gpu-host-auto-default/config.json: binary_sha256=MATCH exit_code=0 breach=None gpu_before=166 MiB, 4096 MiB gpu_after=166 MiB, 4096 MiB load_before=3.86 load_after=5.17
+gpu/deepseek-official/trial1/deepseek-cpu-bounded/config.json: binary_sha256=MATCH exit_code=0 breach=None gpu_before=169 MiB, 4096 MiB gpu_after=166 MiB, 4096 MiB load_before=5.51 load_after=5.04
+gpu/deepseek-official/trial1/deepseek-gpu-host-auto/config.json: binary_sha256=MATCH exit_code=0 breach=None gpu_before=166 MiB, 4096 MiB gpu_after=166 MiB, 4096 MiB load_before=5.04 load_after=5.28
+gpu/deepseek-official/trial2/deepseek-cpu-bounded/config.json: binary_sha256=MATCH exit_code=0 breach=None gpu_before=166 MiB, 4096 MiB gpu_after=166 MiB, 4096 MiB load_before=5.24 load_after=6.23
+gpu/deepseek-official/trial2/deepseek-gpu-host-auto/config.json: binary_sha256=MATCH exit_code=0 breach=None gpu_before=166 MiB, 4096 MiB gpu_after=166 MiB, 4096 MiB load_before=5.28 load_after=5.24
+lifecycle/nemochonk-cpu-bounded-lifecycle/config.json: binary_sha256=MATCH exit_code=0 breach=None gpu_before=166 MiB, 4096 MiB gpu_after=166 MiB, 4096 MiB load_before=6.23 load_after=5.14
+lifecycle/nemochonk-gpu-external-adaptive-lifecycle/config.json: binary_sha256=MATCH exit_code=0 breach=None gpu_before=166 MiB, 4096 MiB gpu_after=166 MiB, 4096 MiB load_before=4.33 load_after=3.88
+lifecycle/nemochonk-gpu-external-lifecycle/config.json: binary_sha256=MATCH exit_code=0 breach=None gpu_before=166 MiB, 4096 MiB gpu_after=166 MiB, 4096 MiB load_before=4.52 load_after=4.45
+lifecycle/nemochonk-gpu-host-cache256-lifecycle/config.json: binary_sha256=MATCH exit_code=0 breach=None gpu_before=166 MiB, 4096 MiB gpu_after=166 MiB, 4096 MiB load_before=5.14 load_after=4.65
+configs_checked: 18
+mismatches_or_breaches: 0 []

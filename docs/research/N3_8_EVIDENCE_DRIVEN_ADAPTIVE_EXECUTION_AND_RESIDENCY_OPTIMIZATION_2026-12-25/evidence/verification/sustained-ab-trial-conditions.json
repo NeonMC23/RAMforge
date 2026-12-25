@@ -1,0 +1,152 @@
+[
+  {
+    "pair": 1,
+    "label": "n37-baseline",
+    "rc": 0,
+    "elapsed_s": 2.33,
+    "binary": "/home/neon/Documents/CODE LOCAL/forge/n3-8-evidence/bin/inference_service_real-n3.7-baseline",
+    "conditions_before": {
+      "loadavg": "3.48 4.86 5.73 1/1539 1427987",
+      "meminfo_kb": {
+        "MemAvailable": "9214600",
+        "Cached": "4096428",
+        "SwapFree": "1316268"
+      },
+      "gpu": "166 MiB, 4096 MiB"
+    },
+    "conditions_after": {
+      "loadavg": "3.48 4.86 5.73 1/1537 1428003",
+      "meminfo_kb": {
+        "MemAvailable": "9448996",
+        "Cached": "3811000",
+        "SwapFree": "1335016"
+      },
+      "gpu": "166 MiB, 4096 MiB"
+    }
+  },
+  {
+    "pair": 1,
+    "label": "n38-candidate",
+    "rc": 0,
+    "elapsed_s": 1.94,
+    "binary": "/home/neon/Documents/CODE LOCAL/forge/n3-8-evidence/bin/inference_service_real-n3.8",
+    "conditions_before": {
+      "loadavg": "3.48 4.86 5.73 3/1538 1428006",
+      "meminfo_kb": {
+        "MemAvailable": "9420372",
+        "Cached": "3712224",
+        "SwapFree": "1335028"
+      },
+      "gpu": "166 MiB, 4096 MiB"
+    },
+    "conditions_after": {
+      "loadavg": "3.48 4.86 5.73 1/1537 1428020",
+      "meminfo_kb": {
+        "MemAvailable": "9365344",
+        "Cached": "3374984",
+        "SwapFree": "1334160"
+      },
+      "gpu": "166 MiB, 4096 MiB"
+    }
+  },
+  {
+    "pair": 2,
+    "label": "n38-candidate",
+    "rc": 0,
+    "elapsed_s": 1.89,
+    "binary": "/home/neon/Documents/CODE LOCAL/forge/n3-8-evidence/bin/inference_service_real-n3.8",
+    "conditions_before": {
+      "loadavg": "3.48 4.86 5.73 2/1538 1428023",
+      "meminfo_kb": {
+        "MemAvailable": "9361632",
+        "Cached": "3325064",
+        "SwapFree": "1333992"
+      },
+      "gpu": "166 MiB, 4096 MiB"
+    },
+    "conditions_after": {
+      "loadavg": "3.53 4.84 5.72 2/1537 1428036",
+      "meminfo_kb": {
+        "MemAvailable": "9401832",
+        "Cached": "3172236",
+        "SwapFree": "1342324"
+      },
+      "gpu": "166 MiB, 4096 MiB"
+    }
+  },
+  {
+    "pair": 2,
+    "label": "n37-baseline",
+    "rc": 0,
+    "elapsed_s": 2.45,
+    "binary": "/home/neon/Documents/CODE LOCAL/forge/n3-8-evidence/bin/inference_service_real-n3.7-baseline",
+    "conditions_before": {
+      "loadavg": "3.53 4.84 5.72 1/1537 1428038",
+      "meminfo_kb": {
+        "MemAvailable": "9417024",
+        "Cached": "3125956",
+        "SwapFree": "1342064"
+      },
+      "gpu": "166 MiB, 4096 MiB"
+    },
+    "conditions_after": {
+      "loadavg": "3.53 4.84 5.72 1/1538 1428067",
+      "meminfo_kb": {
+        "MemAvailable": "9326048",
+        "Cached": "2214448",
+        "SwapFree": "1468476"
+      },
+      "gpu": "166 MiB, 4096 MiB"
+    }
+  },
+  {
+    "pair": 3,
+    "label": "n37-baseline",
+    "rc": 0,
+    "elapsed_s": 2.34,
+    "binary": "/home/neon/Documents/CODE LOCAL/forge/n3-8-evidence/bin/inference_service_real-n3.7-baseline",
+    "conditions_before": {
+      "loadavg": "3.53 4.84 5.72 1/1538 1428069",
+      "meminfo_kb": {
+        "MemAvailable": "9330952",
+        "Cached": "2175096",
+        "SwapFree": "1468484"
+      },
+      "gpu": "166 MiB, 4096 MiB"
+    },
+    "conditions_after": {
+      "loadavg": "3.48 4.81 5.70 1/1539 1428085",
+      "meminfo_kb": {
+        "MemAvailable": "9397060",
+        "Cached": "2681868",
+        "SwapFree": "1493028"
+      },
+      "gpu": "166 MiB, 4096 MiB"
+    }
+  },
+  {
+    "pair": 3,
+    "label": "n38-candidate",
+    "rc": 0,
+    "elapsed_s": 1.95,
+    "binary": "/home/neon/Documents/CODE LOCAL/forge/n3-8-evidence/bin/inference_service_real-n3.8",
+    "conditions_before": {
+      "loadavg": "3.48 4.81 5.70 1/1539 1428087",
+      "meminfo_kb": {
+        "MemAvailable": "9422916",
+        "Cached": "2613216",
+        "SwapFree": "1492892"
+      },
+      "gpu": "166 MiB, 4096 MiB"
+    },
+    "conditions_after": {
+      "loadavg": "3.48 4.81 5.70 2/1541 1428104",
+      "meminfo_kb": {
+        "MemAvailable": "9380988",
+        "Cached": "2406688",
+        "SwapFree": "1492536"
+      },
+      "gpu": "166 MiB, 4096 MiB"
+    }
+  }
+]

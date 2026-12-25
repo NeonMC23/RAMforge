@@ -1,0 +1,1875 @@
+   Compiling forge-sys v0.1.0 (https://github.com/NeonMC23/forgeCORE.git?rev=fce6ffce74214aef90be996d4854395aaf85ca02#fce6ffce)
+   Compiling forge-core v0.1.0 (https://github.com/NeonMC23/forgeCORE.git?rev=fce6ffce74214aef90be996d4854395aaf85ca02#fce6ffce)
+   Compiling ramforge-runtime v0.1.0 (/home/neon/Documents/CODE LOCAL/forge/RAMforge/crates/ramforge-runtime)
+   Compiling ramforge-cli v0.1.0 (/home/neon/Documents/CODE LOCAL/forge/RAMforge/crates/ramforge-cli)
+warning: variable does not need to be mutable
+   --> crates/ramforge-runtime/src/execution_intel/preflight.rs:440:13
+    |
+440 |         let mut model = crate::profiling::ModelProfile {
+    |             ----^^^^^
+    |             |
+    |             help: remove this `mut`
+    |
+    = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: `ramforge-runtime` (lib test) generated 1 warning (run `cargo fix --lib -p ramforge-runtime --tests` to apply 1 suggestion)
+warning: unused dependency `serde`
+  --> crates/ramforge-core/Cargo.toml:10:1
+   |
+10 | serde = { workspace = true, optional = true }
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+   = note: `cargo::unused_dependencies` is set to `warn` by default
+help: consider removing the dependency on `serde`
+warning: unused dependency `serde_json`
+  --> crates/ramforge-core/Cargo.toml:11:1
+   |
+11 | serde_json = { workspace = true, optional = true }
+   | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   |
+help: consider removing the dependency on `serde_json`
+warning: `ramforge-core` (manifest) generated 2 warnings
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 57.42s
+     Running unittests src/lib.rs (target/debug/build/ramforge-cli/956f5774946cfc43/out/ramforge_cli-956f5774946cfc43)
+
+running 46 tests
+test supervisor::tests::cgroup_error_message_names_the_flag ... ok
+test tui::app::tests::back_navigation_and_quit_are_consistent ... ok
+test tui::app::tests::advanced_preferences_are_passed_to_user_profile_validation ... ok
+test tui::app::tests::calibration_selection_is_explicit ... ok
+test tui::app::tests::calibration_failure_returns_to_a_structured_error_state ... ok
+test tui::app::tests::compiler_failure_stays_recoverable_on_plan_review ... ok
+test tui::app::tests::compatible_loaded_plan_requires_explicit_compilation ... ok
+test tui::app::tests::custom_max_tokens_accepts_digits_updates_value ... ok
+test tui::app::tests::custom_max_tokens_backspace_and_escape_restore ... ok
+test tui::app::tests::custom_max_tokens_enter_confirms_empty_rejected ... ok
+test tui::app::tests::custom_max_tokens_propagates_to_generate_action ... ok
+test tui::app::tests::custom_max_tokens_rejects_leading_zero ... ok
+test tui::app::tests::custom_max_tokens_requires_enter_to_edit ... ok
+test tui::app::tests::custom_max_tokens_zero_is_rejected_at_generation ... ok
+test tui::app::tests::generation_result_and_error_paths_are_recoverable ... ok
+test tui::app::tests::incompatible_loaded_plan_cannot_request_compilation ... ok
+test tui::app::tests::initial_state_is_welcome_and_does_not_request_generation ... ok
+test tui::app::tests::left_right_cycles_presets_without_auto_editing ... ok
+test tui::app::tests::load_plan_requests_exact_path_and_recovers_from_errors ... ok
+test tui::app::tests::loaded_plan_model_context_requests_compatibility_analysis ... ok
+test tui::app::tests::model_input_accepts_exact_path_and_rejects_empty_input ... ok
+test tui::app::tests::persistence_failure_stays_on_save_screen ... ok
+test tui::app::tests::planner_failure_returns_to_a_structured_error_state ... ok
+test tui::app::tests::preference_changes_use_existing_profile_contracts_without_clamping ... ok
+test tui::app::tests::preference_left_and_right_change_horizontal_options ... ok
+test tui::app::tests::preference_text_editing_requires_explicit_enter ... ok
+test tui::app::tests::prompt_submission_is_the_only_generation_action ... ok
+test tui::app::tests::recalibration_recommendation_never_starts_calibration_automatically ... ok
+test tui::app::tests::runtime_activation_is_an_explicit_post_validation_action ... ok
+test tui::app::tests::runtime_construction_errors_are_distinct_and_recoverable ... ok
+test tui::app::tests::successful_validation_does_not_generate_and_preserves_explicit_save ... ok
+test tui::app::tests::up_down_moves_during_edit_commit_on_valid_value ... ok
+test tui::app::tests::welcome_exposes_load_plan_and_back_navigation ... ok
+test tui::app::tests::welcome_uses_arrow_navigation_only ... ok
+test tui::render::tests::calibration_screen_never_fabricates_results ... ok
+test tui::render::tests::compatibility_screen_uses_only_existing_categories ... ok
+test tui::render::tests::generation_result_renders_only_the_actual_latest_result ... ok
+test tui::render::tests::welcome_render_contains_real_actions_and_navigation ... ok
+test tui::terminal::tests::csi_arrows_are_consumed_as_single_navigation_events ... ok
+test tui::terminal::tests::frame_clips_width_and_preserves_top_and_bottom_on_short_terminals ... ok
+test tui::terminal::tests::frame_removes_control_sequences_from_content ... ok
+test tui::terminal::tests::ss3_arrows_are_consumed_as_single_navigation_events ... ok
+test tui::terminal::tests::standalone_escape_and_printable_j_k_remain_distinct ... ok
+test tui::tests::missing_plan_file_preserves_persistence_error ... ok
+test tui::tests::save_plan_requires_an_execution_plan ... ok
+test supervisor::tests::exit_code_maps_signals_and_timeouts ... ok
+
+test result: ok. 46 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running unittests src/main.rs (target/debug/build/ramforge-cli/da66221c5f2e8e35/out/ramforge-da66221c5f2e8e35)
+
+running 4 tests
+test tests::adaptive_draft_length_policy_is_bounded_and_environment_aware ... ok
+test tests::endurance_event_plan_is_ordered_and_scales_with_target ... ok
+test tests::sampling_strategy_parser_is_explicit ... ok
+test tests::endurance_report_validation_requires_duration_drain_and_attribution ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/bin/ramforge-tui.rs (target/debug/build/ramforge-cli/df2aeaa5aa1f1030/out/ramforge_tui-df2aeaa5aa1f1030)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/cuda_paged_status.rs (target/debug/build/ramforge-cli/9e4782f1607e5e5d/out/cuda_paged_status-9e4782f1607e5e5d)
+
+running 3 tests
+test cuda_paged_status_json_is_read_only_and_reports_uninitialized ... ignored, requires FORGE_TEST_MODEL=<local GGUF>, CUDA build and no GPU initialization
+test cuda_paged_status_rejects_missing_model_without_runtime_init ... ok
+test cuda_paged_status_rejects_invalid_kv_and_block_config_without_model_load ... ok
+
+test result: ok. 2 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.04s
+
+     Running tests/enforce_ram.rs (target/debug/build/ramforge-cli/226a7bc447f3f3cb/out/enforce_ram-226a7bc447f3f3cb)
+
+running 41 tests
+test active_policy_applies_release_at_post_operation_boundary ... ignored, requires cgroup v2 delegation, a real model, and libggml
+test benchmark_reports_measured_generation_throughput ... ignored, requires FORGE_TEST_MODEL and a native build
+test bounded_prefetch_is_reported_separately_from_residency ... ignored, requires cgroup v2 delegation, a real model, and libggml
+test calibration_records_lifecycle_and_comparisons ... ignored, requires FORGE_TEST_MODEL and a native build
+test cuda_benchmark_reports_native_placement_and_memory ... ignored, requires FORGE_TEST_MODEL and a CUDA native build
+test enforced_oom_is_a_failure_not_a_success ... ignored, requires cgroup v2 delegation, a model larger than the limit, and libggml
+test enforced_real_model_run_reports_the_cgroup_peak ... ignored, requires cgroup v2 delegation, a real model, and libggml
+test enforced_timeout_kills_the_cgroup_and_returns_124 ... ignored, requires cgroup v2 delegation, a slow-loading real model, and libggml
+test gpu_request_fails_explicitly_when_backend_is_unavailable ... ignored, requires FORGE_TEST_MODEL and a CPU-only native build
+test graph_trace_reports_manifest_without_claiming_eviction ... ignored, requires cgroup v2 delegation, a real model, and libggml
+test json_report_is_versioned_and_keeps_measurements_distinct ... ignored, requires cgroup v2 delegation, a real model, and libggml
+test machine_profile_does_not_claim_a_small_budget_fits_resident_weights ... ignored, requires FORGE_TEST_MODEL and a native build
+test machine_profile_reports_resources_requirements_and_plans ... ignored, requires FORGE_TEST_MODEL and a native build
+test multi_layer_staging_respects_budget_and_auto_selection ... ignored, requires FORGE_TEST_MODEL and a CUDA native build
+test node_dispatch_observer_reports_diagnostic_events ... ignored, requires FORGE_TEST_MODEL and the native CPU observer build
+test observe_policy_reports_without_applying ... ignored, requires cgroup v2 delegation, a real model, and libggml
+test prediction_staging_is_bounded_and_reports_feedback ... ignored, requires cgroup v2 delegation, a real model, and libggml
+test profile_save_then_validate_has_matching_model_identity ... ignored, requires cgroup v2 delegation, a real model, and libggml
+test release_layer_reports_selected_tensor_ranges ... ignored, requires cgroup v2 delegation, a real model, and libggml
+test release_mapping_pages_reports_zero_after_advice ... ignored, requires cgroup v2 delegation, a real model, and libggml
+test graph_trace_is_rejected_for_the_legacy_backend ... ok
+test profile_command_inspects_versioned_profile ... ok
+test reuse_aware_reports_profile_without_intra_decode_claims ... ignored, requires cgroup v2 delegation, a real model, and libggml
+test release_mapping_pages_is_rejected_for_the_legacy_backend ... ok
+test help_lists_memory_control_flags ... ok
+test serve_streams_tokens_and_reports_status ... ignored, requires FORGE_TEST_MODEL and a native build
+test residency_reserve_cannot_exceed_target ... ok
+test layer_residency_flags_are_rejected_for_the_legacy_backend ... ok
+test staged_layer_inference_consumes_graph_substitutions ... ignored, requires FORGE_TEST_MODEL and a CUDA native build
+test storage_copy_is_verified_and_preserves_source ... ignored, requires FORGE_TEST_MODEL
+test no_prefetch_is_rejected_for_the_legacy_backend ... ok
+test prediction_requires_profile_and_rejects_bad_bounds ... ok
+test root_help_lists_operational_commands ... ok
+test residency_target_requires_policy_or_report ... ok
+test residency_policy_is_rejected_for_the_legacy_backend ... ok
+test zero_enforcement_timeout_is_rejected_before_any_model_access ... ok
+test r4_memory_help_surfaces_inspection_and_capability_boundaries ... ok
+test r5_execution_help_surfaces_plan_and_apply_boundary ... ok
+test root_help_lists_machine_command ... ok
+test r31_help_surfaces_user_controlled_validation ... ok
+test simulate_command_is_deterministic_and_budget_safe ... ok
+
+test result: ok. 17 passed; 0 failed; 24 ignored; 0 measured; 0 filtered out; finished in 0.08s
+
+     Running tests/kv_sequences_real.rs (target/debug/build/ramforge-cli/65c0645c53479775/out/kv_sequences_real-65c0645c53479775)
+
+running 1 test
+test batched_multi_sequence_matches_sequential_and_reverse_order ... ignored, requires FORGE_TEST_MODEL and native llama.cpp libraries
+
+test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/operational_lifecycle.rs (target/debug/build/ramforge-cli/59cf1292936d3c54/out/operational_lifecycle-59cf1292936d3c54)
+
+running 7 tests
+test supervisor_cli_shutdown_requeues_admitted_work_with_opt_out_and_validates_timeout ... ok
+test supervisor_startup_fails_closed_on_incomplete_operation_and_stays_idempotent ... ok
+test supervisor_shutdown_fault_before_drain_recovers_to_clean_on_retry ... ok
+test supervisor_cli_reconcile_fault_resumes_idempotently_on_startup ... ok
+test supervisor_cli_shutdown_running_workload_is_truthfully_unclean_and_does_not_lie ... ok
+test supervisor_cli_reconcile_fault_after_restore_resumes_pending_adaptation_repair ... ok
+test supervisor_startup_auto_repairs_config_and_status_reports_shutdown_truthfully ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.15s
+
+     Running tests/runtime_real.rs (target/debug/build/ramforge-cli/cbf12049596e7edf/out/runtime_real-cbf12049596e7edf)
+
+running 38 tests
+test adaptation_bundle_applies_rejects_rolls_back_and_snapshots_registry ... ignored, requires FORGE_TEST_MODEL and native llama.cpp libraries
+test batched_and_sequential_greedy_outputs_match ... ignored, requires FORGE_TEST_MODEL and native llama.cpp libraries
+test bounded_io_pipeline_reads_requested_bytes ... ignored, requires FORGE_TEST_MODEL and native llama.cpp libraries
+test combined_config_registry_reconciliation_recovers_consistently ... ignored, requires FORGE_TEST_MODEL and native llama.cpp libraries
+test combined_supervisor_session_adaptation_and_registry_recovery ... ignored, requires FORGE_TEST_MODEL and native llama.cpp libraries
+test configuration_write_without_operation_is_detected_and_repaired ... ignored, requires FORGE_TEST_MODEL and native llama.cpp libraries
+test continuous_drain_boundary_pauses_new_admissions ... ignored, requires FORGE_TEST_MODEL and native llama.cpp libraries
+test continuous_duration_mode_replenishes_drains_and_reports_target ... ignored, requires FORGE_TEST_MODEL and native llama.cpp libraries
+test continuous_session_admits_arrival_during_active_decode ... ignored, requires FORGE_TEST_MODEL and native llama.cpp libraries
+test continuous_session_cancellation_does_not_corrupt_siblings ... ignored, requires FORGE_TEST_MODEL and native llama.cpp libraries
+test continuous_session_requires_confirmation ... ignored, requires FORGE_TEST_MODEL and native llama.cpp libraries
+test early_stop_does_not_truncate_other_sequences ... ignored, requires FORGE_TEST_MODEL and native llama.cpp libraries
+test endurance_scenario_smoke_replenishes_adapts_recovers_and_verifies ... ignored, requires FORGE_TEST_MODEL and native llama.cpp libraries
+test interaction_experiment_evaluates_multiple_dimensions ... ignored, requires FORGE_TEST_MODEL and native llama.cpp libraries
+test legacy_out_of_core_run_writes_streaming_evidence ... ignored, requires FORGE_TEST_MODEL and native llama.cpp libraries
+test live_runtime_config_is_versioned_attributed_and_immutable_in_flight ... ignored, requires FORGE_TEST_MODEL and native llama.cpp libraries
+test optimization_cycle_predicts_compares_and_promotes_or_rejects ... ignored, requires FORGE_TEST_MODEL and native llama.cpp libraries
+test optimization_fault_phases_recover_without_unverified_promotion ... ignored, requires FORGE_TEST_MODEL and native llama.cpp libraries
+test orchestrate_execute_requires_confirmation ... ignored, requires FORGE_TEST_MODEL and native llama.cpp libraries
+test orchestrate_execute_runs_the_controlled_lifecycle ... ignored, requires FORGE_TEST_MODEL and native llama.cpp libraries
+test overlap_model_proves_real_compute_read_overlap ... ignored, requires FORGE_TEST_MODEL and native llama.cpp libraries
+test overlap_pipeline_reports_bounded_pipelined_buffers ... ignored, requires FORGE_TEST_MODEL and native llama.cpp libraries
+test promoted_configuration_does_not_leak_to_another_workload ... ignored, requires FORGE_TEST_MODEL and native llama.cpp libraries
+test registry_tail_replay_and_optimization_interrupted_after_apply ... ignored, requires FORGE_TEST_MODEL and native llama.cpp libraries
+test rollback_restores_and_verifies_the_parent_configuration ... ignored, requires FORGE_TEST_MODEL and native llama.cpp libraries
+test scheduler_runs_independent_requests_in_batches ... ignored, requires FORGE_TEST_MODEL and native llama.cpp libraries
+test shadow_plan_is_unexecuted_and_bounded ... ignored, requires FORGE_TEST_MODEL and native llama.cpp libraries
+test shadow_plan_persists_evidence_without_execution ... ignored, requires FORGE_TEST_MODEL and native llama.cpp libraries
+test streaming_plan_distinguishes_controlled_and_os_paths ... ignored, requires FORGE_TEST_MODEL and native llama.cpp libraries
+test supervisor_compaction_fault_windows_preserve_snapshot_state ... ignored, requires FORGE_TEST_MODEL and native llama.cpp libraries
+test supervisor_executes_supported_streaming_workload_under_lifecycle ... ignored, requires FORGE_TEST_MODEL and native llama.cpp libraries
+test supervisor_extended_fault_matrix_and_operation_registry ... ignored, requires FORGE_TEST_MODEL and native llama.cpp libraries
+test supervisor_persists_runs_and_recovers_interrupted_work ... ignored, requires FORGE_TEST_MODEL and native llama.cpp libraries
+test supervisor_process_kill_windows_recover_without_duplicate_output ... ignored, requires FORGE_TEST_MODEL and native llama.cpp libraries
+test supervisor_shutdown_drains_real_qwen_workload_with_bounded_latency ... ignored, requires FORGE_TEST_MODEL and native llama.cpp libraries
+test supervisor_shutdown_timeout_kills_reaps_real_child_and_reports_recovery_required ... ignored, requires FORGE_TEST_MODEL and native llama.cpp libraries
+test supervisor_snapshot_and_random_fault_windows_recover ... ignored, requires FORGE_TEST_MODEL and native llama.cpp libraries
+test supervisor_transition_drains_and_recovers_pause_crash ... ignored, requires FORGE_TEST_MODEL and native llama.cpp libraries
+
+test result: ok. 0 passed; 0 failed; 38 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/runtime_status.rs (target/debug/build/ramforge-cli/70fdc67247b50d83/out/runtime_status-70fdc67247b50d83)
+
+running 1 test
+test runtime_status_validates_active_draining_recovery_and_stopped_states ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
+     Running tests/soak_verify.rs (target/debug/build/ramforge-cli/8ec82840344e47a4/out/soak_verify-8ec82840344e47a4)
+
+running 3 tests
+test missing_report_from_killed_child_fails_verification_explicitly ... ok
+test genuine_duration_soak_with_clean_drain_passes_verification ... ok
+test premature_finite_workload_fails_verification_with_diagnostics ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests/staging_lifecycle.rs (target/debug/build/ramforge-cli/7f997a753fe9d3f8/out/staging_lifecycle-7f997a753fe9d3f8)
+
+running 12 tests
+test async_host_read_abort_and_commit_preserve_lifecycle ... ignored, requires FORGE_TEST_MODEL, a CUDA build, and a physical GPU
+test failed_partial_prepare_preserves_active_residency ... ignored, requires FORGE_TEST_MODEL, a CUDA build, and a physical GPU
+test failed_rollback_fails_closed_and_rejects_generation ... ignored, requires FORGE_TEST_MODEL, a CUDA build, and a physical GPU
+test hybrid_plan_combines_static_offload_with_cpu_layer_staging ... ignored, requires FORGE_TEST_MODEL, a CUDA build, and a physical GPU
+test partial_residency_stages_only_delta_and_preserves_shared_layers ... ignored, requires FORGE_TEST_MODEL, a CUDA build, and a physical GPU
+test pipeline_rejects_two_slots_over_budget_and_abort_preserves_active ... ignored, requires FORGE_TEST_MODEL, a CUDA build, and a physical GPU
+test pipeline_residency_reports_pending_standby_progress_without_overlap_claim ... ignored, requires FORGE_TEST_MODEL, a CUDA build, and a physical GPU
+test pipeline_reuses_pool_and_commits_pending_selection ... ignored, requires FORGE_TEST_MODEL, a CUDA build, and a physical GPU
+test post_stage_failure_evicts_partial_layer_and_rolls_back ... ignored, requires FORGE_TEST_MODEL, a CUDA build, and a physical GPU
+test rejected_replacement_preserves_old_selection_and_context ... ignored, requires FORGE_TEST_MODEL, a CUDA build, and a physical GPU
+test staged_failure_rolls_back_to_previous_selection ... ignored, requires FORGE_TEST_MODEL, a CUDA build, and a physical GPU
+test standby_cache_makes_alternating_transitions_zero_read ... ignored, requires FORGE_TEST_MODEL, a CUDA build, and a physical GPU
+
+test result: ok. 0 passed; 0 failed; 12 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/build/ramforge-core/c3085cf67cba8bdd/out/ramforge_core-c3085cf67cba8bdd)
+
+running 159 tests
+test cache::tests::test_budgeted_eviction_releases_budget ... ok
+test cache::tests::test_budgeted_builder_size_mismatch_rolls_back_reservation ... ok
+test cache::tests::test_budgeted_builder_failure_rolls_back_reservation ... ok
+test cache::tests::test_budgeted_builder_panic_rolls_back_reservation ... ok
+test cache::tests::test_budgeted_insert_skips_when_budget_full ... ok
+test cache::tests::test_budgeted_insert_charges_budget ... ok
+test cache::tests::test_insert_and_hit ... ok
+test cache::tests::test_clear_budgeted_releases_everything ... ok
+test cache::tests::test_lru_eviction ... ok
+test cache::tests::test_oversized_entry ... ok
+test cache::tests::test_large_data_source_incremental_access ... ok
+test cache::tests::test_replace_existing ... ok
+test cache::tests::test_usage_never_exceeds_capacity ... ok
+test chat_template::tests::renders_messages_and_generation_prompt ... ok
+test chat_template::tests::trims_jinja_whitespace_markers ... ok
+test chat_template::tests::unsupported_construct_fails_explicitly ... ok
+test chat_template::tests::supports_set_and_tojson ... ok
+test compute::tests::f32_matvec_uses_explicit_input_output_shape ... ok
+test chat_template::tests::supports_indexing_conditions_and_defined_test ... ok
+test compute::tests::gqa_attention_maps_query_heads_to_kv_heads ... ok
+test compute::tests::rms_norm_reference_has_explicit_f32_reduction ... ok
+test chat_template::tests::qwen_style_template_selects_default_system_prompt ... ok
+test compute::tests::row_range_is_relative_to_local_output_slice ... ok
+test compute::tests::swiglu_reference_matches_silu_times_up ... ok
+test chat_template::tests::parses_real_qwen_chatml_template ... ok
+test datasource::tests::test_coalesced_read_separates_logical_and_physical_profile_counts ... ok
+test datasource::tests::test_coalesced_reads_reuse_caller_buffer_capacity ... ok
+test datasource::tests::test_coalesced_small_gap_preserves_explicit_tensor_slices ... ok
+test datasource::tests::test_cursor_avoids_seek_for_adjacent_physical_reads ... ok
+test datasource::tests::test_datasource_reuses_open_handle_after_path_is_removed ... ok
+test datasource::tests::test_direct_f32_read_preserves_edge_bit_patterns ... ok
+test datasource::tests::test_direct_f32_read_matches_logical_decode_and_layout ... ok
+test datasource::tests::test_direct_f32_short_read_is_error ... ok
+test datasource::tests::test_invalid_file_offset_rejection ... ok
+test datasource::tests::test_invalid_range_rejection ... ok
+test datasource::tests::test_concurrent_positional_reads_are_thread_safe ... ok
+test datasource::tests::test_io_profile_counts_reads_and_bytes_when_enabled ... ok
+test datasource::tests::test_positional_tensor_read_matches_reference_and_reuses_buffer ... ok
+test datasource::tests::test_tensor_range_into_reuses_buffer_without_changing_bytes ... ok
+test datasource::tests::test_valid_range_read ... ok
+test gguf::tests::test_alignment_override ... ok
+test datasource::tests::test_valid_tensor_read ... ok
+test gguf::tests::test_invalid_magic ... ok
+test gguf::tests::test_metadata_types ... ok
+test gguf::tests::test_mxfp4_uses_native_17_byte_block_geometry ... ok
+test gguf::tests::test_parse_valid_minimal ... ok
+test gguf::tests::test_quantized_byte_length ... ok
+test gguf::tests::test_quantized_incomplete_block_byte_length_is_unknown ... ok
+test gguf::tests::test_truncated_file ... ok
+test gguf::tests::test_unsupported_version ... ok
+test integration_tests::test_file_backed_no_payload_load ... ok
+test memory::tests::test_budget_accounting ... ok
+test memory::tests::test_budget_enforcement ... ok
+test memory::tests::test_commit_resize_failure_preserves_both_charges ... ok
+test memory::tests::test_commit_resize_transfers_overlap_reservation_atomically ... ok
+test memory::tests::test_duplicate_allocation ... ok
+test memory::tests::test_parse_invalid ... ok
+test memory::tests::test_parse_valid_sizes ... ok
+test memory::tests::test_release_reports_missing_or_underflow_without_saturation ... ok
+test memory::tests::test_rename_prefix_preserves_exact_accounting ... ok
+test memory::tests::test_resize_is_atomic_for_settle_and_failure ... ok
+test memory::tests::test_with_temp_insufficient_budget ... ok
+test memory::tests::test_with_temp_releases_on_error ... ok
+test memory::tests::test_with_temp_releases_on_success ... ok
+test memory::tests::test_with_temp_zero_bytes_is_noop ... ok
+test memory::tests::test_with_temp_releases_on_panic_before_resuming_unwind ... ok
+test model::tests::tensor_storage_summary_tracks_consistency_overlaps_and_unknowns ... ok
+test model_set::tests::directory_discovery_rejects_missing_shard ... ok
+test model_set::tests::data_source_reads_across_shard_boundary ... ok
+test model_set::tests::directory_discovery_rejects_multiple_independent_models ... ok
+test quant::tests::q4_0_row_range_uses_local_output_indexing ... ok
+test model_set::tests::duplicate_tensor_names_across_shards_are_rejected ... ok
+test model_set::tests::discovers_standard_split_set_from_any_shard ... ok
+test quant::tests::test_q2_k_block_size ... ok
+test quant::tests::q6_k_row_range_uses_local_output_indexing_without_oob ... ok
+test model_set::tests::single_file_still_resolves_as_one_shard ... ok
+test model_set::tests::rejects_tensor_count_mismatch ... ok
+test quant::tests::test_q2_k_decode ... ok
+test quant::tests::test_q3_k_block_size ... ok
+test quant::tests::test_q3_k_decode ... ok
+test quant::tests::test_q4_0_block_size ... ok
+test quant::tests::test_q4_0_decode ... ok
+test quant::tests::test_q4_0_row_decode_handles_multiple_rows_and_blocks ... ok
+test quant::tests::test_q4_0_row_decode_overwrites_output_and_handles_edge_nibbles ... ok
+test quant::tests::test_q4_0_row_decode_preserves_validation_and_destination ... ok
+test quant::tests::test_q4_k_block_size ... ok
+test quant::tests::test_q4_k_decode ... ok
+test quant::tests::test_q5_0_block_size ... ok
+test quant::tests::test_q5_0_decode_high_bits ... ok
+test quant::tests::test_q5_0_decode_matches_native_reference_vector ... ok
+test quant::tests::test_q5_0_row_decode_and_matvec ... ok
+test quant::tests::test_q5_k_block_size ... ok
+test quant::tests::test_q5_k_decode ... ok
+test quant::tests::test_q6_k_block_size ... ok
+test quant::tests::test_q6_k_decode ... ok
+test quant::tests::test_q8_0_block_size ... ok
+test quant::tests::test_q8_0_decode ... ok
+test quant::tests::test_q8_0_row_direct_decode_matches_reference_and_overwrites_output ... ok
+test quant::tests::test_q4_0_fused_row_dot_matches_dequantize_reference_patterns_and_qwen_shape ... ok
+test quant::tests::test_q8_0_row_direct_decode_matches_reference_for_multiple_rows_and_blocks ... ok
+test quant::tests::test_q8_0_row_direct_decode_preserves_validation_and_error_cleanup ... ok
+test quant::tests::test_q8_k_block_size ... ok
+test quant::tests::test_q8_k_decode ... ok
+test quant::tests::test_quantized_matvec_q2_k ... ok
+test quant::tests::test_quantized_matvec_q3_k ... ok
+test quant::tests::test_quantized_matvec_q4_0 ... ok
+test quant::tests::test_quantized_matvec_q5_k ... ok
+test quant::tests::test_quantized_matvec_q4_k ... ok
+test quant::tests::test_quantized_matvec_q6_k ... ok
+test quant::tests::test_quantized_matvec_q8_0 ... ok
+test quant::tests::test_quantized_matvec_q8_k ... ok
+test quant::tests::test_truncated_block_rejection ... ok
+test resource::tests::budgets_preserve_host_device_separation_and_memory_budget_compatibility ... ok
+test resource::tests::classification_covers_persistent_layers_and_other_weights ... ok
+test resource::tests::file_range_preserves_relative_absolute_and_unknown_length ... ok
+test resource::tests::duplicate_allocations_are_rejected_and_logical_file_actual_are_not_added ... ok
+test resource::tests::domains_and_categories_are_separate_in_snapshot ... ok
+test resource::tests::ids_are_deterministic_and_do_not_depend_on_insertion_order ... ok
+test resource::tests::model_builder_keeps_tensor_ownership_and_ids_stable ... ok
+test resource::tests::requested_actual_padding_and_residency_keep_distinct_provenance ... ok
+test resource::tests::snapshot_preserves_unknown_and_estimated_values ... ok
+test resource::tests::tensor_sizing_covers_float_quantized_zero_and_unknown_types ... ok
+test tensor::tests::test_dequantize_row_explicit_layout ... ok
+test tensor::tests::test_descriptor_resident_bytes_match_owned_representations ... ok
+test tensor::tests::test_f16_decode ... ok
+test tensor::tests::test_f32_decode ... ok
+test tensor::tests::test_get_embedding_quantized_rows ... ok
+test tensor::tests::test_matvec_f16_nonsquare_ggml_layout ... ok
+test tensor::tests::test_matvec_f32_arity_error_not_silently_guessed ... ok
+test tensor::tests::test_matvec_f32_nonsquare_ggml_layout ... ok
+test tensor::tests::test_matvec_f32_nonsquare_reversed_dims ... ok
+test tensor::tests::test_quant_matvec_arity_error ... ok
+test tensor::tests::test_quant_matvec_q4_0_nonsquare_matches_reference ... ok
+test tensor::tests::test_quantized_vs_f32_size ... ok
+test tensor::tests::test_quant_matvec_q4_k_nonsquare_matches_reference ... ok
+test tensor::tests::test_resident_bytes_bf16_reflects_decoded_f32_storage ... ok
+test tensor::tests::test_resident_bytes_f16_reflects_decoded_f32_storage ... ok
+test tensor::tests::test_tensor_data_f32 ... ok
+test tensor::tests::test_tensor_data_q4_0 ... ok
+test tensor::tests::test_tensor_data_q5_0 ... ok
+test tensor::tests::test_tensor_shape_and_byte_arithmetic_fail_explicitly ... ok
+test tokenizer::tests::test_encode_preserves_control_tokens ... ok
+test tokenizer::tests::test_gpt2_byte_level_decoder_maps_spaces_newlines_and_utf8 ... ok
+test tokenizer::tests::test_incremental_decoder_accumulates_utf8_and_matches_batch ... ok
+test tokenizer::tests::test_explicit_add_bos_metadata_overrides_default ... ok
+test tokenizer::tests::test_bpe_tokenizer_defaults_to_no_bos_without_metadata ... ok
+test tokenizer::tests::test_tokenizer_byte_fallback ... ok
+test tokenizer::tests::test_tokenizer_bpe ... ok
+test tokenizer::tests::test_tokenizer_bos_eos ... ok
+test tokenizer::tests::test_tokenizer_encode_decode ... ok
+test tokenizer::tests::test_tokenizer_load ... ok
+test tokenizer::tests::test_tokenizer_encode_decode_roundtrip ... ok
+test tokenizer::tests::test_tokenizer_punctuation ... ok
+test tokenizer::tests::test_tokenizer_whitespace ... ok
+test compute::tests::quantized_reference_matches_q4_0_and_q6_k_fused_rows ... ok
+test compute::tests::rope_position_zero_is_identity ... ok
+test compute::tests::rope_half_split_nonzero_position_has_expected_rotation ... ok
+test datasource::tests::test_large_file_incremental_access ... ok
+test compute::tests::quantized_reference_covers_every_materialized_format ... ok
+
+test result: ok. 159 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests/gguf_fixture.rs (target/debug/build/ramforge-core/17fc962e86ff1e75/out/gguf_fixture-17fc962e86ff1e75)
+
+running 1 test
+test tiny_fixture_matches_shared_structural_contract ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/lib.rs (target/debug/build/ramforge-runtime/27d569b2ce4fa542/out/ramforge_runtime-27d569b2ce4fa542)
+
+running 1086 tests
+test accounting::tests::test_tensor_load_charge_factors_match_runtime_representations ... ok
+test accounting::tests::test_tensor_load_charge_overflow_is_rejected ... ok
+test adaptive::capability::tests::cpu_baseline_is_supported ... ok
+test adaptive::capability::tests::gpu_without_device_is_unsupported ... ok
+test adaptive::capability::tests::measured_record_upgrades_unvalidated_gpu_claim ... ok
+test adaptive::capability::tests::kv_quantization_is_a_reported_limitation ... ok
+test adaptive::capability::tests::gpu_target_makes_speculation_unsupported ... ok
+test adaptive::capability::tests::speculative_sampling_is_explicitly_unsupported ... ok
+test adaptive::engine::tests::baseline_is_always_generated ... ok
+test adaptive::engine::tests::gpu_candidate_appears_with_a_device ... ok
+test adaptive::engine::tests::adaptive_speculative_candidate_is_generated_before_fixed_k ... ok
+test adaptive::engine::tests::gpu_candidate_is_rejected_without_a_device ... ok
+test adaptive::environment::tests::environment_change_detects_driver_update ... ok
+test adaptive::engine::tests::latency_preference_can_choose_the_faster_ttft ... ok
+test adaptive::engine::tests::report_validation_rejects_completed_without_measurement ... ok
+test adaptive::engine::tests::selection_accepts_separated_improvement ... ok
+test adaptive::engine::tests::partial_vram_placement_is_reported_as_hybrid ... ok
+test adaptive::engine::tests::selection_requires_a_significant_improvement ... ok
+test adaptive::engine::tests::physical_and_logical_thread_candidates_are_distinct ... ok
+test adaptive::engine::tests::placement_candidate_survives_a_tight_candidate_limit ... ok
+test adaptive::environment::tests::record_invalidation_flags_model_hardware_and_schema ... ok
+test adaptive::environment::tests::environment_validation_rejects_malformed_fingerprint ... ok
+test adaptive::environment::tests::missing_driver_is_not_invented ... ok
+test adaptive::environment::tests::parses_nvidia_driver_version ... ok
+test adaptive::plan::tests::applied_report_verifies_readback_fields ... ok
+test adaptive::plan::tests::changed_model_or_environment_makes_the_plan_stale ... ok
+test adaptive::plan::tests::matching_identity_passes_revalidation ... ok
+test adaptive::plan::tests::plan_requires_confirmation_and_validates ... ok
+test adaptive::plan::tests::requested_gpu_that_did_not_apply_is_not_a_success ... ok
+test adaptive::resource::tests::cgroup_limit_participates_in_admission ... ok
+test adaptive::plan::tests::staged_hybrid_plan_verifies_cpu_target_plus_gpu_layers ... ok
+test adaptive::resource::tests::gpu_requirement_over_free_vram_is_infeasible ... ok
+test adaptive::resource::tests::oversized_host_requirement_is_infeasible ... ok
+test adaptive::resource::tests::small_model_fits_with_assumptions ... ok
+test adaptive::resource::tests::staged_residency_is_not_infeasible_merely_because_the_file_is_large ... ok
+test adaptive::resource::tests::unknown_kv_does_not_become_a_precise_claim ... ok
+test async_bench::tests::latency_distribution_handles_empty_and_percentiles ... ok
+test async_bench::tests::scenario_and_mode_parsers_are_stable ... ok
+test async_streaming::tests::config_validation_rejects_invalid_bounds ... ok
+test backend::tests::test_explicit_zero_thread_count_is_rejected ... ok
+test backend::tests::test_matvec ... ok
+test backend::tests::test_matvec_arity_mismatch_is_error ... ok
+test backend::tests::test_matvec_non_square_ggml_layout ... ok
+test backend::tests::test_matvec_simd_vs_scalar ... ok
+test backend::tests::test_rmsnorm ... ok
+test backend::tests::test_silu ... ok
+test backend::tests::test_softmax ... ok
+test benchmark_runner::tests::benchmark_config_is_bounded ... ok
+test backend::tests::test_matvec_threaded ... ok
+test benchmark_runner::tests::cpu_utilization_is_derived_from_proc_stat_deltas ... ok
+test benchmark_runner::tests::median_handles_empty_and_ordered_values ... ok
+test benchmark_runner::tests::missing_or_malformed_cpu_stat_is_not_invented ... ok
+test benchmark_runner::tests::multi_device_configuration_is_validated ... ok
+test benchmark_runner::tests::nearest_rank_percentiles_are_ordered_and_handle_small_samples ... ok
+test bounded_cpu::tests::effective_context_padding_cannot_bypass_policy ... ok
+test bounded_cpu::tests::effective_invalid_or_inconsistent_limits_fail_closed_as_invalid_plan ... ok
+test bounded_cpu::tests::effective_sequence_configuration_cannot_exceed_policy ... ok
+test async_streaming::tests::cancellation_removes_queued_and_stops_running_requests ... ok
+test async_streaming::tests::concurrent_loads_complete_and_duplicate_requests_coalesce ... ok
+test async_streaming::tests::expert_unit_async_load_uses_same_cache_and_budget ... ok
+test bounded_cpu::tests::tensor_residency_requires_host_and_file_backed_tensors ... ok
+test async_streaming::tests::shutdown_with_pending_work_cancels_and_joins_cleanly ... ok
+test bounded_generation::tests::emission_summary_distinguishes_empty_and_finish_pieces ... ok
+test async_streaming::tests::demand_supersedes_prefetch_and_queue_saturation_backpressures ... ok
+test async_streaming::tests::read_failure_releases_reservation_and_worker_panic_is_contained ... ok
+test bounded_generation::tests::analyze_logits_matches_legacy_passes_and_preserves_checksum ... ok
+test bounded_generation::tests::inter_token_latency_excludes_ttft_and_finish_events ... ok
+test bounded_generation::tests::observation_validation_rejects_malformed_provider_sequences ... ok
+test bounded_generation::tests::guard_snapshot_omits_diagnostic_only_fields ... ok
+test bounded_generation::tests::peak_metrics_merge_accumulates_maxima_and_growth ... ok
+test bounded_generation::tests::peak_metrics_preserve_anonymous_and_file_backed_separation ... ok
+test async_streaming::tests::pinned_async_load_is_protected_and_budget_exhaustion_is_clean ... ok
+test bounded_generation::tests::performance_monitor_reuses_only_valid_mapping_cache_and_fails_closed ... ok
+test bounded_generation::tests::performance_monitor_skips_optional_mapping_without_active_file_limit ... ok
+test bounded_generation::tests::request_and_limit_validation_rejects_invalid_bounds ... ok
+test bounded_generation::tests::resource_limits_keep_anonymous_and_file_backed_separate ... ok
+test bounded_generation::tests::strict_guard_rejects_missing_required_observations ... ok
+test budget_coordination::tests::absent_host_and_pending_release_are_explicit_and_audited ... ok
+test budget_coordination::tests::multiple_devices_are_sorted_and_removable ... ok
+test budget_coordination::tests::combined_snapshot_preserves_separate_host_and_device_ledgers ... ok
+test calibration::tests::test_observation_states_are_explicit_and_validated ... ok
+test calibration::tests::test_calibration_identity_is_deterministic_and_versioned ... ok
+test calibration::tests::test_runner_enforces_resource_limits_with_skipped_state ... ok
+test calibration::tests::test_calibration_plan_level_mapping_is_explicit ... ok
+test calibration::tests::test_strategy_measurement_is_explicitly_skipped_until_implemented ... ok
+test bounded_generation::tests::monitor_checks_cancel_timeout_and_records_observation ... ok
+test calibration::tests::test_storage_measurement_is_bounded_and_structurally_valid ... ok
+test calibration::tests::test_runner_returns_measured_and_unavailable_states ... ok
+test bounded_cpu::tests::non_bounded_plan_env_contract_is_rejected ... ok
+test bounded_cpu::tests::hybrid_state_breakdown_admits_without_unknown_requirement ... ok
+test bounded_cpu::tests::admitted_plan_excludes_file_backed_weights_and_includes_non_model_reserve ... ok
+test bounded_cpu::tests::unknown_kv_or_non_kv_state_is_rejected_not_zeroed ... ok
+test calibration_compatibility::tests::different_model_is_incompatible_and_rejected ... ok
+test calibration_compatibility::tests::different_pressure_is_constraint_only_and_not_applied ... ok
+test calibration_compatibility::tests::load_mode_and_repacking_mismatches_are_incompatible ... ok
+test calibration_compatibility::tests::incomplete_calibration_is_insufficient_evidence ... ok
+test calibration_compatibility::tests::different_machine_is_incomparable_not_applied ... ok
+test calibration_compatibility::tests::different_effective_context_is_incompatible ... ok
+test capacity::tests::dense_models_have_no_active_expert_estimate ... ok
+test calibration_compatibility::tests::exact_match_applies_evidence ... ok
+test calibration_compatibility::tests::missing_fingerprint_is_insufficient_evidence ... ok
+test capacity::tests::unknown_byte_lengths_withhold_active_estimates ... ok
+test capacity::tests::separates_routed_shared_and_other_tensors ... ok
+test cgroup::tests::parses_cgroup_v2_path ... ok
+test cgroup::tests::parses_memory_events ... ok
+test cgroup::tests::parses_selected_memory_stat_fields ... ok
+test context_config::tests::cache_bytes_scale_linearly_and_count_kv ... ok
+test cgroup::tests::discovers_deepest_usable_parent_in_a_fake_tree ... ok
+test cgroup::tests::rejects_tiny_limits_before_touching_the_kernel ... ok
+test context_config::tests::invalid_context_combinations_are_rejected ... ok
+test context_config::tests::parse_kv_types_and_reject_unknown ... ok
+test context_config::tests::quantized_block_padding_is_per_head ... ok
+test context_config::tests::qwen_7b_kv_slope_matches_measured_values ... ok
+test cooperative::tests::concurrent_activity_is_reported_but_not_proven_overlap ... ok
+test cooperative::tests::cpu_only_run_does_not_claim_gpu_cooperation ... ok
+test context_config::tests::defaults_preserve_native_behavior ... ok
+test cooperative::tests::missing_counters_remain_unknown ... ok
+test cuda_dynamic_expert::adaptive_transfer_tests::adaptive_pending_limit_grows_shrinks_and_respects_staging_ceiling ... ok
+test cuda_dynamic_expert::tests::provider_async_transfer_policy_is_bounded ... ok
+test cuda_dynamic_expert::residual_state_tests::residual_state_detects_outstanding_windows_bytes_and_jobs ... ok
+test cuda_dynamic_expert::tests::routed_slice_bytes_use_exact_ggml_block_geometry ... ok
+test cuda_dynamic_expert::tests::validated_cuda_routed_dtype_policy_is_strict ... ok
+test cuda_external_experts::tests::async_group_report_tracks_partial_progress_and_failure_without_publication ... ok
+test cuda_external_experts::tests::async_group_spec_validation_accepts_bounded_f32_subset_and_rejects_invalid ... ok
+test cuda_paged_kv::tests::block_byte_derivation_is_exact_for_geometry ... ok
+test cuda_paged_kv::tests::compatibility_diagnostic_detects_layout_features_and_bad_geometry ... ok
+test cuda_paged_kv::tests::compatibility_diagnostic_classifies_supported_models_and_config ... ok
+test cuda_paged_kv::tests::m2_policy_defaults_and_eviction_policy_parsing ... ok
+test cuda_paged_kv::tests::m34_dtype_and_geometry_validation_uses_exact_checked_arithmetic ... ok
+test cuda_paged_kv::tests::preflight_rejects_deepseek_mla_ple_and_accepts_qwen2 ... ok
+test cuda_paged_kv::tests::compatibility_diagnostic_rejects_plan_model_mismatch_and_stale_metadata ... ok
+test cuda_paged_kv::tests::rejects_mismatched_kv_types_and_bad_config ... ok
+test cuda_paged_kv::tests::valid_qwen_layout_uses_validated_native_geometry ... ok
+test cuda_paged_kv::tests::rejects_unsupported_dtypes_and_geometry ... ok
+test dense_residency::tests::fitting_model_stays_direct ... ok
+test dense_residency::tests::oversized_model_without_gpu_is_infeasible ... ok
+test dense_residency::tests::oversized_model_uses_gpu_when_available ... ok
+test device_budget::tests::invalid_transitions_and_configuration_are_typed ... ok
+test device_budget::tests::cancel_and_accounting_recover_to_zero ... ok
+test device_budget::tests::pending_release_stays_charged_until_finalized ... ok
+test device_budget::tests::reserves_commits_and_rejects_over_limit ... ok
+test device_budget::tests::transitions_are_auditable_and_rollbacks_are_clean ... ok
+test discovery::tests::test_block_storage_classification_uses_explicit_device_facts ... ok
+test discovery::tests::test_drm_card_name_and_vendor_parsing_are_conservative ... ok
+test discovery::tests::test_linux_cpu_and_memory_parsers_use_explicit_fields ... ok
+test discovery::tests::test_machine_fingerprint_excludes_available_ram_and_kernel_version ... ok
+test calibration_compatibility::tests::micro_batch_sequence_and_thread_mismatches_are_incompatible ... ok
+test calibration_compatibility::tests::stale_calibration_is_not_applied ... ok
+test discovery::tests::test_machine_profile_allows_unknown_memory_and_gpu_inventory ... ok
+test discovery::tests::test_machine_profile_from_synthetic_facts_is_deterministic ... ok
+test discovery::tests::test_mount_parser_prefers_longest_matching_mount ... ok
+test discovery::tests::test_storage_fingerprint_omits_path_but_tracks_storage_identity ... ok
+test discovery::tests::test_storage_discovery_rejects_invalid_path_and_directory ... ok
+test execution::tests::cpu_is_first_class_and_has_host_domain ... ok
+test execution::tests::execution_config_validates_without_mixing_resource_policy ... ok
+test execution::tests::device_capabilities_preserve_known_and_unknown_memory ... ok
+test execution::tests::explicit_selection_does_not_fallback ... ok
+test execution::tests::selection_syntax_is_explicit ... ok
+test execution::tests::stable_device_identity_is_derived_from_native_facts ... ok
+test execution::tests::unknown_native_device_kind_is_not_selectable ... ok
+test calibration_compatibility::tests::unknown_cache_condition_is_insufficient_evidence ... ok
+test discovery::tests::test_storage_discovery_accepts_small_regular_file ... ok
+test bounded_cpu::tests::post_normalization_requirements_are_re_admitted_or_rejected_safely ... ok
+test calibration_compatibility::tests::no_calibration_preserves_uncalibrated_path ... ok
+test calibration_compatibility::tests::incompatible_evidence_does_not_change_plan_estimate ... ok
+test execution_candidate::tests::context_above_model_limit_is_infeasible ... ok
+test execution_candidate::tests::candidate_plans_are_distinct_and_comparable ... ok
+test execution_candidate::tests::comparison_serializes_deterministically ... ok
+test execution_intel::config::tests::config_identity_changes_with_execution_fields ... ok
+test execution_intel::config::tests::config_validates ... ok
+test execution_intel::preflight::tests::passing_cpu_preflight ... ok
+test execution_intel::lifecycle::tests::strict_policy_requires_no_unknowns ... ok
+test execution_intel::preflight::tests::vram_constraint_fails ... ok
+test execution_intel::reconcile::tests::exact_and_override_are_distinct ... ok
+test execution_intel::registry::tests::empty_registry_validates ... ok
+test execution_policy::tests::effective_strategy_requires_verified_native_configuration_and_execution ... ok
+test execution_policy::tests::basic_verification_reports_thread_batch_and_context_mismatches ... ok
+test execution_policy::tests::provider_safety_recovery_and_new_context_gates_are_explicit ... ok
+test execution_profile::tests::complete_profile_records_names_and_orders ... ok
+test execution_candidate::tests::file_backed_plan_is_not_presented_as_definitely_feasible ... ok
+test execution_profile::tests::incomplete_trace_does_not_overwrite_profile ... ok
+test execution_profile::tests::invalidation_and_generation_mismatch_disable_profile ... ok
+test execution_profile::tests::multi_execution_trace_is_not_merged_by_native_node_id ... ok
+test execution_profile::tests::profile_rejects_incomplete_corrupt_and_schema_mismatch ... ok
+test execution_profile::tests::profile_rejects_model_identity_mismatch ... ok
+test execution_session::tests::session_policy_validation_rejects_invalid_bounds ... ok
+test execution_session::tests::session_resource_sample_and_release_report_types_are_serializable ... ok
+test execution_candidate::tests::missing_budget_is_unknown_not_feasible ... ok
+test execution_profile::tests::profile_roundtrip_is_deterministic_and_atomic ... ok
+test execution_policy::tests::execution_policy_schema_constants_and_serde_are_stable ... ok
+test expert_boundary::tests::async_handler_bridge_uses_r11_3_runtime_and_cleans_up ... ok
+test expert_boundary::tests::handler_bridge_demand_release_reuse_failure_and_cancel_cleanup ... ok
+test expert_boundary::tests::bridge_rejects_missing_model_and_supports_explicit_prefetch ... ok
+test expert_cache::async_integration_tests::async_expert_window_loads_pins_completes_and_cancels_with_cleanup ... ok
+test expert_cache::async_integration_tests::async_window_failure_rolls_back_pins_and_new_units ... ok
+test bounded_cpu::tests::insufficient_host_memory_and_utilization_are_typed_rejections ... ok
+test expert_cache::tests::cancel_window_evicts_only_new_units_and_keeps_shared_pins ... ok
+test expert_cache::tests::catalog_is_metadata_only_and_uses_stable_identity ... ok
+test expert_cache::tests::capacity_pressure_keeps_pinned_expert_and_rolls_back_protected_window ... ok
+test expert_cache::tests::expert_demand_from_routing_observation_validates_completeness ... ok
+test expert_cache::async_integration_tests::async_prefetch_lookahead_is_useful_and_respects_backpressure ... ok
+test expert_cache::async_integration_tests::concurrent_async_expert_windows_share_cache_and_release_all_refs ... ok
+test expert_cache::tests::general_weights_and_experts_share_one_budget_and_manager ... ok
+test expert_cache::tests::lookahead_prefetch_is_useful_bounded_and_cancellable ... ok
+test expert_cache::tests::concurrent_window_requests_share_manager_safely ... ok
+test expert_cache::tests::prefetch_read_failure_propagates_and_keeps_accounting_consistent ... ok
+test expert_cache::tests::deterministic_trace_is_reproducible_and_benchmarks_budget_bounded ... ok
+test expert_cache::tests::observed_working_set_and_peak_resident_bytes_are_factual_and_idempotent ... ok
+test forgecore::tests::context_defaults_match_phase_two_cpu_contract ... ok
+test forgecore::tests::context_options_reject_invalid_values_before_native_calls ... ok
+test forgecore::tests::gpu_selection_cannot_silently_load_cpu_or_mismatched_gpu_placement ... ok
+test forgecore::tests::logits_are_owned_values ... ok
+test forgecore::tests::mmap_no_prefetch_is_opt_in ... ok
+test forgecore::tests::multi_device_options_are_validated_before_loading ... ok
+test forgecore::tests::non_cpu_selection_is_rejected_before_model_load ... ok
+test gpu_admission::tests::accepts_ready_request_with_reusable_blocks_and_conservative_budget ... ok
+test expert_cache::tests::read_failure_rolls_back_pins_and_new_units_without_corrupting_cache ... ok
+test gpu_admission::tests::admission_state_counts_and_boundary_rejections_are_bounded ... ok
+test gpu_admission::tests::budget_rejection_is_explicit_and_accounts_for_pending_release_bytes ... ok
+test gpu_admission::tests::concurrent_admissions_compete_atomically_in_existing_budget_ledger ... ok
+test gpu_admission::tests::cow_demand_deduplicates_repeated_positions_and_duplicate_entries ... ok
+test gpu_admission::tests::cow_demand_multiple_shared_blocks_and_logical_growth_are_separate ... ok
+test gpu_admission::tests::decode_extension_computes_only_new_blocks_and_respects_context ... ok
+test gpu_admission::tests::cow_spare_demand_uses_reusable_blocks_and_respects_pending_release_bytes ... ok
+test gpu_admission::tests::managed_inconsistency_and_absent_runtime_rejections_are_explicit ... ok
+test gpu_admission::tests::m34_geometry_boundaries_cover_partial_blocks_overflow_and_consistency ... ok
+test gpu_admission::tests::rejected_or_abandoned_admission_acquires_no_budget_reservation ... ok
+test gpu_admission::tests::rejects_non_ready_states_before_anything_else ... ok
+test gpu_admission::tests::rejects_unverified_or_unsupported_capability ... ok
+test gpu_admission::tests::suffices_for_logical_growth_and_cow_demand_or_rejects_cow_specifically ... ok
+test gpu_admission::tests::validates_context_geometry_and_sequence_slots ... ok
+test gpu_admission::tests::validates_device_identity_and_manager_identity ... ok
+test gpu_execution::adaptive_residency_policy_tests::adaptive_residency_is_opt_in_bounded_and_external_only ... ok
+test expert_cache::tests::window_pins_refcount_and_completion_releases_without_leaking_budget ... ok
+test execution_candidate::tests::missing_gpu_does_not_affect_cpu_plans ... ok
+test gpu_execution::tests::geometry_derives_per_layer_and_expert_bytes_from_quantized_tensors ... ok
+test expert_cache::tests::prefetch_respects_limits_backpressure_and_counts_waste ... ok
+test gpu_execution::tests::host_resident_patterns_are_exact_and_residency_verification_is_fail_closed ... ok
+test expert_cache::tests::recent_reuse_and_frequency_policies_use_only_observed_experts ... ok
+test gpu_execution::tests::layer_selection_mode_is_explicit_in_policy_serde_and_defaults_explicit ... ok
+test gpu_execution::tests::projection_includes_output_layer_and_offloads_last_layers_like_native ... ok
+test bounded_cpu::tests::cgroup_headroom_participates_and_unknown_cgroup_usage_fails_closed ... ok
+test execution_candidate::tests::resident_plan_is_infeasible_when_budget_is_too_small ... ok
+test gpu_observability::tests::cpu_only_collection_is_explicit_and_nonzero_free_is_not_assumed ... ok
+test gpu_operational::tests::capability_assessment_requires_probe_and_context_verification ... ok
+test gpu_operational::tests::capacity_assessment_classifies_artifact_and_ledger_limits ... ok
+test gpu_operational::tests::capacity_assessment_reports_block_geometry_against_effective_ledger ... ok
+test gpu_operational::tests::cleanup_failure_enters_degraded_and_blocks_new_work ... ok
+test gpu_operational::tests::failure_escalation_and_recovery_failure_are_explicit ... ok
+test gpu_operational::tests::history_is_bounded ... ok
+test execution_candidate::tests::resident_plan_is_constrained_feasible_when_budget_covers_estimate ... ok
+test gpu_operational::tests::initialization_failure_and_recovery_attempts_are_observable ... ok
+test gpu_operational::tests::readiness_distinguishes_discovery_initialization_and_usability ... ok
+test gpu_operational::tests::readiness_inspection_reports_missing_model_and_configuration_error ... ok
+test gpu_operational::tests::state_machine_validates_transitions_and_is_bounded ... ok
+test gpu_runtime::tests::capability_states_are_explicit ... ok
+test gpu_runtime::tests::gpu_error_mapping_preserves_typed_domains ... ok
+test gpu_runtime::tests::required_proc_list_covers_r12_2_through_r12_4 ... ok
+test graph_manifest::tests::dependency_cycles_are_detected ... ok
+test graph_manifest::tests::builds_edges_and_graph_order_last_use ... ok
+test graph_manifest::tests::duplicate_or_unresolved_names_are_unknown ... ok
+test graph_manifest::tests::empty_trace_is_empty_manifest ... ok
+test execution_candidate::tests::vram_budget_is_enforced_for_resident_gpu_plans ... ok
+test host_staging::tests::coalesces_exact_adjacent_ranges ... ok
+test host_staging::tests::does_not_coalesce_gaps_or_files ... ok
+test host_staging::tests::tensor_batching_preserves_input_order ... ok
+test hw_calibration::tests::bandwidth_uses_measured_size ... ok
+test hw_calibration::tests::identity_mismatch_is_rejected ... ok
+test hw_calibration::tests::serialization_roundtrip_preserves_identity ... ok
+test hybrid_pipeline::tests::coordinator_tracks_lifecycle_requests_events_and_bounded_ring ... ok
+test hybrid_pipeline::tests::error_classification_is_fail_closed ... ok
+test hybrid_pipeline::tests::safety_flags_reflect_provider_recovery_state ... ok
+test hybrid_pipeline::tests::scheduling_rules_are_ordered_and_explicit ... ok
+test hybrid_pipeline::tests::unload_with_residual_marks_pipeline_failed ... ok
+test inference::autoregressive_invariants::first_generated_token_is_next_decode_input_not_prompt_duplicate ... ok
+test inference::autoregressive_invariants::kv_cache_invariants_across_prompt_and_first_decodes ... ok
+test inference::qwen25_bounded_diagnostic::qwen25_bounded_numerical_trace ... ignored, requires the real Qwen2.5-1.5B Q4_0 GGUF and an explicit RAM budget
+test inference::qwen25_bounded_diagnostic::qwen25_layer_hook_dispatch_typechecks_without_model ... ok
+test inference::tests::greedy_runs_are_deterministic_not_an_error ... ok
+test inference::tests::outcome_marks_missing_eos_metadata_via_none ... ok
+test inference::tests::outcome_reports_max_tokens_stop_and_state_reset ... ok
+test inference::tests::outcome_surfaces_eos_metadata_from_tokenizer ... ok
+test inference::tests::second_generation_on_same_engine_reports_clean_reset ... ok
+test inference::tests::test_budget_too_small_failure ... ok
+test inference::tests::test_clear_kv_cache_releases_charge ... ok
+test inference::tests::test_default_runtime_config_preserves_legacy_execution_behavior ... ok
+test inference::tests::test_end_to_end_inference ... ok
+test inference::tests::test_engine_reusable_after_failed_generate ... ok
+test inference::tests::test_explicit_runtime_config_reaches_execution_components ... ok
+test inference::tests::test_failed_generate_releases_kv_charge ... ok
+test inference::tests::test_generate_twice_same_engine ... ok
+test inference::tests::test_gqa_forward_matches_scalar_reference ... ok
+test inference::tests::test_layer_cache_hits_preserve_generation_numerics ... ok
+test gpu_execution::tests::admission_rejects_output_only_expert_residency_and_small_expert_budget ... ok
+test gpu_execution::tests::routed_expert_layout_groups_split_cache_floor_and_bound_generically ... ok
+test inference::tests::test_qwen2_biased_forward_matches_reference ... ok
+test inference::tests::test_single_token_skips_terminal_forward_and_redundant_layer_reads ... ok
+test inference_service::nemochonk_probe::nemochonk_bounded_cpu_m3b_probe ... ignored, requires FORGE_NEMOCHONK_GGUF=<local NemoChonk first shard> and native CPU build; performs bounded CPU load/context without decode
+test inference_service::nemochonk_probe::nemochonk_n4_lifecycle_and_tokenizer_probe ... ignored, requires FORGE_NEMOCHONK_GGUF=<local NemoChonk first shard>; runs bounded CPU load/context/unload cycles and provider tokenizer contract checks without inference
+test inference::tests::test_streaming_output_profile_and_memory_report ... ok
+test inference::tests::test_out_of_core_inference ... ok
+test gpu_execution::tests::admission_accounts_for_model_context_compute_expert_budget_and_headroom ... ok
+test gpu_execution::tests::host_resident_admission_removes_routed_experts_and_accounts_moe_cache ... ok
+test execution_candidate::tests::compatible_calibration_can_change_feasibility_conservatively ... ok
+test gpu_execution::tests::host_resident_prefill_batch_bound_derives_from_cache_geometry_and_fails_closed ... ok
+test gpu_execution::tests::auto_moe_cache_budget_uses_routed_floor_and_batch_slots_generically ... ok
+test inference_service::tests::bounded_generation_reports_predecode_state_and_validation_failures ... ok
+test inference_service::tests::bounded_rejection_cleanup_clears_runtime_state_and_retains_policy ... ok
+test inference_service::tests::generation_requires_ready_state_and_nonempty_prompt ... ok
+test inference_service::tests::generic_bounded_cpu_gate_uses_metadata_and_policy_not_target_identity ... ok
+test inference_service::tests::generic_gpu_moe_gate_uses_capability_policy_and_plan_not_target_identity ... ok
+test inference_service::tests::gpu_plan_is_rejected_without_silent_cpu_fallback ... ok
+test inference_service::tests::hybrid_pipeline_report_is_explicit_for_unloaded_and_unmanaged_service ... ok
+test gpu_execution::tests::selection_picks_largest_fitting_layer_count_from_actual_free_memory ... ok
+test inference_service::tests::inference_entry_points_reject_unvalidated_nemochonk_execution ... ok
+test inference_service::tests::model_load_failure_is_typed_and_leaves_state_empty ... ok
+test inference_service::tests::prefix_reuse_keeps_one_token_for_logits ... ok
+test inference_service::tests::prompt_token_id_validation_is_bounded_by_vocabulary ... ok
+test inference_service::tests::n3_authorization_allows_bounded_campaign_envelope ... ok
+test inference_service::tests::nemochonk_service_capabilities_keep_load_and_inference_stages_separate ... ok
+test inference_service::tests::sampling_helper_rejects_non_finite_logits_and_preserves_finite_greedy ... ok
+test inference_service::tests::sequence_probe_helpers_are_deterministic ... ok
+test inference_service::tests::cuda_paged_kv_builder_validates_config_and_rejects_conflicts ... ok
+test host_staging::parallel_read_tests::bounded_parallel_reads_are_byte_exact_and_respect_byte_limit ... ok
+test inference_service::tests::recover_failed_context_requires_failed_state_and_loaded_model ... ok
+test intelligence::active_calibration::tests::budget_caps_experiments ... ok
+test intelligence::active_calibration::tests::invalid_budget_is_rejected ... ok
+test intelligence::active_calibration::tests::only_uncertain_identities_are_proposed ... ok
+test intelligence::envelope::tests::context_buckets_separate_envelopes ... ok
+test intelligence::envelope::tests::distribution_reports_ordered_percentiles ... ok
+test intelligence::envelope::tests::stale_envelope_is_flagged ... ok
+test intelligence::identity::tests::context_change_is_not_exact_but_remains_usable ... ok
+test intelligence::identity::tests::different_model_and_hardware_is_incompatible ... ok
+test intelligence::identity::tests::identical_identity_is_exact ... ok
+test intelligence::identity::tests::multi_device_change_is_recorded ... ok
+test intelligence::identity::tests::similar_hardware_profile_is_partial_not_exact ... ok
+test intelligence::planner::tests::calibration_advice_appears_for_low_confidence_selection ... ok
+test intelligence::planner::tests::quality_regression_rejects_candidate ... ok
+test intelligence::planner::tests::strict_confidence_rejects_unknown_candidate ... ok
+test intelligence::planner::tests::throughput_objective_prefers_gpu ... ok
+test intelligence::predict::tests::cross_architecture_estimate_has_low_confidence ... ok
+test intelligence::predict::tests::empirical_prediction_interpolates_and_reports_interval ... ok
+test intelligence::predict::tests::high_context_extrapolation_abstains_for_throughput ... ok
+test intelligence::predict::tests::leave_one_out_validation_uses_held_out_points ... ok
+test intelligence::predict::tests::stale_observation_reduces_confidence ... ok
+test intelligence::predict::tests::unknown_model_abstains ... ok
+test intelligence::quality::tests::empty_output_is_not_evaluated ... ok
+test intelligence::quality::tests::grouped_evaluation_combines_exact_and_similar_groups ... ok
+test intelligence::quality::tests::grouped_evaluation_preserves_per_prompt_determinism ... ok
+test intelligence::quality::tests::identical_outputs_are_exact_validated ... ok
+test intelligence::quality::tests::non_deterministic_runs_are_insufficient_evidence ... ok
+test intelligence::quality::tests::similar_output_passes_default_gate ... ok
+test intelligence::quality::tests::strict_gate_rejects_similar_but_different_output ... ok
+test intelligence::quality::tests::token_edit_similarity_handles_length_changes ... ok
+test kv_cache::tests::test_budgeted_growth_commits_new_charge_after_old_storage_is_dropped ... ok
+test kv_cache::tests::test_budgeted_growth_keeps_old_state_when_peak_does_not_fit ... ok
+test kv_cache::tests::test_initial_budget_reservation_precedes_cache_construction ... ok
+test kv_cache::tests::test_kv_cache_append ... ok
+test kv_cache::tests::test_kv_cache_bytes_for_tokens ... ok
+test kv_cache::tests::test_kv_cache_chunked_growth_preserves_data ... ok
+test kv_cache::tests::test_kv_cache_explicit_read_ranges ... ok
+test kv_cache::tests::test_kv_cache_full ... ok
+test kv_cache::tests::test_kv_cache_memory ... ok
+test kv_cache::tests::test_kv_size_and_chunk_arithmetic_rejects_overflow ... ok
+test kv_intel::architecture::tests::budget_search_respects_padding_and_cap ... ok
+test kv_intel::architecture::tests::explicit_kv_dimensions_and_non_kv_state_are_explicit ... ok
+test kv_intel::architecture::tests::extreme_values_do_not_panic ... ok
+test kv_intel::architecture::tests::gqa_is_classified ... ok
+test kv_intel::architecture::tests::invalid_dimensions_are_rejected ... ok
+test kv_intel::architecture::tests::missing_kv_head_metadata_is_treated_as_mha ... ok
+test kv_intel::architecture::tests::mqa_is_classified ... ok
+test kv_intel::architecture::tests::native_padding_is_modelled ... ok
+test kv_intel::architecture::tests::nemochonk_hybrid_layout_variants_fail_closed ... ok
+test kv_intel::architecture::tests::nemochonk_hybrid_state_layout_matches_native_formulas ... ok
+test kv_intel::architecture::tests::nemochonk_hybrid_state_placement_splits_by_offloaded_layers ... ok
+test kv_intel::architecture::tests::per_layer_kv_array_length_mismatch_is_rejected ... ok
+test kv_intel::architecture::tests::per_layer_positive_kv_heads_are_summed_by_layer ... ok
+test kv_intel::architecture::tests::q8_kv_is_about_53_percent_of_f16 ... ok
+test kv_intel::architecture::tests::qwen_sized_estimates_match_native_context_bytes ... ok
+test kv_intel::architecture::tests::unified_context_shares_one_cell_budget ... ok
+test kv_intel::architecture::tests::zero_per_layer_kv_heads_are_rejected_without_scalar_fallback ... ok
+test kv_intel::architecture::tests::zero_sequences_is_rejected ... ok
+test kv_intel::formats::tests::matrix_contains_all_supported_kinds ... ok
+test kv_intel::formats::tests::quantized_v_requires_flash_but_quantized_k_does_not ... ok
+test kv_intel::registry::tests::empty_registry_validates ... ok
+test kv_intel::registry::tests::incomplete_version_two_evidence_is_rejected ... ok
+test kv_intel::registry::tests::legacy_evidence_is_readable_but_never_authorizes ... ok
+test kv_intel::registry::tests::quantized_gate_requires_matching_passing_evidence ... ok
+test kv_intel::registry::tests::regression_and_similarity_policy_block_or_pass ... ok
+test kv_intel::registry::tests::reuse_fraction_and_saved_ttft_are_deterministic ... ok
+test layer::tests::test_layer_grouping ... ok
+test layer::tests::test_persistent_descriptors ... ok
+test layer_cache::tests::test_cache_hit_and_lru_eviction_release_budget ... ok
+test layer_cache::tests::test_eviction_drops_cached_value_and_releases_charge ... ok
+test layer_cache::tests::test_headroom_eviction_and_clear_release_exact_charges ... ok
+test layer_cache::tests::test_oversized_insert_is_skipped_without_accounting_corruption ... ok
+test layer_read::tests::test_adjacent_and_arbitrarily_ordered_tensors_coalesce ... ok
+test layer_read::tests::test_large_gap_and_max_span_remain_separate ... ok
+test layer_read::tests::test_reusable_buffer_requires_multiple_fully_grouped_ranges ... ok
+test layer_read::tests::test_small_gap_is_bounded_overhead_not_logical_data ... ok
+test machine_profile::cpu::platform::tests::cache_size_parser_is_explicit ... ok
+test machine_profile::cpu::platform::tests::cpu_list_parser_handles_ranges_and_single_cpus ... ok
+test machine_profile::cpu::platform::tests::cpuinfo_parser_counts_unique_physical_cores ... ok
+test machine_profile::cpu::platform::tests::cpuinfo_parser_keeps_unknown_fields_unknown ... ok
+test inference_service::tests::r15_operational_and_read_only_preflight_are_explicit_before_runtime ... ok
+test machine_profile::gpu::tests::link_speed_and_generation_parse ... ok
+test inference_service::tests::prefix_cache_is_invalidated_at_session_and_model_epoch_boundaries ... ok
+test machine_profile::gpu::tests::parses_nvidia_csv_row ... ok
+test machine_profile::gpu::tests::tolerates_unavailable_nvidia_fields ... ok
+test machine_profile::gpu::tests::pci_addresses_match_across_formats ... ok
+test machine_profile::memory::platform::tests::cgroup_path_parser_handles_namespaced_paths ... ok
+test machine_profile::memory::platform::tests::meminfo_parser_does_not_invent_values ... ok
+test machine_profile::memory::platform::tests::pressure_parser_uses_basis_points ... ok
+test machine_profile::storage::platform::tests::invalid_benchmark_config_is_rejected ... ok
+test machine_profile::storage::platform::tests::mountinfo_unescapes_spaces ... ok
+test machine_profile::storage::platform::tests::nested_mount_wins_over_root ... ok
+test machine_profile::storage::platform::tests::benchmark_is_bounded_and_labeled ... ok
+test machine_profile::storage::platform::tests::storage_classification_does_not_guess_nvme ... ok
+test machine_profile::storage::platform::tests::root_mount_matches_absolute_paths ... ok
+test machine_profile::storage_devices::tests::partition_naming_matches_common_schemes ... ok
+test machine_profile::storage_devices::tests::rotational_devices_are_never_reported_as_nvme ... ok
+test machine_profile::storage_devices::tests::transport_classification_is_conservative ... ok
+test machine_profile::storage_devices::tests::inventory_is_read_only_and_never_requires_mounts ... ok
+test machine_profile::tests::observed_state_enforces_value_invariant ... ok
+test bounded_generation::tests::logits_single_pass_microbenchmark ... ok
+test inference_service::tests::service_state_and_capabilities_are_explicit ... ok
+test machine_profile::tests::unknown_is_not_zero ... ok
+test memory_hierarchy::tests::gpu_weight_estimate_is_uniform_per_layer_and_capped ... ok
+test inference_service::tests::native_kv_cache_builder_attaches_and_validates_config ... ok
+test inference_service::tests::text_tokenization_and_decoding_require_loaded_state ... ok
+test inference_service::tests::unload_report_separates_service_state_from_process_residue ... ok
+test memory_intel::estimate::tests::estimate_validates ... ok
+test memory_intel::estimate::tests::full_gpu_moves_weights_to_vram ... ok
+test memory_intel::estimate::tests::hybrid_kv_is_split_by_layer_share ... ok
+test memory_intel::estimate::tests::hybrid_splits_weights ... ok
+test memory_intel::estimate::tests::sequences_partition_but_do_not_multiply_total_kv ... ok
+test memory_intel::moe::tests::routing_aggregate_produces_working_set_and_hot_experts ... ok
+test memory_intel::moe::tests::structural_analysis_reports_expert_bytes ... ok
+test memory_intel::plan::tests::budget_rejects_candidate ... ok
+test memory_intel::plan::tests::min_memory_selects_smaller_placement ... ok
+test memory_intel::plan::tests::no_evidence_plan_is_not_a_speed_claim ... ok
+test memory_intel::plan::tests::unsupported_dynamic_operations_are_reported ... ok
+test memory_intel::pressure::tests::high_host_pressure_wins ... ok
+test memory_intel::pressure::tests::missing_values_are_unknown ... ok
+test memory_intel::pressure::tests::normal_pressure ... ok
+test memory_intel::registry::tests::empty_registry_validates ... ok
+test memory_intel::runtime::tests::overlapping_process_total_is_excluded_from_accounted ... ok
+test memory_intel::transfer::tests::transfer_size_is_bounded ... ok
+test memory_ledger::tests::checked_totals_do_not_mix_categories ... ok
+test memory_ledger::tests::checked_totals_reject_overflow ... ok
+test memory_ledger::tests::ledger_keeps_categories_distinct ... ok
+test memory_ledger::tests::missing_measurements_remain_unknown ... ok
+test memory_report::smaps_tests::missing_fields_remain_zero_or_unknown ... ok
+test memory_report::smaps_tests::parses_rollup_fields_in_kib ... ok
+test memory_report::tests::cgroup_attachment_is_the_only_enforcement_claim ... ok
+test memory_report::tests::forgecore_report_does_not_invent_missing_facts ... ok
+test memory_report::tests::forgecore_report_keeps_logical_native_and_rss_separate ... ok
+test memory_report::tests::test_memory_report_keeps_managed_memory_separate ... ok
+test memory_report::tests::test_parse_proc_memory_fields ... ok
+test model::tests::test_qwen35_error_reports_capabilities_without_aliasing ... ok
+test model::tests::test_unsupported_architecture_is_rejected ... ok
+test model_architecture::tests::dense_architecture_is_detected_without_expert_metadata ... ok
+test model_architecture::tests::incomplete_expert_metadata_is_unknown ... ok
+test model_architecture::tests::invalid_per_layer_metadata_is_limited_not_assumed ... ok
+test model_architecture::tests::moe_metadata_is_explicit_and_fraction_is_estimated ... ok
+test model_architecture::tests::nextn_predict_layers_is_preserved_as_optional_metadata ... ok
+test model_architecture::tests::per_layer_kv_and_non_kv_state_metadata_are_represented ... ok
+test model_requirements::tests::exact_and_estimated_requirements_stay_distinct ... ok
+test model_requirements::tests::explicit_kv_dimensions_and_native_padding_match_kv_inspect ... ok
+test model_requirements::tests::kv_cache_type_recomputes_exact_block_accounting ... ok
+test model_requirements::tests::missing_metadata_is_unknown_not_zero ... ok
+test model_requirements::tests::nemochonk_hybrid_state_requirements_are_accounted_from_metadata ... ok
+test model_requirements::tests::overflow_is_reported_as_unknown ... ok
+test model_requirements::tests::per_layer_positive_kv_array_sums_by_layer_and_matches_kv_inspect ... ok
+test model_requirements::tests::requirement_serialization_is_deterministic ... ok
+test model_requirements::tests::zero_per_layer_kv_and_non_kv_state_remain_explicitly_unknown ... ok
+test model_storage::tests::assessment_is_non_destructive ... ok
+test model_storage::tests::copy_is_verified_and_preserves_source ... ok
+test moe_routing::tests::aggregate_measures_overlap_and_lru_hits ... ok
+test moe_routing::tests::expert_byte_ranges_are_contiguous_and_bounded ... ok
+test moe_routing::tests::expert_byte_ranges_reject_noncontiguous_layout ... ok
+test moe_routing::tests::expert_geometry_accepts_trailing_singleton_and_rejects_noncontiguous_axis ... ok
+test moe_routing::tests::expert_layout_reports_unsupported_layout_without_fabricating_sizes ... ok
+test moe_routing::tests::expert_policy_handles_empty_trace ... ok
+test moe_routing::tests::expert_policy_ranks_hot_experts_and_stays_non_executable ... ok
+test moe_routing::tests::incomplete_and_invalid_observations_do_not_enter_simulation ... ok
+test moe_routing::tests::layout_separates_expert_kinds_and_sizes ... ok
+test multi_gpu::tests::fewer_than_two_gpus_has_no_plan ... ok
+test multi_gpu::tests::layer_split_is_proportional_and_valid ... ok
+test multi_gpu::tests::malformed_weights_fall_back_to_capacity_with_warning ... ok
+test multi_gpu::tests::measured_weights_drive_layer_share_not_free_vram ... ok
+test multi_gpu::tests::oversized_model_leaves_layers_on_cpu ... ok
+test multi_gpu::tests::split_normalization_sums_to_one ... ok
+test multi_gpu::tests::unweighted_plan_is_capacity_only ... ok
+test multi_gpu::tests::zero_free_memory_is_infeasible_not_zero_bytes_success ... ok
+test n3_campaign::tests::campaign_plan_validation_enforces_bounds_and_comparisons ... ok
+test n3_experiment::tests::authorization_validation_enforces_exact_target_schema_and_bounds ... ok
+test n3_experiment::tests::finite_summary_and_logits_checksum_are_deterministic ... ok
+test n3_experiment::tests::request_validation_enforces_mode_specific_prompt_and_token_budget ... ok
+test n3_experiment::tests::resource_guard_allows_unobserved_and_boundary_values ... ok
+test n3_experiment::tests::resource_guard_rejects_low_available_and_anonymous_growth ... ok
+test native_kv_state::tests::capacity_eviction_lru_protects_leases_and_reject_policy_refuses ... ok
+test native_kv_state::tests::concurrent_lookup_store_and_release_are_thread_safe ... ok
+test native_kv_state::tests::config_validation_rejects_invalid_bounds ... ok
+test native_kv_state::tests::dropping_reservation_and_size_mismatch_roll_back_budget ... ok
+test native_kv_state::tests::lenient_fit_test_config_can_be_constructed ... ok
+test native_kv_state::tests::min_prefix_and_max_snapshot_are_enforced ... ok
+test native_kv_state::tests::reserve_commit_charges_shared_budget_and_lookup_restores_longest_prefix ... ok
+test native_kv_state::tests::shared_budget_pressure_from_other_tier_rejects_or_evicts_unreferenced ... ok
+test observation_contract::tests::account_rejects_unknown_promoted_to_nonresident ... ok
+test observation_contract::tests::account_separates_budget_skip_and_unsampled ... ok
+test observation_contract::tests::contract_rejects_unknown_schema_and_inexact_accounting ... ok
+test observation_contract::tests::contract_round_trips_and_validates ... ok
+test observation_contract::tests::disabled_contract_reports_no_page_observation ... ok
+test observation_contract::tests::status_mapping_keeps_unknown_explicit ... ok
+test onboarding::adapter::tests::text_generation_gets_an_executable_adapter ... ok
+test onboarding::adapter::tests::unknown_model_abstains ... ok
+test onboarding::adapter::tests::unsupported_runtime_is_not_a_failure ... ok
+test onboarding::adapter::tests::workload_levels_are_bounded ... ok
+test onboarding::hardware::tests::dynamic_availability_always_needs_refresh ... ok
+test onboarding::hardware::tests::missing_values_are_not_invented ... ok
+test onboarding::hardware::tests::stale_software_is_reported ... ok
+test onboarding::lifecycle::tests::schema_marker_is_stable ... ok
+test onboarding::lifecycle::tests::unsupported_calibration_does_not_create_a_record ... ok
+test onboarding::model::tests::bert_with_pooling_is_embedding ... ok
+test onboarding::model::tests::fingerprint_is_present_for_local_model ... ok
+test machine_profile::gpu::tests::inventory_entries_validate ... ok
+test onboarding::model::tests::idol_is_image_generation_not_text ... ok
+test onboarding::model::tests::missing_shard_marks_identity_incomplete ... ok
+test onboarding::model::tests::modifying_the_artifact_changes_the_fast_fingerprint ... ok
+test onboarding::model::tests::multi_shard_fingerprint_includes_every_shard ... ok
+test onboarding::model::tests::qwen_is_text_generation ... ok
+test onboarding::model::tests::unknown_architecture_stays_unknown ... ok
+test onboarding::policy::tests::budget_is_bounded ... ok
+test onboarding::registry::tests::empty_registry_is_explicit ... ok
+test onboarding::model::tests::whisper_is_speech_recognition ... ok
+test ops::tests::runtime_attention_adapter_uses_reference_gqa_mapping ... ok
+test ops::tests::runtime_rope_adapter_preserves_reference_identity_at_position_zero ... ok
+test optimization_loop::tests::report_requires_measurements_or_failures ... ok
+test orchestration::tests::test_calibration_binding_mismatch_is_not_silently_reused ... ok
+test orchestration::tests::test_compiler_rejection_is_preserved ... ok
+test orchestration::tests::test_compiler_unsupported_gpu_rejection_is_preserved ... ok
+test orchestration::tests::test_legacy_inference_construction_remains_available ... ok
+test orchestration::tests::test_model_inspection_failure_is_preserved ... ok
+test inference_service::tests::n3_activation_is_explicit_target_scoped_and_scoped_by_request ... ok
+test orchestration::tests::test_orchestration_request_is_minimal_and_calibration_is_optional ... ok
+test orchestration::tests::test_non_measured_calibration_observations_do_not_block_or_influence_runtime ... ok
+test orchestration::tests::test_planner_rejection_is_preserved ... ok
+test orchestration::tests::test_plan_activation_compiles_before_transferring_runtime_source ... ok
+test orchestration::tests::test_planning_only_analysis_exposes_real_profiles_without_runtime_state ... ok
+test orchestration::tests::test_required_unsupported_gpu_is_not_downgraded ... ok
+test orchestration::tests::test_runtime_construction_failure_is_preserved ... ok
+test orchestration::tests::test_static_planning_failure_is_preserved ... ok
+test orchestration::tests::test_storage_discovery_failure_is_preserved ... ok
+test orchestration::tests::test_successful_orchestration_without_calibration_materializes_plan_decisions ... ok
+test page_residency::correlation_tests::classification_does_not_claim_already_resident_or_unknown_as_benefit ... ok
+test page_residency::observation_tests::general_sampling_uses_only_remaining_budget ... ok
+test page_residency::observation_tests::maps_header_parsing_handles_offsets_and_deleted_paths ... ok
+test orchestration::tests::test_successful_orchestration_uses_matching_calibration ... ok
+test page_residency::observation_tests::mincore_is_bounded_and_does_not_invent_unknown_zeroes ... ok
+test page_residency::observation_tests::overlap_does_not_consume_page_budget_twice ... ok
+test memory_hierarchy::tests::hierarchy_is_explicit_and_non_double_counting ... ok
+test page_residency::observation_tests::selected_name_without_a_range_is_not_observed ... ok
+test page_residency::observation_tests::selected_resource_larger_than_budget_is_partial_not_complete ... ok
+test page_residency::observation_tests::targeted_resources_are_sampled_before_general_ranges ... ok
+test page_residency::observation_tests::zero_budget_and_missing_mappings_are_unknown ... ok
+test page_residency::tests::ignores_non_file_mapping_headers ... ok
+test page_residency::tests::absent_file_reports_zero_mappings ... ok
+test page_residency::tests::keeps_spaces_in_mapping_paths ... ok
+test page_residency::tests::multiple_targets_are_aggregated_separately_from_anonymous_mappings ... ok
+test page_residency::tests::sums_only_matching_file_mappings ... ok
+test page_residency::observation_tests::zero_or_reversed_ranges_are_unknown_not_resident ... ok
+test paged_kv::tests::allocation_failure_rolls_back_budget_without_partial_state ... ok
+test paged_kv::tests::block_table_maps_positions_and_grows_with_usage ... ok
+test paged_kv::tests::config_validation_and_layout_arithmetic ... ok
+test memory_hierarchy::tests::placement_does_not_confirm_unobserved_backend_memory ... ok
+test paged_kv::tests::f16_and_bf16_storage_roundtrip_approximately ... ok
+test paged_kv::tests::eviction_policy_reclaims_only_unreferenced_prefixes_and_reject_refuses ... ok
+test paged_kv::tests::free_block_reuse_and_trim_release_accounting ... ok
+test paged_kv::tests::fork_clone_and_eviction_policy_protect_active_sequences ... ok
+test paged_kv::tests::invalid_inputs_and_duplicate_release_are_rejected_without_drift ... ok
+test paged_kv::tests::incremental_append_and_range_retrieval_preserve_data ... ok
+test paged_kv::tests::partial_write_failure_leaves_committed_history_unchanged ... ok
+test paged_kv::tests::shared_prefix_fork_copy_on_write_and_retention_are_safe ... ok
+test paged_kv::tests::truncate_partial_release_and_cancel_sequence_release_blocks ... ok
+test paged_kv::tests::budget_exhaustion_with_active_async_streaming_workers_is_observable ... ok
+test paged_kv::tests::concurrent_sequences_allocate_release_and_read_thread_safely ... ok
+test performance::tests::latency_distribution_uses_nearest_rank_and_preserves_absence ... ok
+test performance::tests::latency_summary_tracks_mean_extremes_and_merge ... ok
+test performance::tests::observation_profile_and_summaries_round_trip_serde ... ok
+test paged_kv_bench::tests::memory_pressure_scenario_requires_model_and_works_with_synthetic_gguf ... ok
+test performance::tests::timing_breakdown_reports_observation_share_and_merges ... ok
+test persistent::tests::test_persistent_policy_uses_resident_bytes_and_is_overflow_safe ... ok
+test persistent::tests::test_persistent_streamed_output_budget_too_small ... ok
+test persistent::tests::test_persistent_streamed_output_chunked ... ok
+test persistent::tests::test_persistent_streaming_embedding ... ok
+test plan::tests::test_execution_preflight_flags_too_small_layer_lower_bound ... ok
+test plan::tests::test_plan_exceeds ... ok
+test plan::tests::test_execution_preflight_matches_runtime_layer_accounting ... ok
+test plan::tests::test_plan_fits ... ok
+test plan::tests::test_planner_reports_maximum_complete_layer_capacity ... ok
+test plan_compiler::tests::test_cache_capacity_above_static_limit_is_rejected ... ok
+test plan_compiler::tests::test_cache_settings_are_preserved_exactly ... ok
+test plan_compiler::tests::test_excessive_thread_count_is_rejected ... ok
+test plan_compiler::tests::test_grouped_buffer_reuse_requires_current_capability ... ok
+test plan_compiler::tests::test_grouped_buffer_setting_is_preserved_exactly ... ok
+test plan_compiler::tests::test_inconsistent_cache_state_is_rejected ... ok
+test plan_compiler::tests::test_internally_inconsistent_plan_is_rejected ... ok
+test plan_compiler::tests::test_ram_budget_above_available_limit_is_rejected ... ok
+test plan_compiler::tests::test_read_coalescing_requires_current_capability ... ok
+test plan_compiler::tests::test_unsupported_gpu_execution_is_rejected ... ok
+test plan_compiler::tests::test_read_coalescing_setting_is_preserved_exactly ... ok
+test plan_compiler::tests::test_valid_plan_compiles_without_changing_values ... ok
+test plan_compiler::tests::test_zero_thread_count_is_rejected ... ok
+test plan_compiler::tests::test_zero_ram_budget_is_rejected ... ok
+test plan_persistence::tests::test_changed_storage_is_valid_only_when_required_capabilities_remain ... ok
+test plan_persistence::tests::test_gpu_execution_requirement_is_loadable_but_incompatible ... ok
+test plan_persistence::tests::test_cross_machine_load_revalidates_concrete_thread_requirements ... ok
+test paged_kv_bench::tests::concurrent_benchmark_passes_and_prefix_cow_records_copy_on_write ... ok
+test paged_kv_bench::tests::scenario_parsing_and_basic_synthetic_benchmarks_pass ... ok
+test plan_persistence::tests::test_invalid_enum_and_state_combinations_are_rejected ... ok
+test plan_persistence::tests::test_malformed_truncated_and_trailing_input_are_rejected ... ok
+test plan_persistence::tests::test_hard_compiler_invariant_failure_is_incompatible ... ok
+test plan_persistence::tests::test_missing_required_identity_is_rejected ... ok
+test plan_persistence::tests::test_matching_calibration_is_valid_and_stale_calibration_recommends_refresh ... ok
+test plan_persistence::tests::test_model_fingerprint_mismatch_is_incompatible ... ok
+test plan_persistence::tests::test_missing_calibration_recommends_refresh_when_execution_remains_valid ... ok
+test plan_persistence::tests::test_persistence_excludes_paths_payloads_and_runtime_state ... ok
+test plan_persistence::tests::test_same_model_machine_and_storage_are_valid ... ok
+test plan_persistence::tests::test_unsupported_persistence_schema_is_rejected ... ok
+test plan_persistence::tests::test_unsupported_execution_schema_or_ruleset_is_incompatible ... ok
+test plan_persistence::tests::test_valid_plan_round_trip_preserves_relevant_contract ... ok
+test machine_profile::tests::backend_inventory_is_explicit_about_registration_and_gpu_state ... ok
+test plan_persistence::tests::test_serialized_output_and_file_round_trip_are_deterministic ... ok
+test planner::tests::test_deterministic_strategy_and_execution_plan_construction ... ok
+test planner::tests::test_advanced_overrides_preserve_explicit_user_constraints ... ok
+test planner::tests::test_calibration_observations_are_measured_facts_not_capabilities ... ok
+test planner::tests::test_discovered_profile_capabilities_are_independent_from_calibration ... ok
+test planner::tests::test_feasibility_rejects_budget_above_available_ram ... ok
+test planner::tests::test_machine_availability_distinguishes_detected_supported_and_usable ... ok
+test planner::tests::test_non_advanced_profile_rejects_advanced_override ... ok
+test planner::tests::test_observation_aggregation_and_quality_are_mathematical ... ok
+test planner::tests::test_plan_compatibility_states_are_explicit ... ok
+test planner::tests::test_feasibility_rejects_unusable_storage ... ok
+test planner::tests::test_feasibility_rejects_required_gpu_and_non_executable_model ... ok
+test planner::tests::test_maximum_performance_respects_explicit_resource_limits ... ok
+test planner::tests::test_preset_policies_are_explicit_and_bounded ... ok
+test planner::tests::test_qwen35_profile_remains_inspect_plan_only ... ok
+test planner::tests::test_planner_output_compiles_to_concrete_runtime_config ... ok
+test planner::tests::test_profile_construction_and_model_distribution_are_deterministic ... ok
+test planner::tests::test_storage_file_size_must_match_model_profile ... ok
+test planner::tests::test_unknown_discovery_facts_do_not_create_false_capabilities ... ok
+test prediction::tests::config_validation_rejects_invalid_bounds ... ok
+test prediction::tests::detailed_evaluation_counters_do_not_double_count_hits ... ok
+test planner::tests::test_unsupported_tensor_format_is_inspect_plan_only ... ok
+test prediction::tests::prediction_is_deterministic_and_profile_bound ... ok
+test prediction::tests::stale_or_disabled_profile_produces_no_prediction ... ok
+test prediction_planner::tests::admission_rejection_disables_staging ... ok
+test prediction_planner::tests::budget_and_confidence_are_enforced ... ok
+test prediction_planner::tests::overlapping_pages_are_staged_once ... ok
+test prediction_planner::tests::policy_does_not_authorize_release ... ok
+test prediction_planner::tests::evaluation_separates_prediction_hits_from_prefetch_usefulness ... ok
+test prediction_planner::tests::staging_execution_counts_requested_and_accepted ... ok
+test prediction::tests::history_feedback_requires_stable_identity ... ok
+test prediction::tests::history_rejects_identity_and_schema_mismatch ... ok
+test prediction_sim::tests::already_resident_prefetch_is_redundant ... ok
+test prediction_sim::tests::cache_condition_and_before_access_availability_are_explicit ... ok
+test prediction_sim::tests::general_observation_does_not_claim_targeted_coverage ... ok
+test prediction_sim::tests::all_strategies_are_deterministic ... ok
+test prediction_sim::tests::late_prefetch_does_not_help ... ok
+test prediction_sim::tests::no_effect_staging_is_ineffective ... ok
+test prediction_sim::tests::observation_overhead_can_exceed_benefit ... ok
+test prediction_sim::tests::staging_can_be_rejected_by_budget ... ok
+test prediction_sim::tests::overlapping_duplicate_is_staged_once_and_budget_is_respected ... ok
+test prediction_sim::tests::targeted_observation_respects_budget_and_reports_partial_coverage ... ok
+test prediction_sim::tests::unknown_residency_is_not_counted_as_a_benefit ... ok
+test prediction_sim::tests::useful_prefetch_beats_reactive_but_prediction_precision_is_not_benefit ... ok
+test prediction_sim::tests::wrong_prediction_wastes_staging ... ok
+test profile::tests::test_profiler_disabled_is_noop_and_enabled_counts ... ok
+test profiling::tests::dense_profile_has_parameters_and_quant_mix ... ok
+test profiling::tests::moe_profile_reports_expert_structure ... ok
+test profiling::tests::identity_requires_exact_model_and_hardware ... ok
+test profiling::tests::legacy_store_without_onboarding_fields_loads ... ok
+test machine_profile::tests::profile_round_trips_and_redacts_paths ... ok
+test profiling::tests::oversized_model_recommends_staging_and_requested_draft_length ... ok
+test residency::tests::test_cache_state_is_current_and_peak_not_cumulative ... ok
+test residency::tests::test_residency_tracking ... ok
+test residency_engine::tests::admission_distinguishes_soft_and_hard_limits ... ok
+test profiling::tests::recommendation_does_not_stage_when_model_fits ... ok
+test residency_engine::tests::anonymous_resources_are_lifetime_unsupported ... ok
+test residency_engine::tests::conservative_policy_skips_partially_shared_resources ... ok
+test residency_engine::tests::invalid_mapping_range_is_rejected ... ok
+test residency_engine::tests::duplicate_names_remain_distinct_by_native_index ... ok
+test residency_engine::tests::inventory_classifies_and_aligns_resources ... ok
+test residency_engine::tests::lifecycle_rejects_release_while_executing ... ok
+test residency_engine::tests::manager_applies_only_selected_indices ... ok
+test residency_engine::tests::memory_bound_requires_a_target ... ok
+test residency_engine::tests::manager_rejects_profile_from_another_model ... ok
+test residency_engine::tests::native_binding_rejects_unknown_contract_and_stale_instance ... ok
+test residency_engine::tests::native_guard_requires_quiescence_and_matching_contract ... ok
+test residency_engine::tests::native_rejection_is_recorded_as_partial_failure ... ok
+test residency_engine::tests::observe_mode_never_applies ... ok
+test residency_engine::tests::planner_is_deterministic_and_excludes_required_and_anonymous ... ok
+test residency_engine::tests::planner_excludes_pinned_resources ... ok
+test residency_engine::tests::planner_respects_safety_reserve_and_noop_budget ... ok
+test residency_engine::tests::planner_retains_attempted_resources ... ok
+test residency_engine::tests::refresh_invalidates_old_attempts_and_plans ... ok
+test residency_engine::tests::shared_page_accounting_is_conservative ... ok
+test residency_engine::tests::reuse_aware_policy_retains_recently_used_resource_when_budget_is_tight ... ok
+test residency_engine::tests::staging_deduplicates_overlapping_page_ranges ... ok
+test residency_engine::tests::staging_respects_zero_and_exact_budgets ... ok
+test residency_plan::tests::measured_bandwidth_wins_over_tier_default ... ok
+test residency_engine::tests::two_managers_apply_their_own_indices ... ok
+test residency_plan::tests::missing_bandwidth_stays_unknown ... ok
+test residency_plan::tests::plan_requires_the_current_schema ... ok
+test residency_plan::tests::tier_defaults_are_conservative_and_ordered ... ok
+test profiling::tests::profile_store_roundtrips_through_json ... ok
+test residency_plan::tests::usb_rotational_is_not_planned_as_internal_sata ... ok
+test residency_prediction::tests::predicts_repeated_selection ... ok
+test residency_prediction::tests::predicts_alternating_selections ... ok
+test residency_prediction::tests::unknown_without_pattern ... ok
+test residency_prediction::tests::predicts_constant_delta_window ... ok
+test resource_lifetime::tests::graph_completion_alone_cannot_release ... ok
+test resource_lifetime::tests::invalidation_is_explicit ... ok
+test resource_lifetime::tests::release_failure_is_terminal_and_explicit ... ok
+test runtime_calibration::tests::comparison_marks_incomparable_values_invalid ... ok
+test runtime_calibration::tests::zero_prediction_does_not_emit_relative_percentage ... ok
+test runtime_config::tests::test_runtime_config_construction_preserves_explicit_values ... ok
+test runtime_config::tests::test_runtime_config_preserves_independent_io_permissions ... ok
+test runtime_config::tests::test_runtime_config_rejects_inconsistent_cache_state ... ok
+test runtime_config::tests::test_runtime_config_rejects_zero_execution_limits ... ok
+test runtime_config::tests::test_runtime_config_current_defaults_match_legacy_policies ... ok
+test runtime_intel::adaptation::mutability_tests::live_transition_is_rejected_without_protocol ... ok
+test runtime_intel::adaptation::tests::applies_and_reads_back_a_feasible_bundle ... ok
+test runtime_intel::adaptation::tests::injected_failure_rolls_back_and_verifies_baseline ... ok
+test prediction_sim::tests::standard_scenarios_are_deterministic_and_budget_safe ... ok
+test runtime_intel::adaptation::tests::rejects_joint_conflict_before_mutation ... ok
+test runtime_intel::adaptation::tests::unobservable_parameter_is_rejected_before_apply ... ok
+test runtime_intel::candidate_gen::tests::generates_bounded_candidates_and_skips_failed_memory ... ok
+test runtime_intel::candidate_gen::tests::insufficient_samples_abstains ... ok
+test runtime_intel::capability_model::tests::abort_is_unsupported_not_merely_unknown ... ok
+test runtime_intel::capability_model::tests::registry_distinguishes_legacy_layer_move_from_forgecore ... ok
+test runtime_intel::capability_model::tests::validated_contract_requires_direct_evidence ... ok
+test runtime_intel::continuous::tests::adaptive_prefill_budget_stays_bounded_and_explainable ... ok
+test runtime_intel::capability_model::tests::unknown_capability_is_not_executable ... ok
+test runtime_intel::adaptation::tests::durable_operation_records_reconstruct_in_registry ... ok
+test machine_profile::tests::real_linux_profile_is_bounded_and_explicit ... ok
+test runtime_intel::continuous::tests::cancellation_releases_sequence_and_reservation ... ok
+test runtime_intel::continuous::tests::admission_contention_never_exceeds_the_hard_budget ... ok
+test runtime_intel::continuous::tests::arrival_during_decode_is_admitted_at_a_boundary ... ok
+test runtime_intel::continuous::tests::cost_normalized_prefill_budget_respects_stage_ratio ... ok
+test runtime_intel::continuous::tests::drain_boundary_pauses_admission_and_finishes_active_work ... ok
+test runtime_intel::continuous::tests::duplicate_request_ids_are_rejected_before_execution ... ok
+test runtime_intel::continuous::tests::duration_target_not_reached_is_a_failed_session_not_false_completion ... ok
+test runtime_intel::continuous::tests::mixed_completion_removes_only_finished_requests ... ok
+test runtime_intel::continuous::tests::fair_prefill_sharing_prevents_a_long_prompt_from_starving_a_short_one ... ok
+test runtime_intel::adaptation::tests::pending_adaptation_round_trips_baseline_context_for_recovery ... ok
+test runtime_intel::continuous::tests::release_sequence_failure_is_tracked_and_not_reported_reconciled ... ok
+test runtime_intel::continuous::tests::native_step_failure_releases_every_active_request ... ok
+test runtime_intel::continuous::tests::robust_stage_stats_ignore_single_outlier ... ok
+test runtime_intel::continuous::tests::request_outcomes_record_configuration_identity ... ok
+test runtime_intel::continuous::tests::stage_calibration_abstention_and_drift_are_explicit ... ok
+test runtime_intel::continuous::tests::continuous_generation_rejects_non_finite_logits_before_sampling ... ok
+test runtime_intel::continuous::tests::stage_calibration_reports_coverage_and_error ... ok
+test runtime_intel::continuous::tests::stage_cost_and_deadline_states_are_observable ... ok
+test runtime_intel::continuous::tests::weighted_decode_service_prefers_higher_weight_without_starvation ... ok
+test runtime_intel::continuous::tests::weighted_prefill_allocates_more_budget_to_higher_weight ... ok
+test memory_hierarchy::tests::storage_shortfall_is_infeasible ... ok
+test runtime_intel::continuous::tests::weighted_decode_share_is_proportional_and_starvation_free ... ok
+test runtime_intel::controller::tests::observation_requires_value_and_identity ... ok
+test runtime_intel::controller::tests::reconciliation_mismatch_is_not_reconciled ... ok
+test runtime_intel::controller::tests::engine_failure_after_reservation_releases_the_reservation ... ok
+test runtime_intel::controller::tests::request_rejects_already_executed_shadow_plan ... ok
+test runtime_intel::controller::tests::policy_denying_execution_class_rejects_without_native_access ... ok
+test runtime_intel::controller::tests::request_rejects_more_permissive_policy ... ok
+test host_staging::parallel_read_tests::parallel_read_group_short_read_is_reported_as_error ... ok
+test runtime_intel::controller::tests::terminal_transitions_are_immutable ... ok
+test runtime_intel::events::tests::arrival_without_admission_capacity_abstains ... ok
+test runtime_intel::events::tests::equivalent_events_coalesce_within_the_interval ... ok
+test runtime_intel::events::tests::event_queue_is_bounded_and_drops_oldest ... ok
+test runtime_intel::events::tests::memory_pressure_rejects_expansion ... ok
+test runtime_intel::events::tests::high_priority_events_survive_queue_saturation ... ok
+test runtime_intel::events::tests::unsafe_event_abstains_without_mutating_committed_state ... ok
+test runtime_intel::feedback::tests::abstains_without_evidence_and_respects_cooldown ... ok
+test runtime_intel::feedback::tests::promotes_bounded_improvement_without_regression ... ok
+test runtime_intel::controller::tests::request_rejects_non_legacy_workload ... ok
+test runtime_intel::feedback::tests::rejects_quality_latency_and_failure_regressions ... ok
+test runtime_intel::io::tests::oversized_without_streaming_is_not_called_controlled ... ok
+test runtime_intel::io::tests::pipeline_plan_is_bounded ... ok
+test runtime_intel::io::tests::read_pipeline_rejects_invalid_configuration ... ok
+test runtime_intel::io::tests::read_pipeline_rejects_offset_beyond_file ... ok
+test runtime_intel::io::tests::resident_and_hybrid_selection ... ok
+test runtime_intel::operations::tests::duplicate_sequence_does_not_advance_state ... ok
+test runtime_intel::controller::tests::request_rejects_workload_mismatch ... ok
+test runtime_intel::controller::tests::non_terminal_run_can_request_recovery ... ok
+test runtime_intel::operations::tests::registry_reconstructs_lifecycle_and_rejects_terminal_rewrites ... ok
+test runtime_intel::controller::tests::request_requires_confirmation ... ok
+test runtime_intel::io::tests::read_pipeline_reads_bounded_bytes ... ok
+test runtime_intel::optimization::tests::candidate_generation_is_bounded_and_multi_dimensional ... ok
+test runtime_intel::operations::tests::registry_rejects_unproposed_and_illegal_transitions ... ok
+test runtime_intel::optimization::tests::compatibility_family_requires_evidence_and_conservative_ratio ... ok
+test runtime_intel::optimization::tests::compatibility_exact_scope_always_transfers ... ok
+test runtime_intel::optimization::tests::compatibility_rejects_materially_different_workloads ... ok
+test runtime_intel::optimization::tests::continuous_identity_changes_context_key_without_new_identity_type ... ok
+test runtime_intel::optimization::tests::gep_rejects_an_infeasible_or_low_confidence_promotion ... ok
+test runtime_intel::optimization::tests::gep_records_parameter_conflicts_and_rollback_boundary ... ok
+test runtime_intel::optimization::tests::gep_selects_a_feasible_optimization_proposal_without_applying_it ... ok
+test runtime_intel::optimization::tests::insufficient_trials_abstain ... ok
+test runtime_intel::optimization::tests::interaction_is_detected_from_component_effects ... ok
+test runtime_intel::optimization::tests::latency_regression_is_rejected ... ok
+test runtime_intel::optimization::tests::missing_evidence_abstains_and_comparison_preserves_abstention ... ok
+test runtime_intel::optimization::tests::no_improvement_is_rejected ... ok
+test runtime_intel::optimization::tests::objectives_expose_hard_constraints_and_tradeoffs ... ok
+test runtime_intel::optimization::tests::prediction_correction_requires_evidence_and_is_bounded ... ok
+test runtime_intel::optimization::tests::prediction_validation_is_chronological_and_correction_helps ... ok
+test runtime_intel::optimization::tests::promotion_cooldown_is_enforced ... ok
+test runtime_intel::optimization::tests::quality_regression_is_rejected_even_if_faster ... ok
+test runtime_intel::optimization::tests::recovery_policy_requires_evidence_and_confirmation ... ok
+test runtime_intel::optimization::tests::registry_records_promotion_and_bounds_history ... ok
+test runtime_intel::optimization::tests::regression_signal_is_recorded_for_a_worse_candidate ... ok
+test runtime_intel::optimization::tests::rejected_candidate_is_suppressed_until_new_evidence ... ok
+test runtime_intel::optimization::tests::repeatable_improvement_is_promoted ... ok
+test runtime_intel::optimization::tests::versioned_promotion_and_rollback_restore_the_parent ... ok
+test runtime_intel::proposal::tests::derived_policy_cannot_expand_permissions ... ok
+test runtime_intel::proposal::tests::proposal_rejects_duplicate_actions ... ok
+test runtime_intel::proposal::tests::requirements_flatten_actions ... ok
+test runtime_intel::registry::tests::bounded_records_drop_oldest ... ok
+test runtime_intel::registry::tests::empty_registry_validates ... ok
+test runtime_intel::residency::tests::active_and_kv_resources_are_not_evicted ... ok
+test runtime_intel::residency::tests::capabilities_distinguish_static_and_dynamic ... ok
+test runtime_intel::residency::tests::infeasible_host_projection_is_reported ... ok
+test runtime_intel::residency::tests::max_feasibility_evicts_to_fit_capacity_without_pressure ... ok
+test runtime_intel::residency::tests::min_memory_objective_does_not_prefetch ... ok
+test runtime_intel::optimization::tests::optimization_domain_round_trips_through_the_profile_store ... ok
+test runtime_intel::residency::tests::moe_advice_is_explicitly_non_executable_at_the_pin ... ok
+test runtime_intel::residency::tests::prefetch_uses_measured_rate_when_available ... ok
+test runtime_intel::residency::tests::pressure_evicts_inactive_reconstructable_resources ... ok
+test runtime_intel::residency::tests::transition_failure_and_cancellation_are_recorded ... ok
+test runtime_intel::residency::tests::transition_ledger_rejects_active_and_duplicate_transitions ... ok
+test runtime_intel::residency::tests::transition_ledger_rejects_nonresident_resource ... ok
+test runtime_intel::residency::tests::transition_ledger_rejects_unsupported_dynamic_movement ... ok
+test runtime_intel::resource_model::tests::capacity_check_is_per_domain ... ok
+test runtime_intel::resource_model::tests::exclusive_duplicate_is_a_conflict ... ok
+test runtime_intel::resource_model::tests::real_reservations_request_release_and_expire ... ok
+test runtime_intel::resource_model::tests::shadow_and_real_reservations_are_distinct_types ... ok
+test runtime_intel::resource_model::tests::shared_resource_is_counted_once ... ok
+test runtime_intel::resource_model::tests::shared_resource_uses_the_largest_claim_once ... ok
+test runtime_intel::resource_model::tests::unknown_bytes_do_not_become_zero ... ok
+test runtime_intel::scheduler::tests::admission_overflow_is_rejected ... ok
+test runtime_intel::scheduler::tests::admission_checks_host_and_vram_independently ... ok
+test runtime_intel::scheduler::tests::aging_prevents_priority_starvation ... ok
+test runtime_intel::scheduler::tests::cancellation_after_selection_releases_reservation ... ok
+test runtime_intel::scheduler::tests::batch_completion_isolates_partial_failure ... ok
+test runtime_intel::scheduler::tests::cancellation_is_refused_after_native_execution_starts ... ok
+test runtime_intel::scheduler::tests::deadline_policy_orders_earliest_deadline_first ... ok
+test runtime_intel::scheduler::tests::expiration_and_cancellation_are_isolated ... ok
+test runtime_intel::scheduler::tests::duplicate_completion_does_not_overwrite_terminal_state ... ok
+test runtime_intel::scheduler::tests::fifo_and_priority_order_are_deterministic ... ok
+test runtime_intel::scheduler::tests::fair_share_alternates_priority_classes ... ok
+test runtime_intel::scheduler::tests::oversized_prompt_fails_explicitly_instead_of_blocking_queue ... ok
+test runtime_intel::scheduler::tests::invalid_request_does_not_block_valid_requests ... ok
+test runtime_intel::scheduler::tests::rejected_requests_are_visible_without_admission ... ok
+test runtime_intel::scheduler::tests::queue_is_bounded ... ok
+test runtime_intel::scheduler::tests::state_machine_rejects_invalid_transitions ... ok
+test runtime_intel::scheduler::tests::throughput_and_latency_order_short_work_first ... ok
+test runtime_intel::session_transition::tests::migration_and_resource_overlap_are_rejected ... ok
+test runtime_intel::session_transition::tests::no_active_requests_adopts_new_session ... ok
+test runtime_intel::shadow_planner::tests::bounds_are_explicit ... ok
+test runtime_intel::session_transition::tests::active_requests_drain_without_migration ... ok
+test runtime_intel::shadow_planner::tests::custom_exclusive_conflict_is_detected ... ok
+test runtime_intel::operations::tests::corrupt_snapshot_checksum_is_explicit ... ok
+test runtime_intel::shadow_planner::tests::infeasible_budget_is_rejected ... ok
+test optimization_loop::tests::invalid_configuration_does_not_invent_measurements ... ok
+test runtime_intel::streaming::tests::access_mechanisms_distinguish_controlled_and_os_paths ... ok
+test runtime_intel::shadow_planner::tests::shadow_plan_never_claims_execution ... ok
+test runtime_intel::streaming::tests::legacy_plan_is_feasible_when_layer_fits ... ok
+test runtime_intel::streaming::tests::legacy_plan_is_infeasible_when_one_layer_does_not_fit ... ok
+test runtime_intel::streaming::tests::movement_matrix_marks_dynamic_weights_unsupported ... ok
+test runtime_intel::streaming::tests::movement_matrix_scope_prevents_cross_backend_misreading ... ok
+test runtime_intel::streaming::tests::out_of_core_evidence_requires_exceeded_budget ... ok
+test runtime_intel::operations::tests::snapshot_round_trips_and_replays_journal_tail ... ok
+test runtime_intel::shadow_planner::tests::strict_unknown_quality_abstains ... ok
+test runtime_intel::shadow_planner::tests::plan_is_deterministic ... ok
+test runtime_intel::streaming::tests::overlap_rejects_invalid_configuration ... ok
+test runtime_intel::streaming::tests::overlap_report_rejects_unbounded_buffers ... ok
+test runtime_intel::operations::tests::newest_registry_generation_corruption_falls_back_to_previous ... ok
+test runtime_intel::streaming::tests::serial_and_pipelined_overlap_read_the_same_bytes ... ok
+test runtime_intel::streaming::tests::overlap_injected_failure_is_reported ... ok
+test runtime_intel::streaming::tests::streaming_plan_rejects_inconsistent_components ... ok
+test runtime_intel::streaming::tests::overlap_consumer_failure_terminates_both_modes ... ok
+test runtime_intel::supervisor::tests::compaction_drops_only_snapshot_safe_records ... ok
+test runtime_intel::streaming::tests::overlap_cancellation_stops_without_error ... ok
+test runtime_intel::streaming::tests::pipelined_overlap_reuses_recycled_buffers ... ok
+test runtime_intel::supervisor::tests::corrupt_manifest_is_an_explicit_error ... ok
+test runtime_intel::supervisor::tests::journal_diagnostics_distinguish_duplicates_gaps_and_out_of_order ... ok
+test runtime_intel::supervisor::tests::journal_reports_and_repairs_torn_trailing_fragments ... ok
+test runtime_intel::supervisor::tests::journal_round_trips_and_detects_checksum_corruption ... ok
+test runtime_calibration::tests::calibration_round_trips_and_validates ... ok
+test runtime_calibration::tests::unchecked_evidence_is_not_applicable ... ok
+test runtime_intel::supervisor::tests::graceful_shutdown_is_distinguishable_from_interruption ... ok
+test runtime_intel::supervisor::tests::interrupted_supervisor_requires_recovery_and_does_not_replay ... ok
+test runtime_intel::supervisor::tests::failed_workload_does_not_corrupt_siblings ... ok
+test runtime_intel::supervisor::tests::recovery_authorization_abandons_and_requires_intervention ... ok
+test runtime_intel::supervisor::tests::graceful_shutdown_drains_admitted_workload_with_executor ... ok
+test runtime_intel::supervisor::tests::multi_generation_snapshot_falls_back_to_previous ... ok
+test runtime_intel::continuous::tests::duration_target_replenishes_requests_and_drains_to_completion ... ok
+test runtime_intel::supervisor::tests::recovery_authorization_refuses_to_restart_exposed_output ... ok
+test runtime_intel::supervisor::tests::recovery_authorization_is_idempotent_and_refuses_exposed_output ... ok
+test runtime_intel::supervisor::tests::recovery_authorization_passes_through_gep ... ok
+test runtime_intel::supervisor::tests::output_provenance_is_durable_and_exposure_is_bounded ... ok
+test runtime_intel::supervisor::tests::repeated_graceful_shutdown_is_idempotent_without_duplicate_records ... ok
+test runtime_intel::supervisor::tests::resume_is_explicitly_unsupported ... ok
+test inference_service::tests::generic_bounded_cpu_gate_rejects_missing_policy_and_invalid_shapes ... ok
+test runtime_intel::streaming::tests::overlap_mid_run_cancellation_does_not_deadlock ... ok
+test runtime_intel::operations::tests::registry_snapshot_scales_to_thousands_of_operations ... ok
+test runtime_intel::supervisor::tests::stale_lock_is_reclaimed ... ok
+test runtime_intel::supervisor::tests::running_workload_shutdown_is_unclean_and_clean_snapshot_invariant_holds ... ok
+test runtime_intel::supervisor::tests::shutdown_drains_terminal_journal_record_without_replaying ... ok
+test runtime_intel::supervisor::tests::shutdown_reports_unreaped_child_processes_as_unclean ... ok
+test runtime_intel::supervisor::tests::shutdown_drain_timeout_marks_recovery_required_and_never_clean ... ok
+test runtime_intel::supervisor::tests::startup_reconciliation_fails_closed_on_bad_baseline_and_preserves_pending_recovery ... ok
+test runtime_intel::supervisor::tests::startup_reconciliation_repair_failure_fails_closed_without_claiming_consistency ... ok
+test runtime_intel::transition::tests::active_resources_cannot_quiesce ... ok
+test runtime_intel::transition::tests::managed_release_is_executed_and_verified ... ok
+test runtime_intel::transition::tests::persistent_model_weights_cannot_be_released ... ok
+test runtime_intel::transition::tests::unsupported_native_moves_are_rejected_not_simulated ... ok
+test runtime_intel::transition::tests::verification_mismatch_requires_recovery ... ok
+test runtime_intel::unified::adaptation_tests::jointly_infeasible_resources_reject_the_later_candidate ... ok
+test runtime_intel::unified::adaptation_tests::prefill_and_decode_increases_conflict ... ok
+test runtime_intel::unified::adaptation_tests::stale_low_confidence_and_latency_degraded_candidates_are_rejected ... ok
+test runtime_intel::unified::tests::global_operations_enforce_authorization_and_resources ... ok
+test runtime_intel::unified::tests::infeasible_residency_blocks_batch ... ok
+test runtime_intel::unified::tests::quality_failure_blocks_batch ... ok
+test runtime_intel::unified::tests::streaming_admission_defers_under_degraded_decode ... ok
+test runtime_intel::unified::tests::supervision_arbitration_respects_fairness_and_budget ... ok
+test runtime_intel::unified::tests::unified_plan_connects_batch_residency_and_io ... ok
+test runtime_measurement::tests::deltas_preserve_negative_values ... ok
+test runtime_intel::supervisor::tests::snapshot_generations_are_bounded ... ok
+test runtime_measurement::tests::mapping_totals_parse_proc_ranges ... ok
+test runtime_measurement::tests::snapshot_keeps_unknown_distinct_from_zero ... ok
+test runtime_intel::supervisor::tests::startup_reconciliation_fails_closed_on_incomplete_operation_and_degraded_journal ... ok
+test runtime_intel::supervisor::tests::startup_reconciliation_preserves_completed_work_without_replay ... ok
+test runtime_intel::supervisor::tests::startup_reconciliation_fails_closed_on_inconsistent_operation_record_and_unreadable_config ... ok
+test runtime_intel::supervisor::tests::startup_reconciliation_repairs_config_without_operation_idempotently ... ok
+test runtime_intel::supervisor::tests::startup_reconciliation_rolls_back_pending_adaptation_transaction ... ok
+test runtime_intel::supervisor::tests::startup_reconciliation_resumes_interrupted_repair_authorization ... ok
+test runtime_intel::supervisor::tests::supervisor_lifecycle_and_weighted_admission ... ok
+test runtime_measurement::tests::lifecycle_sequence_is_bounded_and_ordered ... ok
+test sampling::tests::finite_logits_preserve_existing_sampling_semantics ... ok
+test sampling::tests::non_finite_logits_are_rejected_before_sampling ... ok
+test sampling::tests::seeded_sampling_is_reproducible ... ok
+test sampling::tests::test_greedy ... ok
+test sampling::tests::test_temperature_sampling ... ok
+test sampling::tests::test_temperature_zero_greedy ... ok
+test sampling::tests::test_top_k ... ok
+test scheduler_policy::tests::background_profile_never_prefetches ... ok
+test scheduler_policy::tests::exploration_then_measured_sync_wins ... ok
+test scheduler_policy::tests::maximum_performance_accepts_smaller_measured_edge ... ok
+test scheduler_policy::tests::measured_async_win_is_selected ... ok
+test scheduler_policy::tests::missing_calibration_is_synchronous_fallback ... ok
+test runtime_plan::tests::context_overrides_are_applied_and_reported ... ok
+test scheduler_policy::tests::transfer_estimate_uses_calibrated_bandwidth ... ok
+test scheduler_policy::tests::user_override_wins ... ok
+test service_server::tests::error_kinds_are_explicit ... ok
+test service_server::tests::request_accepts_explicit_prompt_tokens ... ok
+test service_server::tests::request_accepts_stage_pipeline_fields ... ok
+test service_server::tests::request_defaults_are_bounded ... ok
+test session_campaign::tests::session_campaign_plan_validation_rejects_invalid_shapes ... ok
+test shared_budget::tests::shared_budget_enforces_total_and_recovers_after_release ... ok
+test session_campaign::tests::session_campaign_plan_round_trips_observation_profile ... ok
+test shared_budget::tests::shared_budget_tracks_categories_and_pressure ... ok
+test simd::tests::test_dot_scalar_vs_simd ... ok
+test simd::tests::test_matvec_scalar_vs_simd ... ok
+test speculative::tests::argmax_uses_first_maximum ... ok
+test shared_budget::tests::shared_budget_recovers_lock_after_closure_panic_for_cleanup ... ok
+test speculative::tests::controller_lowers_k_after_two_low_acceptance_rounds ... ok
+test speculative::tests::controller_never_leaves_bounds_and_resets_streaks ... ok
+test speculative::tests::controller_raises_k_after_two_full_rounds ... ok
+test speculative::tests::cost_model_keeps_or_raises_k_when_acceptance_is_high_and_draft_is_cheap ... ok
+test speculative::tests::cost_model_reduces_k_when_draft_cost_outweighs_acceptance ... ok
+test speculative::tests::cost_model_waits_for_measurements ... ok
+test speculative::tests::pending_token_shifts_logits_by_one ... ok
+test speculative::tests::prefix_compatibility_is_exact ... ok
+test speculative::tests::storage_bound_seed_starts_at_maximum ... ok
+test speculative::tests::storage_bound_verification_does_not_penalize_large_k ... ok
+test speculative::tests::verifies_all_candidates_and_returns_next_fallback ... ok
+test speculative::tests::verifies_non_finite_logits_are_rejected_before_argmax ... ok
+test speculative::tests::verifies_partial_acceptance ... ok
+test staging_plan::tests::policies_order_layers_deterministically ... ok
+test staging_plan::tests::unknown_sizes_do_not_claim_a_measurement ... ok
+test streaming_model::quantized_matvec_bench ... ignored
+test streaming_model::tests::test_configured_cache_above_runtime_maximum_rolls_back_startup_charges ... ok
+test streaming_model::tests::test_direct_f32_layer_short_read_releases_all_charges ... ok
+test streaming_model::tests::test_explicit_model_release_drops_persistent_charges ... ok
+test streaming_model::tests::test_f16_bf16_persistent_and_layer_accounting ... ok
+test streaming_model::tests::test_failed_layer_load_preserves_existing_cache_and_accounting ... ok
+test streaming_model::tests::test_grouped_bf16_does_not_profile_quantized_copy ... ok
+test streaming_model::tests::test_grouped_f16_does_not_profile_quantized_copy ... ok
+test streaming_model::tests::test_grouped_f32_does_not_profile_quantized_copy ... ok
+test streaming_model::tests::test_grouped_quantized_copy_profiles_multiple_payloads_exactly ... ok
+test streaming_model::tests::test_grouped_quantized_copy_profiles_one_exact_payload ... ok
+test streaming_model::tests::test_final_hidden_is_caller_owned_for_full_charged_lifetime ... ok
+test streaming_model::tests::test_grouped_quantized_copy_profiling_disabled_is_noop ... ok
+test streaming_model::tests::test_individual_quantized_load_does_not_profile_grouped_copy ... ok
+test streaming_model::tests::test_layer_load_failure_cleans_budget ... ok
+test streaming_model::tests::test_layer_grouping_and_streaming ... ok
+test streaming_model::tests::test_layer_load_reuses_one_buffer_across_grouped_ranges ... ok
+test streaming_model::tests::test_persistent_bf16_transient_and_settled_accounting ... ok
+test streaming_model::tests::test_persistent_f16_transient_and_settled_accounting ... ok
+test streaming_model::tests::test_persistent_f32_direct_load_uses_one_owned_representation ... ok
+test streaming_model::tests::test_persistent_f32_view_borrows_resident_and_owns_streamed_storage ... ok
+test streaming_model::tests::test_persistent_load_failure_rolls_back_all_startup_charges ... ok
+test streaming_model::tests::test_persistent_policy_uses_decoded_resident_size ... ok
+test streaming_model::tests::test_persistent_quantized_stays_compact ... ok
+test streaming_model::tests::test_q4_0_matvec_counters_are_recorded_without_affecting_result ... ok
+test streaming_model::tests::test_out_of_core_model_larger_than_budget ... ok
+test streaming_model::tests::test_q6_k_parallel_matvec_matches_scalar_at_row_partition_boundaries ... ok
+test streaming_model::tests::test_qkv_bias_layer_loading_and_accounting ... ok
+test streaming_model::tests::test_qkv_bias_partial_set_rejected ... ok
+test streaming_model::tests::test_qkv_bias_shape_mismatch_rejected ... ok
+test streaming_model::tests::test_quantized_cache_hit_does_not_repeat_grouped_copy ... ok
+test runtime_plan::tests::custom_values_are_clamped_and_marked_constrained ... ok
+test streaming_model::tests::test_reusable_buffer_peak_falls_back_to_per_range_buffers ... ok
+test streaming_model::tests::test_runtime_config_can_disable_grouped_buffer_reuse_without_disabling_coalescing ... ok
+test streaming_model::tests::test_quantized_layer_loading ... ok
+test streaming_model::tests::test_staged_kv_charge_uses_actual_vec_capacities ... ok
+test streaming_model::tests::test_tensor_f32_view_borrows_float_storage_and_owns_quantized_fallback ... ok
+test support::tests::test_deepseek2_is_validated_on_forgecore_only ... ok
+test support::tests::test_gpt_neox_alias_resolves_to_the_same_capability ... ok
+test support::tests::test_capability_assessment_separates_recognition_planning_preflight_and_validation ... ok
+test support::tests::test_gptneox_registry_separates_legacy_from_forgecore ... ok
+test support::tests::test_mistral_literal_tag_is_not_claimed_runnable ... ok
+test support::tests::test_model_specific_execution_rejects_unsupported_tensor_format ... ok
+test support::tests::test_quantization_registry_matches_runtime_types ... ok
+test support::tests::test_qwen35_is_inspectable_but_not_runnable ... ok
+test support::tests::test_supported_architecture_and_tensor_format_is_executable ... ok
+test support::tests::test_nemochonk_registration_distinguishes_stages_and_inference ... ok
+test support::tests::test_supported_execution_architectures ... ok
+test support::tests::test_supported_format_names_match_registry ... ok
+test telemetry::tests::cpu_delta_is_bounded_and_explains_idle ... ok
+test runtime_plan::tests::mla_architecture_rejects_mismatched_kv_types ... ok
+test telemetry::tests::summary_does_not_turn_unknown_cpu_into_zero ... ok
+test telemetry::tests::zero_interval_delta_is_unknown ... ok
+test validation::generation::tests::load_error_is_not_a_model_quality_failure ... ok
+test validation::generation::tests::manual_eos_is_prompt_incompatible ... ok
+test validation::generation::tests::non_empty_eos_is_successful ... ok
+test validation::generation::tests::zero_tokens_with_eos_is_immediate_eos ... ok
+test validation::generation::tests::zero_tokens_with_max_tokens_is_empty ... ok
+test validation::mode::tests::default_is_none ... ok
+test validation::mode::tests::modes_are_independent ... ok
+test validation::mode::tests::parses_user_facing_names ... ok
+test validation::quality_run::tests::fallback_success_does_not_make_original_pass ... ok
+test validation::quality_run::tests::immediate_eos_is_prompt_incompatible ... ok
+test validation::quality_run::tests::no_expected_answer_is_only_inconclusive ... ok
+test runtime_plan::tests::plan_serializes_and_validates ... ok
+test validation::quality_run::tests::non_deterministic_runs_are_inconclusive ... ok
+test validation::quality_run::tests::objective_contains_fails ... ok
+test validation::quality_run::tests::objective_contains_passes ... ok
+test validation::registry::tests::builtins_are_not_stored_as_user_scenarios ... ok
+test validation::registry::tests::default_registry_is_empty_and_valid ... ok
+test validation::registry::tests::user_scenario_conflict_requires_replace ... ok
+test validation::registry::tests::merge_conflict_is_explicit ... ok
+test validation::runner::tests::manual_run_has_no_fallback ... ok
+test validation::runner::tests::fallback_is_bounded_and_preserved ... ok
+test validation::runner::tests::token_budget_marks_remaining_scenarios_not_evaluated ... ok
+test validation::scenario::tests::builtins_are_valid_and_versioned ... ok
+test validation::scenario::tests::different_prompts_get_different_manual_ids ... ok
+test validation::scenario::tests::manual_scenario_rejects_invalid_budget ... ok
+test validation::scenario::tests::size_bands_are_ordered ... ok
+test weight_streaming::tests::layer_load_coalesces_real_reads_and_hits_do_not_reread ... ok
+test weight_streaming::tests::expert_units_slice_exact_bytes_and_reuse_staging ... ok
+test weight_streaming::tests::oversized_units_and_small_staging_fail_without_mutating_cache ... ok
+test weight_streaming::tests::lru_eviction_skips_pinned_units_and_budget_returns_to_zero ... ok
+test weight_streaming::tests::tier_boundaries_separate_ramforge_from_forgecore_vram ... ok
+test weight_streaming::tests::read_failure_releases_unit_charges_and_keeps_existing_entries ... ok
+test weight_streaming::tests::unit_ids_round_trip_through_text_form ... ok
+test runtime_plan::tests::gpu_request_fails_when_no_gpu_backend_is_registered ... ok
+test runtime_plan::tests::invalid_context_override_is_rejected_before_execution ... ok
+test runtime_plan::tests::profiles_resolve_distinct_effective_configurations ... ok
+test runtime_plan::tests::synthetic_gpu_plan_marks_layers_for_native_confirmation ... ok
+test telemetry::tests::snapshot_never_fabricates_missing_metrics ... ok
+test streaming_model::tests::test_q4_0_parallel_matvec_matches_scalar_at_qwen2_5_q_shape ... ok
+test inference_service::tests::n3_activation_rejects_wrong_target_policy_configuration_and_variants ... ok
+test telemetry::tests::sampler_collects_at_least_one_snapshot ... ok
+test runtime_intel::supervisor::tests::second_writer_is_rejected_and_lock_recovers_after_drop ... ok
+test runtime_intel::supervisor::tests::live_owner_lock_is_never_stale_by_age_and_release_keeps_ownership_safe ... ok
+
+test result: ok. 1082 passed; 0 failed; 4 ignored; 0 measured; 0 filtered out; finished in 3.09s
+
+     Running tests/bounded_cpu_foundations.rs (target/debug/build/ramforge-runtime/d85fc5f86d2ef2e1/out/bounded_cpu_foundations-d85fc5f86d2ef2e1)
+
+running 5 tests
+test effective_native_configuration_is_policy_checked_for_bounded_plans ... ok
+test bounded_plan_builder_enforces_file_backed_cpu_no_repack_no_prefetch ... ok
+test explicit_token_generation_is_not_available_before_ready_and_never_tokenizes ... ok
+test non_bounded_plan_is_rejected_before_tokenizer_or_native_work ... ok
+test synthetic_unexecutable_target_is_typed_rejected_before_any_native_load ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.17s
+
+     Running tests/cgroup_enforcement.rs (target/debug/build/ramforge-runtime/87b1229dc394ade3/out/cgroup_enforcement-87b1229dc394ade3)
+
+running 2 tests
+test child_above_the_limit_is_oom_killed ... ignored, requires delegated cgroup v2 memory controller and python3
+test child_below_the_limit_succeeds_and_stays_under_the_cap ... ignored, requires delegated cgroup v2 memory controller and python3
+
+test result: ok. 0 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/cuda_dynamic_expert_real.rs (target/debug/build/ramforge-runtime/79762e3e981fdea9/out/cuda_dynamic_expert_real-79762e3e981fdea9)
+
+running 4 tests
+test cuda_dynamic_expert_service_integration_tiny_qwen2moe ... ignored, requires FORGE_TINY_QWEN2MOE=<tiny-qwen2moe GGUF>, CUDA R12.3/0013 native build and RTX 3050
+test cuda_dynamic_expert_tiny_qwen2moe_adaptive_provider_async_drain ... ignored, requires FORGE_TINY_QWEN2MOE=<tiny-qwen2moe GGUF>, CUDA R12.3/0013 native build and RTX 3050
+test cuda_dynamic_expert_tiny_qwen2moe_callback_demand_streaming ... ignored, requires FORGE_TINY_QWEN2MOE=<tiny-qwen2moe GGUF>, CUDA R12.3/0013 native build and RTX 3050
+test cuda_dynamic_expert_tiny_qwen2moe_provider_async_progress_drain ... ignored, requires FORGE_TINY_QWEN2MOE=<tiny-qwen2moe GGUF>, CUDA R12.3/0013 native build and RTX 3050
+
+test result: ok. 0 passed; 0 failed; 4 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/cuda_external_experts_real.rs (target/debug/build/ramforge-runtime/c804ab62a57e0867/out/cuda_external_experts_real-c804ab62a57e0867)
+
+running 6 tests
+test cuda_async_expert_group_post_submit_registration_failure_retains_and_blocks_publication_in_child ... ignored, requires FORGE_TINY_QWEN2MOE=<tiny-qwen2moe GGUF>, CUDA R12.3 native build and RTX 3050
+test cuda_async_expert_transfer_admission_and_budget_rejections ... ignored, requires FORGE_TINY_QWEN2MOE=<tiny-qwen2moe GGUF>, CUDA R12.3 native build and RTX 3050
+test cuda_async_expert_transfer_group_lifecycle_publication_parity_and_discard ... ignored, requires FORGE_TINY_QWEN2MOE=<tiny-qwen2moe GGUF>, CUDA R12.3 native build and RTX 3050
+test cuda_async_expert_transfer_tiny_qwen2moe_upload_lifecycle ... ignored, requires FORGE_TINY_QWEN2MOE=<tiny-qwen2moe GGUF>, CUDA R12.3 native build and RTX 3050
+test cuda_external_experts_budget_rejection_and_validation_rollback ... ignored, requires FORGE_TINY_QWEN2MOE=<tiny-qwen2moe GGUF>, CUDA R12.3 native build and RTX 3050
+test cuda_external_experts_tiny_qwen2moe_quiescent_boundary_consumption ... ignored, requires FORGE_TINY_QWEN2MOE=<tiny-qwen2moe GGUF>, CUDA R12.3 native build and RTX 3050
+
+test result: ok. 0 passed; 0 failed; 6 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/cuda_paged_kv_m32_real.rs (target/debug/build/ramforge-runtime/946949267882eecd/out/cuda_paged_kv_m32_real-946949267882eecd)
+
+running 4 tests
+test cuda_paged_kv_m32_full_sequence_fork_decode_isolation_and_baselines ... ignored, requires FORGE_PAGED_KV_MODEL/FORGE_TEST_MODEL, CUDA R14 native build and RTX 3050
+test cuda_paged_kv_m32_multiblock_admission_failure_cleanup_isolation ... ignored, requires FORGE_PAGED_KV_MODEL/FORGE_TEST_MODEL, CUDA R14 native build and RTX 3050
+test cuda_paged_kv_m32_multiple_forks_unload_and_repeated_lifecycle ... ignored, requires FORGE_PAGED_KV_MODEL/FORGE_TEST_MODEL, CUDA R14 native build and RTX 3050
+test cuda_paged_kv_m32_shared_fork_deferred_release_and_lease_quiescence ... ignored, requires FORGE_PAGED_KV_MODEL/FORGE_TEST_MODEL, CUDA R14 native build and RTX 3050
+
+test result: ok. 0 passed; 0 failed; 4 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/cuda_paged_kv_m33_real.rs (target/debug/build/ramforge-runtime/97c27b9407fa8d5f/out/cuda_paged_kv_m33_real-97c27b9407fa8d5f)
+
+running 5 tests
+test cuda_paged_kv_m33_excessive_headroom_fails_cleanly_and_recovers ... ignored, requires FORGE_M33_LLAMA_MODEL/local llama GGUF, CUDA R14 native build and RTX 3050
+test cuda_paged_kv_m33_full_sequence_cleanup_is_idempotent_after_failure ... ignored, requires FORGE_M33_LLAMA_MODEL/local llama GGUF, CUDA R14 native build and RTX 3050
+test cuda_paged_kv_m33_llama_full_sequence_fork_cow_lifecycle ... ignored, requires FORGE_M33_LLAMA_MODEL/local llama GGUF, CUDA R14 native build and RTX 3050
+test cuda_paged_kv_m33_metadata_readiness_boundaries ... ignored, requires FORGE_M33_* model envs, CUDA R14 native build and RTX 3050
+test cuda_paged_kv_m33_qwen2moe_fixture_fork_cow_kv_dtypes ... ignored, requires FORGE_TINY_QWEN2MOE fixture, CUDA R14 native build and RTX 3050
+
+test result: ok. 0 passed; 0 failed; 5 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/cuda_paged_kv_m34_real.rs (target/debug/build/ramforge-runtime/ad614b649cdc86f3/out/cuda_paged_kv_m34_real-ad614b649cdc86f3)
+
+running 4 tests
+test cuda_paged_kv_m34_capacity_budget_geometry_and_allocation_rollback ... ignored, requires FORGE_M33_LLAMA_MODEL/FORGE_PAGED_KV_LLAMA_MODEL (SmolLM2), CUDA R14 native build and RTX 3050
+test cuda_paged_kv_m34_llama_real_f16_f32_bf16_fork_cow_matrix ... ignored, requires FORGE_M33_LLAMA_MODEL/FORGE_PAGED_KV_LLAMA_MODEL (SmolLM2), CUDA R14 native build and RTX 3050
+test cuda_paged_kv_m34_qwen2_real_f16_f32_bf16_fork_cow_matrix ... ignored, requires FORGE_TEST_MODEL/FORGE_PAGED_KV_MODEL (Qwen2.5-1.5B), CUDA R14 native build and RTX 3050
+test cuda_paged_kv_m34_real_block_geometry_partial_blocks_and_context_limits ... ignored, requires FORGE_M33_LLAMA_MODEL/FORGE_PAGED_KV_LLAMA_MODEL (SmolLM2), CUDA R14 native build and RTX 3050
+
+test result: ok. 0 passed; 0 failed; 4 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/cuda_paged_kv_m3_real.rs (target/debug/build/ramforge-runtime/baf763ed4948f18c/out/cuda_paged_kv_m3_real-baf763ed4948f18c)
+
+running 6 tests
+test cuda_paged_kv_m31_cow_aware_admission_and_manager_boundary_enforcement ... ignored, requires FORGE_PAGED_KV_MODEL/FORGE_TEST_MODEL, CUDA R14 native build and RTX 3050
+test cuda_paged_kv_m3_finalize_after_context_drop_waits_for_destroyed_completion ... ignored, requires FORGE_PAGED_KV_MODEL/FORGE_TEST_MODEL, CUDA R14 native build and RTX 3050
+test cuda_paged_kv_m3_fork_and_cow_failure_rollback_without_manager_mutation ... ignored, requires FORGE_PAGED_KV_MODEL/FORGE_TEST_MODEL, CUDA R14 native build and RTX 3050
+test cuda_paged_kv_m3_fork_cow_rollback_and_ownership_lifecycle ... ignored, requires FORGE_PAGED_KV_MODEL/FORGE_TEST_MODEL, CUDA R14 native build and RTX 3050
+test cuda_paged_kv_m3_release_completion_and_d2d_copy ... ignored, requires FORGE_PAGED_KV_MODEL/FORGE_TEST_MODEL, CUDA R14 native build and RTX 3050
+test cuda_paged_kv_m3_service_fork_auto_cow_copy_and_release ... ignored, requires FORGE_PAGED_KV_MODEL/FORGE_TEST_MODEL, CUDA R14 native build and RTX 3050
+
+test result: ok. 0 passed; 0 failed; 6 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/cuda_paged_kv_real.rs (target/debug/build/ramforge-runtime/2f65f6ffb64266ef/out/cuda_paged_kv_real-2f65f6ffb64266ef)
+
+running 13 tests
+test cuda_paged_kv_m2_qwen_benchmark_passes ... ignored, requires FORGE_TEST_MODEL=<Qwen2.5-1.5B Q4_0 GGUF>, CUDA R12.4 native build and RTX 3050
+test cuda_paged_kv_manager_negative_tables_leases_and_cleanup ... ignored, requires FORGE_TEST_MODEL=<Qwen2.5-1.5B Q4_0 GGUF>, CUDA R12.4 native build and RTX 3050
+test cuda_paged_kv_manager_partial_failure_and_low_budget_rollback ... ignored, requires FORGE_TEST_MODEL=<Qwen2.5-1.5B Q4_0 GGUF>, CUDA R12.4 native build and RTX 3050
+test cuda_paged_kv_manager_reuse_lru_quiescence_and_deferred_release ... ignored, requires FORGE_TEST_MODEL=<Qwen2.5-1.5B Q4_0 GGUF>, CUDA R12.4 native build and RTX 3050
+test cuda_paged_kv_qwen_real_benchmark_passes ... ignored, requires FORGE_TEST_MODEL=<Qwen2.5-1.5B Q4_0 GGUF>, CUDA R12.4 native build and RTX 3050
+test cuda_paged_kv_r15_degraded_cleanup_with_lease_and_recovery ... ignored, requires FORGE_TEST_MODEL=<Qwen2.5-1.5B Q4_0 GGUF>, CUDA R12.4 native build and RTX 3050
+test cuda_paged_kv_r15_initialization_failure_and_explicit_recovery ... ignored, requires FORGE_TEST_MODEL=<Qwen2.5-1.5B Q4_0 GGUF>, CUDA R12.4 native build and RTX 3050
+test cuda_paged_kv_r15_read_only_readiness_inspection_reports_uninitialized ... ignored, requires FORGE_TEST_MODEL=<Qwen2.5-1.5B Q4_0 GGUF>, CUDA R12.4 native build and RTX 3050
+test cuda_paged_kv_r15_sequence_local_failure_isolated_and_sibling_preserved ... ignored, requires FORGE_TEST_MODEL=<Qwen2.5-1.5B Q4_0 GGUF>, CUDA R12.4 native build and RTX 3050
+test cuda_paged_kv_r15_service_operational_admission_and_repeated_cleanup ... ignored, requires FORGE_TEST_MODEL=<Qwen2.5-1.5B Q4_0 GGUF>, CUDA R12.4 native build and RTX 3050
+test cuda_paged_kv_service_cancellation_failure_and_repeated_lifecycle ... ignored, requires FORGE_TEST_MODEL=<Qwen2.5-1.5B Q4_0 GGUF>, CUDA R12.4 native build and RTX 3050
+test cuda_paged_kv_service_multisequence_reuse_cancel_and_budget_failure ... ignored, requires FORGE_TEST_MODEL=<Qwen2.5-1.5B Q4_0 GGUF>, CUDA R12.4 native build and RTX 3050
+test cuda_paged_kv_tiny_qwen2moe_fixture_lifecycle ... ignored, requires FORGE_TINY_QWEN2MOE fixture, CUDA R12.4 native build and RTX 3050
+
+test result: ok. 0 passed; 0 failed; 13 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/dynamic_expert_real.rs (target/debug/build/ramforge-runtime/e1903b63368baf03/out/dynamic_expert_real-e1903b63368baf03)
+
+running 3 tests
+test dynamic_expert_deepseek_cpu_callback_scoped_consumption ... ignored, requires FORGE_TEST_MODEL=<DeepSeek-Coder-V2-Lite GGUF> and native CPU build
+test dynamic_expert_service_integration_tiny_qwen2moe ... ignored, requires FORGE_TINY_QWEN2MOE=<tiny-qwen2moe GGUF> and native CPU build
+test dynamic_expert_tiny_qwen2moe_callback_scoped_cpu_consumption ... ignored, requires FORGE_TINY_QWEN2MOE=<tiny-qwen2moe GGUF> and native CPU build
+
+test result: ok. 0 passed; 0 failed; 3 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/execution_devices.rs (target/debug/build/ramforge-runtime/8f6823a823613712/out/execution_devices-8f6823a823613712)
+
+running 1 test
+test native_device_registry_is_optional_and_cpu_safe ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/expert_boundary_real.rs (target/debug/build/ramforge-runtime/7a098c9c7e5c1d32/out/expert_boundary_real-7a098c9c7e5c1d32)
+
+running 1 test
+test deepseek_expert_boundary_static_placement_and_ramforge_residency ... ignored, requires FORGE_TEST_MODEL=<DeepSeek-Coder-V2-Lite GGUF>; opt-in real-model R11.3 expert boundary validation
+
+test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/expert_routing_real.rs (target/debug/build/ramforge-runtime/17e164f2fa73249b/out/expert_routing_real-17e164f2fa73249b)
+
+running 1 test
+test adapter_forwards_routing_observation_without_changing_decode ... ignored, requires FORGE_TEST_MODEL=<MoE gguf>; opt-in real-model adapter routing test
+
+test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/fc_async05_probe.rs (target/debug/build/ramforge-runtime/b32b8d17f3b55395/out/fc_async05_probe-b32b8d17f3b55395)
+
+running 1 test
+test fc_async05_nemochonk_partial_gpu_probe ... ignored, requires FORGE_NEMOCHONK_GGUF=<target shard1>, CUDA native build and RTX 3050
+
+test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/forgecore_adapter.rs (target/debug/build/ramforge-runtime/e451e24eb3895ce7/out/forgecore_adapter-e451e24eb3895ce7)
+
+running 11 tests
+test forgecore_deepseek2_generates_with_quantized_kv_and_explicit_batch ... ignored, requires FORGE_DEEPSEEK_MODEL=<deepseek2 gguf>; opt-in real-model MoE test
+test forgecore_gptneox_generates_tokens_through_the_adapter ... ignored, requires FORGE_GPTNEOX_MODEL=<gptneox gguf>; opt-in real-model test
+test forgecore_batch_decode_returns_owned_logits_for_last_position ... ok
+test forgecore_memory_report_uses_real_native_facts ... ok
+test forgecore_contexts_keep_independent_native_state_across_drops ... ok
+test forgecore_native_tokenizer_round_trips_fixture_vocab ... ok
+test forgecore_model_and_context_use_native_metadata ... ok
+test forgecore_selection_errors_are_propagated_without_fallback ... ok
+test forgecore_tokenizer_contract_streaming_matches_non_streaming_on_fixture ... ok
+test forgecore_boundary_keeps_native_ffi_out_of_ramforge ... ok
+gguf_init_from_file: failed to open GGUF file '/definitely/not/a/model.gguf' (No such file or directory)
+llama_model_load: error loading model: llama_model_loader: failed to load model from /definitely/not/a/model.gguf
+llama_model_load_from_file_impl: failed to load model
+test forgecore_adapter_translates_model_batch_and_decode_errors ... ok
+
+test result: ok. 9 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/forgecore_dependency_contract.rs (target/debug/build/ramforge-runtime/0a193f80906de0c8/out/forgecore_dependency_contract-0a193f80906de0c8)
+
+running 2 tests
+test workspace_has_no_direct_forge_sys_or_staging_dependency ... ok
+test workspace_pins_full_forgecore_git_revision_without_local_patch ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/inference_service_real.rs (target/debug/build/ramforge-runtime/c38d8b7f8eee8e1b/out/inference_service_real-c38d8b7f8eee8e1b)
+
+running 18 tests
+test bounded_generation_fixture_context_length_stop ... ignored, requires FORGE_TEST_MODEL and a native build
+test bounded_generation_fixture_contract ... ignored, requires FORGE_TEST_MODEL and a native build
+test bounded_generation_fixture_mid_decode_resource_guard_and_invalid_input ... ignored, requires FORGE_TEST_MODEL and a native build
+test execution_session_fixture_budgets_reuse_rejection_and_open_failures ... ignored, requires FORGE_TEST_MODEL and a native build
+test execution_session_fixture_hybrid_pipeline_report_and_lifecycle ... ignored, requires FORGE_TEST_MODEL and a native build
+test execution_session_fixture_performance_profile_and_timing_breakdown ... ignored, requires FORGE_TEST_MODEL and a native build
+test execution_session_fixture_performance_skips_optional_mapping_without_file_limit ... ignored, requires FORGE_TEST_MODEL and a native build
+test execution_session_fixture_session_time_limit_exhaustion ... ignored, requires FORGE_TEST_MODEL and a native build
+test execution_session_fixture_sustained_lifecycle_and_context_reuse ... ignored, requires FORGE_TEST_MODEL and a native build
+test execution_session_fixture_sustained_workload_matrix ... ignored, requires FORGE_TEST_MODEL and a native build
+test execution_session_fixture_thread_and_observation_profile_matrix ... ignored, requires FORGE_TEST_MODEL and a native build
+test observability_sampling_overhead_is_bounded ... ignored, requires FORGE_TEST_MODEL and a CUDA native build
+test prefix_reuse_matches_fresh_generation ... ignored, requires FORGE_TEST_MODEL and a native build
+test repeated_gpu_load_unload_does_not_grow_buffers_unboundedly ... ignored, requires FORGE_TEST_MODEL and a CUDA native build
+test service_cancellation_is_explicit ... ignored, requires FORGE_TEST_MODEL and a native build
+test service_cancellation_works_on_cuda ... ignored, requires FORGE_TEST_MODEL and a CUDA native build
+test service_executes_streams_and_reports_throughput ... ignored, requires FORGE_TEST_MODEL and a native build
+test service_runs_on_cuda_with_native_placement ... ignored, requires FORGE_TEST_MODEL and a CUDA native build
+
+test result: ok. 0 passed; 0 failed; 18 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/intelligence_pipeline.rs (target/debug/build/ramforge-runtime/8ca13d8ac18e3ec7/out/intelligence_pipeline-8ca13d8ac18e3ec7)
+
+running 6 tests
+test store_rejects_interrupted_measured_records ... ok
+test store_prunes_to_a_bounded_history ... ok
+test calibration_proposals_are_bounded ... ok
+test quality_gate_blocks_an_ineligible_candidate ... ok
+test complete_pipeline_produces_envelopes_prediction_and_plan ... ok
+test prediction_and_persistence_overhead_is_small ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+     Running tests/kv_intel.rs (target/debug/build/ramforge-runtime/ae09c7049380bf75/out/kv_intel-ae09c7049380bf75)
+
+running 7 tests
+test format_matrix_reports_side_specific_flash_requirements ... ok
+test legacy_and_incomplete_evidence_never_authorizes ... ok
+test quality_gate_is_scoped_to_every_execution_dimension ... ok
+test quantized_v_requires_flash_but_quantized_k_does_not ... ok
+test regression_and_inconclusive_evidence_block_the_gate ... ok
+test legacy_r6_records_deserialize_but_do_not_authorize ... ok
+test registry_round_trips_and_merges_evidence ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/memory_intel_pipeline.rs (target/debug/build/ramforge-runtime/60119e583a1710a0/out/memory_intel_pipeline-60119e583a1710a0)
+
+running 7 tests
+test capability_matrix_marks_dynamic_movement_unsupported ... ok
+test memory_calibration_history_is_separate_and_bounded ... ok
+test pressure_classification_is_explicit ... ok
+test objective_selection_respects_memory ... ok
+test moe_analysis_is_advisory ... ok
+test legacy_store_without_memory_domain_loads ... ok
+test snapshot_and_plan_persist_and_load ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/metadata_foundations.rs (target/debug/build/ramforge-runtime/c9920e9e55f8836a/out/metadata_foundations-c9920e9e55f8836a)
+
+running 1 test
+test synthetic_hybrid_moe_metadata_foundations_are_generic_and_nonexecutable ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/native_kv_state_real.rs (target/debug/build/ramforge-runtime/f052049872ce563c/out/native_kv_state_real-f052049872ce563c)
+
+running 3 tests
+test corrupt_cached_snapshot_falls_back_to_full_prefill_without_changing_output ... ignored, requires FORGE_TEST_MODEL and a native build
+test inference_service_restores_native_kv_state_across_context_lifecycle ... ignored, requires FORGE_TEST_MODEL and a native build
+test native_sequence_snapshot_restore_matches_baseline_and_cleans_up ... ignored, requires FORGE_TEST_MODEL and a native build
+
+test result: ok. 0 passed; 0 failed; 3 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/native_streaming_execution_real.rs (target/debug/build/ramforge-runtime/6360069c3e9e2b18/out/native_streaming_execution_real-6360069c3e9e2b18)
+
+running 1 test
+test native_streaming_execution_benchmark_verifies_real_moe_integration ... ignored, requires FORGE_TEST_MODEL=<MoE GGUF> and a native build
+
+test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/onboarding_lifecycle.rs (target/debug/build/ramforge-runtime/fd29c4141f579952/out/onboarding_lifecycle-fd29c4141f579952)
+
+running 9 tests
+test calibration_only_mode_executes_calibration ... ok
+test default_mode_none_never_calibrates ... ok
+test calibration_failure_preserves_existing_records ... ok
+test first_encounter_calibrates_and_persists ... ok
+test quality_only_mode_never_calibrates ... ok
+test repeated_encounter_reuses_exact_evidence_without_execution ... ok
+test unsupported_model_skips_without_a_record ... ok
+test structural_budget_never_executes ... ok
+test different_model_does_not_reuse_exact_evidence ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/r10_shadow.rs (target/debug/build/ramforge-runtime/d49596dc20770092/out/r10_shadow-d49596dc20770092)
+
+running 15 tests
+test capability_scopes_do_not_upgrade_legacy_movement_to_forgecore ... ok
+test capacity_is_checked_independently_per_domain ... ok
+test shared_requirements_are_counted_once_at_the_largest_claim ... ok
+test bounded_planning_marks_truncation ... ok
+test resource_accounting_invariants_hold_for_generated_sets ... ok
+test missing_capacity_abstains_instead_of_assuming_fit ... ok
+test io_and_residency_compete_for_host_budget ... ok
+test shadow_plan_is_explicitly_unexecuted ... ok
+test scheduler_kv_conflict_rejects_the_large_batch ... ok
+test quality_constrained_objective_rejects_unknown_format ... ok
+test strict_unknown_quality_rejects_q8_but_keeps_f16 ... ok
+test strict_min_latency_without_prediction_abstains ... ok
+test objective_selection_is_deterministic ... ok
+test objective_changes_selection_deterministically ... ok
+test shadow_plan_persists_without_becoming_execution_evidence ... ok
+
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests/real_moe_compatibility_audit.rs (target/debug/build/ramforge-runtime/174cce683219bf5a/out/real_moe_compatibility_audit-174cce683219bf5a)
+
+running 1 test
+test real_moe_metadata_compatibility_admission ... ignored, requires existing local real MoE GGUF env paths, CUDA runtime and metadata-only admission audit; does not execute a model
+
+test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/real_moe_cuda_execution.rs (target/debug/build/ramforge-runtime/dcfa92d6a90f5ee2/out/real_moe_cuda_execution-dcfa92d6a90f5ee2)
+
+running 1 test
+test real_moe_deepseek_partial_cuda_callback_execution ... ignored, requires FORGE_REAL_MOE_DEEPSEEK_GGUF=<existing local DeepSeek Q4_K_M GGUF>, CUDA native build and RTX 3050
+
+test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/resource_profile_bench.rs (target/debug/build/ramforge-runtime/2aafaaba0402d91b/out/resource_profile_bench-2aafaaba0402d91b)
+
+running 2 tests
+test lifecycle_calibration_benchmark ... ignored, manual lifecycle calibration benchmark
+test resource_profile_benchmark ... ignored, manual resource-profile benchmark
+
+test result: ok. 0 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/runtime_intel.rs (target/debug/build/ramforge-runtime/cc2f594cb47dcfe5/out/runtime_intel-cc2f594cb47dcfe5)
+
+running 6 tests
+test scheduler_policy_parser_is_stable ... ok
+test runtime_registry_without_shadow_plans_loads ... ok
+test residency_plan_record_round_trips ... ok
+test runtime_registry_round_trips_and_validates ... ok
+test legacy_store_without_runtime_domain_loads_with_empty_registry ... ok
+test corrupt_runtime_registry_is_quarantined_on_load_recovering ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests/speculative_real.rs (target/debug/build/ramforge-runtime/837cf1bdb865f8ab/out/speculative_real-837cf1bdb865f8ab)
+
+running 1 test
+test speculative_greedy_matches_ordinary_target_tokens ... ignored, requires FORGE_TEST_MODEL and FORGE_DRAFT_MODEL compatible GGUF files
+
+test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/validation_persistence.rs (target/debug/build/ramforge-runtime/b2cd4906c79f452f/out/validation_persistence-b2cd4906c79f452f)
+
+running 3 tests
+test quality_failure_and_performance_evidence_are_separate ... ok
+test legacy_store_without_validation_domain_loads ... ok
+test validation_registry_round_trips_user_scenarios_and_quality ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests ramforge_cli
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests ramforge_core
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests ramforge_runtime
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

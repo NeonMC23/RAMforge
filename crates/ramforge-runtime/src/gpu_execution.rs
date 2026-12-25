@@ -131,6 +131,83 @@ fn default_moe_cache_bytes() -> u64 {
     GPU_EXECUTION_DEFAULT_MOE_CACHE_BYTES
 }
 
+/// Explicit, bounded, explainable opt-in policy for runtime selection of
+/// provider-async expert transfer pending depth. Disabled by default; static
+/// `max_pending_expert_transfers` behavior is unchanged unless enabled.
+/// When enabled, only `DeviceModelExternalResidency` is eligible because only
+/// that strategy submits provider-owned async H2D expert transfer jobs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdaptiveResidencyPolicy {
+    #[serde(default)]
+    pub enabled: bool,
+    /// Minimum runtime-selected pending depth. Never below one.
+    #[serde(default = "default_adaptive_min_pending_expert_transfers")]
+    pub min_pending_expert_transfers: u32,
+    /// Maximum runtime-selected pending depth. Further clamped per window by
+    /// the admitted provider staging byte budget divided by the largest expert
+    /// slice in that window and by the provider's hard 64-job contract bound.
+    #[serde(default = "default_adaptive_max_pending_expert_transfers")]
+    pub max_pending_expert_transfers: u32,
+}
+
+pub const GPU_EXECUTION_ADAPTIVE_MIN_PENDING_EXPERT_TRANSFERS: u32 = 2;
+pub const GPU_EXECUTION_ADAPTIVE_MAX_PENDING_EXPERT_TRANSFERS: u32 = 16;
+pub const GPU_EXECUTION_ADAPTIVE_HARD_MAX_PENDING_EXPERT_TRANSFERS: u32 = 64;
+
+fn default_adaptive_min_pending_expert_transfers() -> u32 {
+    GPU_EXECUTION_ADAPTIVE_MIN_PENDING_EXPERT_TRANSFERS
+}
+
+fn default_adaptive_max_pending_expert_transfers() -> u32 {
+    GPU_EXECUTION_ADAPTIVE_MAX_PENDING_EXPERT_TRANSFERS
+}
+
+impl Default for AdaptiveResidencyPolicy {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            min_pending_expert_transfers: GPU_EXECUTION_ADAPTIVE_MIN_PENDING_EXPERT_TRANSFERS,
+            max_pending_expert_transfers: GPU_EXECUTION_ADAPTIVE_MAX_PENDING_EXPERT_TRANSFERS,
+        }
+    }
+}
+
+impl AdaptiveResidencyPolicy {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.min_pending_expert_transfers == 0 {
+            return Err(
+                "adaptive_residency.min_pending_expert_transfers must be in 1..=64".to_string(),
+            );
+        }
+        if self.max_pending_expert_transfers == 0
+            || self.max_pending_expert_transfers
+                > GPU_EXECUTION_ADAPTIVE_HARD_MAX_PENDING_EXPERT_TRANSFERS
+        {
+            return Err(
+                "adaptive_residency.max_pending_expert_transfers must be in 1..=64".to_string(),
+            );
+        }
+        if self.min_pending_expert_transfers > self.max_pending_expert_transfers {
+            return Err(
+                "adaptive_residency.min_pending_expert_transfers must not exceed max_pending_expert_transfers"
+                    .to_string(),
+            );
+        }
+        Ok(())
+    }
+
+    pub fn describe(&self) -> String {
+        if self.enabled {
+            format!(
+                "enabled pending bounds {}..={}",
+                self.min_pending_expert_transfers, self.max_pending_expert_transfers
+            )
+        } else {
+            "disabled (static policy)".to_string()
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GpuExecutionPolicy {
     /// Device headroom kept free beyond the admitted projection.
@@ -151,7 +228,12 @@ pub struct GpuExecutionPolicy {
     /// Conservative GPU compute/graph workspace allowance per context.
     pub context_compute_allowance_bytes: u64,
     /// Maximum provider-owned H2D jobs outstanding for one demand window.
+    /// Static pending limit; when `adaptive_residency.enabled` it is the
+    /// initial depth and must lie within the explicit adaptive bounds.
     pub max_pending_expert_transfers: u32,
+    /// Opt-in bounded runtime selection of provider-async pending depth.
+    #[serde(default)]
+    pub adaptive_residency: AdaptiveResidencyPolicy,
     /// Require expert residency handling for models with routed experts.
     pub require_expert_residency: bool,
     /// Generic routed-expert residency strategy for GPU-offloaded MoE layers.
@@ -191,6 +273,7 @@ impl Default for GpuExecutionPolicy {
             host_runtime_allowance_bytes: GPU_EXECUTION_DEFAULT_HOST_RUNTIME_ALLOWANCE_BYTES,
             context_compute_allowance_bytes: GPU_EXECUTION_DEFAULT_CONTEXT_COMPUTE_ALLOWANCE_BYTES,
             max_pending_expert_transfers: GPU_EXECUTION_DEFAULT_MAX_PENDING_EXPERT_TRANSFERS,
+            adaptive_residency: AdaptiveResidencyPolicy::default(),
             require_expert_residency: true,
             expert_residency_strategy: GpuExpertResidencyStrategy::HostResidentMoeCache,
             moe_cache_bytes: GPU_EXECUTION_DEFAULT_MOE_CACHE_BYTES,
@@ -208,6 +291,30 @@ impl GpuExecutionPolicy {
                 "max_pending_expert_transfers must be in 1..=64; got {}",
                 self.max_pending_expert_transfers
             ));
+        }
+        self.adaptive_residency.validate()?;
+        if self.adaptive_residency.enabled {
+            if !self.require_expert_residency
+                || self.expert_residency_strategy
+                    != GpuExpertResidencyStrategy::DeviceModelExternalResidency
+            {
+                return Err(
+                    "adaptive_residency requires require_expert_residency with the device-model-external-residency strategy (provider async pending transfers)"
+                        .to_string(),
+                );
+            }
+            if self.max_pending_expert_transfers
+                < self.adaptive_residency.min_pending_expert_transfers
+                || self.max_pending_expert_transfers
+                    > self.adaptive_residency.max_pending_expert_transfers
+            {
+                return Err(format!(
+                    "adaptive_residency enabled: static max_pending_expert_transfers {} must lie within adaptive bounds {}..={}",
+                    self.max_pending_expert_transfers,
+                    self.adaptive_residency.min_pending_expert_transfers,
+                    self.adaptive_residency.max_pending_expert_transfers
+                ));
+            }
         }
         if !self.moe_cache_cpu_share.is_finite() || !(0.0..=1.0).contains(&self.moe_cache_cpu_share)
         {
@@ -440,6 +547,8 @@ pub struct GpuExecutionAdmissionDecision {
     pub max_layer_per_expert_bytes: u64,
     pub expert_layer_window_bytes: u64,
     pub max_pending_expert_transfers: u32,
+    #[serde(default)]
+    pub adaptive_residency: AdaptiveResidencyPolicy,
     pub require_expert_residency: bool,
     #[serde(default)]
     pub expert_residency_strategy: GpuExpertResidencyStrategy,
@@ -1193,6 +1302,12 @@ fn rejected_decision(
             policy.moe_cache_cpu_share,
             policy.layer_selection_mode.label()
         ));
+        if policy.adaptive_residency.enabled {
+            notes.push(format!(
+                "policy adaptive residency: {}; runtime decisions are bounded per window and reported separately from admitted configuration",
+                policy.adaptive_residency.describe()
+            ));
+        }
     }
     GpuExecutionAdmissionDecision {
         schema_version: GPU_EXECUTION_SCHEMA_VERSION,
@@ -1254,6 +1369,9 @@ fn rejected_decision(
         max_pending_expert_transfers: policy
             .map(|policy| policy.max_pending_expert_transfers)
             .unwrap_or(0),
+        adaptive_residency: policy
+            .map(|policy| policy.adaptive_residency)
+            .unwrap_or_default(),
         require_expert_residency: policy
             .map(|policy| policy.require_expert_residency)
             .unwrap_or(false),
@@ -2476,6 +2594,12 @@ pub fn evaluate_gpu_execution_admission(
         ));
     }
     if is_moe {
+        if policy.adaptive_residency.enabled {
+            notes.push(format!(
+                "adaptive residency: {}; effective pending depth is chosen per window within these explicit bounds and the admitted staging byte budget, and is reported separately from the static/requested/admitted policy",
+                policy.adaptive_residency.describe()
+            ));
+        }
         notes.push(format!(
             "routed expert geometry: layers={} tensors={} total_bytes={} max_per_expert_layer={} demand_window={} (used={}) offloaded_routed_layers={:?}",
             geometry.routed_layer_count,
@@ -2521,6 +2645,7 @@ pub fn evaluate_gpu_execution_admission(
         max_layer_per_expert_bytes: geometry.max_layer_per_expert_bytes,
         expert_layer_window_bytes: expert_window_bytes,
         max_pending_expert_transfers: policy.max_pending_expert_transfers,
+        adaptive_residency: policy.adaptive_residency,
         require_expert_residency: policy.require_expert_residency,
         expert_residency_strategy: strategy,
         projected_model_bytes_before_host_residency: projected_model_before_host_residency,
@@ -3323,6 +3448,7 @@ mod tests {
             host_runtime_allowance_bytes: 2048,
             context_compute_allowance_bytes: 1024,
             max_pending_expert_transfers: 2,
+            adaptive_residency: AdaptiveResidencyPolicy::default(),
             require_expert_residency: true,
             expert_residency_strategy: GpuExpertResidencyStrategy::DeviceModelExternalResidency,
             moe_cache_bytes: 0,
@@ -3496,6 +3622,7 @@ mod tests {
             host_runtime_allowance_bytes: 2048,
             context_compute_allowance_bytes: 1024,
             max_pending_expert_transfers: 2,
+            adaptive_residency: AdaptiveResidencyPolicy::default(),
             require_expert_residency: true,
             expert_residency_strategy: GpuExpertResidencyStrategy::DeviceModelExternalResidency,
             moe_cache_bytes: 0,
@@ -3721,6 +3848,7 @@ mod tests {
             host_runtime_allowance_bytes: 2048,
             context_compute_allowance_bytes: 1024,
             max_pending_expert_transfers: 2,
+            adaptive_residency: AdaptiveResidencyPolicy::default(),
             require_expert_residency: true,
             expert_residency_strategy: GpuExpertResidencyStrategy::HostResidentMoeCache,
             moe_cache_bytes: 256, // explicit base budget is replaced by auto sizing
@@ -3865,6 +3993,7 @@ mod tests {
             host_runtime_allowance_bytes: 2048,
             context_compute_allowance_bytes: 1024,
             max_pending_expert_transfers: 2,
+            adaptive_residency: AdaptiveResidencyPolicy::default(),
             require_expert_residency: true,
             expert_residency_strategy: GpuExpertResidencyStrategy::HostResidentMoeCache,
             moe_cache_bytes: 1024,
@@ -3958,5 +4087,53 @@ mod tests {
         assert_eq!(value["layer_selection_mode"], "auto");
         let back: GpuExecutionPolicy = serde_json::from_value(value).expect("deserialize policy");
         assert_eq!(back.layer_selection_mode, GpuLayerSelectionMode::Auto);
+    }
+}
+
+#[cfg(test)]
+mod adaptive_residency_policy_tests {
+    use super::*;
+
+    #[test]
+    fn adaptive_residency_is_opt_in_bounded_and_external_only() {
+        let default = AdaptiveResidencyPolicy::default();
+        assert!(!default.enabled);
+        assert_eq!(default.min_pending_expert_transfers, 2);
+        assert_eq!(default.max_pending_expert_transfers, 16);
+        assert!(default.validate().is_ok());
+        assert!(default.describe().contains("disabled"));
+
+        let mut policy = GpuExecutionPolicy::default();
+        assert!(policy.validate().is_ok());
+        policy.adaptive_residency.enabled = true;
+        // Default host-resident native MoE strategy does not submit provider
+        // async jobs, so adaptive pending depth must fail closed.
+        assert!(policy.validate().is_err());
+        policy.expert_residency_strategy = GpuExpertResidencyStrategy::DeviceModelExternalResidency;
+        assert!(policy.validate().is_ok());
+        assert!(policy.adaptive_residency.describe().contains("2..=16"));
+
+        let mut out_of_bounds = policy.clone();
+        out_of_bounds.max_pending_expert_transfers = 17;
+        assert!(out_of_bounds.validate().is_err());
+        let mut below_min = policy.clone();
+        below_min.max_pending_expert_transfers = 1;
+        assert!(below_min.validate().is_err());
+        let mut invalid_bounds = policy.clone();
+        invalid_bounds
+            .adaptive_residency
+            .min_pending_expert_transfers = 0;
+        assert!(invalid_bounds.validate().is_err());
+        invalid_bounds
+            .adaptive_residency
+            .min_pending_expert_transfers = 9;
+        invalid_bounds
+            .adaptive_residency
+            .max_pending_expert_transfers = 8;
+        assert!(invalid_bounds.validate().is_err());
+        invalid_bounds
+            .adaptive_residency
+            .max_pending_expert_transfers = 65;
+        assert!(invalid_bounds.validate().is_err());
     }
 }

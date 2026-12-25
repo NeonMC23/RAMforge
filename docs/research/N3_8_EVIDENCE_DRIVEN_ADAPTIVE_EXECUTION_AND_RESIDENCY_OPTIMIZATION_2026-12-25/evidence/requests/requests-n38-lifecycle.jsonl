@@ -1,0 +1,28 @@
+{"id": 1, "command": "capabilities"}
+{"id": 2, "command": "bounded_cpu"}
+{"id": 3, "command": "gpu_execution"}
+{"id": 4, "command": "status"}
+{"id": 5, "command": "execution_policy"}
+{"id": 6, "command": "hybrid_pipeline"}
+{"id": 7, "command": "generate", "prompt_tokens": [1], "max_tokens": 1, "temperature": 0.0}
+{"id": 8, "command": "provider_safety"}
+{"id": 9, "command": "hybrid_pipeline"}
+{"id": 10, "command": "session"}
+{"id": 11, "command": "status"}
+{"id": 12, "command": "hybrid_pipeline"}
+{"id": 13, "command": "generate", "prompt_tokens": [1], "max_tokens": 1, "temperature": 0.0}
+{"id": 14, "command": "execution_policy"}
+{"id": 15, "command": "hybrid_pipeline"}
+{"id": 16, "command": "unload"}
+{"id": 17, "command": "provider_safety"}
+{"id": 18, "command": "status"}
+{"id": 19, "command": "hybrid_pipeline"}
+{"id": 20, "command": "load"}
+{"id": 21, "command": "status"}
+{"id": 22, "command": "hybrid_pipeline"}
+{"id": 23, "command": "execution_policy"}
+{"id": 24, "command": "generate", "prompt_tokens": [1], "max_tokens": 1, "temperature": 0.0}
+{"id": 25, "command": "hybrid_pipeline"}
+{"id": 26, "command": "unload"}
+{"id": 27, "command": "status"}
+{"id": 28, "command": "hybrid_pipeline"}

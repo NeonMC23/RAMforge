@@ -1,0 +1,64 @@
+{
+  "schema_version": 1,
+  "experiment_id": "n3-8-adaptive-residency-and-observation-fast-path",
+  "date": "2026-12-25",
+  "models": {
+    "dense_fixture": "/home/neon/Documents/CODE LOCAL/forge/target/fixtures/pythia-70m.Q8_0.gguf",
+    "tiny_moe_fixture": "/home/neon/Documents/CODE LOCAL/forge/forgeCORE/crates/forge-core/tests/fixtures/gguf/tiny-qwen2moe.gguf",
+    "primary_hybrid": "/home/neon/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00001-of-00002.gguf",
+    "moe_regression": "/mnt/ssd-2tb/models/DeepSeek-Coder-V2-Lite-Instruct-Q4_K_M/DeepSeek-Coder-V2-Lite-Instruct-Q4_K_M.gguf"
+  },
+  "baseline": {
+    "ramforge_commit": "285495747d2cd5f2c1506486ca619fad24390bd6",
+    "public_docs_head": "5fb9fdf9b291606ba915350a5f0795c0901d3bba",
+    "fc_async_11_public_head": "a3e8121bf7cd8c98f68ecdd25db27147fcc34ab1",
+    "official_binary_sha256": "516b006e8c4d21dcab51186ad054d32c2d94351296e25fb4b9bca27693dd5fef"
+  },
+  "dense_fixture_ab": {
+    "profiles": ["performance", "full"],
+    "threads": 2,
+    "warmup_requests": 2,
+    "measured_requests": 8,
+    "context_reset_after_measured_index": 4,
+    "max_tokens": 4,
+    "prompt": "The capital of France is",
+    "context_tokens": 256
+  },
+  "gpu_serve": {
+    "requests_file": "requests/requests-n38-sustained.jsonl",
+    "warmup_generate_ids": [7, 8],
+    "measured_generate_ids": [9, 10, 11, 12, 13, 14],
+    "max_tokens": 4,
+    "temperature": 0.0,
+    "context_tokens": 64,
+    "threads": 2,
+    "strategies": [
+      "nemochonk-cpu-bounded",
+      "nemochonk-gpu-host-auto-default",
+      "nemochonk-gpu-host-auto-cache512",
+      "nemochonk-gpu-external-auto",
+      "nemochonk-gpu-external-adaptive"
+    ],
+    "deepseek_strategies": ["deepseek-cpu-bounded", "deepseek-gpu-host-auto"]
+  },
+  "lifecycle": {
+    "requests_file": "requests/requests-n38-lifecycle.jsonl",
+    "strategies": [
+      "nemochonk-cpu-bounded-lifecycle",
+      "nemochonk-gpu-host-cache256-lifecycle",
+      "nemochonk-gpu-external-lifecycle",
+      "nemochonk-gpu-external-adaptive-lifecycle"
+    ]
+  },
+  "adaptive_policy": {
+    "enabled_explicit_flag": "--gpu-adaptive-residency",
+    "requires_strategy": "device-model-external-residency",
+    "default_bounds": {"min_pending_expert_transfers": 2, "max_pending_expert_transfers": 16},
+    "static_initial_max_pending": 4,
+    "growth_rule": "double within bounds only after observed non-blocking completion reaping and zero blocking/failure deltas",
+    "shrink_rule": "halve to floor after observed blocking drain or provider/publication failure",
+    "staging_cap": "min(adaptive max, floor(max_staging_bytes / max_window_slice_bytes), window item count, 64)"
+  },
+  "guards": {"timeout_s": 600, "host_available_stop_bytes": 1073741824, "gpu_free_stop_bytes": 268435456, "anonymous_default_bytes": 2147483648},
+  "notes": "Official N3.8 evidence collected on final tree; N3.7 binary/worktree used only for paired baseline comparison. Warm-up requests excluded from measured per-request samples. No automatic strategy/thread tuning."
+}

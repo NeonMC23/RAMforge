@@ -3913,6 +3913,15 @@ enum Commands {
         /// native MoE cache.
         #[arg(long)]
         gpu_auto_layers: bool,
+
+        /// Opt-in bounded adaptive residency policy for external-device expert
+        /// residency: choose provider-async pending depth at runtime within
+        /// explicit bounds (default 2..=16), staging bytes and window size,
+        /// using observed completion reaping and blocking/failure counters.
+        /// Requires --gpu-expert-residency or --gpu-auto-layers with
+        /// --gpu-expert-strategy device-model-external-residency.
+        #[arg(long)]
+        gpu_adaptive_residency: bool,
     },
     /// Run bounded repeated generation and report measured tokens per second
     Benchmark {
@@ -5221,6 +5230,7 @@ fn main() {
             gpu_moe_cache_mib,
             gpu_moe_cache_auto,
             gpu_auto_layers,
+            gpu_adaptive_residency,
         } => {
             if let Err(error) = run_service_stdio(
                 model,
@@ -5242,6 +5252,7 @@ fn main() {
                 gpu_moe_cache_mib,
                 gpu_moe_cache_auto,
                 gpu_auto_layers,
+                gpu_adaptive_residency,
             ) {
                 eprintln!("Error: {error}");
                 std::process::exit(1);
@@ -6897,6 +6908,7 @@ fn run_service_stdio(
     gpu_moe_cache_mib: Option<u64>,
     gpu_moe_cache_auto: bool,
     gpu_auto_layers: bool,
+    gpu_adaptive_residency: bool,
 ) -> anyhow::Result<()> {
     let ram_bytes = ram
         .as_deref()
@@ -6964,11 +6976,14 @@ fn run_service_stdio(
         },
         ..MachineProfileConfig::default()
     });
-    if (gpu_expert_strategy.is_some() || gpu_moe_cache_mib.is_some() || gpu_moe_cache_auto)
+    if (gpu_expert_strategy.is_some()
+        || gpu_moe_cache_mib.is_some()
+        || gpu_moe_cache_auto
+        || gpu_adaptive_residency)
         && !(gpu_expert_residency || gpu_auto_layers)
     {
         return Err(anyhow::anyhow!(
-            "--gpu-expert-strategy/--gpu-moe-cache-mib/--gpu-moe-cache-auto require --gpu-expert-residency or --gpu-auto-layers"
+            "--gpu-expert-strategy/--gpu-moe-cache-mib/--gpu-moe-cache-auto/--gpu-adaptive-residency require --gpu-expert-residency or --gpu-auto-layers"
         ));
     }
     if gpu_moe_cache_mib.is_some() && gpu_moe_cache_auto {
@@ -6995,6 +7010,9 @@ fn run_service_stdio(
         }
         if gpu_auto_layers {
             policy.layer_selection_mode = ramforge_runtime::GpuLayerSelectionMode::Auto;
+        }
+        if gpu_adaptive_residency {
+            policy.adaptive_residency.enabled = true;
         }
         policy
             .validate()

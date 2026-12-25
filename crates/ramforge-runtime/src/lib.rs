@@ -218,8 +218,10 @@ pub use gpu_execution::{
     GpuExecutionRejectionCode, GpuExecutionResidencyReport, GpuExpertResidencyStrategy,
     GpuLayerSelectionMode,
     GpuHostResidentExpertResidencyReport, GpuLayerSelection, GpuModelGeometry,
-    GPU_EXECUTION_DEFAULT_MOE_CACHE_BYTES, GPU_EXECUTION_DEFAULT_MOE_CACHE_CPU_SHARE,
-    GPU_EXECUTION_SCHEMA_VERSION,
+    AdaptiveResidencyPolicy, GPU_EXECUTION_ADAPTIVE_HARD_MAX_PENDING_EXPERT_TRANSFERS,
+    GPU_EXECUTION_ADAPTIVE_MAX_PENDING_EXPERT_TRANSFERS,
+    GPU_EXECUTION_ADAPTIVE_MIN_PENDING_EXPERT_TRANSFERS, GPU_EXECUTION_DEFAULT_MOE_CACHE_BYTES,
+    GPU_EXECUTION_DEFAULT_MOE_CACHE_CPU_SHARE, GPU_EXECUTION_SCHEMA_VERSION,
 };
 pub use n3_experiment::{
     check_n3_resource_guard, capture_n3_resource_snapshot, run_n3_bounded_cpu_experiment,

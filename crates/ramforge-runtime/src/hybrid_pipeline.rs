@@ -345,6 +345,21 @@ pub struct PipelineCacheSummary {
     pub prefetch_skipped_backpressure: Option<u64>,
     #[serde(default)]
     pub observed_capacity_utilization_bps: Option<u32>,
+    /// Observed distinct experts and bytes requested across RAMforge-managed
+    /// demand windows since cache creation. These are observed working-set
+    /// facts, not native cache occupancy or a prediction.
+    #[serde(default)]
+    pub observed_unique_demand_experts: Option<u64>,
+    #[serde(default)]
+    pub observed_unique_demand_bytes: Option<u64>,
+    /// Peak host-cache resident bytes observed during an active demand window.
+    #[serde(default)]
+    pub observed_peak_resident_bytes: Option<u64>,
+    /// Observed unique-demand working-set bytes relative to configured cache
+    /// capacity in basis points. Values above 10,000 mean the observed working
+    /// set exceeds the cache capacity (not clamped).
+    #[serde(default)]
+    pub observed_working_set_capacity_bps: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
