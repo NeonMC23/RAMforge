@@ -7,7 +7,7 @@
 //! quantization storage geometry, expert layout, actual observed device memory
 //! and explicit policy budgets; no model name or target fingerprint is used.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use ramforge_core::model::GgufModel;
 use serde::{Deserialize, Serialize};
@@ -162,10 +162,11 @@ pub struct GpuExecutionPolicy {
     #[serde(default = "default_moe_cache_bytes")]
     pub moe_cache_bytes: u64,
     /// Opt-in automatic MoE cache budget sizing for `HostResidentMoeCache`.
-    /// Admission chooses the minimum cache budget that satisfies the
-    /// geometry-derived routed-layer floor and requested batch/ubatch slot
-    /// requirement, allowing `--gpu-auto-layers` to maximize device-resident
-    /// layers without relaxing any floor or memory check.
+    /// Admission uses the minimum geometry-derived shared-slot floor for
+    /// partial device placement so `--gpu-auto-layers` can maximize
+    /// device-resident layers without relaxing any floor or memory check,
+    /// while full device placement retains the conservative routed-layer and
+    /// batch-slot floor for cross-layer cache retention.
     #[serde(default)]
     pub moe_cache_bytes_auto: bool,
     /// Share (`0.0..=1.0`) of native MoE cache misses computed on CPU instead
@@ -275,6 +276,21 @@ pub struct GpuLayerGeometry {
     pub routed_expert_aligned_bytes: u64,
     /// Sum of per-expert slices across all routed tensors in this layer.
     pub per_expert_slice_bytes: Option<u64>,
+    /// Native MoE-cache layout group for this layer's routed-expert
+    /// tensors, when the layer is routed.
+    #[serde(default)]
+    pub routed_expert_layout_id: Option<u32>,
+}
+
+/// Distinct routed-expert layout group shared by the native MoE cache.
+/// Native allocates one shared slot bank per device/layout group and splits
+/// the configured cache budget across groups by host expert bytes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GpuRoutedExpertLayoutGroup {
+    pub layout_id: u32,
+    pub layer_count: u32,
+    pub expert_slice_bytes: u64,
+    pub routed_expert_bytes: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -293,6 +309,9 @@ pub struct GpuModelGeometry {
     pub routed_layer_count: u32,
     pub routed_tensor_count: u32,
     pub routed_tensor_bytes: u64,
+    /// Distinct routed-expert layout groups used by the native MoE cache.
+    #[serde(default)]
+    pub routed_expert_layout_groups: Vec<GpuRoutedExpertLayoutGroup>,
     /// Largest per-expert slice size across routed tensors.
     pub max_tensor_expert_slice_bytes: u64,
     /// Largest sum of expert slices for one expert across all routed tensors in a layer.
@@ -391,8 +410,9 @@ pub struct GpuExecutionAdmissionDecision {
     /// accounting this is raised to at least the device-resident context
     /// state so context-scaled scratch is not under-billed.
     pub projected_compute_bytes: u64,
-    /// Conservative in-graph prompt-prefill ubatch bound derived from the
-    /// native MoE cache policy and expert geometry. `None` when not applicable.
+    /// Conservative prompt-prefill batch/ubatch bound derived from the
+    /// native MoE cache policy and expert geometry (across routed-expert
+    /// layout groups). `None` when not applicable.
     #[serde(default)]
     pub max_prefill_ubatch_tokens: Option<u32>,
     pub expert_device_budget_bytes: u64,
@@ -624,6 +644,35 @@ pub fn gpu_model_geometry(model: &GgufModel) -> Result<GpuModelGeometry, String>
         }
     }
 
+    // Native MoE cache groups layers by expert-tensor layout and allocates a
+    // separate shared slot bank per group. Derive the layout signature from
+    // the routed tensor types/shapes/suffixes already validated above.
+    let mut routed_layout_sigs: BTreeMap<u32, BTreeSet<String>> = BTreeMap::new();
+    for tensor in &model.tensors {
+        if !tensor.name.ends_with("_exps.weight") {
+            continue;
+        }
+        let Some(layer) = layer_from_tensor_name(&tensor.name) else {
+            continue;
+        };
+        let prefix = format!("blk.{layer}.");
+        let suffix = tensor.name.strip_prefix(&prefix).unwrap_or(&tensor.name);
+        routed_layout_sigs.entry(layer).or_default().insert(format!(
+            "{suffix}|{}|{:?}|{}",
+            tensor.ggml_type.name(),
+            tensor.dimensions,
+            tensor.byte_length.unwrap_or(0)
+        ));
+    }
+    let mut layout_ids: BTreeMap<Vec<String>, u32> = BTreeMap::new();
+    let mut layer_layout_ids: BTreeMap<u32, u32> = BTreeMap::new();
+    for (layer, signatures) in &routed_layout_sigs {
+        let key: Vec<String> = signatures.iter().cloned().collect();
+        let next_id = u32::try_from(layout_ids.len()).unwrap_or(u32::MAX);
+        let layout_id = *layout_ids.entry(key).or_insert(next_id);
+        layer_layout_ids.insert(*layer, layout_id);
+    }
+
     let mut layers = Vec::with_capacity(transformer_layers as usize);
     for layer in 0..transformer_layers {
         let (
@@ -652,11 +701,36 @@ pub fn gpu_model_geometry(model: &GgufModel) -> Result<GpuModelGeometry, String>
             routed_expert_bytes: routed_bytes,
             routed_expert_aligned_bytes: routed_aligned_bytes,
             per_expert_slice_bytes: per_expert,
+            routed_expert_layout_id: layer_layout_ids.get(&layer).copied(),
         });
     }
     if layers.iter().any(|layer| layer.tensor_count == 0) {
         return Err("one or more transformer layers have no tensors in the model".to_string());
     }
+
+    let mut group_acc: BTreeMap<u32, (u32, u64, u64)> = BTreeMap::new();
+    for layer in &layers {
+        let Some(layout_id) = layer.routed_expert_layout_id else {
+            continue;
+        };
+        let entry = group_acc.entry(layout_id).or_insert((0, 0, 0));
+        entry.0 = entry.0.saturating_add(1);
+        entry.1 = entry.1.max(layer.per_expert_slice_bytes.unwrap_or(0));
+        entry.2 = entry.2.saturating_add(layer.routed_expert_bytes);
+    }
+    let routed_expert_layout_groups: Vec<GpuRoutedExpertLayoutGroup> = group_acc
+        .into_iter()
+        .map(
+            |(layout_id, (layer_count, expert_slice_bytes, routed_expert_bytes))| {
+                GpuRoutedExpertLayoutGroup {
+                    layout_id,
+                    layer_count,
+                    expert_slice_bytes,
+                    routed_expert_bytes,
+                }
+            },
+        )
+        .collect();
 
     Ok(GpuModelGeometry {
         schema_version: GPU_EXECUTION_SCHEMA_VERSION,
@@ -673,6 +747,7 @@ pub fn gpu_model_geometry(model: &GgufModel) -> Result<GpuModelGeometry, String>
         routed_layer_count,
         routed_tensor_count,
         routed_tensor_bytes,
+        routed_expert_layout_groups,
         max_tensor_expert_slice_bytes: max_tensor_slice,
         max_layer_per_expert_bytes: max_layer_per_expert,
         quantization_bytes,
@@ -1102,8 +1177,10 @@ fn rejected_decision(
 /// offloaded host-resident routed layers, requires at least one extra bank
 /// slot, and accepts a ubatch when each layer's selected experts fit its
 /// slots: inside the graph up to 8 tokens, or through the host-side lookup
-/// path up to the bounded RAMforge ceiling of 16 tokens. Unknown geometry
-/// returns zero rather than a guess.
+/// path up to the bounded RAMforge ceiling of 16 tokens. This single-group
+/// conservative helper is retained for callers that only have the geometry;
+/// admission uses the layout-group-aware bound for the actual projection.
+/// Unknown geometry returns zero rather than a guess.
 pub fn host_resident_moe_cache_safe_ubatch_tokens(
     policy: &GpuExecutionPolicy,
     geometry: &GpuModelGeometry,
@@ -1136,6 +1213,54 @@ pub fn host_resident_moe_cache_safe_ubatch_tokens(
     u32::try_from(tokens).unwrap_or(0)
 }
 
+/// Group-aware conservative ubatch bound for the configured cache budget and
+/// the actual offloaded layout groups. Native splits the cache across layout
+/// groups by host expert bytes, so the safe bound is the minimum across groups
+/// of the per-group slot lower bound divided by `expert_used` (or the host
+/// lookup cap when the group can hold the model's entire expert set).
+fn host_resident_moe_cache_safe_ubatch_tokens_for_projection(
+    policy: &GpuExecutionPolicy,
+    geometry: &GpuModelGeometry,
+    projection: &GpuOffloadProjection,
+) -> u32 {
+    let Some(experts_used) = geometry.expert_used_count.filter(|value| *value > 0) else {
+        return 0;
+    };
+    let groups = match host_resident_offloaded_group_stats(geometry, projection) {
+        Ok(groups) if !groups.is_empty() => groups,
+        _ => return 0,
+    };
+    let total_bytes = groups
+        .iter()
+        .fold(0u64, |acc, (_, bytes, _)| acc.saturating_add(*bytes));
+    if total_bytes == 0 {
+        return 0;
+    }
+    let cap = u64::from(HOST_RESIDENT_MOE_CACHE_MAX_HOST_UBATCH_TOKENS);
+    let mut bound = cap;
+    for (_, bytes, slice_bytes) in groups {
+        if slice_bytes == 0 {
+            return 0;
+        }
+        let group_budget = policy.moe_cache_bytes.saturating_mul(bytes) / total_bytes;
+        let slot_units = group_budget / slice_bytes;
+        let slots_lower_bound = slot_units.saturating_sub(HOST_RESIDENT_MOE_CACHE_SLOT_MARGIN);
+        if slots_lower_bound == 0 {
+            return 0;
+        }
+        let tokens = if geometry
+            .expert_count
+            .is_some_and(|count| count > 0 && slots_lower_bound >= u64::from(count))
+        {
+            cap
+        } else {
+            (slots_lower_bound / u64::from(experts_used)).min(cap)
+        };
+        bound = bound.min(tokens);
+    }
+    u32::try_from(bound).unwrap_or(0)
+}
+
 /// Structural batch/ubatch ceiling before model geometry is known. Geometry
 /// admission narrows this further via `host_resident_moe_cache_safe_ubatch_tokens`.
 fn structural_gpu_batch_limit(plan: &RuntimePlan, policy: &GpuExecutionPolicy) -> u32 {
@@ -1152,19 +1277,133 @@ fn structural_gpu_batch_limit(plan: &RuntimePlan, policy: &GpuExecutionPolicy) -
     }
 }
 
+/// Offloaded routed-expert layout groups as `(layer_count, weight_bytes, expert_slice_bytes)`.
+/// Native allocates one shared slot bank per layout group and splits the cache
+/// budget across groups proportionally to host expert bytes.
+fn host_resident_offloaded_group_stats(
+    geometry: &GpuModelGeometry,
+    projection: &GpuOffloadProjection,
+) -> Result<Vec<(u32, u64, u64)>, String> {
+    let mut group_layers: BTreeMap<u32, u32> = BTreeMap::new();
+    let mut group_bytes: BTreeMap<u32, u64> = BTreeMap::new();
+    let mut group_slice: BTreeMap<u32, u64> = BTreeMap::new();
+    for account in &projection.offloaded_layers {
+        if account.is_output_layer || account.routed_expert_tensor_count == 0 {
+            continue;
+        }
+        let layer = geometry
+            .layers
+            .get(account.layer as usize)
+            .ok_or_else(|| format!("offloaded layer {} missing from geometry", account.layer))?;
+        let layout_id = layer.routed_expert_layout_id.ok_or_else(|| {
+            format!(
+                "offloaded routed layer {} has no expert layout group",
+                account.layer
+            )
+        })?;
+        *group_layers.entry(layout_id).or_default() += 1;
+        let bytes = group_bytes.entry(layout_id).or_default();
+        *bytes = bytes.saturating_add(layer.routed_expert_bytes);
+        let slice = group_slice.entry(layout_id).or_default();
+        *slice = (*slice).max(layer.per_expert_slice_bytes.unwrap_or(0));
+    }
+    let mut out = Vec::with_capacity(group_layers.len());
+    for (layout_id, layers) in group_layers {
+        let bytes = group_bytes.get(&layout_id).copied().unwrap_or(0);
+        let slice = group_slice.get(&layout_id).copied().unwrap_or(0);
+        if bytes == 0 || slice == 0 {
+            return Err(format!(
+                "MoE cache layout group {layout_id} lacks routed expert bytes or per-expert slice geometry"
+            ));
+        }
+        out.push((layers, bytes, slice));
+    }
+    Ok(out)
+}
+
+/// Worst-case bytes the native shared MoE-cache slot bank needs for one
+/// physical micro-batch: at most `min(expert_count, tokens * expert_used)`
+/// distinct `(layer, expert)` selections per layer, plus the existing slot
+/// safety margin. The native cache shares slots across routed layers and
+/// evicts entries from other layers not selected in the current layer plan, so
+/// the requirement is per layer, not `routed_layers * expert_used`.
+fn host_resident_moe_cache_required_bytes(
+    geometry: &GpuModelGeometry,
+    projection: &GpuOffloadProjection,
+    tokens: u32,
+) -> Result<u64, String> {
+    let experts = u64::from(geometry.expert_used_count.unwrap_or(0));
+    let expert_count = u64::from(geometry.expert_count.unwrap_or(0));
+    if experts == 0 || expert_count == 0 || geometry.max_layer_per_expert_bytes == 0 {
+        return Err(
+            "MoE cache sizing requires positive per-expert slice bytes, expert_count and expert_used_count"
+                .to_string(),
+        );
+    }
+    let selected = u64::from(tokens.max(1))
+        .checked_mul(experts)
+        .ok_or_else(|| "MoE cache selected-expert count overflowed".to_string())?;
+    let distinct = geometry
+        .expert_count
+        .filter(|count| *count > 0)
+        .map_or(selected, |count| selected.min(u64::from(count)));
+    let slots_required = distinct
+        .checked_add(HOST_RESIDENT_MOE_CACHE_SLOT_MARGIN)
+        .ok_or_else(|| "MoE cache slot floor overflowed".to_string())?;
+
+    // Native allocates one shared slot bank per routed-expert layout group
+    // (for example different quantized expert tensor types) and splits the
+    // configured cache budget across groups proportionally to host expert
+    // bytes. For a group with n layers, its share of total offloaded expert
+    // bytes is n * expert_count * expert_slice_bytes / total; requiring that
+    // share to cover slots_required * expert_slice_bytes for every group gives
+    // total_budget >= slots_required * total_bytes / (min_group_layers * expert_count).
+    let groups = host_resident_offloaded_group_stats(geometry, projection)?;
+    if groups.is_empty() {
+        return Ok(0);
+    }
+    let total_routed_bytes = groups
+        .iter()
+        .fold(0u64, |acc, (_, bytes, _)| acc.saturating_add(*bytes));
+    let min_group_layers = groups
+        .iter()
+        .map(|(layers, _, _)| *layers)
+        .min()
+        .unwrap_or(0);
+    if min_group_layers == 0 {
+        return Err("MoE cache layout group has zero offloaded layers".to_string());
+    }
+    let numerator = slots_required
+        .checked_mul(total_routed_bytes)
+        .ok_or_else(|| "MoE cache group slot floor overflowed".to_string())?;
+    let denominator = u64::from(min_group_layers)
+        .checked_mul(expert_count)
+        .ok_or_else(|| "MoE cache group slot denominator overflowed".to_string())?;
+    if denominator == 0 {
+        return Err("MoE cache group slot denominator is zero".to_string());
+    }
+    Ok(numerator.div_ceil(denominator))
+}
+
 /// Resolve the effective MoE cache budget for host-resident admission.
 ///
-/// Explicit policy budgets are used unchanged. With auto sizing enabled, the
-/// budget is the maximum of:
-/// - the geometry-derived routed-layer floor
-///   (`offloaded_routed_layers * expert_used * max_layer_per_expert_bytes`),
-///   preserving the existing conservative floor; and
-/// - the slot floor for the planned batch/ubatch tokens inside the native
-///   in-graph lookup bound (`(tokens * expert_used + slot_margin) * slot_bytes`).
+/// Explicit policy budgets are used unchanged. With auto sizing enabled, a
+/// partial device placement (one or more transformer/output layers remain on
+/// the host) uses the worst-case per-layer shared-slot requirement for the
+/// planned batch/ubatch tokens:
+/// `(min(expert_count, tokens * expert_used) + slot_margin) * slot_bytes`,
+/// distributed across routed-expert layout groups. Native shares its slot bank
+/// across routed layers and may evict other layers' entries, so a single
+/// layer's worst-case selection is the conservative capacity floor; routed
+/// layer counts do not multiply the partial-placement floor. Choosing the
+/// minimum budget that satisfies this floor lets automatic layer selection fit
+/// the largest device-resident placement allowed by actual free device memory.
 ///
-/// Choosing the minimum budget that satisfies both lets automatic layer
-/// selection fit the largest device-resident placement allowed by actual free
-/// device memory instead of spending fixed VRAM on unused cache headroom.
+/// When every transformer layer and the output layer fit on the device, there
+/// are no further layers to gain by shrinking the cache. Auto sizing then
+/// retains the conservative routed-layer and batch-slot floor as a cache
+/// retention budget (preserving the FC-ASYNC-10 behavior for full placements)
+/// so cross-layer expert reuse is not unnecessarily discarded.
 fn resolve_moe_cache_bytes(
     policy: &GpuExecutionPolicy,
     geometry: &GpuModelGeometry,
@@ -1182,9 +1421,20 @@ fn resolve_moe_cache_bytes(
     if routed_layers == 0 {
         return Ok(policy.moe_cache_bytes);
     }
-    let slot_bytes = geometry.max_layer_per_expert_bytes;
+    let tokens = plan
+        .effective
+        .batch_tokens
+        .max(plan.effective.ubatch_tokens);
+    let per_layer_floor = host_resident_moe_cache_required_bytes(geometry, projection, tokens)?;
+    let full_device_placement = projection.offloaded_transformer_layers.len()
+        == geometry.transformer_layers as usize
+        && projection.output_layer_on_gpu;
+    if !full_device_placement {
+        return Ok(per_layer_floor);
+    }
     let experts = u64::from(geometry.expert_used_count.unwrap_or(0));
-    if slot_bytes == 0 || experts == 0 {
+    let slot_bytes = geometry.max_layer_per_expert_bytes;
+    if experts == 0 || slot_bytes == 0 {
         return Err(
             "auto MoE cache sizing requires positive per-expert slice bytes and expert_used_count"
                 .to_string(),
@@ -1194,18 +1444,12 @@ fn resolve_moe_cache_bytes(
         .checked_mul(experts)
         .and_then(|slots| slots.checked_mul(slot_bytes))
         .ok_or_else(|| "auto MoE cache routed-layer floor overflowed".to_string())?;
-    let tokens = u64::from(
-        plan.effective
-            .batch_tokens
-            .max(plan.effective.ubatch_tokens),
-    )
-    .max(1);
-    let batch_floor = tokens
+    let batch_floor = u64::from(tokens.max(1))
         .checked_mul(experts)
         .and_then(|slots| slots.checked_add(HOST_RESIDENT_MOE_CACHE_SLOT_MARGIN))
         .and_then(|slots| slots.checked_mul(slot_bytes))
         .ok_or_else(|| "auto MoE cache batch slot floor overflowed".to_string())?;
-    Ok(routed_floor.max(batch_floor))
+    Ok(per_layer_floor.max(routed_floor).max(batch_floor))
 }
 
 fn hybrid_state_placement_split(
@@ -1485,9 +1729,20 @@ pub fn evaluate_gpu_execution_admission(
         0
     };
     let moe_cache_required_bytes = if host_resident && host_resident_routed_layer_count > 0 {
-        u64::from(geometry.expert_used_count.unwrap_or(0))
-            .saturating_mul(geometry.max_layer_per_expert_bytes)
-            .saturating_mul(u64::from(host_resident_routed_layer_count))
+        match host_resident_moe_cache_required_bytes(&geometry, &projection, 1) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                return rejected_decision(
+                    plan,
+                    Some(&geometry),
+                    Some(policy),
+                    device_memory,
+                    host_available_bytes,
+                    GpuExecutionRejectionCode::ExpertLayoutUnsupported,
+                    error,
+                );
+            }
+        }
     } else {
         0
     };
@@ -1524,11 +1779,12 @@ pub fn evaluate_gpu_execution_admission(
                     host_available_bytes,
                     GpuExecutionRejectionCode::MoeCacheBudgetTooSmall,
                     format!(
-                        "native MoE cache budget {} bytes is smaller than the conservative one-token-per-routed-layer floor {} bytes ({} routed layers * {} experts * {} bytes per expert)",
+                        "native MoE cache budget {} bytes is smaller than the conservative shared-slot one-token floor {} bytes (min(expert_count={}, expert_used={}) + {} slot margin) * {} bytes per expert, distributed across layout groups)",
                         policy.moe_cache_bytes,
                         moe_cache_required_bytes,
-                        host_resident_routed_layer_count,
+                        geometry.expert_count.unwrap_or(0),
                         geometry.expert_used_count.unwrap_or(0),
+                        HOST_RESIDENT_MOE_CACHE_SLOT_MARGIN,
                         geometry.max_layer_per_expert_bytes
                     ),
                 );
@@ -1630,10 +1886,10 @@ pub fn evaluate_gpu_execution_admission(
     };
     let max_prefill_ubatch_tokens =
         if host_resident && is_moe && host_resident_routed_layer_count > 0 {
-            Some(host_resident_moe_cache_safe_ubatch_tokens(
+            Some(host_resident_moe_cache_safe_ubatch_tokens_for_projection(
                 policy,
                 &geometry,
-                host_resident_routed_layer_count,
+                &projection,
             ))
         } else {
             None
@@ -1774,7 +2030,7 @@ pub fn evaluate_gpu_execution_admission(
         ));
         if policy.moe_cache_bytes_auto {
             notes.push(format!(
-                "MoE cache budget auto-sized: projected_moe_cache_bytes={} bytes satisfies the geometry-derived routed-layer floor and batch/ubatch slot floor (routed_layers={} expert_used={} expert_count={} slot_bytes={} batch={} ubatch={})",
+                "MoE cache budget auto-sized: projected_moe_cache_bytes={} bytes satisfies the geometry-derived per-layer batch/ubatch slot floor (routed_layers={} expert_used={} expert_count={} slot_bytes={} batch={} ubatch={}; slots are shared across routed layers, so routed-layer count does not multiply the partial-placement floor; full placement retains the conservative routed-layer and batch-slot floor)",
                 policy.moe_cache_bytes,
                 host_resident_routed_layer_count,
                 geometry.expert_used_count.unwrap_or(0),
@@ -1798,7 +2054,7 @@ pub fn evaluate_gpu_execution_admission(
                 )
             };
             notes.push(format!(
-                "host-resident MoE cache prompt-prefill bound = {} token(s): derived from cache budget {} bytes, slot bytes {}, expert_used {}, expert_count {}, routed layers {}, {}",
+                "host-resident MoE cache prompt-prefill bound = {} token(s): derived across layout groups from cache budget {} bytes, slot bytes {}, expert_used {}, expert_count {}, routed layers {}, {}",
                 max_tokens,
                 policy.moe_cache_bytes,
                 geometry.max_layer_per_expert_bytes,
@@ -2265,6 +2521,69 @@ mod tests {
     }
 
     #[test]
+    fn routed_expert_layout_groups_split_cache_floor_and_bound_generically() {
+        let mut model = synthetic_moe_model(4);
+        // Give layer 3 a different routed-expert storage layout (Q8_0 with a
+        // larger per-expert slice) so native allocates two shared slot banks.
+        for tensor in &mut model.tensors {
+            if tensor.name.starts_with("blk.3.") && tensor.name.ends_with("_exps.weight") {
+                tensor.ggml_type = GgmlType::Q8_0;
+                tensor.byte_length = Some(1024);
+            }
+        }
+        let geometry = gpu_model_geometry(&model).expect("geometry");
+        assert_eq!(geometry.routed_expert_layout_groups.len(), 2);
+        assert_eq!(geometry.layers[3].routed_expert_layout_id, Some(1));
+        assert_eq!(geometry.layers[1].routed_expert_layout_id, Some(0));
+        assert_eq!(geometry.layers[2].routed_expert_layout_id, Some(0));
+        assert_eq!(geometry.max_layer_per_expert_bytes, 256);
+
+        let policy = GpuExecutionPolicy {
+            safety_headroom_bytes: 1024,
+            context_compute_allowance_bytes: 1024,
+            require_expert_residency: true,
+            expert_residency_strategy: GpuExpertResidencyStrategy::HostResidentMoeCache,
+            moe_cache_bytes: 256,
+            moe_cache_bytes_auto: true,
+            ..GpuExecutionPolicy::default()
+        };
+        let architecture = crate::model_architecture::inspect_architecture(&model);
+        let mut plan = base_plan();
+        plan.architecture = Some(architecture);
+        plan.effective.gpu_layers = 4; // partial: transformer layer 0 stays on host
+        plan.effective.execution_mode = ExecutionMode::Hybrid;
+        let device = GpuDeviceMemoryObservation {
+            device_id: "cuda:0".to_string(),
+            total_bytes: 1 << 40,
+            free_bytes: 1 << 40,
+            source: "test".to_string(),
+        };
+        let decision =
+            evaluate_gpu_execution_admission(&model, &plan, &policy, Some(&device), Some(1 << 40));
+        assert!(decision.is_admitted(), "{:?}", decision.rejection);
+        // Group 0: 2 layers * 8 experts * 136 B = 2176 B. Group 1:
+        // 1 layer * 8 experts * 256 B = 2048 B. The smaller group (1 layer)
+        // needs 4 slot units (2 selected experts + 2 margin), so the total
+        // budget must be ceil(4 * (2176 + 2048) / (1 * 8)) = 2112 B.
+        assert_eq!(decision.projected_moe_cache_bytes, 2112);
+        assert_eq!(decision.moe_cache_required_bytes, 2112);
+        // Group 1 receives 2048/4224 of 2112 B = 1024 B = 4 slot units,
+        // minus the 2-slot safety margin = 2 slots / 2 experts = 1 token.
+        assert_eq!(decision.max_prefill_ubatch_tokens, Some(1));
+
+        let mut tight = policy.clone();
+        tight.moe_cache_bytes_auto = false;
+        tight.moe_cache_bytes = 2048;
+        let rejected =
+            evaluate_gpu_execution_admission(&model, &plan, &tight, Some(&device), Some(1 << 40));
+        assert!(!rejected.is_admitted());
+        assert_eq!(
+            rejected.rejection.unwrap().code,
+            GpuExecutionRejectionCode::MoeCacheBudgetTooSmall
+        );
+    }
+
+    #[test]
     fn projection_includes_output_layer_and_offloads_last_layers_like_native() {
         let geometry = gpu_model_geometry(&synthetic_moe_model(4)).expect("geometry");
         let one = project_gpu_offload(&geometry, 1).expect("one");
@@ -2709,19 +3028,33 @@ mod tests {
             source: "test".to_string(),
         };
 
-        // All 4 transformer layers + output: 3 routed layers * 2 experts * 136 B = 816 B
-        // routed floor; batch=1 slot floor is (1*2 + 2)*136 = 544 B, so 816 B wins.
+        // Partial placement (layer 0 remains on the host): the shared-slot
+        // per-layer floor for batch/ubatch 1 is (1*2 + 2)*136 = 544 B.
+        plan.effective.gpu_layers = 4;
+        let partial =
+            evaluate_gpu_execution_admission(&model, &plan, &policy, Some(&device), Some(1 << 40));
+        assert!(partial.is_admitted(), "{:?}", partial.rejection);
+        assert!(partial.moe_cache_bytes_auto);
+        assert_eq!(partial.projected_moe_cache_bytes, 544);
+        assert_eq!(partial.moe_cache_required_bytes, 544);
+        assert_eq!(partial.max_prefill_ubatch_tokens, Some(1));
+        assert!(partial
+            .notes
+            .iter()
+            .any(|note| note.contains("MoE cache budget auto-sized")));
+
+        // Full placement (all transformer layers + output): no further layers
+        // can be gained by shrinking the cache, so auto sizing retains the
+        // conservative routed-layer floor (3 routed layers * 2 experts * 136 B
+        // = 816 B) over the batch=1 slot floor (544 B).
+        plan.effective.gpu_layers = 5;
         let decision =
             evaluate_gpu_execution_admission(&model, &plan, &policy, Some(&device), Some(1 << 40));
         assert!(decision.is_admitted(), "{:?}", decision.rejection);
         assert!(decision.moe_cache_bytes_auto);
         assert_eq!(decision.projected_moe_cache_bytes, 816);
-        assert_eq!(decision.moe_cache_required_bytes, 816);
+        assert_eq!(decision.moe_cache_required_bytes, 544);
         assert_eq!(decision.max_prefill_ubatch_tokens, Some(2));
-        assert!(decision
-            .notes
-            .iter()
-            .any(|note| note.contains("MoE cache budget auto-sized")));
 
         // Batch=4 needs (4*2 + 2)*136 = 1360 B slots; auto raises the budget
         // only as far as the batch/ubatch requirement demands.
@@ -2765,6 +3098,7 @@ mod tests {
         );
         plan.effective.batch_tokens = 17;
         plan.effective.ubatch_tokens = 17;
+        assert!(validate_gpu_execution_plan(&plan, Some(&policy)).is_err());
         let above_lookup_cap =
             evaluate_gpu_execution_admission(&model, &plan, &policy, Some(&device), Some(1 << 40));
         assert!(!above_lookup_cap.is_admitted());
@@ -2841,7 +3175,7 @@ mod tests {
         assert_eq!(decision.host_resident_routed_layer_count, 3);
         assert_eq!(decision.expert_device_budget_bytes, 0);
         assert_eq!(decision.projected_moe_cache_bytes, 1024);
-        assert_eq!(decision.moe_cache_required_bytes, 3 * 2 * 136);
+        assert_eq!(decision.moe_cache_required_bytes, 4 * 136);
         assert!(decision.host_resident_routed_expert_bytes > 0);
         assert_eq!(
             decision.projected_model_bytes,
