@@ -1,0 +1,11 @@
+{"id":1,"command":"capabilities"}
+{"id":2,"command":"status"}
+{"id":3,"command":"gpu_execution"}
+{"id":4,"command":"generate","prompt_tokens":[1],"max_tokens":2,"temperature":0.0}
+{"id":5,"command":"generate","prompt":"café naïve — résumé","max_tokens":2,"temperature":0.0}
+{"id":6,"command":"status"}
+{"id":7,"command":"gpu_execution"}
+{"id":8,"command":"memory"}
+{"id":9,"command":"unload"}
+{"id":10,"command":"gpu_execution"}
+{"id":11,"command":"status"}

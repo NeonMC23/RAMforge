@@ -1,0 +1,7 @@
+{"id": 1, "command": "capabilities"}
+{"id": 2, "command": "gpu_execution"}
+{"id": 3, "command": "memory"}
+{"command": "generate", "prompt": "Write a detailed technical explanation of how a local inference runtime should validate mixed CPU/GPU placement for a sparse mixture-of-experts model on a 4 GB GPU. Cover tensor placement, cache slots, KV state, admission, deterministic output, sampling, repeated requests, context limits, and clean unload. Use clear headings and concrete examples.", "max_tokens": 256, "temperature": 0.0, "id": 4}
+{"id": 5, "command": "memory"}
+{"id": 6, "command": "unload"}
+{"id": 7, "command": "status"}

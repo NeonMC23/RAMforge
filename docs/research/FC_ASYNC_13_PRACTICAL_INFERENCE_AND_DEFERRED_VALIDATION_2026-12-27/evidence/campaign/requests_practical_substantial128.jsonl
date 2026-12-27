@@ -1,0 +1,7 @@
+{"id": 1, "command": "capabilities"}
+{"id": 2, "command": "gpu_execution"}
+{"id": 3, "command": "memory"}
+{"command": "generate", "prompt": "We are preparing a practical evaluation of a local inference runtime on a workstation with a 4 GB laptop GPU, 16 GB of host memory, and an NVMe solid-state drive. The target model is a large sparse mixture-of-experts language model whose weights are much larger than device memory. Routed expert tensors can remain in host file-backed memory while a bounded device cache serves active experts, and non-expert tensors can be split between device and host layers. However, mixed placement introduces risks: page faults and read amplification on the host, limited device cache capacity, partial offload graph boundaries, KV-state accounting, and admission decisions that must remain safe as free VRAM changes. Design a structured validation plan that checks correctness, deterministic greedy generation, supported sampling, repeated requests, context growth, resource margins, fallback behavior, and clean shutdown. Explain how to distinguish storage-bandwidth limits from compute limits, which measurements should be recorded for each request, and which results would justify further optimization rather than more validation. Present the answer as a concise engineering assessment with clear pass or fail criteria and explicit non-claims.", "max_tokens": 128, "temperature": 0.0, "id": 4}
+{"id": 5, "command": "memory"}
+{"id": 6, "command": "unload"}
+{"id": 7, "command": "status"}

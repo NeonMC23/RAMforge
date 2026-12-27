@@ -1,0 +1,7 @@
+{"id": 1, "command": "capabilities"}
+{"id": 2, "command": "gpu_execution"}
+{"id": 3, "command": "memory"}
+{"command": "generate", "prompt": "You are helping a developer run local language models on a laptop. Explain clearly why memory bandwidth limits inference for large mixture-of-experts models, and give three concrete suggestions for someone with 4 GB of VRAM. Keep the answer practical and specific.", "max_tokens": 64, "temperature": 0.0, "id": 4}
+{"id": 5, "command": "memory"}
+{"id": 6, "command": "unload"}
+{"id": 7, "command": "status"}

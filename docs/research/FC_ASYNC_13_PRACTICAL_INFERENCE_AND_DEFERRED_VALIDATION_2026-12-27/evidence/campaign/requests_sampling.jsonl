@@ -1,0 +1,11 @@
+{"id": 1, "command": "capabilities"}
+{"id": 2, "command": "gpu_execution"}
+{"id": 3, "command": "memory"}
+{"command": "generate", "prompt": "You are helping a developer run local language models on a laptop. Explain clearly why memory bandwidth limits inference for large mixture-of-experts models, and give three concrete suggestions for someone with 4 GB of VRAM. Keep the answer practical and specific.", "max_tokens": 32, "temperature": 0.0, "id": 4}
+{"command": "generate", "prompt": "You are helping a developer run local language models on a laptop. Explain clearly why memory bandwidth limits inference for large mixture-of-experts models, and give three concrete suggestions for someone with 4 GB of VRAM. Keep the answer practical and specific.", "max_tokens": 32, "temperature": 0.7, "top_k": 40, "top_p": 0.9, "id": 5}
+{"command": "generate", "prompt": "You are helping a developer run local language models on a laptop. Explain clearly why memory bandwidth limits inference for large mixture-of-experts models, and give three concrete suggestions for someone with 4 GB of VRAM. Keep the answer practical and specific.", "max_tokens": 32, "temperature": 0.7, "top_k": 40, "top_p": 0.9, "id": 6}
+{"command": "generate", "prompt": "You are helping a developer run local language models on a laptop. Explain clearly why memory bandwidth limits inference for large mixture-of-experts models, and give three concrete suggestions for someone with 4 GB of VRAM. Keep the answer practical and specific.", "max_tokens": 32, "temperature": 0.7, "top_k": 1, "id": 7}
+{"command": "generate", "prompt": "You are helping a developer run local language models on a laptop. Explain clearly why memory bandwidth limits inference for large mixture-of-experts models, and give three concrete suggestions for someone with 4 GB of VRAM. Keep the answer practical and specific.", "max_tokens": 32, "temperature": 0.7, "top_k": 1, "id": 8}
+{"id": 9, "command": "memory"}
+{"id": 10, "command": "unload"}
+{"id": 11, "command": "status"}
