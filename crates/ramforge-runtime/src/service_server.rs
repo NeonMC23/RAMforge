@@ -20,15 +20,15 @@ use crate::execution_session::{
     ExecutionSessionSnapshot, ExecutionSessionState, SessionRequestOutcome,
 };
 use crate::inference_service::{
-    GenerationControls, GenerationOptions, InferenceService, ServiceError,
-    ServiceUnloadReport, ServiceState, TokenGenerationOptions,
+    GenerationControls, GenerationOptions, InferenceService, ServiceError, ServiceState,
+    ServiceUnloadReport, TokenGenerationOptions,
 };
 use crate::machine_profile::{collect_machine_profile, MachineProfileConfig};
-use crate::performance::ObservationProfile;
 use crate::memory_hierarchy::{
     build_memory_hierarchy, build_placement_model_for_plan, evaluate_hierarchy_feasibility,
 };
 use crate::model_requirements::{model_requirements, ModelRequirementConfig};
+use crate::performance::ObservationProfile;
 use crate::staging_plan::{StagingRequest, DEFAULT_STAGING_SAFETY_MARGIN_BYTES};
 
 #[derive(Debug, Deserialize)]
@@ -110,6 +110,7 @@ impl std::error::Error for ServiceServerError {}
 
 const MAX_SESSION_PROTOCOL_REQUESTS: u32 = 4096;
 
+#[allow(clippy::large_enum_variant)]
 enum ServerOwner {
     Direct(InferenceService),
     Session(ActiveSession),
@@ -120,6 +121,7 @@ struct ActiveSession {
     session: ExecutionSession,
 }
 
+#[allow(clippy::large_enum_variant)]
 enum SessionLookup<'a> {
     Found(&'a mut ActiveSession),
     MissingId,
@@ -183,6 +185,7 @@ fn owner_service(owner: &Option<ServerOwner>) -> &InferenceService {
     }
 }
 
+#[allow(clippy::result_large_err)]
 fn direct_service_mut<'a, W: Write>(
     owner: &'a mut Option<ServerOwner>,
     output: &mut W,
@@ -214,18 +217,22 @@ fn lookup_session<'a>(
         return SessionLookup::MissingId;
     };
     match owner.as_mut() {
-        Some(ServerOwner::Session(active)) if active.session_id == session_id => {
-            SessionLookup::Found(active)
+        Some(ServerOwner::Session(active)) => {
+            if active.session_id == session_id {
+                SessionLookup::Found(active)
+            } else {
+                SessionLookup::InvalidId {
+                    active_session_id: active.session_id,
+                    snapshot: active.session.snapshot(),
+                    budget: active.session.budget_status(),
+                }
+            }
         }
-        Some(ServerOwner::Session(active)) => SessionLookup::InvalidId {
-            active_session_id: active.session_id,
-            snapshot: active.session.snapshot(),
-            budget: active.session.budget_status(),
-        },
         _ => SessionLookup::NoActive,
     }
 }
 
+#[allow(clippy::result_large_err)]
 fn require_active_session<'a, W: Write>(
     owner: &'a mut Option<ServerOwner>,
     output: &mut W,
@@ -279,6 +286,7 @@ fn require_active_session<'a, W: Write>(
     }
 }
 
+#[allow(clippy::result_large_err)]
 fn write_session_protocol_error<W: Write>(
     output: &mut W,
     id: u64,
@@ -296,6 +304,7 @@ fn write_session_protocol_error<W: Write>(
     )
 }
 
+#[allow(clippy::result_large_err)]
 fn write_session_active_error<W: Write>(
     output: &mut W,
     id: u64,
@@ -870,8 +879,7 @@ pub fn serve_stdio(service: InferenceService) -> Result<(), ServiceServerError> 
                 let error_detail = report.error.clone();
                 let successful = report.successful;
                 let state = service.state();
-                let request_elapsed_ns =
-                    request_started.elapsed().as_nanos() as u64;
+                let request_elapsed_ns = request_started.elapsed().as_nanos() as u64;
                 match outcome {
                     GenerationOutcome::Completed => write_event(
                         &mut output,
@@ -958,10 +966,7 @@ pub fn serve_stdio(service: InferenceService) -> Result<(), ServiceServerError> 
                     )?;
                     continue;
                 }
-                let policy = request
-                    .session_policy
-                    .clone()
-                    .unwrap_or_else(|| ExecutionSessionPolicy::default());
+                let policy = request.session_policy.clone().unwrap_or_default();
                 if let Err(error) = validate_protocol_session_policy(&policy) {
                     write_session_protocol_error(
                         &mut output,
@@ -1074,24 +1079,23 @@ pub fn serve_stdio(service: InferenceService) -> Result<(), ServiceServerError> 
                 };
                 cancel.store(false, Ordering::Relaxed);
                 let mut sink_error = None;
-                let outcome =
-                    active
-                        .session
-                        .execute_bounded(bounded_request, &cancel, |piece| {
-                            if let Err(error) = write_event(
-                                &mut output,
-                                serde_json::json!({
-                                    "id": id,
-                                    "event": "token",
-                                    "session_id": session_id,
-                                    "text": piece,
-                                }),
-                            ) {
-                                sink_error = Some(error);
-                                return Err("transport closed".to_string());
-                            }
-                            Ok(())
-                        });
+                let outcome = active
+                    .session
+                    .execute_bounded(bounded_request, &cancel, |piece| {
+                        if let Err(error) = write_event(
+                            &mut output,
+                            serde_json::json!({
+                                "id": id,
+                                "event": "token",
+                                "session_id": session_id,
+                                "text": piece,
+                            }),
+                        ) {
+                            sink_error = Some(error);
+                            return Err("transport closed".to_string());
+                        }
+                        Ok(())
+                    });
                 if let Some(error) = sink_error {
                     return Err(ServiceServerError::Io(error.to_string()));
                 }
@@ -1344,12 +1348,8 @@ pub fn serve_stdio(service: InferenceService) -> Result<(), ServiceServerError> 
             }
             "session_complete" | "session_cancel" => {
                 let session_id = {
-                    let Some(active) = require_active_session(
-                        &mut owner,
-                        &mut output,
-                        id,
-                        request.session_id,
-                    )?
+                    let Some(active) =
+                        require_active_session(&mut owner, &mut output, id, request.session_id)?
                     else {
                         continue;
                     };
@@ -1464,9 +1464,7 @@ fn bounded_request_from_line(request: &LineRequest) -> Result<BoundedGenerationR
     let bounded = BoundedGenerationRequest {
         prompt,
         prompt_tokens,
-        max_generated_tokens: request
-            .max_generated_tokens
-            .unwrap_or(request.max_tokens),
+        max_generated_tokens: request.max_generated_tokens.unwrap_or(request.max_tokens),
         max_prompt_tokens: request.max_prompt_tokens,
         temperature: request.temperature,
         top_k: request.top_k,
@@ -1474,10 +1472,7 @@ fn bounded_request_from_line(request: &LineRequest) -> Result<BoundedGenerationR
         seed: request.seed,
         stop_tokens: request.stop_tokens.clone(),
         timeout_ms: request.timeout_ms,
-        resource_limits: request
-            .resource_limits
-            .clone()
-            .unwrap_or_default(),
+        resource_limits: request.resource_limits.clone().unwrap_or_default(),
         context_reuse: request.context_reuse,
         observation_profile: request.observation_profile,
     };
@@ -1623,6 +1618,80 @@ mod tests {
     }
 
     #[test]
+    fn session_cleanup_verification_detects_errors_and_residual_state() {
+        let clean: ServiceUnloadReport = serde_json::from_value(serde_json::json!({
+            "schema_version": 1,
+            "previous_state": "ready",
+            "model_instance_id": null,
+            "context_id": null,
+            "model_lifetime": null,
+            "context_lifetime": null,
+            "mapping_paths": [],
+            "mapping_before": null,
+            "mapping_after": {
+                "mapping_count": 0,
+                "mapped_bytes": 0,
+                "rss_bytes": 0,
+                "pss_bytes": 0,
+                "shared_clean_bytes": 0,
+                "private_clean_bytes": 0,
+                "private_dirty_bytes": 0,
+                "anonymous_bytes": 0
+            },
+            "process_rss_before_bytes": null,
+            "process_rss_after_bytes": null,
+            "process_pss_before_bytes": null,
+            "process_pss_after_bytes": null,
+            "process_anonymous_before_bytes": null,
+            "process_anonymous_after_bytes": null,
+            "model_present_after": false,
+            "session_present_after": false,
+            "tokenizer_present_after": false,
+            "state_after": "terminated",
+            "errors": [],
+            "notes": []
+        }))
+        .expect("clean unload report fixture");
+        assert!(session_unload_cleanup_ok(&clean));
+
+        let mut with_error = clean.clone();
+        with_error.errors.push("cleanup error".to_string());
+        assert!(!session_unload_cleanup_ok(&with_error));
+
+        let mut model_present = clean.clone();
+        model_present.model_present_after = true;
+        assert!(!session_unload_cleanup_ok(&model_present));
+
+        let mut session_present = clean.clone();
+        session_present.session_present_after = true;
+        assert!(!session_unload_cleanup_ok(&session_present));
+
+        let mut tokenizer_present = clean.clone();
+        tokenizer_present.tokenizer_present_after = true;
+        assert!(!session_unload_cleanup_ok(&tokenizer_present));
+
+        let mut mapping_residual = clean.clone();
+        mapping_residual
+            .mapping_after
+            .as_mut()
+            .expect("mapping")
+            .mapping_count = 1;
+        assert!(!session_unload_cleanup_ok(&mapping_residual));
+
+        let mut mapped_residual = clean.clone();
+        mapped_residual
+            .mapping_after
+            .as_mut()
+            .expect("mapping")
+            .mapped_bytes = 4096;
+        assert!(!session_unload_cleanup_ok(&mapped_residual));
+
+        let mut not_terminated = clean;
+        not_terminated.state_after = ServiceState::Ready;
+        assert!(!session_unload_cleanup_ok(&not_terminated));
+    }
+
+    #[test]
     fn session_protocol_error_codes_are_stable() {
         assert_eq!(
             SessionProtocolErrorCode::MissingSessionId.label(),
@@ -1671,14 +1740,8 @@ mod tests {
         assert_eq!(bounded.stop_tokens, vec![3]);
         assert_eq!(bounded.timeout_ms, Some(1000));
         assert_eq!(bounded.context_reuse, ContextReusePolicy::FullKvReset);
-        assert_eq!(
-            bounded.observation_profile,
-            ObservationProfile::Performance
-        );
-        assert_eq!(
-            bounded.resource_limits.max_anonymous_bytes,
-            Some(4096)
-        );
+        assert_eq!(bounded.observation_profile, ObservationProfile::Performance);
+        assert_eq!(bounded.resource_limits.max_anonymous_bytes, Some(4096));
         let both: LineRequest = serde_json::from_str(
             r#"{"command":"generate_bounded","prompt":"x","prompt_tokens":[1]}"#,
         )
@@ -1691,14 +1754,14 @@ mod tests {
 
     #[test]
     fn legacy_generate_rejects_bounded_only_fields() {
-        let plain: LineRequest =
-            serde_json::from_str(r#"{"command":"generate","prompt":"x","seed":7,"stop_tokens":[2]}"#)
-                .unwrap();
-        assert!(legacy_generate_rejects_bounded_only(&plain).is_none());
-        let guarded: LineRequest = serde_json::from_str(
-            r#"{"command":"generate","prompt":"x","timeout_ms":1000}"#,
+        let plain: LineRequest = serde_json::from_str(
+            r#"{"command":"generate","prompt":"x","seed":7,"stop_tokens":[2]}"#,
         )
         .unwrap();
+        assert!(legacy_generate_rejects_bounded_only(&plain).is_none());
+        let guarded: LineRequest =
+            serde_json::from_str(r#"{"command":"generate","prompt":"x","timeout_ms":1000}"#)
+                .unwrap();
         assert!(legacy_generate_rejects_bounded_only(&guarded).is_some());
     }
 

@@ -910,8 +910,7 @@ impl ExecutionSession {
                 .map(|limit| limit.saturating_sub(session_elapsed_ms)),
             resource_limits: self.policy.resource_limits.clone(),
             state: self.state,
-            exhausted: self.exhaustion.is_some()
-                || self.state == ExecutionSessionState::Exhausted,
+            exhausted: self.exhaustion.is_some() || self.state == ExecutionSessionState::Exhausted,
             exhaustion: self.exhaustion.clone(),
         }
     }
