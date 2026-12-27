@@ -5,12 +5,15 @@ contract + N4.1 bounded ExecutionSession protocol).
 Scope: RAMforge-owned local-process transport only. No network daemon,
 authentication, persistent sessions or concurrent request processing.
 
-> **Validation status:** N4.0 and N4.1 source changes and tests are currently
-> **UNVERIFIED** — no compilation, tests, lints, formatting, runtime, model,
-> GPU or hardware validation has been executed for these milestones. The
-> contract below is the intended protocol specification and must be validated
-> in an authorized window before production use. See the N4.0 and N4.1 reports
-> under `docs/research/`.
+> **Validation status (updated 2026-12-28):** N4.0 and N4.1 are compile-verified
+> and validated on the dense CPU fixture, JSON-lines protocol checks and full
+> workspace regression; see
+> `docs/research/N4_0_N4_1_VALIDATION_CAMPAIGN_2026-12-28/README.md`
+> (workspace 1,405/0/160, 124 protocol assertions, validation fix `441a3e5`).
+> GPU/CUDA/NemoChonk/DeepSeek hardware validation remains **Deferred / Not
+> tested**; no hardware readiness, performance or production-readiness claim is
+> made. The contract below is the validated local CPU/fixture contract; see the
+> N4.0, N4.1 and validation campaign reports under `docs/research/`.
 
 ## 1. Transport and modes
 

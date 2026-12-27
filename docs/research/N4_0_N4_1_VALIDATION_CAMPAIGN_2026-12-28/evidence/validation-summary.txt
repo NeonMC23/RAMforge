@@ -1,0 +1,50 @@
+N4.0 + N4.1 validation campaign — compact summary
+
+Baseline: a99b349dba12a6176b72d9b958e7c63deb1b320b
+N4.0 implementation: 00bab95d683c4b6d8c109b01ba10d530b57815cb
+N4.1 implementation: 1190397bfbb071e68a3e1ba9565784f3ad4a89bd
+Validation fix commit: 441a3e5eeaee5b9fcdd721d367dd1f6e8c5ef7a3
+
+Fix found during validation:
+- cargo check failed E0499 in service_server.rs lookup_session (two mutable borrow
+  match patterns). Fixed by a single Session match arm with an if/else returning
+  Found(active) or owned InvalidId snapshot/budget.
+- Scoped rustfmt formatting applied to service_server.rs and execution_session.rs.
+- Internal new Clippy warnings reduced via targeted allow attributes and removal of
+  a redundant closure; added session cleanup verification unit test.
+
+Commands/results:
+- cargo check --workspace --all-targets --offline --locked: EXIT 0
+- cargo clippy --workspace --all-targets --offline --locked: EXIT 0; 0 errors;
+  184 warning lines (pre-existing classes / existing ServiceServerError warnings)
+- cargo build -p ramforge-cli --bin ramforge --offline --locked: EXIT 0
+  binary SHA-256 2912bc4eb92a9647040dcc44b81eedf0d26ea63d11469c0b655e2ddc9e2792ed
+- scripts/test.sh --workspace --offline --locked: EXIT 0;
+  1,405 passed / 0 failed / 160 ignored across 48 suites
+- Focused unit tests: service_server 10/0; execution_session 2/0;
+  bounded_generation 14/0; session_campaign 2/0
+- Dense CPU fixture pythia-70m.Q8_0.gguf (SHA-256 94788a58...):
+  bounded_generation_fixture 3/0; execution_session_fixture 8/0;
+  prefix_reuse_matches_fresh_generation 1/0; service_cancellation_is_explicit 1/0
+- JSON-lines campaign (validate_n40_n41.py): 124 assertions passed / 0 failed
+  N4.0 37 checks (prefix-disabled 34 + prefix-enabled 3)
+  N4.1 87 checks (sessions 55 + extra 32)
+- Scoped rustfmt --check: clean for service_server.rs, execution_session.rs,
+  inference_service.rs, bounded_generation.rs, session_campaign.rs, n3_campaign.rs;
+  main.rs/lib.rs have pre-existing repo drift; full cargo fmt --all -- --check
+  still exits 1 with 1064 pre-existing diff sections (15,592 lines)
+- git diff --check: EXIT 0
+- FORGE_LLAMA_DIR=<canonical native> bash scripts/verify-native-r124.sh --skip-cuda:
+  EXIT 0; native pin/patch series/source hashes unchanged
+- Cargo.toml SHA-256 00849e5ccf1fa85093358b5b52216c77568a248d8ee6dbed77f1463df173bdcc
+  Cargo.lock SHA-256 6d8d46dcd3d5bf9fdfa78d804d3a7a1071e0e95a468f015503253004adf2807e
+
+Full logs: external /home/neon/Documents/CODE LOCAL/forge/n4-validation-evidence/
+(verification/cargo-check.txt, clippy.txt, workspace-tests.txt, focused-tests.txt,
+bounded-fixture-tests.txt, session-fixture-tests.txt, prefix-reuse-fixture.txt,
+cancellation-fixture.txt, jsonl-protocol-validation.txt, native-verify.txt,
+fmt-all-check.txt, build-cli.txt; tools/validate_n40_n41.py)
+
+Hardware boundary: NO GPU workloads, NemoChonk/DeepSeek loads, CUDA/hardware
+benchmarks, or user workload interruption. GPU/hardware validation remains
+Deferred / Not tested.
