@@ -127,6 +127,49 @@ impl GpuLayerSelectionMode {
     }
 }
 
+/// Policy for balancing full-GPU layers against the native MoE cache when
+/// `--gpu-auto-layers` and automatic cache sizing are enabled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum GpuMoeCachePriority {
+    /// FC-ASYNC-12 behavior: keep at least half of model non-expert
+    /// device-eligible bytes on the device (full-GPU / cache balance).
+    #[default]
+    Balanced,
+    /// Opt-in cache-efficiency policy: allow additional full-GPU layers to
+    /// become MoE-only (non-expert tensors host file-backed) when that is
+    /// required to admit the complete one-token routed-expert working-set
+    /// cache target, while never moving below a hard minimum fraction of
+    /// non-expert device-eligible bytes on the device.
+    WorkingSetFirst,
+}
+
+impl GpuMoeCachePriority {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Balanced => "balanced",
+            Self::WorkingSetFirst => "working-set-first",
+        }
+    }
+
+    pub fn parse(value: &str) -> Result<Self, String> {
+        match value.trim().to_ascii_lowercase().replace('_', "-").as_str() {
+            "balanced" | "balance" => Ok(Self::Balanced),
+            "working-set-first" | "working-set" | "workingset" => Ok(Self::WorkingSetFirst),
+            other => Err(format!(
+                "unknown GPU MoE cache priority '{other}'; expected balanced or working-set-first"
+            )),
+        }
+    }
+}
+
+/// Hard lower bound for non-expert device-eligible bytes kept on the device
+/// by the opt-in working-set-first cache priority (25%). This prevents the
+/// policy from moving most non-expert compute to the host on constrained
+/// devices while still allowing a small number of additional MoE-only layers
+/// when that completes the working-set cache threshold.
+pub const GPU_EXECUTION_WORKING_SET_FIRST_MIN_NON_EXPERT_BPS: u32 = 2_500;
+
 fn default_moe_cache_bytes() -> u64 {
     GPU_EXECUTION_DEFAULT_MOE_CACHE_BYTES
 }
@@ -252,6 +295,13 @@ pub struct GpuExecutionPolicy {
     /// retains the conservative routed-layer and batch-slot floor.
     #[serde(default)]
     pub moe_cache_bytes_auto: bool,
+    /// Balance policy for automatic host-resident MoE cache placement.
+    /// `balanced` preserves FC-ASYNC-12's half-non-expert device floor;
+    /// `working-set-first` is opt-in and may trade additional MoE-only layers
+    /// for completing the one-token working-set cache target within a hard
+    /// 25% non-expert device-byte floor.
+    #[serde(default)]
+    pub moe_cache_priority: GpuMoeCachePriority,
     /// Share (`0.0..=1.0`) of native MoE cache misses computed on CPU instead
     /// of uploaded to the device. `0.0` uploads every miss.
     #[serde(default)]
@@ -278,6 +328,7 @@ impl Default for GpuExecutionPolicy {
             expert_residency_strategy: GpuExpertResidencyStrategy::HostResidentMoeCache,
             moe_cache_bytes: GPU_EXECUTION_DEFAULT_MOE_CACHE_BYTES,
             moe_cache_bytes_auto: false,
+            moe_cache_priority: GpuMoeCachePriority::Balanced,
             moe_cache_cpu_share: GPU_EXECUTION_DEFAULT_MOE_CACHE_CPU_SHARE,
             layer_selection_mode: GpuLayerSelectionMode::Explicit,
         }
@@ -333,6 +384,18 @@ impl GpuExecutionPolicy {
         {
             return Err(
                 "moe_cache_bytes_auto requires require_expert_residency with the host-resident-moe-cache strategy"
+                    .to_string(),
+            );
+        }
+        if self.moe_cache_priority == GpuMoeCachePriority::WorkingSetFirst
+            && (!self.require_expert_residency
+                || self.expert_residency_strategy
+                    != GpuExpertResidencyStrategy::HostResidentMoeCache
+                || !self.moe_cache_bytes_auto
+                || self.layer_selection_mode != GpuLayerSelectionMode::Auto)
+        {
+            return Err(
+                "moe_cache_priority working-set-first requires require_expert_residency with host-resident-moe-cache, automatic MoE cache sizing, and --gpu-auto-layers (no explicit --gpu-moe-cache-mib or --gpu-layers)"
                     .to_string(),
             );
         }
@@ -570,6 +633,19 @@ pub struct GpuExecutionAdmissionDecision {
     /// target (balancing full GPU layers against cached routed experts).
     #[serde(default)]
     pub moe_cache_retention_target: bool,
+    /// Cache-placement priority requested for automatic host-resident MoE
+    /// cache placement.
+    #[serde(default)]
+    pub moe_cache_priority: GpuMoeCachePriority,
+    /// True when an automatic retention target was selected and the admitted
+    /// cache budget completed that one-token working-set target.
+    #[serde(default)]
+    pub moe_cache_retention_target_completed: bool,
+    /// Observed policy decision input: non-expert device-eligible bytes kept
+    /// on device relative to all model non-expert device-eligible bytes
+    /// (basis points). Zero when no retention target was selected.
+    #[serde(default)]
+    pub moe_cache_nonexpert_device_fraction_bps: u32,
     #[serde(default)]
     pub moe_cache_cpu_share: f32,
     /// Native device layers whose non-expert tensors remain on the host.
@@ -1397,6 +1473,11 @@ fn rejected_decision(
         moe_cache_required_bytes: 0,
         moe_cache_bytes_auto: policy.is_some_and(|policy| policy.moe_cache_bytes_auto),
         moe_cache_retention_target: false,
+        moe_cache_priority: policy
+            .map(|policy| policy.moe_cache_priority)
+            .unwrap_or_default(),
+        moe_cache_retention_target_completed: false,
+        moe_cache_nonexpert_device_fraction_bps: 0,
         moe_cache_cpu_share: policy
             .map(|policy| policy.moe_cache_cpu_share)
             .unwrap_or(0.0),
@@ -1812,12 +1893,21 @@ fn resolve_balanced_host_resident_moe_placement(
         }
     }
 
-    // Largest full-GPU start that still keeps at least half of the model's
-    // eligible non-expert device bytes on the device.
+    // Largest full-GPU start that keeps at least the policy's minimum share
+    // of the model's eligible non-expert device bytes on the device. Balanced
+    // preserves the FC-ASYNC-12 50% floor exactly; working-set-first relaxes
+    // it to the explicit hard 25% floor so a small number of additional
+    // MoE-only layers can complete the one-token working-set cache target.
+    let min_nonexpert_bps = match policy.moe_cache_priority {
+        GpuMoeCachePriority::Balanced => 5_000u32,
+        GpuMoeCachePriority::WorkingSetFirst => GPU_EXECUTION_WORKING_SET_FIRST_MIN_NON_EXPERT_BPS,
+    };
     let mut full_start_half_max = None;
     for full_start in device_start..=geometry.transformer_layers {
         let model_bytes = projected_model_bytes_for_gpu_layout(geometry, device_start, full_start);
-        if model_bytes.saturating_mul(2) >= total_nonexpert_bytes {
+        if u128::from(model_bytes).saturating_mul(10_000)
+            >= u128::from(total_nonexpert_bytes).saturating_mul(u128::from(min_nonexpert_bps))
+        {
             full_start_half_max = Some(full_start);
         }
     }
@@ -2541,6 +2631,8 @@ pub fn evaluate_gpu_execution_admission(
             "context/state bytes are the full model metadata-derived estimate charged conservatively to device admission (no layer-aware split available for this layout)".to_string(),
         );
     }
+    let mut moe_cache_retention_target_completed = false;
+    let mut moe_cache_nonexpert_device_fraction_bps = 0u32;
     if host_resident {
         notes.push(format!(
             "expert residency strategy host-resident-moe-cache: offloaded routed expert tensors for layers {:?} remain host file-backed ({} aligned bytes removed from GPU model projection); native MoE cache budget {} bytes is admitted as device context memory; host requirement = native reader staging allowance + host_runtime_allowance_bytes + safety_headroom_bytes + host_resident_context_state_bytes",
@@ -2561,12 +2653,47 @@ pub fn evaluate_gpu_execution_admission(
             ));
         }
         if moe_cache_retention_target {
+            let device_start = projection
+                .offloaded_transformer_layers
+                .first()
+                .copied()
+                .unwrap_or(0);
+            let full_gpu_start = balanced_full_gpu_start.unwrap_or(device_start);
+            let device_nonexpert_bytes =
+                projected_model_bytes_for_gpu_layout(&geometry, device_start, full_gpu_start);
+            let total_nonexpert_bytes = projected_model_bytes_for_gpu_layout(&geometry, 0, 0);
+            let device_fraction_bps = if total_nonexpert_bytes > 0 {
+                u32::try_from(
+                    u128::from(device_nonexpert_bytes).saturating_mul(10_000)
+                        / u128::from(total_nonexpert_bytes),
+                )
+                .unwrap_or(u32::MAX)
+            } else {
+                0
+            };
+            let policy_floor_bps = match policy.moe_cache_priority {
+                GpuMoeCachePriority::Balanced => 5_000u32,
+                GpuMoeCachePriority::WorkingSetFirst => {
+                    GPU_EXECUTION_WORKING_SET_FIRST_MIN_NON_EXPERT_BPS
+                }
+            };
+            let target_bytes =
+                host_resident_moe_cache_retention_bytes(&geometry, &projection).unwrap_or(0);
+            let target_completed = policy.moe_cache_bytes >= target_bytes;
+            moe_cache_retention_target_completed = target_completed;
+            moe_cache_nonexpert_device_fraction_bps = device_fraction_bps;
             notes.push(format!(
-                "MoE cache auto-balanced placement: target one-token routed-expert working-set cache budget {} bytes (admitted {} bytes); full-GPU non-expert layers start at layer {}; MoE-only device layers {:?} keep non-expert tensors on host while their routed experts use the shared native GPU cache; at least half of model non-expert device-eligible bytes remain on device",
-                host_resident_moe_cache_retention_bytes(&geometry, &projection).unwrap_or(0),
+                "MoE cache auto-balanced placement (priority={}): target one-token routed-expert working-set cache budget {} bytes (admitted {} bytes; target_completed={}); full-GPU non-expert layers start at layer {}; MoE-only device layers {:?} keep non-expert tensors on host while their routed experts use the shared native GPU cache; non-expert device bytes {}/{} ({} bps; policy hard floor {} bps)",
+                policy.moe_cache_priority.label(),
+                target_bytes,
                 policy.moe_cache_bytes,
-                balanced_full_gpu_start.unwrap_or(0),
+                target_completed,
+                full_gpu_start,
                 projection.moe_only_transformer_layers,
+                device_nonexpert_bytes,
+                total_nonexpert_bytes,
+                device_fraction_bps,
+                policy_floor_bps,
             ));
         }
         if let Some(max_tokens) = max_prefill_ubatch_tokens {
@@ -2667,6 +2794,9 @@ pub fn evaluate_gpu_execution_admission(
         moe_cache_required_bytes,
         moe_cache_bytes_auto: policy.moe_cache_bytes_auto,
         moe_cache_retention_target,
+        moe_cache_priority: policy.moe_cache_priority,
+        moe_cache_retention_target_completed,
+        moe_cache_nonexpert_device_fraction_bps,
         moe_cache_cpu_share: policy.moe_cache_cpu_share,
         moe_only_transformer_layers: projection.moe_only_transformer_layers.clone(),
         offloaded_layers: projection.offloaded_layers.clone(),
@@ -3465,6 +3595,7 @@ mod tests {
             expert_residency_strategy: GpuExpertResidencyStrategy::DeviceModelExternalResidency,
             moe_cache_bytes: 0,
             moe_cache_bytes_auto: false,
+            moe_cache_priority: GpuMoeCachePriority::Balanced,
             moe_cache_cpu_share: 0.0,
             layer_selection_mode: GpuLayerSelectionMode::Explicit,
         };
@@ -3639,6 +3770,7 @@ mod tests {
             expert_residency_strategy: GpuExpertResidencyStrategy::DeviceModelExternalResidency,
             moe_cache_bytes: 0,
             moe_cache_bytes_auto: false,
+            moe_cache_priority: GpuMoeCachePriority::Balanced,
             moe_cache_cpu_share: 0.0,
             layer_selection_mode: GpuLayerSelectionMode::Explicit,
         };
@@ -3871,6 +4003,7 @@ mod tests {
             expert_residency_strategy: GpuExpertResidencyStrategy::HostResidentMoeCache,
             moe_cache_bytes: 256, // explicit base budget is replaced by auto sizing
             moe_cache_bytes_auto: true,
+            moe_cache_priority: GpuMoeCachePriority::Balanced,
             moe_cache_cpu_share: 0.0,
             layer_selection_mode: GpuLayerSelectionMode::Auto,
         };
@@ -4016,6 +4149,7 @@ mod tests {
             expert_residency_strategy: GpuExpertResidencyStrategy::HostResidentMoeCache,
             moe_cache_bytes: 1024,
             moe_cache_bytes_auto: false,
+            moe_cache_priority: GpuMoeCachePriority::Balanced,
             moe_cache_cpu_share: 0.0,
             layer_selection_mode: GpuLayerSelectionMode::Explicit,
         };
@@ -4093,6 +4227,330 @@ mod tests {
         assert_eq!(external.expert_device_budget_bytes, 8192);
         assert!(external.projected_model_bytes > decision.projected_model_bytes);
         assert!(external.host_required_bytes > decision.host_required_bytes);
+    }
+
+    #[test]
+    fn working_set_first_cache_priority_completes_target_within_hard_floor() {
+        let model = synthetic_moe_model(20);
+        let geometry = gpu_model_geometry(&model).expect("geometry");
+        let mut plan = base_plan();
+        plan.architecture = Some(crate::model_architecture::inspect_architecture(&model));
+        plan.effective.gpu_layers = 20;
+        plan.effective.execution_mode = ExecutionMode::Hybrid;
+        let policy = GpuExecutionPolicy {
+            safety_headroom_bytes: 1024,
+            context_compute_allowance_bytes: 1024,
+            require_expert_residency: true,
+            expert_residency_strategy: GpuExpertResidencyStrategy::HostResidentMoeCache,
+            moe_cache_bytes: 256,
+            moe_cache_bytes_auto: true,
+            layer_selection_mode: GpuLayerSelectionMode::Auto,
+            ..GpuExecutionPolicy::default()
+        };
+        let projection_device = project_gpu_offload(&geometry, 20).expect("projection");
+        let device_start = projection_device.offloaded_transformer_layers[0];
+        assert_eq!(device_start, 1);
+        let total_nonexpert = projected_model_bytes_for_gpu_layout(&geometry, 0, 0);
+        let mut balanced_max = None;
+        let mut working_set_max = None;
+        for full_start in device_start..=geometry.transformer_layers {
+            let model_bytes =
+                projected_model_bytes_for_gpu_layout(&geometry, device_start, full_start);
+            if u128::from(model_bytes) * 2 >= u128::from(total_nonexpert) {
+                balanced_max = Some(full_start);
+            }
+            if u128::from(model_bytes).saturating_mul(10_000)
+                >= u128::from(total_nonexpert).saturating_mul(u128::from(
+                    GPU_EXECUTION_WORKING_SET_FIRST_MIN_NON_EXPERT_BPS,
+                ))
+            {
+                working_set_max = Some(full_start);
+            }
+        }
+        let balanced_max = balanced_max.expect("balanced placement exists");
+        let working_set_max = working_set_max.expect("working-set placement exists");
+        assert!(working_set_max > balanced_max);
+
+        let mut requirements = model_requirements(
+            &model,
+            ModelRequirementConfig {
+                context_tokens: plan.effective.context_tokens,
+                batch_tokens: plan.effective.batch_tokens,
+                kv_bytes_per_element: 2,
+            },
+        );
+        let kv_k =
+            crate::context_config::KvCacheType::parse(&plan.effective.kv_type_k).expect("kv k");
+        let kv_v =
+            crate::context_config::KvCacheType::parse(&plan.effective.kv_type_v).expect("kv v");
+        requirements
+            .apply_kv_cache_types(kv_k, kv_v)
+            .expect("apply kv");
+        let split =
+            hybrid_state_placement_split(&requirements, &plan, &projection_device, kv_k, kv_v)
+                .expect("split")
+                .expect("hybrid split");
+        let state = split.device_state_bytes;
+        let compute = policy.context_compute_allowance_bytes.max(state);
+        let headroom = policy.safety_headroom_bytes;
+        let base = |full_start: u32| {
+            projected_model_bytes_for_gpu_layout(&geometry, device_start, full_start)
+                .saturating_add(state)
+                .saturating_add(compute)
+                .saturating_add(headroom)
+        };
+        let floor = host_resident_moe_cache_required_bytes(&geometry, &projection_device, 1)
+            .expect("floor");
+        let target = host_resident_moe_cache_retention_bytes(&geometry, &projection_device)
+            .expect("target")
+            .max(floor);
+        assert!(target > floor);
+
+        // Just below the target at the balanced maximum: balanced cannot
+        // complete the target within its 50% floor, while working-set-first
+        // trades additional MoE-only layers to complete it.
+        let free = base(balanced_max).saturating_add(target).saturating_sub(1);
+        let device = GpuDeviceMemoryObservation {
+            device_id: "cuda:0".to_string(),
+            total_bytes: free + (1 << 30),
+            free_bytes: free,
+            source: "test".to_string(),
+        };
+        let balanced =
+            evaluate_gpu_execution_admission(&model, &plan, &policy, Some(&device), Some(1 << 40));
+        assert!(balanced.is_admitted(), "{:?}", balanced.rejection);
+        assert_eq!(balanced.moe_cache_priority, GpuMoeCachePriority::Balanced);
+        assert_eq!(balanced.projected_moe_cache_bytes, target - 1);
+        assert!(balanced.moe_cache_retention_target);
+        assert!(!balanced.moe_cache_retention_target_completed);
+        assert!(balanced.moe_cache_nonexpert_device_fraction_bps > 0);
+        assert!(balanced
+            .notes
+            .iter()
+            .any(|note| note.contains("priority=balanced")
+                && note.contains("target_completed=false")));
+
+        let mut working_set_policy = policy.clone();
+        working_set_policy.moe_cache_priority = GpuMoeCachePriority::WorkingSetFirst;
+        working_set_policy
+            .validate()
+            .expect("working-set policy validates");
+        let working_set = evaluate_gpu_execution_admission(
+            &model,
+            &plan,
+            &working_set_policy,
+            Some(&device),
+            Some(1 << 40),
+        );
+        assert!(working_set.is_admitted(), "{:?}", working_set.rejection);
+        assert_eq!(
+            working_set.moe_cache_priority,
+            GpuMoeCachePriority::WorkingSetFirst
+        );
+        assert_eq!(working_set.projected_moe_cache_bytes, target);
+        assert!(working_set.moe_cache_retention_target_completed);
+        assert!(
+            working_set.moe_only_transformer_layers.len()
+                > balanced.moe_only_transformer_layers.len()
+        );
+        assert!(working_set.notes.iter().any(|note| {
+            note.contains("priority=working-set-first") && note.contains("target_completed=true")
+        }));
+
+        // Hard floor: when the target would require going below the 25%
+        // non-expert device floor, working-set-first stops at that floor and
+        // admits only the cache budget available there.
+        let free_tight = base(working_set_max)
+            .saturating_add(target)
+            .saturating_sub(1);
+        let device_tight = GpuDeviceMemoryObservation {
+            device_id: "cuda:0".to_string(),
+            total_bytes: free_tight + (1 << 30),
+            free_bytes: free_tight,
+            source: "test".to_string(),
+        };
+        let tight = evaluate_gpu_execution_admission(
+            &model,
+            &plan,
+            &working_set_policy,
+            Some(&device_tight),
+            Some(1 << 40),
+        );
+        assert!(tight.is_admitted(), "{:?}", tight.rejection);
+        assert_eq!(
+            tight.moe_only_transformer_layers,
+            (device_start..working_set_max).collect::<Vec<_>>()
+        );
+        assert_eq!(tight.projected_moe_cache_bytes, target - 1);
+        assert!(!tight.moe_cache_retention_target_completed);
+        assert!(tight
+            .notes
+            .iter()
+            .any(|note| note.contains("target_completed=false")));
+
+        // Validation is fail-closed outside the opt-in auto host-resident path.
+        let mut invalid = policy.clone();
+        invalid.moe_cache_priority = GpuMoeCachePriority::WorkingSetFirst;
+        invalid.moe_cache_bytes_auto = false;
+        assert!(invalid.validate().is_err());
+        invalid.moe_cache_bytes_auto = true;
+        invalid.layer_selection_mode = GpuLayerSelectionMode::Explicit;
+        assert!(invalid.validate().is_err());
+        invalid.layer_selection_mode = GpuLayerSelectionMode::Auto;
+        invalid.expert_residency_strategy =
+            GpuExpertResidencyStrategy::DeviceModelExternalResidency;
+        assert!(invalid.validate().is_err());
+        invalid.expert_residency_strategy = GpuExpertResidencyStrategy::HostResidentMoeCache;
+        assert!(invalid.validate().is_ok());
+
+        let mut serialized = serde_json::to_value(&working_set_policy).expect("serialize");
+        assert_eq!(serialized["moe_cache_priority"], "working_set_first");
+        serialized["moe_cache_priority"] = serde_json::json!("balanced");
+        let roundtrip: GpuExecutionPolicy =
+            serde_json::from_value(serialized).expect("deserialize");
+        assert_eq!(roundtrip.moe_cache_priority, GpuMoeCachePriority::Balanced);
+    }
+
+    #[test]
+    #[ignore = "requires FORGE_N3_9_NEMOCHONK=<path to NemoChonk GGUF metadata shard>"]
+    fn actual_nemochonk_working_set_first_placement_metadata_only() {
+        let Ok(path) = std::env::var("FORGE_N3_9_NEMOCHONK") else {
+            eprintln!("SKIP: FORGE_N3_9_NEMOCHONK not set");
+            return;
+        };
+        let source = ramforge_core::datasource::GgufDataSource::open(std::path::Path::new(&path))
+            .expect("open model metadata");
+        let model = source.model();
+        let geometry = gpu_model_geometry(model).expect("geometry");
+        let machine = crate::machine_profile::collect_machine_profile(
+            &crate::machine_profile::MachineProfileConfig::default(),
+        );
+        let mut requirements = model_requirements(
+            model,
+            ModelRequirementConfig {
+                context_tokens: 8192,
+                batch_tokens: 8,
+                kv_bytes_per_element: 2,
+            },
+        );
+        requirements
+            .apply_kv_cache_types(
+                crate::context_config::KvCacheType::F16,
+                crate::context_config::KvCacheType::F16,
+            )
+            .expect("apply kv");
+        let context_config = crate::context_config::ContextConfig {
+            kv_type_k: Some(crate::context_config::KvCacheType::F16),
+            kv_type_v: Some(crate::context_config::KvCacheType::F16),
+            batch_tokens: Some(8),
+            ubatch_tokens: Some(8),
+            sequence_max: Some(1),
+            ..crate::context_config::ContextConfig::default()
+        };
+        let plan = RuntimePlan::resolve_with_context(
+            &machine,
+            &requirements,
+            &path,
+            crate::runtime_plan::RuntimeProfileKind::Balanced,
+            &crate::runtime_plan::CustomRuntimeRequest {
+                context_tokens: Some(8192),
+                batch_tokens: Some(8),
+                threads: Some(2),
+                load_mode: Some("mmap-no-prefetch".to_string()),
+                no_repack: Some(true),
+                device: Some("gpu".to_string()),
+                gpu_layers: Some(1),
+            },
+            &context_config,
+        )
+        .expect("resolve plan");
+        let policy = GpuExecutionPolicy {
+            safety_headroom_bytes: 256 * 1024 * 1024,
+            context_compute_allowance_bytes: 64 * 1024 * 1024,
+            require_expert_residency: true,
+            expert_residency_strategy: GpuExpertResidencyStrategy::HostResidentMoeCache,
+            moe_cache_bytes: 256 * 1024 * 1024,
+            moe_cache_bytes_auto: true,
+            layer_selection_mode: GpuLayerSelectionMode::Auto,
+            ..GpuExecutionPolicy::default()
+        };
+        // FC-ASYNC-12 final target placement observed 3,722,772,480 B free.
+        let device = GpuDeviceMemoryObservation {
+            device_id: "forgecore/gpu/0/cuda0".to_string(),
+            total_bytes: 3_974_103_040,
+            free_bytes: 3_722_772_480,
+            source: "FC-ASYNC-12 observed free bytes for metadata-only policy validation"
+                .to_string(),
+        };
+        let balanced = select_gpu_layers(model, &plan, &policy, &device, Some(8_444_805_120))
+            .expect("balanced auto selection");
+        let mut working_set_policy = policy.clone();
+        working_set_policy.moe_cache_priority = GpuMoeCachePriority::WorkingSetFirst;
+        working_set_policy.validate().expect("ws policy validates");
+        let working_set = select_gpu_layers(
+            model,
+            &plan,
+            &working_set_policy,
+            &device,
+            Some(8_444_805_120),
+        )
+        .expect("working-set-first auto selection");
+        assert_eq!(geometry.routed_layer_count, 28);
+        assert_eq!(
+            balanced.admission.moe_cache_priority,
+            GpuMoeCachePriority::Balanced
+        );
+        assert_eq!(balanced.admission.projected_moe_cache_bytes, 801_743_232);
+        assert_eq!(balanced.gpu_layers, 38);
+        assert_eq!(balanced.admission.moe_only_transformer_layers.len(), 21);
+        assert_eq!(
+            working_set.admission.moe_cache_priority,
+            GpuMoeCachePriority::WorkingSetFirst
+        );
+        assert_eq!(working_set.gpu_layers, 38);
+        assert_eq!(working_set.admission.projected_moe_cache_bytes, 942_538_752);
+        assert_eq!(working_set.admission.moe_only_transformer_layers.len(), 23);
+        assert!(working_set.admission.moe_cache_retention_target_completed);
+        assert_eq!(
+            working_set
+                .admission
+                .moe_cache_nonexpert_device_fraction_bps,
+            4_734
+        );
+        assert!(!balanced.admission.moe_cache_retention_target_completed);
+        assert!(working_set.admission.is_admitted());
+        assert!(working_set
+            .admission
+            .notes
+            .iter()
+            .any(|note| note.contains("priority=working-set-first")
+                && note.contains("target_completed=true")));
+        assert_eq!(
+            working_set.admission.moe_only_transformer_layers,
+            (3..26).collect::<Vec<_>>()
+        );
+        eprintln!(
+            "{}",
+            serde_json::json!({
+                "balanced": {
+                    "gpu_layers": balanced.gpu_layers,
+                    "moe_cache_bytes": balanced.admission.projected_moe_cache_bytes,
+                    "moe_only_layers": balanced.admission.moe_only_transformer_layers,
+                    "projected_total_device_bytes": balanced.admission.projected_total_device_bytes,
+                    "device_free_bytes": device.free_bytes,
+                    "admitted": balanced.admission.is_admitted(),
+                },
+                "working_set_first": {
+                    "gpu_layers": working_set.gpu_layers,
+                    "moe_cache_bytes": working_set.admission.projected_moe_cache_bytes,
+                    "moe_only_layers": working_set.admission.moe_only_transformer_layers,
+                    "projected_total_device_bytes": working_set.admission.projected_total_device_bytes,
+                    "device_free_bytes": device.free_bytes,
+                    "admitted": working_set.admission.is_admitted(),
+                    "notes": working_set.admission.notes.iter().filter(|n| n.contains("auto-balanced")).collect::<Vec<_>>(),
+                }
+            })
+        );
     }
 
     #[test]

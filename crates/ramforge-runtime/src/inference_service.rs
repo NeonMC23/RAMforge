@@ -5791,11 +5791,13 @@ impl InferenceService {
                                     active_refs: Some(entry.active_refs),
                                     source: "ramforge_expert_cache_manager".to_string(),
                                     detail: Some(format!(
-                                        "active_refs={} demand_count={} access_count={} prefetch_pending={}",
+                                        "active_refs={} demand_count={} access_count={} prefetch_pending={} last_demand_window={:?} last_reuse_distance_windows={:?}",
                                         entry.active_refs,
                                         entry.demand_count,
                                         entry.access_count,
-                                        entry.prefetch_pending
+                                        entry.prefetch_pending,
+                                        entry.last_demand_window,
+                                        entry.last_reuse_distance_windows
                                     )),
                                 });
                             }
@@ -6081,6 +6083,11 @@ impl InferenceService {
                                 demand_requests: Some(snapshot.stats.demand_requests),
                                 demand_load_ns: Some(snapshot.stats.demand_load_ns),
                                 mean_demand_load_ns: snapshot.stats.mean_demand_load_ns(),
+                                demand_bytes_requested: Some(snapshot.stats.demand_bytes_requested),
+                                demand_bytes_loaded: Some(snapshot.stats.demand_bytes_loaded),
+                                demand_physical_bytes_read: Some(
+                                    snapshot.stats.demand_physical_bytes_read,
+                                ),
                                 window_rollbacks: Some(snapshot.stats.window_rollbacks),
                                 prefetch_runs: Some(snapshot.stats.prefetch.runs),
                                 prefetch_attempted: Some(snapshot.stats.prefetch.attempted),
@@ -6108,6 +6115,31 @@ impl InferenceService {
                                     snapshot.stats.peak_resident_bytes,
                                 ),
                                 observed_working_set_capacity_bps,
+                                observed_reuse_events: Some(snapshot.stats.observed_reuse_events),
+                                observed_reused_experts: Some(
+                                    snapshot.stats.observed_reused_experts,
+                                ),
+                                observed_reuse_distance_windows_sum: Some(
+                                    snapshot.stats.observed_reuse_distance_windows_sum,
+                                ),
+                                observed_reuse_distance_windows_max: Some(
+                                    snapshot.stats.observed_reuse_distance_windows_max,
+                                ),
+                                observed_mean_reuse_distance_windows: snapshot
+                                    .stats
+                                    .mean_reuse_distance_windows(),
+                                observed_reuse_distance_1_window: Some(
+                                    snapshot.stats.observed_reuse_distance_1_window,
+                                ),
+                                observed_reuse_distance_2_4_windows: Some(
+                                    snapshot.stats.observed_reuse_distance_2_4_windows,
+                                ),
+                                observed_reuse_distance_5_16_windows: Some(
+                                    snapshot.stats.observed_reuse_distance_5_16_windows,
+                                ),
+                                observed_reuse_distance_over_16_windows: Some(
+                                    snapshot.stats.observed_reuse_distance_over_16_windows,
+                                ),
                             }
                         }
                         Err(error) => PipelineCacheSummary {

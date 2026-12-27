@@ -2625,6 +2625,23 @@ enum MoePrefetchPolicyArg {
 }
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
+enum MoeCachePriorityArg {
+    /// Preserve FC-ASYNC-12 balance: at least half of non-expert device-eligible bytes stay on device.
+    Balanced,
+    /// Allow additional MoE-only layers to complete the one-token working-set cache target within a hard 25% non-expert device floor.
+    WorkingSetFirst,
+}
+
+impl From<MoeCachePriorityArg> for ramforge_runtime::GpuMoeCachePriority {
+    fn from(value: MoeCachePriorityArg) -> Self {
+        match value {
+            MoeCachePriorityArg::Balanced => Self::Balanced,
+            MoeCachePriorityArg::WorkingSetFirst => Self::WorkingSetFirst,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, ValueEnum)]
 enum AsyncLoadModeArg {
     Sequential,
     Concurrent,
@@ -3906,6 +3923,16 @@ enum Commands {
         /// host to retain a decode working-set MoE cache.
         #[arg(long)]
         gpu_moe_cache_auto: bool,
+
+        /// Automatic host-resident MoE cache priority: balanced (default,
+        /// FC-ASYNC-12 half-non-expert device floor) or working-set-first
+        /// (opt-in; allows additional MoE-only device layers to complete the
+        /// one-token routed-expert working-set cache target while keeping a
+        /// hard minimum 25% of non-expert device-eligible bytes on device).
+        /// Requires --gpu-auto-layers with automatic cache sizing and
+        /// host-resident-moe-cache.
+        #[arg(long, value_enum, default_value_t = MoeCachePriorityArg::Balanced)]
+        gpu_moe_cache_priority: MoeCachePriorityArg,
 
         /// Select the largest GPU/MoE placement that fits observed free device
         /// memory and policy, then execute with it; partial host-resident MoE
@@ -5229,6 +5256,7 @@ fn main() {
             gpu_expert_strategy,
             gpu_moe_cache_mib,
             gpu_moe_cache_auto,
+            gpu_moe_cache_priority,
             gpu_auto_layers,
             gpu_adaptive_residency,
         } => {
@@ -5251,6 +5279,7 @@ fn main() {
                 gpu_expert_strategy,
                 gpu_moe_cache_mib,
                 gpu_moe_cache_auto,
+                gpu_moe_cache_priority,
                 gpu_auto_layers,
                 gpu_adaptive_residency,
             ) {
@@ -6907,6 +6936,7 @@ fn run_service_stdio(
     gpu_expert_strategy: Option<String>,
     gpu_moe_cache_mib: Option<u64>,
     gpu_moe_cache_auto: bool,
+    gpu_moe_cache_priority: MoeCachePriorityArg,
     gpu_auto_layers: bool,
     gpu_adaptive_residency: bool,
 ) -> anyhow::Result<()> {
@@ -6979,11 +7009,12 @@ fn run_service_stdio(
     if (gpu_expert_strategy.is_some()
         || gpu_moe_cache_mib.is_some()
         || gpu_moe_cache_auto
+        || !matches!(gpu_moe_cache_priority, MoeCachePriorityArg::Balanced)
         || gpu_adaptive_residency)
         && !(gpu_expert_residency || gpu_auto_layers)
     {
         return Err(anyhow::anyhow!(
-            "--gpu-expert-strategy/--gpu-moe-cache-mib/--gpu-moe-cache-auto/--gpu-adaptive-residency require --gpu-expert-residency or --gpu-auto-layers"
+            "--gpu-expert-strategy/--gpu-moe-cache-mib/--gpu-moe-cache-auto/--gpu-moe-cache-priority/--gpu-adaptive-residency require --gpu-expert-residency or --gpu-auto-layers"
         ));
     }
     if gpu_moe_cache_mib.is_some() && gpu_moe_cache_auto {
@@ -7011,6 +7042,7 @@ fn run_service_stdio(
         if gpu_auto_layers {
             policy.layer_selection_mode = ramforge_runtime::GpuLayerSelectionMode::Auto;
         }
+        policy.moe_cache_priority = gpu_moe_cache_priority.into();
         if gpu_adaptive_residency {
             policy.adaptive_residency.enabled = true;
         }
@@ -7089,8 +7121,9 @@ fn run_service_stdio(
         );
         if selection.admission.moe_cache_retention_target {
             eprintln!(
-                "GPU auto placement: MoE-balanced cache target={} admission={} moe_only_device_layers={:?}",
+                "GPU auto placement: MoE-balanced cache target={} priority={} admission={} moe_only_device_layers={:?}",
                 selection.admission.moe_cache_retention_target,
+                selection.admission.moe_cache_priority.label(),
                 selection.admission.projected_moe_cache_bytes,
                 selection.admission.moe_only_transformer_layers
             );

@@ -570,6 +570,30 @@ pub struct ExpertCacheStats {
     /// active. Distinct from configured capacity.
     #[serde(default)]
     pub peak_resident_bytes: u64,
+    /// Cumulative logical bytes physically read through the storage source
+    /// for demand misses (may exceed demand_bytes_loaded when multiple read
+    /// ranges/amplification apply). RAMforge-managed cache observation only.
+    #[serde(default)]
+    pub demand_physical_bytes_read: u64,
+    /// Demand accesses that repeat a previously observed expert, and distinct
+    /// experts observed more than once. Reuse distance is measured in demand
+    /// windows between consecutive observations of the same expert.
+    #[serde(default)]
+    pub observed_reuse_events: u64,
+    #[serde(default)]
+    pub observed_reused_experts: u64,
+    #[serde(default)]
+    pub observed_reuse_distance_windows_sum: u64,
+    #[serde(default)]
+    pub observed_reuse_distance_windows_max: u64,
+    #[serde(default)]
+    pub observed_reuse_distance_1_window: u64,
+    #[serde(default)]
+    pub observed_reuse_distance_2_4_windows: u64,
+    #[serde(default)]
+    pub observed_reuse_distance_5_16_windows: u64,
+    #[serde(default)]
+    pub observed_reuse_distance_over_16_windows: u64,
 }
 
 impl ExpertCacheStats {
@@ -589,6 +613,13 @@ impl ExpertCacheStats {
         }
         Some(self.demand_load_ns / self.demand_misses)
     }
+
+    pub fn mean_reuse_distance_windows(&self) -> Option<u64> {
+        if self.observed_reuse_events == 0 {
+            return None;
+        }
+        Some(self.observed_reuse_distance_windows_sum / self.observed_reuse_events)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -600,6 +631,13 @@ pub struct ExpertCacheEntry {
     pub demand_count: u64,
     pub access_count: u64,
     pub prefetch_pending: bool,
+    /// Most recent demand-window index in which this expert was requested.
+    #[serde(default)]
+    pub last_demand_window: Option<u64>,
+    /// Window distance from the previous demand of this expert, when it has
+    /// been observed in more than one demand window.
+    #[serde(default)]
+    pub last_reuse_distance_windows: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -793,6 +831,8 @@ struct ExpertCacheState {
     active_windows: HashMap<u64, ActiveWindow>,
     window_pin_refs: HashMap<ExpertId, u32>,
     demand_counts: HashMap<ExpertId, u64>,
+    last_demand_window: HashMap<ExpertId, u64>,
+    last_reuse_distance: HashMap<ExpertId, u64>,
     recent_windows: VecDeque<Vec<ExpertId>>,
     prefetch_pending: HashMap<ExpertId, u64>,
 }
@@ -930,6 +970,8 @@ impl ExpertCacheManager {
             active_windows: HashMap::new(),
             window_pin_refs: HashMap::new(),
             demand_counts: HashMap::new(),
+            last_demand_window: HashMap::new(),
+            last_reuse_distance: HashMap::new(),
             recent_windows: VecDeque::new(),
             prefetch_pending: HashMap::new(),
         };
@@ -973,6 +1015,8 @@ impl ExpertCacheManager {
             active_windows: HashMap::new(),
             window_pin_refs: HashMap::new(),
             demand_counts: HashMap::new(),
+            last_demand_window: HashMap::new(),
+            last_reuse_distance: HashMap::new(),
             recent_windows: VecDeque::new(),
             prefetch_pending: HashMap::new(),
         };
@@ -1152,6 +1196,8 @@ impl ExpertCacheManager {
                     demand_count: state.demand_counts.get(&id).copied().unwrap_or(0),
                     access_count: entry.access_count,
                     prefetch_pending: state.prefetch_pending.contains_key(&id),
+                    last_demand_window: state.last_demand_window.get(&id).copied(),
+                    last_reuse_distance_windows: state.last_reuse_distance.get(&id).copied(),
                 });
             }
         }
@@ -1321,10 +1367,55 @@ impl ExpertCacheManager {
             .saturating_add(bytes_requested);
         state.stats.demand_bytes_loaded =
             state.stats.demand_bytes_loaded.saturating_add(bytes_loaded);
+        state.stats.demand_physical_bytes_read = state
+            .stats
+            .demand_physical_bytes_read
+            .saturating_add(physical_bytes_read);
         state.stats.demand_load_ns = state.stats.demand_load_ns.saturating_add(load_ns);
+        let window_index = state.stats.demand_windows.saturating_sub(1);
         for expert in &experts {
-            let was_new = !state.demand_counts.contains_key(expert);
-            if was_new {
+            let previous_count = state.demand_counts.get(expert).copied().unwrap_or(0);
+            if let Some(last_window) = state.last_demand_window.get(expert).copied() {
+                let distance = window_index.saturating_sub(last_window);
+                state.last_reuse_distance.insert(expert.clone(), distance);
+                state.stats.observed_reuse_events =
+                    state.stats.observed_reuse_events.saturating_add(1);
+                state.stats.observed_reuse_distance_windows_sum = state
+                    .stats
+                    .observed_reuse_distance_windows_sum
+                    .saturating_add(distance);
+                state.stats.observed_reuse_distance_windows_max = state
+                    .stats
+                    .observed_reuse_distance_windows_max
+                    .max(distance);
+                match distance {
+                    0 | 1 => {
+                        state.stats.observed_reuse_distance_1_window = state
+                            .stats
+                            .observed_reuse_distance_1_window
+                            .saturating_add(1);
+                    }
+                    2..=4 => {
+                        state.stats.observed_reuse_distance_2_4_windows = state
+                            .stats
+                            .observed_reuse_distance_2_4_windows
+                            .saturating_add(1);
+                    }
+                    5..=16 => {
+                        state.stats.observed_reuse_distance_5_16_windows = state
+                            .stats
+                            .observed_reuse_distance_5_16_windows
+                            .saturating_add(1);
+                    }
+                    _ => {
+                        state.stats.observed_reuse_distance_over_16_windows = state
+                            .stats
+                            .observed_reuse_distance_over_16_windows
+                            .saturating_add(1);
+                    }
+                }
+            }
+            if previous_count == 0 {
                 let bytes = self.expert_bytes_known(expert)?;
                 state.stats.observed_unique_demand_experts =
                     state.stats.observed_unique_demand_experts.saturating_add(1);
@@ -1332,8 +1423,15 @@ impl ExpertCacheManager {
                     .stats
                     .observed_unique_demand_bytes
                     .saturating_add(bytes);
+            } else if previous_count == 1 {
+                state.stats.observed_reused_experts =
+                    state.stats.observed_reused_experts.saturating_add(1);
             }
-            *state.demand_counts.entry(expert.clone()).or_insert(0) += 1;
+            *state.demand_counts.entry(expert.clone()).or_insert(0) =
+                previous_count.saturating_add(1);
+            state
+                .last_demand_window
+                .insert(expert.clone(), window_index);
         }
         state.stats.peak_resident_bytes = state
             .stats
@@ -1785,6 +1883,10 @@ impl ExpertCacheManager {
         let bytes = self.expert_bytes_known(&expert_id)?;
         state.stats.demand_bytes_requested =
             state.stats.demand_bytes_requested.saturating_add(bytes);
+        state.stats.demand_physical_bytes_read = state
+            .stats
+            .demand_physical_bytes_read
+            .saturating_add(report.physical_bytes_read);
         if report.hit {
             state.stats.demand_hits = state.stats.demand_hits.saturating_add(1);
             state.mark_prefetch_useful(&expert_id);
@@ -3782,6 +3884,25 @@ mod tests {
             layer1_bytes * 2 + layer2_bytes
         );
         assert!(stats.peak_resident_bytes >= layer1_bytes * 2);
+        // Window 2 repeated layer 1 experts 0 and 1 from window 0: two reuse
+        // events at a two-window reuse distance.
+        assert_eq!(stats.observed_reuse_events, 2);
+        assert_eq!(stats.observed_reused_experts, 2);
+        assert_eq!(stats.observed_reuse_distance_windows_sum, 4);
+        assert_eq!(stats.observed_reuse_distance_windows_max, 2);
+        assert_eq!(stats.observed_reuse_distance_2_4_windows, 2);
+        assert_eq!(stats.observed_reuse_distance_1_window, 0);
+        assert_eq!(stats.mean_reuse_distance_windows(), Some(2));
+        assert!(stats.demand_physical_bytes_read > 0);
+        let snapshot = manager.snapshot(&budget).unwrap();
+        let expert0 = snapshot
+            .entries
+            .iter()
+            .find(|entry| entry.expert.layer == 1 && entry.expert.expert == 0)
+            .expect("layer1 expert0 resident");
+        assert_eq!(expert0.demand_count, 2);
+        assert_eq!(expert0.last_demand_window, Some(2));
+        assert_eq!(expert0.last_reuse_distance_windows, Some(2));
         manager.close(&budget).unwrap();
         assert_eq!(budget.snapshot().unwrap().used_bytes, 0);
     }

@@ -286,6 +286,14 @@ pub struct ProviderAsyncExpertSummary {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ExecutionPlacementSummary {
     pub selection_mode: Option<String>,
+    #[serde(default)]
+    pub moe_cache_priority: Option<String>,
+    #[serde(default)]
+    pub moe_cache_retention_target: Option<bool>,
+    #[serde(default)]
+    pub moe_cache_retention_target_completed: Option<bool>,
+    #[serde(default)]
+    pub moe_cache_nonexpert_device_fraction_bps: Option<u32>,
     pub requested_gpu_layers: Option<u32>,
     pub admitted_gpu_layers: Option<u32>,
     pub admitted_offloaded_transformer_layers: Vec<u32>,
@@ -1154,6 +1162,12 @@ fn build_placement_summary(
     let provider_async_experts = build_provider_async_expert_summary(service);
     ExecutionPlacementSummary {
         selection_mode: policy.map(|policy| policy.layer_selection_mode.label().to_string()),
+        moe_cache_priority: policy.map(|policy| policy.moe_cache_priority.label().to_string()),
+        moe_cache_retention_target: admission.map(|decision| decision.moe_cache_retention_target),
+        moe_cache_retention_target_completed: admission
+            .map(|decision| decision.moe_cache_retention_target_completed),
+        moe_cache_nonexpert_device_fraction_bps: admission
+            .map(|decision| decision.moe_cache_nonexpert_device_fraction_bps),
         requested_gpu_layers: plan
             .requested_gpu_layers
             .or(configuration.requested_gpu_layers),

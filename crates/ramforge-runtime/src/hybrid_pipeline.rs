@@ -324,6 +324,12 @@ pub struct PipelineCacheSummary {
     #[serde(default)]
     pub mean_demand_load_ns: Option<u64>,
     #[serde(default)]
+    pub demand_bytes_requested: Option<u64>,
+    #[serde(default)]
+    pub demand_bytes_loaded: Option<u64>,
+    #[serde(default)]
+    pub demand_physical_bytes_read: Option<u64>,
+    #[serde(default)]
     pub window_rollbacks: Option<u64>,
     #[serde(default)]
     pub prefetch_runs: Option<u64>,
@@ -360,6 +366,27 @@ pub struct PipelineCacheSummary {
     /// set exceeds the cache capacity (not clamped).
     #[serde(default)]
     pub observed_working_set_capacity_bps: Option<u32>,
+    /// Observed demand reuse characterization for RAMforge-managed cache
+    /// (repeat accesses, distinct reused experts, reuse distance in demand
+    /// windows). Not native cache telemetry.
+    #[serde(default)]
+    pub observed_reuse_events: Option<u64>,
+    #[serde(default)]
+    pub observed_reused_experts: Option<u64>,
+    #[serde(default)]
+    pub observed_reuse_distance_windows_sum: Option<u64>,
+    #[serde(default)]
+    pub observed_reuse_distance_windows_max: Option<u64>,
+    #[serde(default)]
+    pub observed_mean_reuse_distance_windows: Option<u64>,
+    #[serde(default)]
+    pub observed_reuse_distance_1_window: Option<u64>,
+    #[serde(default)]
+    pub observed_reuse_distance_2_4_windows: Option<u64>,
+    #[serde(default)]
+    pub observed_reuse_distance_5_16_windows: Option<u64>,
+    #[serde(default)]
+    pub observed_reuse_distance_over_16_windows: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
