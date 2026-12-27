@@ -1,0 +1,579 @@
+{
+ "trials": [
+  {
+   "trial": 1,
+   "matrices": [
+    {
+     "profile": "full",
+     "threads_effective": 1,
+     "threads_requested": 1,
+     "sample_count": 6,
+     "token_ids": [
+      253,
+      5347,
+      273,
+      253
+     ],
+     "text": " the capital of the",
+     "total_request_ns_median": 410045162.0,
+     "full_snapshots": [
+      18
+     ],
+     "safety_snapshots": [
+      0
+     ],
+     "guard_checks": [
+      18
+     ],
+     "mapping_skips": [
+      0
+     ],
+     "breaches": [
+      0
+     ]
+    },
+    {
+     "profile": "performance",
+     "threads_effective": 1,
+     "threads_requested": 1,
+     "sample_count": 6,
+     "token_ids": [
+      253,
+      5347,
+      273,
+      253
+     ],
+     "text": " the capital of the",
+     "total_request_ns_median": 75781810.0,
+     "full_snapshots": [
+      0
+     ],
+     "safety_snapshots": [
+      12
+     ],
+     "guard_checks": [
+      12
+     ],
+     "mapping_skips": [
+      12
+     ],
+     "breaches": [
+      0
+     ]
+    },
+    {
+     "profile": "full",
+     "threads_effective": 2,
+     "threads_requested": 2,
+     "sample_count": 6,
+     "token_ids": [
+      253,
+      5347,
+      273,
+      253
+     ],
+     "text": " the capital of the",
+     "total_request_ns_median": 408434142.5,
+     "full_snapshots": [
+      18
+     ],
+     "safety_snapshots": [
+      0
+     ],
+     "guard_checks": [
+      18
+     ],
+     "mapping_skips": [
+      0
+     ],
+     "breaches": [
+      0
+     ]
+    },
+    {
+     "profile": "performance",
+     "threads_effective": 2,
+     "threads_requested": 2,
+     "sample_count": 6,
+     "token_ids": [
+      253,
+      5347,
+      273,
+      253
+     ],
+     "text": " the capital of the",
+     "total_request_ns_median": 55089548.5,
+     "full_snapshots": [
+      0
+     ],
+     "safety_snapshots": [
+      12
+     ],
+     "guard_checks": [
+      12
+     ],
+     "mapping_skips": [
+      12
+     ],
+     "breaches": [
+      0
+     ]
+    },
+    {
+     "profile": "full",
+     "threads_effective": 4,
+     "threads_requested": 4,
+     "sample_count": 6,
+     "token_ids": [
+      253,
+      5347,
+      273,
+      253
+     ],
+     "text": " the capital of the",
+     "total_request_ns_median": 374484280.0,
+     "full_snapshots": [
+      18
+     ],
+     "safety_snapshots": [
+      0
+     ],
+     "guard_checks": [
+      18
+     ],
+     "mapping_skips": [
+      0
+     ],
+     "breaches": [
+      0
+     ]
+    },
+    {
+     "profile": "performance",
+     "threads_effective": 4,
+     "threads_requested": 4,
+     "sample_count": 6,
+     "token_ids": [
+      253,
+      5347,
+      273,
+      253
+     ],
+     "text": " the capital of the",
+     "total_request_ns_median": 44855598.5,
+     "full_snapshots": [
+      0
+     ],
+     "safety_snapshots": [
+      12
+     ],
+     "guard_checks": [
+      12
+     ],
+     "mapping_skips": [
+      12
+     ],
+     "breaches": [
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "trial": 2,
+   "matrices": [
+    {
+     "profile": "full",
+     "threads_effective": 1,
+     "threads_requested": 1,
+     "sample_count": 6,
+     "token_ids": [
+      253,
+      5347,
+      273,
+      253
+     ],
+     "text": " the capital of the",
+     "total_request_ns_median": 423442246.0,
+     "full_snapshots": [
+      18
+     ],
+     "safety_snapshots": [
+      0
+     ],
+     "guard_checks": [
+      18
+     ],
+     "mapping_skips": [
+      0
+     ],
+     "breaches": [
+      0
+     ]
+    },
+    {
+     "profile": "performance",
+     "threads_effective": 1,
+     "threads_requested": 1,
+     "sample_count": 6,
+     "token_ids": [
+      253,
+      5347,
+      273,
+      253
+     ],
+     "text": " the capital of the",
+     "total_request_ns_median": 71532238.5,
+     "full_snapshots": [
+      0
+     ],
+     "safety_snapshots": [
+      12
+     ],
+     "guard_checks": [
+      12
+     ],
+     "mapping_skips": [
+      12
+     ],
+     "breaches": [
+      0
+     ]
+    },
+    {
+     "profile": "full",
+     "threads_effective": 2,
+     "threads_requested": 2,
+     "sample_count": 6,
+     "token_ids": [
+      253,
+      5347,
+      273,
+      253
+     ],
+     "text": " the capital of the",
+     "total_request_ns_median": 383285530.0,
+     "full_snapshots": [
+      18
+     ],
+     "safety_snapshots": [
+      0
+     ],
+     "guard_checks": [
+      18
+     ],
+     "mapping_skips": [
+      0
+     ],
+     "breaches": [
+      0
+     ]
+    },
+    {
+     "profile": "performance",
+     "threads_effective": 2,
+     "threads_requested": 2,
+     "sample_count": 6,
+     "token_ids": [
+      253,
+      5347,
+      273,
+      253
+     ],
+     "text": " the capital of the",
+     "total_request_ns_median": 54546282.0,
+     "full_snapshots": [
+      0
+     ],
+     "safety_snapshots": [
+      12
+     ],
+     "guard_checks": [
+      12
+     ],
+     "mapping_skips": [
+      12
+     ],
+     "breaches": [
+      0
+     ]
+    },
+    {
+     "profile": "full",
+     "threads_effective": 4,
+     "threads_requested": 4,
+     "sample_count": 6,
+     "token_ids": [
+      253,
+      5347,
+      273,
+      253
+     ],
+     "text": " the capital of the",
+     "total_request_ns_median": 327744541.5,
+     "full_snapshots": [
+      18
+     ],
+     "safety_snapshots": [
+      0
+     ],
+     "guard_checks": [
+      18
+     ],
+     "mapping_skips": [
+      0
+     ],
+     "breaches": [
+      0
+     ]
+    },
+    {
+     "profile": "performance",
+     "threads_effective": 4,
+     "threads_requested": 4,
+     "sample_count": 6,
+     "token_ids": [
+      253,
+      5347,
+      273,
+      253
+     ],
+     "text": " the capital of the",
+     "total_request_ns_median": 41086337.5,
+     "full_snapshots": [
+      0
+     ],
+     "safety_snapshots": [
+      12
+     ],
+     "guard_checks": [
+      12
+     ],
+     "mapping_skips": [
+      12
+     ],
+     "breaches": [
+      0
+     ]
+    }
+   ]
+  },
+  {
+   "trial": 3,
+   "matrices": [
+    {
+     "profile": "full",
+     "threads_effective": 1,
+     "threads_requested": 1,
+     "sample_count": 6,
+     "token_ids": [
+      253,
+      5347,
+      273,
+      253
+     ],
+     "text": " the capital of the",
+     "total_request_ns_median": 409739623.5,
+     "full_snapshots": [
+      18
+     ],
+     "safety_snapshots": [
+      0
+     ],
+     "guard_checks": [
+      18
+     ],
+     "mapping_skips": [
+      0
+     ],
+     "breaches": [
+      0
+     ]
+    },
+    {
+     "profile": "performance",
+     "threads_effective": 1,
+     "threads_requested": 1,
+     "sample_count": 6,
+     "token_ids": [
+      253,
+      5347,
+      273,
+      253
+     ],
+     "text": " the capital of the",
+     "total_request_ns_median": 80514803.0,
+     "full_snapshots": [
+      0
+     ],
+     "safety_snapshots": [
+      12
+     ],
+     "guard_checks": [
+      12
+     ],
+     "mapping_skips": [
+      12
+     ],
+     "breaches": [
+      0
+     ]
+    },
+    {
+     "profile": "full",
+     "threads_effective": 2,
+     "threads_requested": 2,
+     "sample_count": 6,
+     "token_ids": [
+      253,
+      5347,
+      273,
+      253
+     ],
+     "text": " the capital of the",
+     "total_request_ns_median": 355290212.0,
+     "full_snapshots": [
+      18
+     ],
+     "safety_snapshots": [
+      0
+     ],
+     "guard_checks": [
+      18
+     ],
+     "mapping_skips": [
+      0
+     ],
+     "breaches": [
+      0
+     ]
+    },
+    {
+     "profile": "performance",
+     "threads_effective": 2,
+     "threads_requested": 2,
+     "sample_count": 6,
+     "token_ids": [
+      253,
+      5347,
+      273,
+      253
+     ],
+     "text": " the capital of the",
+     "total_request_ns_median": 53578540.0,
+     "full_snapshots": [
+      0
+     ],
+     "safety_snapshots": [
+      12
+     ],
+     "guard_checks": [
+      12
+     ],
+     "mapping_skips": [
+      12
+     ],
+     "breaches": [
+      0
+     ]
+    },
+    {
+     "profile": "full",
+     "threads_effective": 4,
+     "threads_requested": 4,
+     "sample_count": 6,
+     "token_ids": [
+      253,
+      5347,
+      273,
+      253
+     ],
+     "text": " the capital of the",
+     "total_request_ns_median": 341749682.5,
+     "full_snapshots": [
+      18
+     ],
+     "safety_snapshots": [
+      0
+     ],
+     "guard_checks": [
+      18
+     ],
+     "mapping_skips": [
+      0
+     ],
+     "breaches": [
+      0
+     ]
+    },
+    {
+     "profile": "performance",
+     "threads_effective": 4,
+     "threads_requested": 4,
+     "sample_count": 6,
+     "token_ids": [
+      253,
+      5347,
+      273,
+      253
+     ],
+     "text": " the capital of the",
+     "total_request_ns_median": 42515774.5,
+     "full_snapshots": [
+      0
+     ],
+     "safety_snapshots": [
+      12
+     ],
+     "guard_checks": [
+      12
+     ],
+     "mapping_skips": [
+      12
+     ],
+     "breaches": [
+      0
+     ]
+    }
+   ]
+  }
+ ],
+ "note": "Final-tree dense pythia-70m-Q8_0 CPU-fixture profile matrix; outputs/token IDs identical to N3.8; shared-host loadavg ~11.4-12.0 recorded per trial.",
+ "combined": {
+  "outputs_identical": [
+   {
+    "token_ids": [
+     253,
+     5347,
+     273,
+     253
+    ],
+    "text": " the capital of the"
+   }
+  ],
+  "full_full_snapshots": [
+   18
+  ],
+  "performance_safety_snapshots": [
+   12
+  ],
+  "performance_full_snapshots": [
+   0
+  ],
+  "full_guard_checks": [
+   18
+  ],
+  "performance_guard_checks": [
+   12
+  ],
+  "performance_mapping_skips": [
+   12
+  ],
+  "full_mapping_skips": [
+   0
+  ],
+  "breaches": [
+   0
+  ]
+ }
+}

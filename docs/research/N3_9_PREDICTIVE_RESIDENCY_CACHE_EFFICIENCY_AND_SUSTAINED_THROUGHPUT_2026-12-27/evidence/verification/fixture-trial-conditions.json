@@ -1,0 +1,74 @@
+[
+  {
+    "trial": 1,
+    "rc": 0,
+    "elapsed_s": 11.97,
+    "binary": "/home/neon/Documents/CODE LOCAL/forge/n3-9-evidence/bin/inference_service_real-n3.9",
+    "conditions_before": {
+      "loadavg": "12.00 12.81 13.42 4/1713 193663",
+      "meminfo_kb": {
+        "MemAvailable": "7773696",
+        "Cached": "5187476",
+        "SwapFree": "5937856"
+      },
+      "gpu": "2385 MiB, 4096 MiB"
+    },
+    "conditions_after": {
+      "loadavg": "11.77 12.72 13.38 9/1717 193739",
+      "meminfo_kb": {
+        "MemAvailable": "7707740",
+        "Cached": "5236652",
+        "SwapFree": "6052252"
+      },
+      "gpu": "2385 MiB, 4096 MiB"
+    }
+  },
+  {
+    "trial": 2,
+    "rc": 0,
+    "elapsed_s": 11.41,
+    "binary": "/home/neon/Documents/CODE LOCAL/forge/n3-9-evidence/bin/inference_service_real-n3.9",
+    "conditions_before": {
+      "loadavg": "11.77 12.72 13.38 11/1717 193741",
+      "meminfo_kb": {
+        "MemAvailable": "7709008",
+        "Cached": "5236972",
+        "SwapFree": "6052324"
+      },
+      "gpu": "2385 MiB, 4096 MiB"
+    },
+    "conditions_after": {
+      "loadavg": "11.38 12.60 13.33 7/1711 193786",
+      "meminfo_kb": {
+        "MemAvailable": "7588944",
+        "Cached": "6066968",
+        "SwapFree": "6080404"
+      },
+      "gpu": "2387 MiB, 4096 MiB"
+    }
+  },
+  {
+    "trial": 3,
+    "rc": 0,
+    "elapsed_s": 11.37,
+    "binary": "/home/neon/Documents/CODE LOCAL/forge/n3-9-evidence/bin/inference_service_real-n3.9",
+    "conditions_before": {
+      "loadavg": "11.38 12.60 13.33 6/1711 193788",
+      "meminfo_kb": {
+        "MemAvailable": "7584280",
+        "Cached": "6067288",
+        "SwapFree": "6081484"
+      },
+      "gpu": "2387 MiB, 4096 MiB"
+    },
+    "conditions_after": {
+      "loadavg": "11.97 12.68 13.35 3/1708 193923",
+      "meminfo_kb": {
+        "MemAvailable": "7582524",
+        "Cached": "6143872",
+        "SwapFree": "6149904"
+      },
+      "gpu": "2385 MiB, 4096 MiB"
+    }
+  }
+]

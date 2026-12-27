@@ -1,0 +1,84 @@
+{
+ "nemochonk-gpu-external-auto": {
+  "trial": 1,
+  "cache": {
+   "configured_bytes": 536870912,
+   "observed_entries": 66,
+   "observed_bytes": 220594176,
+   "observed_capacity_utilization_bps": 4108,
+   "hits": 314,
+   "misses": 66,
+   "hit_rate_bps": 8263,
+   "evictions": 0,
+   "demand_windows": 38,
+   "demand_requests": 380,
+   "observed_unique_demand_experts": 66,
+   "observed_unique_demand_bytes": 220594176,
+   "observed_peak_resident_bytes": 220594176,
+   "observed_working_set_capacity_bps": 4108,
+   "mean_demand_load_ns": 14593704
+  },
+  "expert_demand_count": {
+   "count": 66,
+   "min": 1,
+   "max": 22,
+   "mean": 5.757575757575758,
+   "reused_experts": 47,
+   "single_use_experts": 19,
+   "histogram": {
+    "1": 19,
+    "2": 6,
+    "3": 4,
+    "4": 2,
+    "5": 1,
+    "7": 15,
+    "8": 5,
+    "9": 6,
+    "14": 2,
+    "15": 5,
+    "22": 1
+   }
+  }
+ },
+ "nemochonk-gpu-external-adaptive": {
+  "trial": 1,
+  "cache": {
+   "configured_bytes": 536870912,
+   "observed_entries": 66,
+   "observed_bytes": 220594176,
+   "observed_capacity_utilization_bps": 4108,
+   "hits": 314,
+   "misses": 66,
+   "hit_rate_bps": 8263,
+   "evictions": 0,
+   "demand_windows": 38,
+   "demand_requests": 380,
+   "observed_unique_demand_experts": 66,
+   "observed_unique_demand_bytes": 220594176,
+   "observed_peak_resident_bytes": 220594176,
+   "observed_working_set_capacity_bps": 4108,
+   "mean_demand_load_ns": 19324119
+  },
+  "expert_demand_count": {
+   "count": 66,
+   "min": 1,
+   "max": 22,
+   "mean": 5.757575757575758,
+   "reused_experts": 47,
+   "single_use_experts": 19,
+   "histogram": {
+    "1": 19,
+    "2": 6,
+    "3": 4,
+    "4": 2,
+    "5": 1,
+    "7": 15,
+    "8": 5,
+    "9": 6,
+    "14": 2,
+    "15": 5,
+    "22": 1
+   }
+  }
+ }
+}

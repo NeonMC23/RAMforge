@@ -1,0 +1,15 @@
+timestamp: 2026-12-27T18:10:59+01:00
+n3_8_implementation: 6f046a4481a153566e8e5dae40be30fccd5e48e1
+n3_8_docs_public_head: 50f455b9aab12681b0d1e0517e3c52e73ce9742c
+mission_start_public_head: f2d6def4780ee38c47d5c4b6dbcb4f9342907349 (FC-ASYNC-12 merged tree)
+concurrent_public_advancement:
+  head: 877c849bbc227ba5d3909e60a12c06bd2cb1395f
+  code_commit: 999b08a8ca768bf44e1d24165516fc3abb3f4ebe (fix(runtime): fail closed on empty host tensor verification)
+  docs_evidence_commit: 877c849bbc227ba5d3909e60a12c06bd2cb1395f (FC-ASYNC-13 hardening + deferred GPU validation campaign)
+  scope: gpu_execution.rs/inference_service.rs fail-closed empty expected host-tensor verification and exact MoE-only host tensor discovery count/pattern check; no placement/throughput/cache formula/native/provider change
+n3_9_base_head: 877c849bbc227ba5d3909e60a12c06bd2cb1395f
+n3_9_feature_commit_before_rebase: e45584b16b248dd61f14c6ac2f3eeb5c35431d83
+n3_9_implementation_commit: 6ec23c6a93bb756b29d3de9ed853ea2c2125d80d (rebased commit; test-only clippy bool assertion cleanup amended, binary unchanged)
+rebase: clean onto 877c849bbc227ba5d3909e60a12c06bd2cb1395f; no conflicts; FC-ASYNC-13 fail-closed changes preserved
+official_evidence_policy: all official N3.9 evidence (workspace/clippy/fmt/native/metadata/fixture/CLI) collected on final rebased implementation tree 54efd9f after final code changes and after the rebase; pre-rebase development logs kept separately and excluded from acceptance; GPU hardware validation deferred per user no-interruption directive recorded in concurrent FC-ASYNC-13 report and in verification/gpu-validation-deferred.txt
+official_binary_sha256: 9ae1212fe9f9e3517c2ddcb19c85f295584d3723a78131f7df188f3df6142ac2

@@ -1,0 +1,123 @@
+{
+ "schema_version": 1,
+ "experiment_id": "n3-9-cache-efficiency-residency-sustained-throughput",
+ "date": "2026-12-27",
+ "baseline": {
+  "n3_8_implementation": "6f046a4481a153566e8e5dae40be30fccd5e48e1",
+  "n3_8_docs_public": "50f455b9aab12681b0d1e0517e3c52e73ce9742c",
+  "n3_8_official_binary": "n3-8-evidence/bin/ramforge-n3.8 (c939dab3c343a9f675cb1ceffc4beb8d11c82818f2f1c0b2571df30edf164caf)",
+  "public_fc_async_12_merged": "f2d6def4780ee38c47d5c4b6dbcb4f9342907349",
+  "fc_async_12_code": "fdec35d27bcf7b7bd22fb020929876435fc1edc4",
+  "fc_async_12_binary": "n3-9-evidence/bin/ramforge-fc-async-12-baseline (6997b48d2f22f2c53c041c872abe21c363af03457aee68ef79a131144ff55509)",
+  "provider": "fce6ffce74214aef90be996d4854395aaf85ca02",
+  "native": "517de4be6d22b2a9d6612a384d8d4520ba519cd5",
+  "native_manifest": "c6a3ac772b6828d941c0095bb9c30700a15397338966987d911af40b3866aa9c",
+  "n3_9_implementation_commit": "6ec23c6a93bb756b29d3de9ed853ea2c2125d80d",
+  "n3_9_official_binary_sha256": "9ae1212fe9f9e3517c2ddcb19c85f295584d3723a78131f7df188f3df6142ac2"
+ },
+ "hypotheses": [
+  "Balanced auto placement on NemoChonk (F24, 801,743,232 B native MoE cache, 238 slots) falls 44 slots short of the 28-routed-layer x 10 expert + 2 margin one-token working set (282 slots / 942,538,752 B). This shortfall may cause cross-layer cyclic eviction and low sustained-decode hit rate (FC-ASYNC-12 reported 37.4% hit rate, 18,133.69 MiB direct I/O, 10.8 s decode for 8+32).",
+  "Working-set-first cache priority can move two additional full layers to MoE-only host non-expert placement (freeing ~208 MB VRAM, staying above hard 25% non-expert device floor) and admit the full 942,538,752 B / 282-slot target at F26 within 3,722,772,480 B free VRAM.",
+  "If the one-token working-set threshold is completed, sustained decode native misses/direct I/O and decode time should improve or at least not regress while outputs remain deterministic per placement; otherwise balanced remains preferable and working-set-first must not be claimed as a win.",
+  "RAMforge-managed external cache workload evidence (host cache fact: 66 unique experts / 220,594,176 B of 512 MiB, hits 314 / misses 66, evictions 0, 47 reused / 19 single-use experts, max demand count 22) confirms demand-only is sufficient for that scope; no speculative prefetch is added without measured net reuse value under constrained capacity."
+ ],
+ "checks": [
+  {
+   "id": "C1-default-unchanged",
+   "expectation": "GpuExecutionPolicy::default().moe_cache_priority = balanced; existing FC-ASYNC-12 half-non-expert behavior preserved for default auto placement (unit test + hardware admission F24/801,743,232 B when free>=4GB)."
+  },
+  {
+   "id": "C2-working-set-first-selection",
+   "expectation": "Unit test on synthetic MoE geometry selects more MoE-only layers and completes one-token target exactly; hard 25% non-expert floor enforced when target cannot fit; validation fails closed outside host-resident+auto+auto-cache."
+  },
+  {
+   "id": "C3-cli-fail-closed",
+   "expectation": "--gpu-moe-cache-priority working-set-first without GPU flags, with explicit --gpu-moe-cache-mib, or explicit --gpu-layers exits non-zero before load."
+  },
+  {
+   "id": "C4-hardware-ab",
+   "expectation": "Deferred to dedicated exclusive-GPU campaign: paired balanced vs working-set-first runs on NemoChonk sustained 8+32 and 8+64 with page-cache eviction, recorded load/memory/GPU conditions, native hit/miss/direct-I/O counters, output determinism and clean unload. N3.9 claims no hardware throughput gain.",
+   "status": "Deferred / not tested (exclusive GPU unavailable; user game active; explicit no-interruption directive)"
+  },
+  {
+   "id": "C5-analytics",
+   "expectation": "ExpertCacheStats/PipelineCacheSummary report observed_reuse_events/reused_experts/reuse-distance buckets/physical bytes; unit test asserts exact reuse accounting; external hardware optionally confirms."
+  },
+  {
+   "id": "C6-no-regression",
+   "expectation": "CPU/fixture validation: dense fixture tests, workspace tests, clippy/fmt/native verifier, CLI fail-closed; DeepSeek CPU bounded if practical. GPU hardware suites (staging/callback/progress/adaptive/external CUDA, DeepSeek GPU, external GPU) deferred with C4 due exclusive-GPU unavailability."
+  },
+  {
+   "id": "C7-prefetch-decision",
+   "expectation": "Evaluate demand-only vs recent-reuse/frequency/lookahead on cache-pressure trace with bounded prefetch limits; only implement runtime prefetch if useful bytes/hit/transfer evidence is positive and lifecycle/accounting tests pass; otherwise document why demand-only remains default."
+  },
+  {
+   "id": "C8-actual-metadata-policy",
+   "expectation": "Actual NemoChonk GGUF metadata at recorded 3,722,772,480 B free: balanced selects 38 device layers/F24-MoE-only 3..23/cache 801,743,232 B/238 target slots; working-set-first selects 38 device layers/MoE-only 3..25/cache 942,538,752 B/full-GPU start 26/non-expert device fraction 4734 bps >=2500 floor, projected device total 3,655,863,680 B within free; metadata-only, not inference or hardware execution."
+  }
+ ],
+ "hardware_workloads": {
+  "nemo_sustained_primary": {
+   "requests": "requests/requests_decode32.jsonl",
+   "tokens": "8 prompt + 32 decode greedy",
+   "trials": ">=2 paired per strategy where GPU is available/quiet"
+  },
+  "nemo_sustained_secondary": {
+   "requests": "requests/requests_decode64.jsonl",
+   "tokens": "8 prompt + 64 decode greedy",
+   "trials": ">=2 paired per strategy if available"
+  },
+  "nemo_prompt_workloads": {
+   "requests": [
+    "requests/requests_profile61.jsonl",
+    "requests/requests_profile132.jsonl",
+    "requests/requests_profile532.jsonl"
+   ],
+   "contexts": [
+    64,
+    8192
+   ],
+   "trials": "paired exploratory/validated if available"
+  },
+  "deepseek_regression": {
+   "requests": "requests/requests_deepseek.jsonl",
+   "trials": "2+2 if VRAM allows"
+  },
+  "external_cache": {
+   "requests": "requests/requests_external.jsonl + requests/requests-n38-sustained.jsonl",
+   "trials": "static vs adaptive evaluation if VRAM allows"
+  },
+  "cuda_fixtures": {
+   "tests": [
+    "cuda_dynamic_expert_real",
+    "cuda_external_experts_real",
+    "staging_lifecycle"
+   ]
+  }
+ },
+ "cache_characterization_inputs": [
+  "n3-8-evidence/gpu/official/trial*/nemochonk-gpu-external-*/stdout.jsonl (RAMforge-managed external cache facts)",
+  "FC-ASYNC-12 final_matrix.json and final summaries (native cache hits/misses/direct I/O across 32/64/62/132/532/DeepSeek/external)",
+  "moe bench deterministic cache-pressure trace on actual NemoChonk model (CPU/disk trace-driven, not inference; bounded prefetch policies)"
+ ],
+ "environment_checks": [
+  "loadavg",
+  "MemAvailable/SwapFree",
+  "GPU used/free and compute apps",
+  "clean page cache for NemoChonk/DeepSeek cold runs",
+  "record conditions before/after every official run",
+  "no RAMforge leftovers after runs"
+ ],
+ "public_base_advancement": {
+  "head": "877c849bbc227ba5d3909e60a12c06bd2cb1395f",
+  "code_commit": "999b08a8ca768bf44e1d24165516fc3abb3f4ebe",
+  "scope": "FC-ASYNC-13 fail-closed empty host-tensor verification + MoE-only tensor discovery count/pattern check; docs/evidence commit 877c849",
+  "integration": "N3.9 implementation rebased onto 877c849 before final validation/publication; N3.8 code/docs remain ancestors",
+  "gpu_directive": "concurrent FC-ASYNC-13 report records explicit user direction that Satisfactory/host gaming must not be interrupted or asked to release VRAM and GPU-dependent validation/performance measurements are deferred to a dedicated later campaign; N3.9 follows the same boundary: no live GPU/NemoChonk/DeepSeek-GPU/tiny-CUDA hardware campaign while the user game holds ~2.0-2.1 GB VRAM, and no claim of GPU hardware validation"
+ },
+ "observations": [
+  "n38_external_cache_profile.json",
+  "fc12_native_cache_characterization.json",
+  "moe_prefetch_analysis.json"
+ ]
+}

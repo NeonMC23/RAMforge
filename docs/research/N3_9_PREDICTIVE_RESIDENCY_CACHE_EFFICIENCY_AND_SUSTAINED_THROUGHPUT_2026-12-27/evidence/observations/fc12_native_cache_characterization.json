@@ -1,0 +1,801 @@
+{
+ "note": "Extracted from FC-ASYNC-12 final_matrix.json (pre-merge target-placement evidence, binary c1ce8d05); baseline=FC-ASYNC-11 24 layers/274,071,552 B cache; candidate=auto-balanced 38 layers/28 routed/801,743,232 B cache",
+ "workloads": {
+  "32": {
+   "baseline_fc11": [
+    {
+     "tag": "fin_32_a1",
+     "load": "1.58",
+     "prompt_s": 3.314142794,
+     "decode_s": 15.380198944,
+     "tps": 2.0155786094102166,
+     "elapsed_s": 25.618,
+     "hits": 1248,
+     "misses": 4231,
+     "hit_rate_bps": 2278,
+     "direct_io_mib": 13486.31,
+     "layers": 24,
+     "cache_bytes": 274071552,
+     "slots": [
+      [
+       "17",
+       "81"
+      ]
+     ],
+     "cpu_s": 28.07,
+     "storage_prompt_gb": 5.780815872,
+     "storage_decode_gb": 30.4585728,
+     "moe_only": [],
+     "retention_target": null
+    },
+    {
+     "tag": "fin_32_a2",
+     "load": "3.25",
+     "prompt_s": 2.54398157,
+     "decode_s": 15.827142015,
+     "tps": 1.9586606331465333,
+     "elapsed_s": 25.166,
+     "hits": 1248,
+     "misses": 4231,
+     "hit_rate_bps": 2278,
+     "direct_io_mib": 13486.31,
+     "layers": 24,
+     "cache_bytes": 274071552,
+     "slots": [
+      [
+       "17",
+       "81"
+      ]
+     ],
+     "cpu_s": 27.12,
+     "storage_prompt_gb": 5.82682624,
+     "storage_decode_gb": 31.671853056,
+     "moe_only": [],
+     "retention_target": null
+    }
+   ],
+   "candidate_f24_balanced": [
+    {
+     "tag": "fin3_32_b1",
+     "load": "2.98",
+     "prompt_s": 2.045278438,
+     "decode_s": 10.494350548,
+     "tps": 2.953970315572119,
+     "elapsed_s": 19.346,
+     "hits": 3402,
+     "misses": 5689,
+     "hit_rate_bps": 3742,
+     "direct_io_mib": 18133.69,
+     "layers": 38,
+     "cache_bytes": 801743232,
+     "slots": [
+      [
+       "28",
+       "238"
+      ]
+     ],
+     "cpu_s": 21.54,
+     "storage_prompt_gb": 4.136951808,
+     "storage_decode_gb": 17.793916928,
+     "moe_only": [
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15,
+      16,
+      17,
+      18,
+      19,
+      20,
+      21,
+      22,
+      23
+     ],
+     "retention_target": true
+    },
+    {
+     "tag": "fin3_32_b2",
+     "load": "3.12",
+     "prompt_s": 1.891001791,
+     "decode_s": 11.075141806,
+     "tps": 2.7990612258531655,
+     "elapsed_s": 19.961,
+     "hits": 3402,
+     "misses": 5689,
+     "hit_rate_bps": 3742,
+     "direct_io_mib": 18133.69,
+     "layers": 38,
+     "cache_bytes": 801743232,
+     "slots": [
+      [
+       "28",
+       "238"
+      ]
+     ],
+     "cpu_s": 22.5,
+     "storage_prompt_gb": 4.08573952,
+     "storage_decode_gb": 17.796333568,
+     "moe_only": [
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15,
+      16,
+      17,
+      18,
+      19,
+      20,
+      21,
+      22,
+      23
+     ],
+     "retention_target": true
+    }
+   ]
+  },
+  "64": {
+   "baseline_fc11": [
+    {
+     "tag": "fin_64_a1",
+     "load": "3.23",
+     "prompt_s": 3.084225376,
+     "decode_s": 30.16069012,
+     "tps": 2.0888116203356955,
+     "elapsed_s": 40.42,
+     "hits": 2962,
+     "misses": 7957,
+     "hit_rate_bps": 2713,
+     "direct_io_mib": 25362.94,
+     "layers": 24,
+     "cache_bytes": 274071552,
+     "slots": [
+      [
+       "17",
+       "81"
+      ]
+     ],
+     "cpu_s": 46.33,
+     "storage_prompt_gb": 5.811585024,
+     "storage_decode_gb": 58.96962048,
+     "moe_only": [],
+     "retention_target": null
+    },
+    {
+     "tag": "fin_64_a2",
+     "load": "4.03",
+     "prompt_s": 2.908339697,
+     "decode_s": 30.98808725,
+     "tps": 2.03303932545885,
+     "elapsed_s": 41.37,
+     "hits": 2962,
+     "misses": 7957,
+     "hit_rate_bps": 2713,
+     "direct_io_mib": 25362.94,
+     "layers": 24,
+     "cache_bytes": 274071552,
+     "slots": [
+      [
+       "17",
+       "81"
+      ]
+     ],
+     "cpu_s": 47.65,
+     "storage_prompt_gb": 5.832482816,
+     "storage_decode_gb": 59.579277312,
+     "moe_only": [],
+     "retention_target": null
+    }
+   ],
+   "candidate_f24_balanced": [
+    {
+     "tag": "fin3_64_b1",
+     "load": "3.66",
+     "prompt_s": 1.906123911,
+     "decode_s": 21.984967546,
+     "tps": 2.8655944052763624,
+     "elapsed_s": 30.543,
+     "hits": 7668,
+     "misses": 10383,
+     "hit_rate_bps": 4248,
+     "direct_io_mib": 33095.81,
+     "layers": 38,
+     "cache_bytes": 801743232,
+     "slots": [
+      [
+       "28",
+       "238"
+      ]
+     ],
+     "cpu_s": 37.69,
+     "storage_prompt_gb": 4.071120896,
+     "storage_decode_gb": 33.601896448,
+     "moe_only": [
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15,
+      16,
+      17,
+      18,
+      19,
+      20,
+      21,
+      22,
+      23
+     ],
+     "retention_target": true
+    },
+    {
+     "tag": "fin3_64_b2",
+     "load": "3.96",
+     "prompt_s": 1.950864966,
+     "decode_s": 21.764408879,
+     "tps": 2.894634095060919,
+     "elapsed_s": 30.165,
+     "hits": 7668,
+     "misses": 10383,
+     "hit_rate_bps": 4248,
+     "direct_io_mib": 33095.81,
+     "layers": 38,
+     "cache_bytes": 801743232,
+     "slots": [
+      [
+       "28",
+       "238"
+      ]
+     ],
+     "cpu_s": 37.3,
+     "storage_prompt_gb": 4.068491264,
+     "storage_decode_gb": 33.67278592,
+     "moe_only": [
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15,
+      16,
+      17,
+      18,
+      19,
+      20,
+      21,
+      22,
+      23
+     ],
+     "retention_target": true
+    }
+   ]
+  },
+  "62": {
+   "baseline_fc11": [
+    {
+     "tag": "fin_62_a1",
+     "load": "3.78",
+     "prompt_s": 16.268209358,
+     "decode_s": 2.625956155,
+     "tps": 2.665695688281589,
+     "elapsed_s": 25.91,
+     "hits": 86,
+     "misses": 6276,
+     "hit_rate_bps": 135,
+     "direct_io_mib": 20004.75,
+     "layers": 24,
+     "cache_bytes": 274071552,
+     "slots": [
+      [
+       "17",
+       "81"
+      ]
+     ],
+     "cpu_s": 27.19,
+     "storage_prompt_gb": 37.442338816,
+     "storage_decode_gb": 4.46294016,
+     "moe_only": [],
+     "retention_target": null
+    },
+    {
+     "tag": "fin_62_a2",
+     "load": "5.00",
+     "prompt_s": 16.816384599,
+     "decode_s": 2.637670509,
+     "tps": 2.653856869580673,
+     "elapsed_s": 26.442,
+     "hits": 86,
+     "misses": 6276,
+     "hit_rate_bps": 135,
+     "direct_io_mib": 20004.75,
+     "layers": 24,
+     "cache_bytes": 274071552,
+     "slots": [
+      [
+       "17",
+       "81"
+      ]
+     ],
+     "cpu_s": 27.49,
+     "storage_prompt_gb": 37.69493504,
+     "storage_decode_gb": 4.71810048,
+     "moe_only": [],
+     "retention_target": null
+    }
+   ],
+   "candidate_f24_balanced": [
+    {
+     "tag": "fin3_62_b1",
+     "load": "3.38",
+     "prompt_s": 13.051128926,
+     "decode_s": 2.621380365,
+     "tps": 2.6703488335619694,
+     "elapsed_s": 22.4,
+     "hits": 442,
+     "misses": 11186,
+     "hit_rate_bps": 380,
+     "direct_io_mib": 35655.38,
+     "layers": 38,
+     "cache_bytes": 801743232,
+     "slots": [
+      [
+       "28",
+       "238"
+      ]
+     ],
+     "cpu_s": 19.62,
+     "storage_prompt_gb": 35.133448192,
+     "storage_decode_gb": 5.094289408,
+     "moe_only": [
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15,
+      16,
+      17,
+      18,
+      19,
+      20,
+      21,
+      22,
+      23
+     ],
+     "retention_target": true
+    },
+    {
+     "tag": "fin3_62_b2",
+     "load": "4.05",
+     "prompt_s": 12.944499246,
+     "decode_s": 2.901086655,
+     "tps": 2.4128889731492698,
+     "elapsed_s": 22.477,
+     "hits": 442,
+     "misses": 11186,
+     "hit_rate_bps": 380,
+     "direct_io_mib": 35655.38,
+     "layers": 38,
+     "cache_bytes": 801743232,
+     "slots": [
+      [
+       "28",
+       "238"
+      ]
+     ],
+     "cpu_s": 19.94,
+     "storage_prompt_gb": 35.211792384,
+     "storage_decode_gb": 5.09212672,
+     "moe_only": [
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15,
+      16,
+      17,
+      18,
+      19,
+      20,
+      21,
+      22,
+      23
+     ],
+     "retention_target": true
+    }
+   ]
+  },
+  "132": {
+   "baseline_fc11": [
+    {
+     "tag": "fin_132_a1",
+     "load": "4.84",
+     "prompt_s": 27.132756159,
+     "decode_s": 2.636408151,
+     "tps": 2.6551275823301004,
+     "elapsed_s": 37.019,
+     "hits": 43,
+     "misses": 12060,
+     "hit_rate_bps": 36,
+     "direct_io_mib": 38441.25,
+     "layers": 24,
+     "cache_bytes": 274071552,
+     "slots": [
+      [
+       "17",
+       "81"
+      ]
+     ],
+     "cpu_s": 38.36,
+     "storage_prompt_gb": 58.530103296,
+     "storage_decode_gb": 5.183082496,
+     "moe_only": [],
+     "retention_target": null
+    }
+   ],
+   "candidate_f24_balanced": [
+    {
+     "tag": "fin3_132_b1",
+     "load": "5.51",
+     "prompt_s": 25.932388299,
+     "decode_s": 2.740502395,
+     "tps": 2.5542761840936103,
+     "elapsed_s": 35.333,
+     "hits": 576,
+     "misses": 21664,
+     "hit_rate_bps": 259,
+     "direct_io_mib": 69054.0,
+     "layers": 38,
+     "cache_bytes": 801743232,
+     "slots": [
+      [
+       "28",
+       "238"
+      ]
+     ],
+     "cpu_s": 30.17,
+     "storage_prompt_gb": 70.789701632,
+     "storage_decode_gb": 4.655906816,
+     "moe_only": [
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15,
+      16,
+      17,
+      18,
+      19,
+      20,
+      21,
+      22,
+      23
+     ],
+     "retention_target": true
+    }
+   ]
+  },
+  "532": {
+   "baseline_fc11": [
+    {
+     "tag": "fin_532_a1",
+     "load": "3.92",
+     "prompt_s": 220.354445914,
+     "decode_s": 6.232910121,
+     "tps": 2.406580507147345,
+     "elapsed_s": 234.14,
+     "hits": 385,
+     "misses": 49313,
+     "hit_rate_bps": 77,
+     "direct_io_mib": 157185.19,
+     "layers": 24,
+     "cache_bytes": 274071552,
+     "slots": [
+      [
+       "17",
+       "81"
+      ]
+     ],
+     "cpu_s": 317.38,
+     "storage_prompt_gb": 532.162494464,
+     "storage_decode_gb": 11.755855872,
+     "moe_only": [],
+     "retention_target": null
+    }
+   ],
+   "candidate_f24_balanced": [
+    {
+     "tag": "fin3_532_b1",
+     "load": "5.78",
+     "prompt_s": 105.430569378,
+     "decode_s": 5.928488587,
+     "tps": 2.5301558364963417,
+     "elapsed_s": 118.946,
+     "hits": 5193,
+     "misses": 88106,
+     "hit_rate_bps": 557,
+     "direct_io_mib": 280837.88,
+     "layers": 38,
+     "cache_bytes": 801743232,
+     "slots": [
+      [
+       "28",
+       "238"
+      ]
+     ],
+     "cpu_s": 98.79,
+     "storage_prompt_gb": 287.805804544,
+     "storage_decode_gb": 11.498360832,
+     "moe_only": [
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15,
+      16,
+      17,
+      18,
+      19,
+      20,
+      21,
+      22,
+      23
+     ],
+     "retention_target": true
+    }
+   ]
+  },
+  "ds": {
+   "baseline_fc11": [
+    {
+     "tag": "fin_ds_a1",
+     "load": "5.45",
+     "prompt_s": 2.66993595,
+     "decode_s": 3.809096804,
+     "tps": 5.88880641474666,
+     "elapsed_s": 9.663,
+     "hits": 338,
+     "misses": 910,
+     "hit_rate_bps": 2708,
+     "direct_io_mib": null,
+     "layers": 28,
+     "cache_bytes": 984023040,
+     "slots": [
+      [
+       "12",
+       "78"
+      ],
+      [
+       "14",
+       "91"
+      ]
+     ],
+     "cpu_s": 6.52,
+     "storage_prompt_gb": 3.842158592,
+     "storage_decode_gb": 4.34132992,
+     "moe_only": [],
+     "retention_target": null
+    },
+    {
+     "tag": "fin_ds_a2",
+     "load": "5.45",
+     "prompt_s": 0.582128947,
+     "decode_s": 1.220685336,
+     "tps": 4.926783569261319,
+     "elapsed_s": 4.022,
+     "hits": 338,
+     "misses": 910,
+     "hit_rate_bps": 2708,
+     "direct_io_mib": 4974.06,
+     "layers": 28,
+     "cache_bytes": 984023040,
+     "slots": [
+      [
+       "12",
+       "78"
+      ],
+      [
+       "14",
+       "91"
+      ]
+     ],
+     "cpu_s": 2.0,
+     "storage_prompt_gb": 1.6459776,
+     "storage_decode_gb": 3.590647808,
+     "moe_only": [],
+     "retention_target": null
+    }
+   ],
+   "candidate_f24_balanced": [
+    {
+     "tag": "fin3_ds_b1",
+     "load": "6.94",
+     "prompt_s": 2.670588708,
+     "decode_s": 3.555643349,
+     "tps": 6.314300099461475,
+     "elapsed_s": 8.914,
+     "hits": 338,
+     "misses": 910,
+     "hit_rate_bps": 2708,
+     "direct_io_mib": null,
+     "layers": 28,
+     "cache_bytes": 984023040,
+     "slots": [
+      [
+       "12",
+       "78"
+      ],
+      [
+       "14",
+       "91"
+      ]
+     ],
+     "cpu_s": 5.32,
+     "storage_prompt_gb": 3.845718016,
+     "storage_decode_gb": 3.90959104,
+     "moe_only": [],
+     "retention_target": false
+    },
+    {
+     "tag": "fin3_ds_b2",
+     "load": "6.32",
+     "prompt_s": 2.297060084,
+     "decode_s": 2.823666907,
+     "tps": 6.3242404048338,
+     "elapsed_s": 7.329,
+     "hits": 338,
+     "misses": 910,
+     "hit_rate_bps": 2708,
+     "direct_io_mib": null,
+     "layers": 28,
+     "cache_bytes": 984023040,
+     "slots": [
+      [
+       "12",
+       "78"
+      ],
+      [
+       "14",
+       "91"
+      ]
+     ],
+     "cpu_s": 4.01,
+     "storage_prompt_gb": 3.84616448,
+     "storage_decode_gb": 3.63311104,
+     "moe_only": [],
+     "retention_target": false
+    }
+   ]
+  },
+  "ext": {
+   "baseline_fc11": [
+    {
+     "tag": "fin_ext2_a1",
+     "load": "3.76",
+     "prompt_s": 14.115766722,
+     "decode_s": 3.26933176,
+     "tps": 0.633883431952321,
+     "elapsed_s": 24.385,
+     "hits": null,
+     "misses": null,
+     "hit_rate_bps": null,
+     "direct_io_mib": null,
+     "layers": 4,
+     "cache_bytes": 0,
+     "slots": [],
+     "cpu_s": 29.32,
+     "storage_prompt_gb": 25.02352896,
+     "storage_decode_gb": 5.30016256,
+     "moe_only": [],
+     "retention_target": null
+    }
+   ],
+   "candidate_f24_balanced": [
+    {
+     "tag": "fin3_ext_b1",
+     "load": "5.82",
+     "prompt_s": 13.775318345,
+     "decode_s": 2.754118165,
+     "tps": 0.8175289071526652,
+     "elapsed_s": 23.381,
+     "hits": null,
+     "misses": null,
+     "hit_rate_bps": null,
+     "direct_io_mib": null,
+     "layers": 4,
+     "cache_bytes": 0,
+     "slots": [],
+     "cpu_s": 27.13,
+     "storage_prompt_gb": 24.314781696,
+     "storage_decode_gb": 5.173993472,
+     "moe_only": [],
+     "retention_target": false
+    }
+   ]
+  }
+ },
+ "nemo_geometry": {
+  "routed_layers": 28,
+  "expert_used": 10,
+  "slot_bytes": 3342336,
+  "retention_target_bytes": 942538752,
+  "target_slots": 282,
+  "balanced_admitted_cache_bytes": 801743232,
+  "balanced_slots": 238,
+  "balanced_shortfall_slots": 44,
+  "balanced_full_gpu_start": 24,
+  "balanced_non_expert_floor_bps": 5000,
+  "working_set_first_hard_floor_bps": 2500,
+  "free_bytes_at_fc12_final": 3722772480,
+  "projected_base_f24_bytes": 2921029248,
+  "projected_avail_f24_bytes": 801743232,
+  "projected_base_f25_bytes": 2817177916,
+  "projected_avail_f25_bytes": 905594564,
+  "projected_base_f26_bytes": 2713326584,
+  "projected_avail_f26_bytes": 1009445896,
+  "projected_total_f26_with_target_bytes": 3655865336,
+  "projected_remaining_f26_with_target_bytes": 66907144
+ }
+}

@@ -1,0 +1,9 @@
+N3.9 GPU hardware validation boundary / deferral record
+timestamp: 2026-12-27T18:23:10+01:00
+host_game_process: pid 134065 elapsed ~50m FactoryGameSteam-Win64-Shipping.exe (Satisfactory)
+gpu_state: NVIDIA GeForce RTX 3050 Laptop GPU, 2385 MiB used / 4096 MiB total (1406 MiB free) at check; user game ~2095 MiB, desktop compositor ~7 MiB, Discord renderer ~70 MiB
+gpu_compute_apps: kwin_wayland 7 MiB; Discord 70 MiB; Satisfactory/FactoryGame 2095 MiB
+concurrent_campaign_directive:
+  Concurrent FC-ASYNC-13 report (published commit 877c849) records the explicit user direction that Satisfactory/host gaming must not be interrupted or asked to release VRAM and that GPU-dependent validation and performance measurements are deferred to a later dedicated validation campaign.
+decision:
+  N3.9 follows the same boundary. No NemoChonk/DeepSeek GPU live load/inference, external-GPU campaign, lifecycle GPU run, or CUDA fixture hardware suite was run or claimed on final tree 6ec23c6. GPU hardware validation is Deferred / Not tested; see report section 8 for prepared dedicated-campaign requirements and non-claims.
