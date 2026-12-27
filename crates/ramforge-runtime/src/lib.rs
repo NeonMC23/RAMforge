@@ -174,8 +174,9 @@ pub use hybrid_pipeline::{
     HYBRID_PIPELINE_RESIDENCY_REPORT_LIMIT, HYBRID_PIPELINE_SCHEMA_VERSION,
 };
 pub use execution_session::{
-    ExecutionSession, ExecutionSessionCapabilities, ExecutionSessionHealth,
-    ExecutionSessionPolicy, ExecutionSessionSnapshot, ExecutionSessionState, SessionContextReuseCapability,
+    ExecutionSession, ExecutionSessionBudgetStatus, ExecutionSessionCapabilities,
+    ExecutionSessionHealth, ExecutionSessionPolicy, ExecutionSessionSnapshot,
+    ExecutionSessionState, SessionContextReuseCapability,
     SessionContextReuseMode, SessionContextReusePolicy, SessionContextResetReport,
     SessionExhaustion, SessionExhaustionReason, SessionMappingReleaseReport,
     SessionRecoveryAction, SessionRequestOutcome, SessionRequestRecord,

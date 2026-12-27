@@ -15,9 +15,13 @@ use serde::Deserialize;
 use crate::bounded_generation::{
     BoundedGenerationRequest, ContextReusePolicy, GenerationOutcome, GenerationResourceLimits,
 };
+use crate::execution_session::{
+    ExecutionSession, ExecutionSessionBudgetStatus, ExecutionSessionPolicy,
+    ExecutionSessionSnapshot, ExecutionSessionState, SessionRequestOutcome,
+};
 use crate::inference_service::{
-    GenerationControls, GenerationOptions, InferenceService, ServiceError, ServiceState,
-    TokenGenerationOptions,
+    GenerationControls, GenerationOptions, InferenceService, ServiceError,
+    ServiceUnloadReport, ServiceState, TokenGenerationOptions,
 };
 use crate::machine_profile::{collect_machine_profile, MachineProfileConfig};
 use crate::performance::ObservationProfile;
@@ -65,6 +69,13 @@ struct LineRequest {
     context_reuse: ContextReusePolicy,
     #[serde(default)]
     observation_profile: ObservationProfile,
+    /// Session protocol identifier (`session_*` commands except `session_open`).
+    #[serde(default)]
+    session_id: Option<u64>,
+    /// Explicit execution-session policy (`session_open`; defaults to
+    /// `ExecutionSessionPolicy::default()` when omitted).
+    #[serde(default)]
+    session_policy: Option<ExecutionSessionPolicy>,
     /// Optional staged-layer pipeline request fields (`stage_prepare`).
     #[serde(default)]
     layers: Vec<u32>,
@@ -97,13 +108,245 @@ impl std::fmt::Display for ServiceServerError {
 
 impl std::error::Error for ServiceServerError {}
 
+const MAX_SESSION_PROTOCOL_REQUESTS: u32 = 4096;
+
+enum ServerOwner {
+    Direct(InferenceService),
+    Session(ActiveSession),
+}
+
+struct ActiveSession {
+    session_id: u64,
+    session: ExecutionSession,
+}
+
+enum SessionLookup<'a> {
+    Found(&'a mut ActiveSession),
+    MissingId,
+    NoActive,
+    InvalidId {
+        active_session_id: u64,
+        snapshot: ExecutionSessionSnapshot,
+        budget: ExecutionSessionBudgetStatus,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SessionProtocolErrorCode {
+    MissingSessionId,
+    NoActiveSession,
+    InvalidSessionId,
+    SessionActive,
+    InvalidSessionPolicy,
+    InvalidSessionTransition,
+    SessionOpenFailed,
+    SessionRejected,
+    SessionOperationFailed,
+    SessionCleanupFailed,
+    InternalState,
+}
+
+impl SessionProtocolErrorCode {
+    fn label(self) -> &'static str {
+        match self {
+            Self::MissingSessionId => "missing_session_id",
+            Self::NoActiveSession => "no_active_session",
+            Self::InvalidSessionId => "invalid_session_id",
+            Self::SessionActive => "session_active",
+            Self::InvalidSessionPolicy => "invalid_session_policy",
+            Self::InvalidSessionTransition => "invalid_session_transition",
+            Self::SessionOpenFailed => "session_open_failed",
+            Self::SessionRejected => "session_rejected",
+            Self::SessionOperationFailed => "session_operation_failed",
+            Self::SessionCleanupFailed => "session_cleanup_failed",
+            Self::InternalState => "internal_state",
+        }
+    }
+}
+
+fn validate_protocol_session_policy(policy: &ExecutionSessionPolicy) -> Result<(), String> {
+    policy.validate()?;
+    if policy.max_requests > MAX_SESSION_PROTOCOL_REQUESTS {
+        return Err(format!(
+            "session max_requests {} exceeds the local service protocol bound {}",
+            policy.max_requests, MAX_SESSION_PROTOCOL_REQUESTS
+        ));
+    }
+    Ok(())
+}
+
+fn owner_service(owner: &Option<ServerOwner>) -> &InferenceService {
+    match owner {
+        Some(ServerOwner::Direct(service)) => service,
+        Some(ServerOwner::Session(active)) => active.session.service(),
+        None => unreachable!("service owner is always present"),
+    }
+}
+
+fn direct_service_mut<'a, W: Write>(
+    owner: &'a mut Option<ServerOwner>,
+    output: &mut W,
+    id: u64,
+) -> Result<Option<&'a mut InferenceService>, ServiceServerError> {
+    match owner.as_mut() {
+        Some(ServerOwner::Direct(service)) => Ok(Some(service)),
+        Some(ServerOwner::Session(active)) => {
+            write_session_active_error(output, id, active)?;
+            Ok(None)
+        }
+        None => {
+            write_session_protocol_error(
+                output,
+                id,
+                SessionProtocolErrorCode::InternalState,
+                "service owner unavailable",
+            )?;
+            Ok(None)
+        }
+    }
+}
+
+fn lookup_session<'a>(
+    owner: &'a mut Option<ServerOwner>,
+    requested_session_id: Option<u64>,
+) -> SessionLookup<'a> {
+    let Some(session_id) = requested_session_id else {
+        return SessionLookup::MissingId;
+    };
+    match owner.as_mut() {
+        Some(ServerOwner::Session(active)) if active.session_id == session_id => {
+            SessionLookup::Found(active)
+        }
+        Some(ServerOwner::Session(active)) => SessionLookup::InvalidId {
+            active_session_id: active.session_id,
+            snapshot: active.session.snapshot(),
+            budget: active.session.budget_status(),
+        },
+        _ => SessionLookup::NoActive,
+    }
+}
+
+fn require_active_session<'a, W: Write>(
+    owner: &'a mut Option<ServerOwner>,
+    output: &mut W,
+    id: u64,
+    requested_session_id: Option<u64>,
+) -> Result<Option<&'a mut ActiveSession>, ServiceServerError> {
+    match lookup_session(owner, requested_session_id) {
+        SessionLookup::Found(active) => Ok(Some(active)),
+        SessionLookup::MissingId => {
+            write_session_protocol_error(
+                output,
+                id,
+                SessionProtocolErrorCode::MissingSessionId,
+                "session_id is required for this session command",
+            )?;
+            Ok(None)
+        }
+        SessionLookup::NoActive => {
+            write_session_protocol_error(
+                output,
+                id,
+                SessionProtocolErrorCode::NoActiveSession,
+                "no active execution session; send session_open first",
+            )?;
+            Ok(None)
+        }
+        SessionLookup::InvalidId {
+            active_session_id,
+            snapshot,
+            budget,
+        } => {
+            write_event(
+                output,
+                serde_json::json!({
+                    "id": id,
+                    "event": "error",
+                    "kind": SessionProtocolErrorCode::InvalidSessionId.label(),
+                    "error": format!(
+                        "session_id {} does not match the active session {}",
+                        requested_session_id.unwrap_or_default(),
+                        active_session_id
+                    ),
+                    "requested_session_id": requested_session_id,
+                    "active_session_id": active_session_id,
+                    "session": snapshot,
+                    "budget": budget,
+                }),
+            )?;
+            Ok(None)
+        }
+    }
+}
+
+fn write_session_protocol_error<W: Write>(
+    output: &mut W,
+    id: u64,
+    code: SessionProtocolErrorCode,
+    message: impl Into<String>,
+) -> Result<(), ServiceServerError> {
+    write_event(
+        output,
+        serde_json::json!({
+            "id": id,
+            "event": "error",
+            "kind": code.label(),
+            "error": message.into(),
+        }),
+    )
+}
+
+fn write_session_active_error<W: Write>(
+    output: &mut W,
+    id: u64,
+    active: &ActiveSession,
+) -> Result<(), ServiceServerError> {
+    write_event(
+        output,
+        serde_json::json!({
+            "id": id,
+            "event": "error",
+            "kind": SessionProtocolErrorCode::SessionActive.label(),
+            "error": format!(
+                "execution session {} is active; use session_* commands or session_complete/session_cancel before direct service commands",
+                active.session_id
+            ),
+            "active_session_id": active.session_id,
+            "session_state": active.session.state(),
+            "session_health": active.session.health(),
+            "budget": active.session.budget_status(),
+        }),
+    )
+}
+
+fn session_unload_cleanup_ok(report: &ServiceUnloadReport) -> bool {
+    report.state_after == ServiceState::Terminated
+        && report.errors.is_empty()
+        && !report.model_present_after
+        && !report.session_present_after
+        && !report.tokenizer_present_after
+        && report
+            .mapping_after
+            .as_ref()
+            .is_none_or(|mapping| mapping.mapping_count == 0 && mapping.mapped_bytes == 0)
+}
+
 /// Serve JSON-lines over stdin/stdout. The caller owns the loaded service.
 ///
 /// A client sends one JSON object per line. Generation streams `token` events
 /// followed by `done` or `error`. A line containing exactly
 /// `{"command":"cancel"}` sets the shared cooperative cancellation flag, which
 /// is checked between token decodes.
-pub fn serve_stdio(mut service: InferenceService) -> Result<(), ServiceServerError> {
+///
+/// One explicit execution session may be active at a time (`session_open`).
+/// While it is active, session-scoped commands use the existing
+/// `ExecutionSession` budget/admission/cleanup machinery; mutating direct
+/// service commands are rejected with `session_active` so session limits
+/// cannot be bypassed. Existing clients that never open a session retain the
+/// prior direct service behavior.
+pub fn serve_stdio(service: InferenceService) -> Result<(), ServiceServerError> {
+    let mut owner: Option<ServerOwner> = Some(ServerOwner::Direct(service));
+    let mut next_session_id: u64 = 1;
     let cancel = Arc::new(AtomicBool::new(false));
     let (sender, receiver) = mpsc::channel::<String>();
     let reader_cancel = Arc::clone(&cancel);
@@ -148,7 +391,7 @@ pub fn serve_stdio(mut service: InferenceService) -> Result<(), ServiceServerErr
                 serde_json::json!({
                     "id": id,
                     "event": "result",
-                    "capabilities": service.capabilities(),
+                    "capabilities": owner_service(&owner).capabilities(),
                 }),
             )?,
             "status" => write_event(
@@ -156,7 +399,7 @@ pub fn serve_stdio(mut service: InferenceService) -> Result<(), ServiceServerErr
                 serde_json::json!({
                     "id": id,
                     "event": "result",
-                    "status": service.status(),
+                    "status": owner_service(&owner).status(),
                 }),
             )?,
             "bounded_cpu" => write_event(
@@ -164,10 +407,10 @@ pub fn serve_stdio(mut service: InferenceService) -> Result<(), ServiceServerErr
                 serde_json::json!({
                     "id": id,
                     "event": "result",
-                    "contract": service.bounded_cpu_service_contract(),
-                    "admission": service.bounded_cpu_admission(),
-                    "residency": service.bounded_cpu_residency(),
-                    "last_unload_report": service.last_unload_report(),
+                    "contract": owner_service(&owner).bounded_cpu_service_contract(),
+                    "admission": owner_service(&owner).bounded_cpu_admission(),
+                    "residency": owner_service(&owner).bounded_cpu_residency(),
+                    "last_unload_report": owner_service(&owner).last_unload_report(),
                 }),
             )?,
             "gpu_execution" => write_event(
@@ -175,10 +418,10 @@ pub fn serve_stdio(mut service: InferenceService) -> Result<(), ServiceServerErr
                 serde_json::json!({
                     "id": id,
                     "event": "result",
-                    "contract": service.gpu_execution_service_contract(),
-                    "admission": service.gpu_execution_admission(),
-                    "residency": service.current_gpu_execution_residency(),
-                    "last_unload_report": service.last_unload_report(),
+                    "contract": owner_service(&owner).gpu_execution_service_contract(),
+                    "admission": owner_service(&owner).gpu_execution_admission(),
+                    "residency": owner_service(&owner).current_gpu_execution_residency(),
+                    "last_unload_report": owner_service(&owner).last_unload_report(),
                 }),
             )?,
             "execution_policy" => write_event(
@@ -186,7 +429,7 @@ pub fn serve_stdio(mut service: InferenceService) -> Result<(), ServiceServerErr
                 serde_json::json!({
                     "id": id,
                     "event": "result",
-                    "execution_policy": service.execution_policy_report(),
+                    "execution_policy": owner_service(&owner).execution_policy_report(),
                 }),
             )?,
             "provider_safety" => write_event(
@@ -194,8 +437,8 @@ pub fn serve_stdio(mut service: InferenceService) -> Result<(), ServiceServerErr
                 serde_json::json!({
                     "id": id,
                     "event": "result",
-                    "provider_safety": service.provider_safety_observation(),
-                    "cuda_dynamic_expert_residual_state": service.cuda_dynamic_expert_residual_state(),
+                    "provider_safety": owner_service(&owner).provider_safety_observation(),
+                    "cuda_dynamic_expert_residual_state": owner_service(&owner).cuda_dynamic_expert_residual_state(),
                 }),
             )?,
             "hybrid_pipeline" => write_event(
@@ -203,10 +446,13 @@ pub fn serve_stdio(mut service: InferenceService) -> Result<(), ServiceServerErr
                 serde_json::json!({
                     "id": id,
                     "event": "result",
-                    "hybrid_pipeline": service.hybrid_pipeline_report(),
+                    "hybrid_pipeline": owner_service(&owner).hybrid_pipeline_report(),
                 }),
             )?,
             "stage_prepare" => {
+                let Some(service) = direct_service_mut(&mut owner, &mut output, id)? else {
+                    continue;
+                };
                 let staging_request = StagingRequest {
                     layers: request.layers.clone(),
                     budget_bytes: request.budget_bytes,
@@ -239,52 +485,62 @@ pub fn serve_stdio(mut service: InferenceService) -> Result<(), ServiceServerErr
                     )?,
                 }
             }
-            "stage_commit" => match service.commit_staged_pipeline() {
-                Ok(report) => write_event(
-                    &mut output,
-                    serde_json::json!({
-                        "id": id,
-                        "event": "result",
-                        "commit_report": report,
-                        "status": service.status(),
-                        "hybrid_pipeline": service.hybrid_pipeline_report(),
-                    }),
-                )?,
-                Err(error) => write_event(
-                    &mut output,
-                    serde_json::json!({
-                        "id": id,
-                        "event": "error",
-                        "kind": error_kind(&error),
-                        "error": error.to_string(),
-                        "state": service.state(),
-                        "hybrid_pipeline": service.hybrid_pipeline_report(),
-                    }),
-                )?,
-            },
-            "stage_abort" => match service.abort_staged_pipeline() {
-                Ok(()) => write_event(
-                    &mut output,
-                    serde_json::json!({
-                        "id": id,
-                        "event": "result",
-                        "status": service.status(),
-                        "hybrid_pipeline": service.hybrid_pipeline_report(),
-                    }),
-                )?,
-                Err(error) => write_event(
-                    &mut output,
-                    serde_json::json!({
-                        "id": id,
-                        "event": "error",
-                        "kind": error_kind(&error),
-                        "error": error.to_string(),
-                        "state": service.state(),
-                        "hybrid_pipeline": service.hybrid_pipeline_report(),
-                    }),
-                )?,
-            },
-            "memory" => match service.memory_observability() {
+            "stage_commit" => {
+                let Some(service) = direct_service_mut(&mut owner, &mut output, id)? else {
+                    continue;
+                };
+                match service.commit_staged_pipeline() {
+                    Ok(report) => write_event(
+                        &mut output,
+                        serde_json::json!({
+                            "id": id,
+                            "event": "result",
+                            "commit_report": report,
+                            "status": service.status(),
+                            "hybrid_pipeline": service.hybrid_pipeline_report(),
+                        }),
+                    )?,
+                    Err(error) => write_event(
+                        &mut output,
+                        serde_json::json!({
+                            "id": id,
+                            "event": "error",
+                            "kind": error_kind(&error),
+                            "error": error.to_string(),
+                            "state": service.state(),
+                            "hybrid_pipeline": service.hybrid_pipeline_report(),
+                        }),
+                    )?,
+                }
+            }
+            "stage_abort" => {
+                let Some(service) = direct_service_mut(&mut owner, &mut output, id)? else {
+                    continue;
+                };
+                match service.abort_staged_pipeline() {
+                    Ok(()) => write_event(
+                        &mut output,
+                        serde_json::json!({
+                            "id": id,
+                            "event": "result",
+                            "status": service.status(),
+                            "hybrid_pipeline": service.hybrid_pipeline_report(),
+                        }),
+                    )?,
+                    Err(error) => write_event(
+                        &mut output,
+                        serde_json::json!({
+                            "id": id,
+                            "event": "error",
+                            "kind": error_kind(&error),
+                            "error": error.to_string(),
+                            "state": service.state(),
+                            "hybrid_pipeline": service.hybrid_pipeline_report(),
+                        }),
+                    )?,
+                }
+            }
+            "memory" => match owner_service(&owner).memory_observability() {
                 Ok(observability) => write_event(
                     &mut output,
                     serde_json::json!({
@@ -308,14 +564,14 @@ pub fn serve_stdio(mut service: InferenceService) -> Result<(), ServiceServerErr
                 serde_json::json!({
                     "id": id,
                     "event": "result",
-                    "architecture": service.plan().architecture,
+                    "architecture": owner_service(&owner).plan().architecture,
                     "provenance": "GGUF metadata captured in the resolved runtime plan",
                 }),
             )?,
             "hierarchy" => {
                 let machine = collect_machine_profile(&MachineProfileConfig::default());
                 let hierarchy = build_memory_hierarchy(&machine);
-                let plan = service.plan();
+                let plan = owner_service(&owner).plan();
                 let placement = build_placement_model_for_plan(plan, None);
                 let (feasibility, requirements_note) = match ramforge_core::discover_model_set(
                     Path::new(&plan.model_path),
@@ -390,14 +646,28 @@ pub fn serve_stdio(mut service: InferenceService) -> Result<(), ServiceServerErr
                 )?;
             }
             "load" => {
-                let result = service.load().and_then(|_| service.create_session());
-                write_service_result(&mut output, id, result, &service)?;
+                let Some(service) = direct_service_mut(&mut owner, &mut output, id)? else {
+                    continue;
+                };
+                let result = match service.load() {
+                    Ok(()) => service.create_session(),
+                    Err(error) => Err(error),
+                };
+                let service_ref: &InferenceService = service;
+                write_service_result(&mut output, id, result, service_ref)?;
             }
             "session" => {
+                let Some(service) = direct_service_mut(&mut owner, &mut output, id)? else {
+                    continue;
+                };
                 let result = service.create_session();
-                write_service_result(&mut output, id, result, &service)?;
+                let service_ref: &InferenceService = service;
+                write_service_result(&mut output, id, result, service_ref)?;
             }
             "unload" => {
+                let Some(service) = direct_service_mut(&mut owner, &mut output, id)? else {
+                    continue;
+                };
                 service.unload();
                 write_event(
                     &mut output,
@@ -411,6 +681,9 @@ pub fn serve_stdio(mut service: InferenceService) -> Result<(), ServiceServerErr
             }
             "generate" => {
                 cancel.store(false, Ordering::Relaxed);
+                let Some(service) = direct_service_mut(&mut owner, &mut output, id)? else {
+                    continue;
+                };
                 if let Some(message) = legacy_generate_rejects_bounded_only(&request) {
                     write_event(
                         &mut output,
@@ -541,6 +814,9 @@ pub fn serve_stdio(mut service: InferenceService) -> Result<(), ServiceServerErr
             }
             "generate_bounded" => {
                 cancel.store(false, Ordering::Relaxed);
+                let Some(service) = direct_service_mut(&mut owner, &mut output, id)? else {
+                    continue;
+                };
                 let request_started = std::time::Instant::now();
                 let bounded_request = match bounded_request_from_line(&request) {
                     Ok(request) => request,
@@ -640,6 +916,9 @@ pub fn serve_stdio(mut service: InferenceService) -> Result<(), ServiceServerErr
                 }
             }
             "release_mapping_pages" => {
+                let Some(service) = direct_service_mut(&mut owner, &mut output, id)? else {
+                    continue;
+                };
                 match service.release_resident_mapping_pages() {
                     Ok(()) => write_event(
                         &mut output,
@@ -660,6 +939,486 @@ pub fn serve_stdio(mut service: InferenceService) -> Result<(), ServiceServerErr
                             "state": service.state(),
                         }),
                     )?,
+                }
+            }
+            "session_open" => {
+                if let Some(ServerOwner::Session(active)) = owner.as_ref() {
+                    write_session_active_error(&mut output, id, active)?;
+                    continue;
+                }
+                if request.session_id.is_some() {
+                    write_event(
+                        &mut output,
+                        serde_json::json!({
+                            "id": id,
+                            "event": "error",
+                            "kind": "invalid_request",
+                            "error": "session_open allocates a new session_id; omit session_id",
+                        }),
+                    )?;
+                    continue;
+                }
+                let policy = request
+                    .session_policy
+                    .clone()
+                    .unwrap_or_else(|| ExecutionSessionPolicy::default());
+                if let Err(error) = validate_protocol_session_policy(&policy) {
+                    write_session_protocol_error(
+                        &mut output,
+                        id,
+                        SessionProtocolErrorCode::InvalidSessionPolicy,
+                        error,
+                    )?;
+                    continue;
+                }
+                let Some(next_id) = next_session_id.checked_add(1) else {
+                    write_session_protocol_error(
+                        &mut output,
+                        id,
+                        SessionProtocolErrorCode::InternalState,
+                        "session id space exhausted",
+                    )?;
+                    continue;
+                };
+                let Some(ServerOwner::Direct(service)) = owner.take() else {
+                    write_session_protocol_error(
+                        &mut output,
+                        id,
+                        SessionProtocolErrorCode::InternalState,
+                        "direct service unavailable for session_open",
+                    )?;
+                    continue;
+                };
+                let session_id = next_session_id;
+                next_session_id = next_id;
+                let session = ExecutionSession::open(service, policy);
+                let snapshot = session.snapshot();
+                let budget = session.budget_status();
+                let state = session.state();
+                let open_error = snapshot.last_error.clone();
+                owner = Some(ServerOwner::Session(ActiveSession {
+                    session_id,
+                    session,
+                }));
+                if state != ExecutionSessionState::Ready {
+                    write_event(
+                        &mut output,
+                        serde_json::json!({
+                            "id": id,
+                            "event": "error",
+                            "kind": SessionProtocolErrorCode::SessionOpenFailed.label(),
+                            "error": open_error.unwrap_or_else(|| {
+                                format!("session open ended in state {:?}", state)
+                            }),
+                            "session_id": session_id,
+                            "session": snapshot,
+                            "budget": budget,
+                        }),
+                    )?;
+                } else {
+                    write_event(
+                        &mut output,
+                        serde_json::json!({
+                            "id": id,
+                            "event": "result",
+                            "session_id": session_id,
+                            "session": snapshot,
+                            "budget": budget,
+                        }),
+                    )?;
+                }
+            }
+            "session_status" => {
+                let Some(active) =
+                    require_active_session(&mut owner, &mut output, id, request.session_id)?
+                else {
+                    continue;
+                };
+                let session_id = active.session_id;
+                let snapshot = active.session.snapshot();
+                let budget = active.session.budget_status();
+                write_event(
+                    &mut output,
+                    serde_json::json!({
+                        "id": id,
+                        "event": "result",
+                        "session_id": session_id,
+                        "session": snapshot,
+                        "budget": budget,
+                    }),
+                )?;
+            }
+            "session_request" => {
+                let Some(active) =
+                    require_active_session(&mut owner, &mut output, id, request.session_id)?
+                else {
+                    continue;
+                };
+                let session_id = active.session_id;
+                let request_started = std::time::Instant::now();
+                let bounded_request = match bounded_request_from_line(&request) {
+                    Ok(request) => request,
+                    Err(error) => {
+                        write_event(
+                            &mut output,
+                            serde_json::json!({
+                                "id": id,
+                                "event": "error",
+                                "kind": "invalid_request",
+                                "error": error,
+                                "session_id": session_id,
+                            }),
+                        )?;
+                        continue;
+                    }
+                };
+                cancel.store(false, Ordering::Relaxed);
+                let mut sink_error = None;
+                let outcome =
+                    active
+                        .session
+                        .execute_bounded(bounded_request, &cancel, |piece| {
+                            if let Err(error) = write_event(
+                                &mut output,
+                                serde_json::json!({
+                                    "id": id,
+                                    "event": "token",
+                                    "session_id": session_id,
+                                    "text": piece,
+                                }),
+                            ) {
+                                sink_error = Some(error);
+                                return Err("transport closed".to_string());
+                            }
+                            Ok(())
+                        });
+                if let Some(error) = sink_error {
+                    return Err(ServiceServerError::Io(error.to_string()));
+                }
+                let request_elapsed_ns = request_started.elapsed().as_nanos() as u64;
+                let budget = active.session.budget_status();
+                let SessionRequestOutcome {
+                    sequence,
+                    accepted,
+                    rejection,
+                    bounded,
+                    record,
+                    state_after,
+                    health_after,
+                    session_elapsed_ms,
+                } = outcome;
+                if !accepted {
+                    let detail = rejection
+                        .as_ref()
+                        .map(|rejection| rejection.detail.clone())
+                        .unwrap_or_else(|| "session request rejected".to_string());
+                    write_event(
+                        &mut output,
+                        serde_json::json!({
+                            "id": id,
+                            "event": "error",
+                            "kind": SessionProtocolErrorCode::SessionRejected.label(),
+                            "error": detail,
+                            "session_id": session_id,
+                            "sequence": sequence,
+                            "accepted": false,
+                            "rejection": rejection,
+                            "record": record,
+                            "budget": budget,
+                            "state_after": state_after,
+                            "health_after": health_after,
+                            "session_elapsed_ms": session_elapsed_ms,
+                            "request_elapsed_ns": request_elapsed_ns,
+                        }),
+                    )?;
+                    continue;
+                }
+                let text = record.text.clone();
+                let token_ids = record.token_ids.clone();
+                let stats = bounded
+                    .as_ref()
+                    .and_then(|report| report.generation.as_ref())
+                    .map(|generation| generation.stats.clone());
+                let successful = record.successful;
+                let stop_reason = record.stop_reason;
+                let error_detail = record
+                    .error
+                    .clone()
+                    .or_else(|| bounded.as_ref().and_then(|report| report.error.clone()));
+                match record.outcome {
+                    Some(GenerationOutcome::Completed) => write_event(
+                        &mut output,
+                        serde_json::json!({
+                            "id": id,
+                            "event": "done",
+                            "session_id": session_id,
+                            "sequence": sequence,
+                            "accepted": true,
+                            "successful": successful,
+                            "text": text,
+                            "token_ids": token_ids,
+                            "stats": stats,
+                            "bounded": bounded,
+                            "record": record,
+                            "budget": budget,
+                            "state_after": state_after,
+                            "health_after": health_after,
+                            "session_elapsed_ms": session_elapsed_ms,
+                            "request_elapsed_ns": request_elapsed_ns,
+                        }),
+                    )?,
+                    Some(GenerationOutcome::Cancelled) => write_event(
+                        &mut output,
+                        serde_json::json!({
+                            "id": id,
+                            "event": "cancelled",
+                            "session_id": session_id,
+                            "sequence": sequence,
+                            "accepted": true,
+                            "successful": successful,
+                            "text": text,
+                            "token_ids": token_ids,
+                            "bounded": bounded,
+                            "record": record,
+                            "budget": budget,
+                            "state_after": state_after,
+                            "health_after": health_after,
+                            "session_elapsed_ms": session_elapsed_ms,
+                            "request_elapsed_ns": request_elapsed_ns,
+                        }),
+                    )?,
+                    _ => {
+                        let kind = stop_reason
+                            .map(|reason| reason.label())
+                            .unwrap_or("other_error");
+                        write_event(
+                            &mut output,
+                            serde_json::json!({
+                                "id": id,
+                                "event": "error",
+                                "kind": kind,
+                                "error": error_detail.unwrap_or_else(|| kind.to_string()),
+                                "session_id": session_id,
+                                "sequence": sequence,
+                                "accepted": true,
+                                "successful": successful,
+                                "text": text,
+                                "token_ids": token_ids,
+                                "stats": stats,
+                                "bounded": bounded,
+                                "record": record,
+                                "budget": budget,
+                                "state_after": state_after,
+                                "health_after": health_after,
+                                "session_elapsed_ms": session_elapsed_ms,
+                                "request_elapsed_ns": request_elapsed_ns,
+                            }),
+                        )?;
+                    }
+                }
+            }
+            "session_reset_context" => {
+                let Some(active) =
+                    require_active_session(&mut owner, &mut output, id, request.session_id)?
+                else {
+                    continue;
+                };
+                let session_id = active.session_id;
+                let state = active.session.state();
+                if !matches!(
+                    state,
+                    ExecutionSessionState::Ready | ExecutionSessionState::NeedsContextReset
+                ) {
+                    let snapshot = active.session.snapshot();
+                    let budget = active.session.budget_status();
+                    write_event(
+                        &mut output,
+                        serde_json::json!({
+                            "id": id,
+                            "event": "error",
+                            "kind": SessionProtocolErrorCode::InvalidSessionTransition.label(),
+                            "error": format!(
+                                "context reset is not allowed in session state {:?}; use session_complete/session_cancel to close the session",
+                                state
+                            ),
+                            "session_id": session_id,
+                            "session": snapshot,
+                            "budget": budget,
+                        }),
+                    )?;
+                    continue;
+                }
+                let report = active.session.reset_context();
+                let report_success = report.success;
+                let report_error = report.error.clone();
+                let snapshot = active.session.snapshot();
+                let budget = active.session.budget_status();
+                if report_success {
+                    write_event(
+                        &mut output,
+                        serde_json::json!({
+                            "id": id,
+                            "event": "result",
+                            "session_id": session_id,
+                            "report": report,
+                            "session": snapshot,
+                            "budget": budget,
+                        }),
+                    )?;
+                } else {
+                    write_event(
+                        &mut output,
+                        serde_json::json!({
+                            "id": id,
+                            "event": "error",
+                            "kind": SessionProtocolErrorCode::SessionOperationFailed.label(),
+                            "error": report_error.unwrap_or_else(|| "context reset failed".to_string()),
+                            "session_id": session_id,
+                            "report": report,
+                            "session": snapshot,
+                            "budget": budget,
+                        }),
+                    )?;
+                }
+            }
+            "session_release_mapping_pages" => {
+                let Some(active) =
+                    require_active_session(&mut owner, &mut output, id, request.session_id)?
+                else {
+                    continue;
+                };
+                let session_id = active.session_id;
+                let state = active.session.state();
+                if state != ExecutionSessionState::Ready {
+                    let snapshot = active.session.snapshot();
+                    let budget = active.session.budget_status();
+                    write_event(
+                        &mut output,
+                        serde_json::json!({
+                            "id": id,
+                            "event": "error",
+                            "kind": SessionProtocolErrorCode::InvalidSessionTransition.label(),
+                            "error": format!(
+                                "mapping page release is not allowed in session state {:?}; use session_reset_context when requires_reset or session_complete/session_cancel",
+                                state
+                            ),
+                            "session_id": session_id,
+                            "session": snapshot,
+                            "budget": budget,
+                        }),
+                    )?;
+                    continue;
+                }
+                let report = active.session.release_resident_mapping_pages();
+                let report_success = report.success;
+                let report_error = report.error.clone();
+                let snapshot = active.session.snapshot();
+                let budget = active.session.budget_status();
+                if report_success {
+                    write_event(
+                        &mut output,
+                        serde_json::json!({
+                            "id": id,
+                            "event": "result",
+                            "session_id": session_id,
+                            "report": report,
+                            "session": snapshot,
+                            "budget": budget,
+                        }),
+                    )?;
+                } else {
+                    write_event(
+                        &mut output,
+                        serde_json::json!({
+                            "id": id,
+                            "event": "error",
+                            "kind": SessionProtocolErrorCode::SessionOperationFailed.label(),
+                            "error": report_error.unwrap_or_else(|| "mapping page release failed".to_string()),
+                            "session_id": session_id,
+                            "report": report,
+                            "session": snapshot,
+                            "budget": budget,
+                        }),
+                    )?;
+                }
+            }
+            "session_complete" | "session_cancel" => {
+                let session_id = {
+                    let Some(active) = require_active_session(
+                        &mut owner,
+                        &mut output,
+                        id,
+                        request.session_id,
+                    )?
+                    else {
+                        continue;
+                    };
+                    active.session_id
+                };
+                let Some(ServerOwner::Session(mut active)) = owner.take() else {
+                    write_session_protocol_error(
+                        &mut output,
+                        id,
+                        SessionProtocolErrorCode::InternalState,
+                        "active session unavailable during cleanup",
+                    )?;
+                    continue;
+                };
+                let terminal_reason = if request.command.as_str() == "session_complete" {
+                    "completed"
+                } else {
+                    "cancelled"
+                };
+                let unload_report = active.session.unload();
+                let cleanup_ok = session_unload_cleanup_ok(&unload_report);
+                let cleanup_error = if cleanup_ok {
+                    None
+                } else {
+                    Some(format!(
+                        "session cleanup verification failed: state_after={:?} model_present_after={} session_present_after={} tokenizer_present_after={} errors={:?}",
+                        unload_report.state_after,
+                        unload_report.model_present_after,
+                        unload_report.session_present_after,
+                        unload_report.tokenizer_present_after,
+                        unload_report.errors
+                    ))
+                };
+                let snapshot = active.session.snapshot();
+                let budget = active.session.budget_status();
+                let service = active.session.into_service();
+                owner = Some(ServerOwner::Direct(service));
+                if cleanup_ok {
+                    write_event(
+                        &mut output,
+                        serde_json::json!({
+                            "id": id,
+                            "event": "result",
+                            "session_id": session_id,
+                            "terminal_reason": terminal_reason,
+                            "cleanup_ok": true,
+                            "unload_report": unload_report,
+                            "session": snapshot,
+                            "budget": budget,
+                        }),
+                    )?;
+                } else {
+                    write_event(
+                        &mut output,
+                        serde_json::json!({
+                            "id": id,
+                            "event": "error",
+                            "kind": SessionProtocolErrorCode::SessionCleanupFailed.label(),
+                            "error": cleanup_error.unwrap_or_else(|| {
+                                "session cleanup verification failed".to_string()
+                            }),
+                            "session_id": session_id,
+                            "terminal_reason": terminal_reason,
+                            "cleanup_ok": false,
+                            "unload_report": unload_report,
+                            "session": snapshot,
+                            "budget": budget,
+                        }),
+                    )?;
                 }
             }
             "cancel" => {
@@ -699,7 +1458,7 @@ fn bounded_request_from_line(request: &LineRequest) -> Result<BoundedGenerationR
     }
     if prompt.is_none() && prompt_tokens.is_none() {
         return Err(
-            "generate_bounded requires exactly one of 'prompt' or 'prompt_tokens'".to_string(),
+            "bounded request requires exactly one of 'prompt' or 'prompt_tokens'".to_string(),
         );
     }
     let bounded = BoundedGenerationRequest {
@@ -824,6 +1583,79 @@ mod tests {
         assert!(request.stop_tokens.is_empty());
         assert_eq!(request.context_reuse, ContextReusePolicy::ServiceDefault);
         assert_eq!(request.observation_profile, ObservationProfile::Full);
+        assert!(request.session_id.is_none());
+        assert!(request.session_policy.is_none());
+    }
+
+    #[test]
+    fn session_open_request_parses_policy_and_session_request_reuses_bounded_fields() {
+        let open: LineRequest = serde_json::from_str(
+            r#"{"command":"session_open","session_policy":{"max_requests":4,"max_total_generated_tokens":16,"max_session_duration_ms":60000,"resource_limits":{"max_anonymous_bytes":4096},"context_reuse":"allow_prefix_reuse"}}"#,
+        )
+        .unwrap();
+        let policy = open.session_policy.expect("session policy");
+        assert_eq!(policy.max_requests, 4);
+        assert_eq!(policy.max_total_generated_tokens, Some(16));
+        assert_eq!(policy.max_session_duration_ms, Some(60000));
+        assert_eq!(policy.resource_limits.max_anonymous_bytes, Some(4096));
+        assert!(validate_protocol_session_policy(&policy).is_ok());
+        let request: LineRequest = serde_json::from_str(
+            r#"{"command":"session_request","session_id":7,"prompt_tokens":[1,2],"max_generated_tokens":3,"seed":9,"stop_tokens":[4]}"#,
+        )
+        .unwrap();
+        assert_eq!(request.session_id, Some(7));
+        let bounded = bounded_request_from_line(&request).unwrap();
+        assert_eq!(bounded.max_generated_tokens, 3);
+        assert_eq!(bounded.seed, Some(9));
+        assert_eq!(bounded.stop_tokens, vec![4]);
+    }
+
+    #[test]
+    fn protocol_session_policy_bound_is_enforced() {
+        let policy = ExecutionSessionPolicy::default();
+        assert!(validate_protocol_session_policy(&policy).is_ok());
+        let mut too_many = policy.clone();
+        too_many.max_requests = MAX_SESSION_PROTOCOL_REQUESTS + 1;
+        assert!(validate_protocol_session_policy(&too_many).is_err());
+        let mut zero_requests = policy;
+        zero_requests.max_requests = 0;
+        assert!(validate_protocol_session_policy(&zero_requests).is_err());
+    }
+
+    #[test]
+    fn session_protocol_error_codes_are_stable() {
+        assert_eq!(
+            SessionProtocolErrorCode::MissingSessionId.label(),
+            "missing_session_id"
+        );
+        assert_eq!(
+            SessionProtocolErrorCode::NoActiveSession.label(),
+            "no_active_session"
+        );
+        assert_eq!(
+            SessionProtocolErrorCode::InvalidSessionId.label(),
+            "invalid_session_id"
+        );
+        assert_eq!(
+            SessionProtocolErrorCode::SessionActive.label(),
+            "session_active"
+        );
+        assert_eq!(
+            SessionProtocolErrorCode::InvalidSessionPolicy.label(),
+            "invalid_session_policy"
+        );
+        assert_eq!(
+            SessionProtocolErrorCode::InvalidSessionTransition.label(),
+            "invalid_session_transition"
+        );
+        assert_eq!(
+            SessionProtocolErrorCode::SessionRejected.label(),
+            "session_rejected"
+        );
+        assert_eq!(
+            SessionProtocolErrorCode::SessionCleanupFailed.label(),
+            "session_cleanup_failed"
+        );
     }
 
     #[test]

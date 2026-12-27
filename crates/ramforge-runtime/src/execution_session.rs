@@ -288,6 +288,31 @@ pub struct SessionMappingReleaseReport {
     pub error: Option<String>,
 }
 
+/// Remaining and configured budget state for one execution session.
+///
+/// Request/token/duration budgets are derived from the immutable session
+/// policy and the existing counters; resource limits are guard thresholds
+/// enforced at request/load/context boundaries and reported as configured.
+/// Exhaustion is never cleared or reset by this report.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExecutionSessionBudgetStatus {
+    pub max_requests: u32,
+    pub accepted_requests: u32,
+    pub remaining_requests: u32,
+    pub attempts: u32,
+    pub rejected_requests: u32,
+    pub max_total_generated_tokens: Option<u64>,
+    pub total_generated_tokens: u64,
+    pub remaining_generated_tokens: Option<u64>,
+    pub max_session_duration_ms: Option<u64>,
+    pub session_elapsed_ms: u64,
+    pub remaining_session_duration_ms: Option<u64>,
+    pub resource_limits: GenerationResourceLimits,
+    pub state: ExecutionSessionState,
+    pub exhausted: bool,
+    pub exhaustion: Option<SessionExhaustion>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ExecutionSessionSnapshot {
     pub schema_version: u32,
@@ -845,6 +870,50 @@ impl ExecutionSession {
 
     pub fn service(&self) -> &InferenceService {
         &self.service
+    }
+
+    /// Consume the session and return ownership of its inference service.
+    ///
+    /// This performs no implicit unload or cleanup; callers that end a session
+    /// must invoke [`Self::unload`] first when they require explicit provider
+    /// cleanup and an unload report. Used by transports that return the service
+    /// to direct mode after an explicit session completion/cancellation.
+    pub fn into_service(self) -> InferenceService {
+        self.service
+    }
+
+    /// Current configured/remaining session budget status. Read-only: it never
+    /// clears exhaustion or mutates counters.
+    pub fn budget_status(&self) -> ExecutionSessionBudgetStatus {
+        let session_elapsed_ms =
+            u64::try_from(self.session_started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        ExecutionSessionBudgetStatus {
+            max_requests: self.policy.max_requests,
+            accepted_requests: self.accepted_requests,
+            remaining_requests: self
+                .policy
+                .max_requests
+                .saturating_sub(self.accepted_requests),
+            attempts: self.attempts,
+            rejected_requests: self.rejected_requests,
+            max_total_generated_tokens: self.policy.max_total_generated_tokens,
+            total_generated_tokens: self.total_generated_tokens,
+            remaining_generated_tokens: self
+                .policy
+                .max_total_generated_tokens
+                .map(|limit| limit.saturating_sub(self.total_generated_tokens)),
+            max_session_duration_ms: self.policy.max_session_duration_ms,
+            session_elapsed_ms,
+            remaining_session_duration_ms: self
+                .policy
+                .max_session_duration_ms
+                .map(|limit| limit.saturating_sub(session_elapsed_ms)),
+            resource_limits: self.policy.resource_limits.clone(),
+            state: self.state,
+            exhausted: self.exhaustion.is_some()
+                || self.state == ExecutionSessionState::Exhausted,
+            exhaustion: self.exhaustion.clone(),
+        }
     }
 
     /// Current requested-versus-effective execution configuration summary.
