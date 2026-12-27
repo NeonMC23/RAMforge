@@ -1,0 +1,122 @@
+N4.1 validation status: NOT EXECUTED
+
+Explicit mission boundary: N4.1 must not execute unit/integration/workspace/
+regression tests; cargo check/build; Clippy/lints; rustfmt/format checks;
+benchmarks; model loads/inference; CUDA/GPU workloads; or hardware validation.
+No user workload (including Satisfactory) was interrupted or asked to release
+VRAM. N4.0 also remains UNVERIFIED (its compilation/runtime validation was
+not executed).
+
+Executed in N4.1: read-only repository/doc/issue/Project inspection, source and
+documentation edits, source test additions, git commit/publication and Hub
+synchronization only. No cargo/rustc/rustfmt, native verifier, fixture/model
+script, GPU utility or runtime binary was executed. N4.0/N4.1 have NO passing
+compile, test, lint, runtime, performance, model, GPU or hardware result.
+
+First validation priority (carry-over): validate N4.0 + N4.1 together because
+N4.1 is layered on the unverified N4.0 service changes. Run only when the user
+authorizes validation.
+
+1. Compile/static checks (UNEXECUTED)
+   - cargo check --workspace --all-targets --offline --locked
+     Expected: exit 0; no new errors/warnings from touched files. Pay special
+     attention to service_server ownership enum/borrow migration and
+     ExecutionSessionBudgetStatus serde derives.
+   - cargo clippy --workspace --all-targets --offline --locked
+     Expected: exit 0; no new warning classes beyond pre-existing ones.
+   - git diff --check; format check scoped to changed files / rustfmt --check.
+2. Focused unit tests (UNEXECUTED)
+   - cargo test -p ramforge-runtime service_server::tests --offline --locked
+     Expected: request_defaults_are_bounded,
+     bounded_request_maps_service_fields_and_validates_exclusivity,
+     legacy_generate_rejects_bounded_only_fields,
+     session_open_request_parses_policy_and_session_request_reuses_bounded_fields,
+     protocol_session_policy_bound_is_enforced,
+     session_protocol_error_codes_are_stable and existing tests pass.
+   - cargo test -p ramforge-runtime execution_session::tests --offline --locked
+     Expected: existing policy/serialization tests pass;
+     ExecutionSessionBudgetStatus/budget_status and into_service compile and
+     are covered (consider adding a fixture/session test for exact remaining
+     requests/tokens/duration and exhaustion retention).
+   - cargo test -p ramforge-runtime bounded_generation::tests --offline --locked
+   - cargo test -p ramforge-runtime session_campaign::tests --offline --locked
+3. Workspace/fixture regression (UNEXECUTED)
+   - FORGE_LLAMA_DIR=<canonical native> FORGE_LLAMA_BUILD_DIR=build \
+     LD_LIBRARY_PATH=<native>/build/bin env -u FORGE_TEST_MODEL \
+     bash scripts/test.sh --workspace --offline --locked
+     Expected: all suites pass; record exact counts. Preserve N3.x/FC-ASYNC
+     tests and N4.0 tests.
+   - With explicit dense CPU fixture FORGE_TEST_MODEL:
+     cargo test -p ramforge-runtime --test inference_service_real \
+       execution_session_fixture --offline --locked -- --ignored --nocapture
+     cargo test -p ramforge-runtime --test inference_service_real \
+       bounded_generation_fixture --offline --locked -- --ignored --nocapture
+     Expected: existing session/bounded behavior preserved. Add/execute new
+     fixture coverage for open/status/request/exhaustion/reset/release/close.
+4. JSON-lines session protocol checks (UNEXECUTED)
+   Start dense CPU fixture service:
+     ramforge serve <fixture.gguf> --device cpu --no-prefetch --no-repack \
+       --context 256 --threads 2 --stdio
+   Feed requests from future-session-exchanges.jsonl and assert:
+   - direct mode pre-session commands still behave as N4.0; capabilities/
+     status/load/session/unload/generate/generate_bounded unaffected when no
+     session is active;
+   - session_open without session_id returns result with monotonic session_id,
+     snapshot (ready/healthy, capabilities/policy/model/context IDs) and
+     budget; session_policy validation rejects max_requests=0 or >4096 with
+     invalid_session_policy without consuming direct service;
+   - second session_open while active returns session_active;
+   - session_status requires session_id (missing_session_id), rejects unknown
+     ID with invalid_session_id plus active id/snapshot/budget, returns
+     snapshot/budget when active;
+   - session_request requires session_id and uses bounded fields
+     (prompt_tokens/prompt, max_generated_tokens, seed, stop_tokens,
+     timeout_ms, resource_limits, observation_profile); token events include
+     session_id; terminal done/cancelled/error includes accepted/record/
+     bounded/budget/state/health; rejected attempts include session_rejected
+     and typed rejection.code; invalid bounded shape returns invalid_request
+     without consuming attempt;
+   - max_requests enforcement: accepted requests fill budget, final accepted
+     completion transitions state=exhausted with exhaustion.reason=
+     request_limit and remaining_requests=0; subsequent request returns
+     session_rejected/exhausted without decode; budget/exhaustion never resets
+     on status/reset_context/release;
+   - max_total_generated_tokens enforcement: request exceeding remaining is
+     rejected pre-decode with token_budget; exact cap exhaustion transitions
+     to exhausted (token_budget) and remaining_generated_tokens=0;
+   - max_session_duration_ms: immediate/zero-budget fixture expiry yields
+     time_limit exhaustion at request boundary; remaining duration reported;
+   - resource guard breach -> resource_limit outcome/exhaustion; request-level
+     timeout/resource/cancel/failure paths preserve context disposition and
+     session state semantics;
+   - session_cancel/session_complete from ready/exhausted/needs_reset/failed
+     states unloads model/context, returns event=result with terminal_reason,
+     cleanup_ok=true, unload_report/session/budget; returns service to direct
+     mode terminated; old session_id rejected afterward; new session_open
+     allocates new ID and reloads; simulate/observe cleanup failure path and
+     verify session_cleanup_failed with report (where provider/harness allows);
+   - direct mutating commands while session active (load, session, unload,
+     stage_*, generate, generate_bounded, release_mapping_pages) all return
+     session_active with active_session_id/budget and do not bypass session;
+     read-only commands still return service/session status;
+   - session_reset_context works in ready/needs_context_reset, rejects
+     exhausted/failed with invalid_session_transition;
+     session_release_mapping_pages works only ready, failure transitions to
+     needs_context_reset and reports session_operation_failed;
+   - legacy cancel line during session_request yields cancelled event and
+     session remains usable when state ready.
+5. Legacy/N4.0 compatibility checks (UNEXECUTED)
+   - Repeat N4.0 future-validation-requests.jsonl on session-free service;
+     verify generate seed/stop, generate_bounded done/cancelled/error,
+     invalid_request, release_mapping_pages, unload remain compatible.
+   - Confirm session-free direct service can be used without opening a session.
+6. Provider/native/artifact integrity (UNEXECUTED)
+   - bash scripts/verify-native-r124.sh --skip-cuda (or canonical verifier)
+     Expected exit 0; pins/manifest/artifacts unchanged.
+   - Confirm Cargo.toml/Cargo.lock unchanged; no forgeCORE/native/Studio edits.
+7. Optional GPU/hardware validation (UNEXECUTED/DEFERRED; not required for
+   N4.1 acceptance)
+   - Only in a separately authorized exclusive-GPU window with recorded
+     conditions and no interruption of user workloads; verify session protocol
+     open/request/exhaustion/close lifecycle and clean unload on a representative
+     model; no performance/quality claim without paired evidence.

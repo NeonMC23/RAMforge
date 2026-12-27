@@ -124,6 +124,46 @@ existing behavior):
 - These additions are source-only in N4.0 until separately authorized
   validation is executed; see the N4.0 report under `docs/research/`.
 
+### N4.1 bounded ExecutionSession protocol (source-only; validation NOT EXECUTED)
+
+`serve --stdio` supports one explicit execution session at a time layered over
+the existing `ExecutionSession` budget/admission/history/cleanup abstraction.
+The full contract, lifecycle/budget/error semantics and representative
+exchanges are in [SERVICE_PROTOCOL.md](../../SERVICE_PROTOCOL.md). Summary:
+
+```json
+{"id":21,"command":"session_open","session_policy":{"max_requests":4,"max_total_generated_tokens":16,"max_session_duration_ms":60000,"resource_limits":{"max_anonymous_bytes":1073741824},"context_reuse":"full_kv_reset_per_request"}}
+{"id":22,"command":"session_status","session_id":1}
+{"id":23,"command":"session_request","session_id":1,"prompt_tokens":[1],"max_generated_tokens":4,"seed":42,"timeout_ms":60000}
+{"id":24,"command":"session_reset_context","session_id":1}
+{"id":25,"command":"session_release_mapping_pages","session_id":1}
+{"id":26,"command":"session_complete","session_id":1}
+```
+
+- `session_open` returns a monotonic `session_id`, `ExecutionSessionSnapshot`
+  and `ExecutionSessionBudgetStatus`; policy validation rejects invalid/zero/
+  >4096 request bounds before consuming direct service.
+- `session_request` uses `ExecutionSession::execute_bounded`; it streams
+  `token` events and returns `done`/`cancelled`/typed stop-reason `error` with
+  `accepted:true` or `session_rejected` with typed `rejection` and
+  `accepted:false`, plus `record`, `bounded` (when accepted), `budget`,
+  state/health and timing.
+- Remaining request/token/duration budgets and exhaustion reason are reported
+  in every session response; exhausted budgets are never reset in place.
+- `session_reset_context`/`session_release_mapping_pages` reuse existing
+  session reports and reject invalid states with `invalid_session_transition`.
+- `session_complete`/`session_cancel` unload via `ExecutionSession::unload`,
+  report cleanup verification (`session_cleanup_failed` on errors/residual),
+  return the terminated service to direct mode; old `session_id` is rejected.
+- While a session is active, mutating direct commands (`load`, `session`,
+  `unload`, `stage_*`, `generate`, `generate_bounded`, `release_mapping_pages`)
+  return `session_active` to prevent budget bypass; read-only inspection and
+  the cooperative `cancel` line remain available. Direct behavior is unchanged
+  when no session is active.
+- N4.1 (and N4.0) remain **unverified**: no compilation/tests/lints/format/
+  model/GPU/hardware validation has been executed; future validation commands
+  and representative exchanges are archived in the N4.1 report evidence.
+
 `memory` returns GPU observability schema 3:
 
 - device total/free/used bytes with timestamps and native provenance;
