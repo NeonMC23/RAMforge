@@ -1,0 +1,19 @@
+timestamp: 2026-12-28T00:08:18+01:00
+local_head: 086bb279b51768fc027bcae8acb1b6417710cb81
+public_head: 086bb279b51768fc027bcae8acb1b6417710cb81
+branch: main
+status_pre_implementation_commit:
+ M crates/ramforge-cli/src/main.rs
+ M crates/ramforge-runtime/src/bounded_generation.rs
+ M crates/ramforge-runtime/src/execution_session.rs
+ M crates/ramforge-runtime/src/inference_service.rs
+ M crates/ramforge-runtime/src/lib.rs
+ M crates/ramforge-runtime/src/n3_campaign.rs
+ M crates/ramforge-runtime/src/service_server.rs
+ M crates/ramforge-runtime/src/session_campaign.rs
+ M crates/ramforge-runtime/tests/inference_service_real.rs
+cargo_toml_sha256: 00849e5ccf1fa85093358b5b52216c77568a248d8ee6dbed77f1463df173bdcc
+cargo_lock_sha256: 6d8d46dcd3d5bf9fdfa78d804d3a7a1071e0e95a468f015503253004adf2807e
+forgecore_pin: rev = "fce6ffce74214aef90be996d4854395aaf85ca02"
+native_pin_reference: 517de4be6d22b2a9d6612a384d8d4520ba519cd5
+native_manifest_reference: c6a3ac772b6828d941c0095bb9c30700a15397338966987d911af40b3866aa9c

@@ -1,0 +1,97 @@
+N4.0 validation status: NOT EXECUTED
+
+Mission validation boundary (explicit): N4.0 must not execute unit, integration,
+workspace or regression tests; cargo check/build; Clippy or other lints;
+rustfmt/format checks; benchmarks or performance experiments; CUDA/GPU/model
+load/inference workloads; or hardware validation. No user workload (including
+Satisfactory) was interrupted, inspected for pressure, or asked to release VRAM.
+
+Executed in N4.0: read-only repository/doc/issue/Project inspection, source
+editing, source test additions, git commit/publication and Hub synchronization
+only. No cargo/rustc/rustfmt command, native verifier, fixture/model script, GPU
+utility or runtime binary was executed.
+
+Therefore N4.0 has NO passing test, compile, lint, runtime, performance,
+model-load, inference, GPU or hardware result. The N3.9 results remain N3.9
+evidence only and are not inherited as N4.0 validation.
+
+Planned future validation (UNEXECUTED; run only when authorized on a clean host):
+
+1. Static/compile checks
+   - cargo check --workspace --all-targets --offline --locked
+     Expected: exit 0; no new warnings/errors from N4.0 touched files.
+   - cargo clippy --workspace --all-targets --offline --locked
+     Expected: exit 0; no new warnings; existing pre-existing warning classes
+     only.
+   - Formatting/diff checks for touched files and `git diff --check`
+     Expected: clean.
+2. Focused source/unit tests (unrun)
+   - cargo test -p ramforge-runtime service_server::tests --offline --locked
+     Expected: request_defaults_are_bounded,
+     bounded_request_maps_service_fields_and_validates_exclusivity,
+     legacy_generate_rejects_bounded_only_fields and existing tests pass.
+   - cargo test -p ramforge-runtime bounded_generation::tests --offline --locked
+   - cargo test -p ramforge-runtime session_campaign::tests --offline --locked
+     Expected: plan round-trip/validation tests pass; base_plan with default
+     seed deserializes; optional seed maps into BoundedGenerationRequest.
+3. Workspace/regression tests (unrun)
+   - FORGE_LLAMA_DIR=<canonical native> FORGE_LLAMA_BUILD_DIR=build \
+     LD_LIBRARY_PATH=<native>/build/bin env -u FORGE_TEST_MODEL \
+     bash scripts/test.sh --workspace --offline --locked
+     Expected: all suites pass including N3.x/FC-ASYNC preserved tests and new
+     service_server tests; record exact passed/failed/ignored counts.
+   - Fixture-gated (requires explicitly set FORGE_TEST_MODEL dense CPU fixture):
+     cargo test -p ramforge-runtime --test inference_service_real \
+       bounded_generation_fixture --offline --locked -- --ignored --nocapture
+     cargo test -p ramforge-runtime --test inference_service_real \
+       execution_session_fixture --offline --locked -- --ignored --nocapture
+     Expected: existing bounded/session behavior preserved; add/execute seeded
+     deterministic sampling and stop-token checks once test coverage is added.
+4. JSON-lines service protocol checks with a dense CPU fixture (unrun)
+   Start: ramforge serve <fixture.gguf> --device cpu --no-prefetch --no-repack \
+          --context 256 --threads 2 --prefix-reuse --stdio
+   Send requests from future-validation-requests.jsonl.
+   Expected:
+   - capabilities/load/session/status succeed with api_version 8.
+   - legacy generate with seed/stop_tokens succeeds; stats.sampling_seed equals
+     requested seed; same-seed non-greedy repeated requests produce identical
+     token IDs; stop token is not emitted and stop_reason is stop_token.
+   - legacy generate with bounded-only field (e.g. timeout_ms) returns
+     event=error kind=invalid_request without native decode.
+   - generate_bounded explicit/text requests emit token events then done with
+     text/token_ids/stats/bounded; report.seed equals request seed;
+     report.prompt_tokens/stop_tokens/resource limits/observation profile and
+     stop_reason are populated.
+   - generate_bounded with both prompt and prompt_tokens, or neither, returns
+     error kind=invalid_request.
+   - generate_bounded with impossible resource limit returns event=error
+     kind=resource_limit with bounded report outcome=resource_limit and context
+     remains reusable.
+   - generate_bounded timeout/resource/stop paths preserve context disposition
+     and state contracts from existing bounded tests.
+   - cancel during generate_bounded returns event=cancelled with bounded report
+     outcome=cancelled.
+   - release_mapping_pages returns result with status/mapping_residency;
+     unload returns terminated clean report; no server process remains.
+5. Prefix-reuse differential (unrun, dense CPU fixture)
+   - With --prefix-reuse, two prompts sharing a prefix and request
+     context_reuse="prefix_reuse" should report prefix_reused_tokens > 0 and
+     identical greedy token IDs to fresh-context baseline.
+   - Without --prefix-reuse, explicit prefix_reuse should return a structured
+     invalid_request rejection (no silent reuse); default ServiceDefault remains
+     safe full reset/legacy behavior.
+   - NemoChonk/hybrid partial prefix trim remains unsupported/not claimed; no
+     provider/native workaround is added.
+6. Provider/native/artifact integrity (unrun in N4.0)
+   - bash scripts/verify-native-r124.sh --skip-cuda (or canonical verifier)
+     Expected: exit 0; forgeCORE pin fce6ffce..., native 517de4be... and
+     manifest c6a3ac77... unchanged.
+   - Confirm Cargo.toml/Cargo.lock unchanged relative to documented pins and no
+     provider/native/artifact edits.
+7. Optional separately authorized GPU/hardware validation (NOT REQUIRED for
+   N4.0 acceptance; no claim made)
+   - Only in an exclusive-GPU window without interrupting user workloads:
+     repeat seed/stop/generate_bounded smoke on NemoChonk/DeepSeek or dense
+     fixture with recorded conditions; confirm no behavior divergence, clean
+     lifecycle/unload, and no performance claim without paired measurement.
+   - GPU/hardware validation is Deferred/Not tested for N4.0.

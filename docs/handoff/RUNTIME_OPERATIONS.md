@@ -93,6 +93,37 @@ Commands:
 {"command":"cancel"}
 ```
 
+Additional N4.0 commands and request fields (additive; defaults preserve
+existing behavior):
+
+```json
+{"id":9,"command":"generate","prompt":"hello","seed":42,"stop_tokens":[2]}
+{"id":10,"command":"generate_bounded","prompt":"hello","max_generated_tokens":8,"temperature":0.7,"top_k":8,"seed":42,"timeout_ms":60000,"observation_profile":"performance"}
+{"id":11,"command":"generate_bounded","prompt_tokens":[1,2],"max_generated_tokens":4,"context_reuse":"full_kv_reset","resource_limits":{"max_anonymous_bytes":1073741824}}
+{"id":12,"command":"release_mapping_pages"}
+```
+
+- `generate` accepts optional `seed` (dedicated `StdRng` for non-greedy
+  sampling; `stats.sampling_seed` echoes it; greedy remains argmax) and
+  `stop_tokens` (after EOS, not emitted; stop reason `stop_token`). RNG
+  defaults remain unchanged.
+- `generate_bounded` accepts the full bounded request contract:
+  `prompt` or `prompt_tokens` (exactly one), `max_generated_tokens` (or
+  `max_tokens`), `max_prompt_tokens`, `temperature`, `top_k`, `top_p`, `seed`,
+  `stop_tokens`, `timeout_ms`, `resource_limits`, `context_reuse` and
+  `observation_profile`. It streams `token` events and ends with `done`,
+  `cancelled` or `error` plus the complete `bounded` report; `error.kind` is
+  the typed stop-reason label (for example `resource_limit`, `timeout`,
+  `invalid_request`). Bounded-only fields on legacy `generate` are rejected
+  with `kind: "invalid_request"`.
+- `release_mapping_pages` runs the provider-safe resident mapping release and
+  returns `status` plus `mapping_residency`.
+- `ramforge serve --prefix-reuse` enables bounded `context_reuse=prefix_reuse`
+  on supported dense paths; it is off by default and preserves all existing
+  prefix-trim/fail-closed semantics.
+- These additions are source-only in N4.0 until separately authorized
+  validation is executed; see the N4.0 report under `docs/research/`.
+
 `memory` returns GPU observability schema 3:
 
 - device total/free/used bytes with timestamps and native provenance;

@@ -1,0 +1,16 @@
+{"id":1,"command":"capabilities"}
+{"id":2,"command":"load"}
+{"id":3,"command":"status"}
+{"id":4,"command":"generate","prompt":"The capital of France is","max_tokens":4,"temperature":0.7,"top_k":8,"seed":42}
+{"id":5,"command":"generate","prompt":"The capital of France is","max_tokens":4,"temperature":0.7,"top_k":8,"seed":42}
+{"id":6,"command":"generate","prompt":"The capital of France is","max_tokens":8,"temperature":0,"stop_tokens":[100]}
+{"id":7,"command":"generate","prompt":"The capital of France is","max_tokens":2,"timeout_ms":1000}
+{"id":8,"command":"generate_bounded","prompt_tokens":[1],"max_generated_tokens":4,"temperature":0,"stop_tokens":[],"timeout_ms":60000,"observation_profile":"performance"}
+{"id":9,"command":"generate_bounded","prompt_tokens":[1],"max_generated_tokens":4,"temperature":0.7,"top_k":8,"seed":42,"timeout_ms":60000}
+{"id":10,"command":"generate_bounded","prompt_tokens":[1],"max_generated_tokens":4,"temperature":0.7,"top_k":8,"seed":42,"timeout_ms":60000}
+{"id":11,"command":"generate_bounded","prompt":"The capital of France is","prompt_tokens":[1],"max_generated_tokens":2,"timeout_ms":60000}
+{"id":12,"command":"generate_bounded","prompt_tokens":[1],"max_generated_tokens":2,"timeout_ms":60000,"resource_limits":{"max_anonymous_bytes":1}}
+{"id":13,"command":"generate_bounded","prompt_tokens":[1],"max_generated_tokens":2,"timeout_ms":60000,"context_reuse":"prefix_reuse"}
+{"id":14,"command":"release_mapping_pages"}
+{"id":15,"command":"status"}
+{"id":16,"command":"unload"}
