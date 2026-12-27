@@ -204,6 +204,9 @@ pub struct SessionRequestRecord {
     pub input_mode: String,
     pub requested_context_reuse: ContextReusePolicy,
     pub effective_context_reuse: Option<ContextReusePolicy>,
+    /// Optional explicit sampling seed requested for this attempt.
+    #[serde(default)]
+    pub requested_seed: Option<u64>,
     pub context_instance: u32,
     pub accepted: bool,
     pub rejection: Option<SessionRequestRejection>,
@@ -958,6 +961,7 @@ impl ExecutionSession {
             },
             requested_context_reuse: request.context_reuse,
             effective_context_reuse: None,
+            requested_seed: request.seed,
             context_instance: self.context_create_count,
             accepted: false,
             rejection: Some(rejection.clone()),
@@ -1342,6 +1346,7 @@ impl ExecutionSession {
             input_mode: bounded.input_mode.clone(),
             requested_context_reuse: requested_reuse,
             effective_context_reuse: Some(effective_request.context_reuse),
+            requested_seed: request.seed,
             context_instance: self.context_create_count,
             accepted: true,
             rejection: None,

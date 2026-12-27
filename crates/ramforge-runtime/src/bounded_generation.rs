@@ -478,6 +478,11 @@ pub struct BoundedGenerationRequest {
     pub top_k: Option<usize>,
     #[serde(default)]
     pub top_p: Option<f32>,
+    /// Optional explicit sampling seed. `None` preserves the legacy
+    /// thread-local RNG behavior; `Some(seed)` makes non-greedy sampling
+    /// reproducible for this request while greedy sampling remains argmax.
+    #[serde(default)]
+    pub seed: Option<u64>,
     #[serde(default)]
     pub stop_tokens: Vec<u32>,
     #[serde(default)]
@@ -1480,6 +1485,8 @@ pub struct BoundedGenerationReport {
     pub timeout_ms: Option<u64>,
     pub stop_tokens: Vec<u32>,
     #[serde(default)]
+    pub seed: Option<u64>,
+    #[serde(default)]
     pub requested_context_reuse: ContextReusePolicy,
     #[serde(default)]
     pub prefix_trim_fallback: bool,
@@ -1548,6 +1555,7 @@ impl BoundedGenerationReport {
             max_prompt_tokens: request.max_prompt_tokens,
             timeout_ms: request.timeout_ms,
             stop_tokens: request.stop_tokens.clone(),
+            seed: request.seed,
             requested_context_reuse: request.context_reuse,
             prefix_trim_fallback: false,
             requested_resource_limits: request.resource_limits.clone(),
@@ -1672,6 +1680,7 @@ mod tests {
             temperature: 0.0,
             top_k: None,
             top_p: None,
+            seed: None,
             stop_tokens: vec![2],
             timeout_ms: Some(1000),
             resource_limits: GenerationResourceLimits {

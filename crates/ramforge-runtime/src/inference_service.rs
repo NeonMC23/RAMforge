@@ -704,6 +704,31 @@ pub struct CudaPagedKvRecoveryReport {
     pub cleanup_report: Option<CudaPagedKvCleanupReport>,
 }
 
+/// Optional request-level sampling reproducibility and explicit stop-token
+/// controls for the single-request legacy service paths.
+///
+/// The default value is backwards-compatible: no explicit stop tokens and
+/// thread-local RNG sampling (non-deterministic for `temperature > 0`). When
+/// `seed` is set, non-greedy sampling uses a dedicated `StdRng` initialized
+/// from that seed for the request; greedy sampling remains deterministic
+/// argmax. Stop tokens are honored after EOS and are not emitted.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct GenerationControls {
+    #[serde(default)]
+    pub seed: Option<u64>,
+    #[serde(default)]
+    pub stop_tokens: Vec<u32>,
+}
+
+fn validate_generation_controls(controls: &GenerationControls) -> Result<(), ServiceError> {
+    if controls.stop_tokens.len() > 64 {
+        return Err(ServiceError::Configuration(
+            "at most 64 stop_tokens are supported".to_string(),
+        ));
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GenerationOptions {
     pub prompt: String,
@@ -786,6 +811,9 @@ pub struct GenerationStats {
     pub decode_tokens_per_second: Option<f64>,
     pub generation_tokens_per_second: f64,
     pub stop_reason: String,
+    /// Requested explicit sampling seed, when the caller supplied one.
+    #[serde(default)]
+    pub sampling_seed: Option<u64>,
     pub rss_before_bytes: Option<u64>,
     pub rss_after_bytes: Option<u64>,
     /// Storage bytes actually fetched during prompt processing and decode.
@@ -1547,6 +1575,19 @@ fn sample_generation_token(sampler: &Sampler, logits: &[f32]) -> Result<u32, Ser
     sampler
         .sample_checked(logits)
         .map_err(|error| ServiceError::Execution(format!("sampling failed: {error}")))
+}
+
+fn sample_generation_token_with_seed(
+    sampler: &Sampler,
+    logits: &[f32],
+    rng: Option<&mut StdRng>,
+) -> Result<u32, ServiceError> {
+    match rng {
+        Some(rng) => sampler
+            .sample_checked_with_rng(logits, rng)
+            .map_err(|error| ServiceError::Execution(format!("sampling failed: {error}"))),
+        None => sample_generation_token(sampler, logits),
+    }
 }
 
 fn validate_prompt_token_ids(tokens: &[u32], vocab_size: usize) -> Result<(), ServiceError> {
@@ -10800,6 +10841,7 @@ impl InferenceService {
             ),
         };
         let sampler = Sampler::new(request.temperature, request.top_k, request.top_p);
+        let mut sampling_rng = request.seed.map(StdRng::seed_from_u64);
         let mut decoder = match ProviderStreamingDecoder::new(native_model) {
             Ok(decoder) => decoder,
             Err(error) => fail_after_decode!(
@@ -10837,7 +10879,11 @@ impl InferenceService {
                     },
                 }
             } else {
-                match sample_generation_token(&sampler, logits.values()) {
+                match sample_generation_token_with_seed(
+                    &sampler,
+                    logits.values(),
+                    sampling_rng.as_mut(),
+                ) {
                     Ok(token) => token,
                     Err(error) => fail_after_decode!(
                         GenerationStopReason::ObservationError,
@@ -11157,6 +11203,7 @@ impl InferenceService {
             decode_tokens_per_second: decode_ns.map(|ns| rate(decode_tokens, ns)),
             generation_tokens_per_second: rate(generated, total_ns),
             stop_reason: stop_reason.label().to_string(),
+            sampling_seed: request.seed,
             rss_before_bytes: rss_before,
             rss_after_bytes: process_rss(),
             storage_read_bytes: counter_delta(
@@ -11238,10 +11285,26 @@ impl InferenceService {
     where
         F: FnMut(&str) -> Result<(), String>,
     {
+        self.generate_with_controls(options, &GenerationControls::default(), cancel, sink)
+    }
+
+    /// Generate with optional explicit seeded sampling and stop-token controls.
+    /// The default `generate` path delegates here with empty controls, so
+    /// existing behavior is unchanged.
+    pub fn generate_with_controls<F>(
+        &mut self,
+        options: &GenerationOptions,
+        controls: &GenerationControls,
+        cancel: &AtomicBool,
+        sink: F,
+    ) -> Result<GenerationReport, ServiceError>
+    where
+        F: FnMut(&str) -> Result<(), String>,
+    {
         let pending_overlap = self.pending_pipeline.is_some();
         self.hybrid_pipeline
             .record_request_begin("legacy_text", pending_overlap);
-        let result = self.generate_inner(options, cancel, sink);
+        let result = self.generate_inner(options, controls, cancel, sink);
         self.record_legacy_pipeline_result("legacy_text", &result);
         result
     }
@@ -11249,14 +11312,16 @@ impl InferenceService {
     fn generate_inner<F>(
         &mut self,
         options: &GenerationOptions,
+        controls: &GenerationControls,
         cancel: &AtomicBool,
         sink: F,
     ) -> Result<GenerationReport, ServiceError>
     where
         F: FnMut(&str) -> Result<(), String>,
     {
+        validate_generation_controls(controls)?;
         if self.cuda_paged_kv_config.is_some() {
-            return self.generate_cuda_paged_kv(options, cancel, sink);
+            return self.generate_cuda_paged_kv(options, controls, cancel, sink);
         }
         if self.state != ServiceState::Ready {
             return Err(ServiceError::InvalidState {
@@ -11277,6 +11342,7 @@ impl InferenceService {
         self.generate_with_prompt_tokens(
             prompt_tokens,
             options,
+            controls,
             cancel,
             sink,
             N3ExperimentInputMode::TextPromptStreaming,
@@ -11296,10 +11362,30 @@ impl InferenceService {
     where
         F: FnMut(&str) -> Result<(), String>,
     {
+        self.generate_from_tokens_with_controls(
+            options,
+            &GenerationControls::default(),
+            cancel,
+            sink,
+        )
+    }
+
+    /// Explicit-token generation with optional seeded sampling and stop-token
+    /// controls. The default `generate_from_tokens` path remains unchanged.
+    pub fn generate_from_tokens_with_controls<F>(
+        &mut self,
+        options: &TokenGenerationOptions,
+        controls: &GenerationControls,
+        cancel: &AtomicBool,
+        sink: F,
+    ) -> Result<GenerationReport, ServiceError>
+    where
+        F: FnMut(&str) -> Result<(), String>,
+    {
         let pending_overlap = self.pending_pipeline.is_some();
         self.hybrid_pipeline
             .record_request_begin("legacy_tokens", pending_overlap);
-        let result = self.generate_from_tokens_inner(options, cancel, sink);
+        let result = self.generate_from_tokens_inner(options, controls, cancel, sink);
         self.record_legacy_pipeline_result("legacy_tokens", &result);
         result
     }
@@ -11307,12 +11393,14 @@ impl InferenceService {
     fn generate_from_tokens_inner<F>(
         &mut self,
         options: &TokenGenerationOptions,
+        controls: &GenerationControls,
         cancel: &AtomicBool,
         sink: F,
     ) -> Result<GenerationReport, ServiceError>
     where
         F: FnMut(&str) -> Result<(), String>,
     {
+        validate_generation_controls(controls)?;
         if self.cuda_paged_kv_config.is_some() {
             return Err(ServiceError::UnsupportedExecution(
                 "explicit token-ID generation is not supported with CUDA paged KV".to_string(),
@@ -11362,6 +11450,7 @@ impl InferenceService {
         self.generate_with_prompt_tokens(
             options.prompt_tokens.clone(),
             &generation,
+            controls,
             cancel,
             sink,
             N3ExperimentInputMode::ExplicitTokens,
@@ -11372,6 +11461,7 @@ impl InferenceService {
         &mut self,
         prompt_tokens: Vec<u32>,
         options: &GenerationOptions,
+        controls: &GenerationControls,
         cancel: &AtomicBool,
         mut sink: F,
         n3_mode: N3ExperimentInputMode,
@@ -11580,6 +11670,7 @@ impl InferenceService {
             process_faults(),
         ));
         let sampler = Sampler::new(options.temperature, options.top_k, options.top_p);
+        let mut sampling_rng = controls.seed.map(StdRng::seed_from_u64);
         let mut decoder =
             ProviderStreamingDecoder::new(native_model).map_err(tokenizer_contract_error)?;
         let mut token_ids = Vec::new();
@@ -11602,7 +11693,11 @@ impl InferenceService {
                 stop_reason = "context_length";
                 break;
             }
-            let next = match sample_generation_token(&sampler, logits.values()) {
+            let next = match sample_generation_token_with_seed(
+                &sampler,
+                logits.values(),
+                sampling_rng.as_mut(),
+            ) {
                 Ok(token) => token,
                 Err(error) => {
                     self.state = ServiceState::Ready;
@@ -11611,6 +11706,10 @@ impl InferenceService {
             };
             if Some(next) == eos {
                 stop_reason = "eos";
+                break;
+            }
+            if controls.stop_tokens.contains(&next) {
+                stop_reason = "stop_token";
                 break;
             }
             token_ids.push(next);
@@ -11724,6 +11823,7 @@ impl InferenceService {
             decode_tokens_per_second: decode_ns.map(|ns| rate(decode_tokens, ns)),
             generation_tokens_per_second: rate(generated, total_ns),
             stop_reason: stop_reason.to_string(),
+            sampling_seed: controls.seed,
             rss_before_bytes: rss_before,
             rss_after_bytes: process_rss(),
             storage_read_bytes: counter_delta(
@@ -12157,6 +12257,7 @@ impl InferenceService {
     fn generate_cuda_paged_kv<F>(
         &mut self,
         options: &GenerationOptions,
+        controls: &GenerationControls,
         cancel: &AtomicBool,
         mut sink: F,
     ) -> Result<GenerationReport, ServiceError>
@@ -12325,6 +12426,7 @@ impl InferenceService {
             process_faults(),
         ));
         let sampler = Sampler::new(options.temperature, options.top_k, options.top_p);
+        let mut sampling_rng = controls.seed.map(StdRng::seed_from_u64);
         let mut token_ids = Vec::new();
         let mut text = String::new();
         let mut first_token: Option<Duration> = None;
@@ -12345,7 +12447,11 @@ impl InferenceService {
                 stop_reason = "context_length";
                 break;
             }
-            let next = match sample_generation_token(&sampler, logits.values()) {
+            let next = match sample_generation_token_with_seed(
+                &sampler,
+                logits.values(),
+                sampling_rng.as_mut(),
+            ) {
                 Ok(token) => token,
                 Err(original) => {
                     let (error, report) = cleanup_pool_after_generate_error(
@@ -12364,6 +12470,10 @@ impl InferenceService {
             };
             if Some(next) == eos {
                 stop_reason = "eos";
+                break;
+            }
+            if controls.stop_tokens.contains(&next) {
+                stop_reason = "stop_token";
                 break;
             }
             token_ids.push(next);
@@ -12667,6 +12777,7 @@ impl InferenceService {
             decode_tokens_per_second: decode_ns.map(|ns| rate(decode_tokens, ns)),
             generation_tokens_per_second: rate(generated, total_ns),
             stop_reason: stop_reason.to_string(),
+            sampling_seed: controls.seed,
             rss_before_bytes: rss_before,
             rss_after_bytes: process_rss(),
             storage_read_bytes: counter_delta(
@@ -12939,6 +13050,7 @@ impl InferenceService {
             decode_tokens_per_second: decode_ns.map(|ns| rate(generated.saturating_sub(1), ns)),
             generation_tokens_per_second: rate(generated, total_ns),
             stop_reason: spec_stats.stop_reason.clone(),
+            sampling_seed: None,
             rss_before_bytes: rss_before,
             rss_after_bytes: process_rss(),
             storage_read_bytes: delta(
@@ -14806,6 +14918,7 @@ mod tests {
             temperature: 0.0,
             top_k: None,
             top_p: None,
+            seed: None,
             stop_tokens: Vec::new(),
             timeout_ms: Some(1000),
             resource_limits: crate::bounded_generation::GenerationResourceLimits {

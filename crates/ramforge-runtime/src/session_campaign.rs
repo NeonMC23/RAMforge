@@ -81,6 +81,10 @@ pub struct SessionCampaignRequestSpec {
     pub timeout_ms: u64,
     #[serde(default)]
     pub stop_tokens: Vec<u32>,
+    /// Optional explicit sampling seed for this request (default `None`
+    /// preserves existing session campaign behavior).
+    #[serde(default)]
+    pub seed: Option<u64>,
     pub min_host_available_bytes: u64,
     pub max_anonymous_bytes: u64,
     #[serde(default)]
@@ -267,6 +271,7 @@ impl SessionCampaignRequestSpec {
             temperature: 0.0,
             top_k: None,
             top_p: None,
+            seed: self.seed,
             stop_tokens: self.stop_tokens.clone(),
             timeout_ms: Some(self.timeout_ms),
             resource_limits: self.resource_limits(),
@@ -1089,6 +1094,7 @@ mod tests {
                 max_prompt_tokens: Some(8),
                 timeout_ms: 1000,
                 stop_tokens: Vec::new(),
+                seed: None,
                 min_host_available_bytes: 1,
                 max_anonymous_bytes: 2,
                 max_anonymous_growth_bytes: None,

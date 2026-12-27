@@ -3891,6 +3891,10 @@ enum Commands {
         #[arg(long)]
         no_prefetch: bool,
 
+        /// Reuse the resident KV prefix for prompts sharing a prefix
+        #[arg(long)]
+        prefix_reuse: bool,
+
         /// Enforce the fail-closed bounded CPU contract: CPU-only,
         /// mmap-no-prefetch, no repacking, one sequence, measured host-memory
         /// admission with explicit rejection. Incompatible with GPU/staging flags.
@@ -5251,6 +5255,7 @@ fn main() {
             staged_margin,
             no_repack,
             no_prefetch,
+            prefix_reuse,
             bounded_cpu,
             gpu_expert_residency,
             gpu_expert_strategy,
@@ -5274,6 +5279,7 @@ fn main() {
                 staged_margin,
                 no_repack,
                 no_prefetch,
+                prefix_reuse,
                 bounded_cpu,
                 gpu_expert_residency,
                 gpu_expert_strategy,
@@ -6931,6 +6937,7 @@ fn run_service_stdio(
     staged_margin: Option<String>,
     no_repack: bool,
     no_prefetch: bool,
+    prefix_reuse: bool,
     bounded_cpu: bool,
     gpu_expert_residency: bool,
     gpu_expert_strategy: Option<String>,
@@ -7182,7 +7189,8 @@ fn run_service_stdio(
         .map_err(|error| anyhow::anyhow!("invalid --staged-margin: {error}"))?
         .unwrap_or(ramforge_runtime::DEFAULT_STAGING_SAFETY_MARGIN_BYTES);
     let mut service = ramforge_runtime::InferenceService::new(plan)
-        .map_err(|error| anyhow::anyhow!(error))?;
+        .map_err(|error| anyhow::anyhow!(error))?
+        .with_prefix_reuse(prefix_reuse);
     if bounded_cpu {
         service = service
             .with_bounded_cpu(ramforge_runtime::BoundedCpuPolicy::default())

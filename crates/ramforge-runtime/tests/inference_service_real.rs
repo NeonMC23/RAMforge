@@ -198,6 +198,7 @@ fn bounded_request(
         temperature: 0.0,
         top_k: None,
         top_p: None,
+        seed: None,
         stop_tokens: Vec::new(),
         timeout_ms: Some(60_000),
         resource_limits: GenerationResourceLimits {
@@ -450,6 +451,7 @@ fn bounded_generation_fixture_contract() {
         temperature: 0.0,
         top_k: None,
         top_p: None,
+        seed: None,
         stop_tokens: Vec::new(),
         timeout_ms: Some(50),
         resource_limits: GenerationResourceLimits {
@@ -514,6 +516,7 @@ fn bounded_generation_fixture_context_length_stop() {
         temperature: 0.0,
         top_k: None,
         top_p: None,
+        seed: None,
         stop_tokens: Vec::new(),
         timeout_ms: Some(60_000),
         resource_limits: GenerationResourceLimits {
@@ -554,6 +557,7 @@ fn bounded_generation_fixture_mid_decode_resource_guard_and_invalid_input() {
         temperature: 0.0,
         top_k: None,
         top_p: None,
+        seed: None,
         stop_tokens: Vec::new(),
         timeout_ms: Some(60_000),
         resource_limits: GenerationResourceLimits {
@@ -604,6 +608,7 @@ fn bounded_generation_fixture_mid_decode_resource_guard_and_invalid_input() {
             temperature: 0.0,
             top_k: None,
             top_p: None,
+            seed: None,
             stop_tokens: Vec::new(),
             timeout_ms: Some(60_000),
             resource_limits: GenerationResourceLimits {
@@ -656,6 +661,7 @@ fn session_text_request(
         temperature: 0.0,
         top_k: None,
         top_p: None,
+        seed: None,
         stop_tokens: Vec::new(),
         timeout_ms: Some(60_000),
         resource_limits: GenerationResourceLimits {

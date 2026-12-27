@@ -283,6 +283,7 @@ impl N3CampaignRequestSpec {
             temperature: 0.0,
             top_k: None,
             top_p: None,
+            seed: None,
             stop_tokens: self.stop_tokens.clone(),
             timeout_ms: Some(self.timeout_ms),
             resource_limits: self.resource_limits(),
