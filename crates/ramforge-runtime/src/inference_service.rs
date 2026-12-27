@@ -7103,11 +7103,34 @@ impl InferenceService {
                     let moe_only_names =
                         host_moe_only_tensor_names(&gguf, &decision.moe_only_transformer_layers)?;
                     if !decision.moe_only_transformer_layers.is_empty() {
+                        let expected_moe_only_tensors: u32 = decision
+                            .offloaded_layers
+                            .iter()
+                            .filter(|account| account.moe_only)
+                            .map(|account| {
+                                account
+                                    .tensor_count
+                                    .saturating_sub(account.routed_expert_tensor_count)
+                            })
+                            .sum();
+                        if moe_only_names.len() as u32 != expected_moe_only_tensors {
+                            return Err(format!(
+                                "MoE-only device layers expect {} non-expert host tensors but name discovery found {}",
+                                expected_moe_only_tensors,
+                                moe_only_names.len()
+                            ));
+                        }
+                        if moe_only_names.is_empty() {
+                            return Err(
+                                "MoE-only device layers require non-expert host tensors but name discovery returned none"
+                                    .to_string(),
+                            );
+                        }
                         let extra_patterns = host_moe_only_tensor_patterns(
                             &gguf,
                             &decision.moe_only_transformer_layers,
                         )?;
-                        if !moe_only_names.is_empty() && extra_patterns.is_empty() {
+                        if extra_patterns.is_empty() {
                             return Err(
                                 "MoE-only host tensor placement produced no patterns".to_string()
                             );

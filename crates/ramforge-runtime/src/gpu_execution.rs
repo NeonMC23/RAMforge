@@ -1189,7 +1189,19 @@ pub fn verify_host_resident_expert_residency(
             missing
         ));
     }
-    let verified = expected_names.len() == tensor_count as usize
+    if expected_names.is_empty() {
+        // An empty expected set proves nothing. Callers verifying a routed or
+        // MoE-only host placement must supply the concrete tensor names; an
+        // empty list is a discovery/configuration failure, never a pass.
+        all_host_resident = false;
+        all_file_backed = false;
+        all_not_cuda_device = false;
+        detail.push(
+            "expected host-resident tensor list is empty; residency cannot be verified".to_string(),
+        );
+    }
+    let verified = !expected_names.is_empty()
+        && expected_names.len() == tensor_count as usize
         && missing.is_empty()
         && all_host_resident
         && all_file_backed
@@ -3736,6 +3748,12 @@ mod tests {
         assert!(!bad.all_host_resident);
         assert!(!bad.all_file_backed);
         assert!(!bad.all_not_cuda_device);
+        // Empty expected names are a fail-closed verification error, not a
+        // vacuous pass for a non-empty host-placement layer list.
+        let empty = verify_host_resident_expert_residency(&storage, &[], &[3]);
+        assert!(!empty.verified);
+        assert_eq!(empty.tensor_count, 0);
+        assert!(!empty.all_host_resident);
     }
 
     #[test]
