@@ -1,19 +1,28 @@
 # RAMforge local JSON-lines service protocol
 
 Status: current reference for `ramforge serve --stdio` (N4.0 additive request
-contract + N4.1 bounded ExecutionSession protocol).
+contract + N4.1 bounded ExecutionSession protocol + N5.0 bounded request
+scheduler).
 Scope: RAMforge-owned local-process transport only. No network daemon,
-authentication, persistent sessions or concurrent request processing.
+authentication, persistent sessions or concurrent request execution. One model
+and one native context are owned by the process; N5.0 queues logical requests
+but executes at most one at a time.
 
-> **Validation status (updated 2026-12-28):** N4.0 and N4.1 are compile-verified
-> and validated on the dense CPU fixture, JSON-lines protocol checks and full
-> workspace regression; see
-> `docs/research/N4_0_N4_1_VALIDATION_CAMPAIGN_2026-12-28/README.md`
-> (workspace 1,405/0/160, 124 protocol assertions, validation fix `441a3e5`).
+> **Validation status (updated 2026-12-28):** N4.0/N4.1 were validated on the
+> dense CPU fixture, JSON-lines protocol checks and full workspace regression
+> (`docs/research/N4_0_N4_1_VALIDATION_CAMPAIGN_2026-12-28/README.md`,
+> workspace 1,405/0/160, 124 assertions, fix `441a3e5`). N5.0 scheduler was
+> validated on the N4 base (`409b1b6`): workspace 1,417/0/160, focused tests
+> 10/12/2/14/2, dense-fixture extras, N5 JSON-lines **100/100** and N4
+> regression **124/124**. After concurrent public `main` advanced to `26a4970`
+> (forgeCORE `5e80585`), integrated clean compilation is blocked by five
+> external `forge-core` compile errors (forgeCORE handoff issue #25); integrated
+> diagnostic checks with a temporary local forgeCORE fix passed (check exit 0,
+> focused tests and 100/100 + 124/124 JSON-lines). See
+> `docs/research/N5_0_BOUNDED_REQUEST_SCHEDULER_2026-12-28/README.md`.
 > GPU/CUDA/NemoChonk/DeepSeek hardware validation remains **Deferred / Not
 > tested**; no hardware readiness, performance or production-readiness claim is
-> made. The contract below is the validated local CPU/fixture contract; see the
-> N4.0, N4.1 and validation campaign reports under `docs/research/`.
+> made.
 
 ## 1. Transport and modes
 
@@ -32,6 +41,11 @@ The process owns one loaded model/plan and one native context at a time.
   `ExecutionSession`; `session_complete`/`session_cancel` unload and return the
   service to direct mode in the terminated state (a later `session_open` or
   direct `load` may reload it).
+- **Opt-in scheduler mode (N5.0):** `scheduler_submit` admits bounded requests
+  into a bounded single-context queue (direct or active-session scope). While
+  the scheduler is active or has queued requests, all non-scheduler commands
+  except the legacy cooperative `cancel` line are rejected with
+  `scheduler_busy`. Once idle, direct/session mode is unchanged. See section 9.
 
 While a session is active:
 
@@ -53,7 +67,9 @@ While a session is active:
 id, command, prompt, prompt_tokens, max_tokens, max_generated_tokens,
 max_prompt_tokens, temperature, top_k, top_p, seed, stop_tokens,
 timeout_ms, resource_limits, context_reuse, observation_profile,
-session_id, session_policy, layers, budget_bytes, auto, safety_margin_bytes
+session_id, session_policy, layers, budget_bytes, auto, safety_margin_bytes,
+request_id, fairness_key, max_queue_wait_ms, scheduler_policy, max_queue,
+max_history
 ```
 
 - `prompt` and `prompt_tokens` are mutually exclusive; bounded/session request
@@ -280,6 +296,11 @@ Session request outcomes (`completed`, `cancelled`, `timed_out`,
 | `session_operation_failed` | Reset or mapping release failed (includes operation report/snapshot/budget). |
 | `session_cleanup_failed` | Completion/cancellation unload verification failed; includes report/detail. |
 | `internal_state` | Invariant failure (service owner/session unavailable or ID space exhausted). |
+| `invalid_scheduler_config` | `scheduler_configure` bounds or policy invalid (`max_queue`/`max_history` outside 1..=4096). |
+| `scheduler_busy` | Config/direct/session command rejected while scheduler has active or queued work (or `scheduler_configure` while not idle). |
+| `queue_full` | `scheduler_submit` rejected because queued requests already equal `max_queue`; request not admitted and ID not consumed. |
+| `request_not_found` | `scheduler_request_status`/`scheduler_cancel` unknown request ID or evicted history record. |
+| `request_already_terminal` | `scheduler_cancel` on a terminal request; includes terminal `request` record. |
 
 ## 7. Representative exchanges (not runtime-validated)
 
@@ -312,12 +333,16 @@ intended behavior only until executed under future authorized validation.
   when no session is active. N4.0 additive fields and `generate_bounded` remain
   available. While a session is active, direct mutating commands fail closed
   with `session_active`; read-only inspection remains available.
-- **Single-session synchronous model:** one active session, one request at a
-  time, no queue/preemption, no concurrent daemon/network/auth, no persistent
-  or resumable session across process restart, no session fork/branch.
+- **Single-context bounded scheduling:** one active session/context, at most
+  one executing request at a time. N5.0 adds an opt-in bounded queue and
+  deterministic `fifo`/`fair_share` selection (section 9); there is no
+  preemption, parallel execution, multi-context/multi-model scheduling,
+  aging, priority classes, concurrent daemon/network/auth, persistent or
+  resumable sessions across process restart, or session fork/branch.
   `session_cancel` is processed at the command boundary after any in-flight
-  request returns; use the compatible `{"command":"cancel"}` line to
-  cooperatively cancel an in-flight request between token decodes.
+  request returns; use the compatible `{"command":"cancel"}` line or
+  `scheduler_cancel` to cooperatively cancel an in-flight request between
+  token decodes. `scheduler_cancel` of a queued request is immediate.
 - **Model/context lifetime:** `session_complete` and `session_cancel` unload
   the model/context through existing cleanup rather than leaving a detached
   model loaded; opening a new session reloads using the existing plan. Session
@@ -325,3 +350,143 @@ intended behavior only until executed under future authorized validation.
 - **Protocol bound:** `max_requests` is capped at 4096 by this local protocol
   to bound retained history; other configured limits retain existing runtime
   validation/semantics.
+
+## 9. Bounded request scheduler (N5.0)
+
+The scheduler is additive and opt-in. It queues bounded requests over the
+single direct service or active `ExecutionSession`; execution still runs
+through `generate_bounded` / `ExecutionSession::execute_bounded`, so all
+existing bounded guards, per-request timeouts/resource limits, session budgets,
+cleanup and provider ownership rules remain authoritative.
+
+### 9.1 Configuration and status
+
+- `scheduler_configure` accepts optional `scheduler_policy` (`fifo` or
+  `fair_share`, default `fair_share`), `max_queue` (default 16, 1..=4096;
+  counts waiting requests only, excluding active), and `max_history` (default
+  64, 1..=4096; retained terminal records). It is allowed only while idle;
+  omitted fields retain current values. Busy returns `scheduler_busy` with
+  `scheduler` status; invalid bounds return `invalid_scheduler_config`.
+- `scheduler_status` returns `active_session_id` and `scheduler`:
+  `schema_version` (1), `config`, `queued_count`, `active_request_id`,
+  `retained_terminal_records`, `active` (`ScheduledRequestSummary` or null),
+  ordered `queued` summaries, `fairness_groups` (`fairness_group`,
+  `served_work_units`, `queued_requests`) and counters (`accepted`,
+  `admission_rejected`, `completed`, `cancelled`, `expired`, `timed_out`,
+  `rejected`, `failed`, `history_evicted`).
+- Request IDs are process-local monotonic integers from 1, assigned only when
+  admitted; IDs are never reused and rejected submissions do not consume one.
+  Terminal history eviction is oldest-finished-first and increments
+  `history_evicted`.
+
+### 9.2 `scheduler_submit`
+
+Requires the normal bounded request fields (`prompt` xor `prompt_tokens`,
+`max_generated_tokens`/`max_tokens`, guards/timeout/reuse/profile/sampling)
+plus optional `fairness_key` (1..=64 bytes, no control characters),
+`max_queue_wait_ms` (>0 when set), and `session_id` rules:
+
+- direct mode: omit `session_id` (supplying one returns `no_active_session`);
+- active session: include the active `session_id` (omitting returns
+  `session_active`; wrong ID returns `invalid_session_id`).
+
+Immediate success `result` contains `scheduled: true`, `request_id`,
+`queue_depth`, `active_request_id`, `max_queue`, `policy` and the full `queued`
+request record. Queue-full returns `error` `kind: "queue_full"` with
+`max_queue`/`queue_depth` and does not admit or consume an ID. Invalid request
+shape returns `invalid_request`.
+
+### 9.3 Ordering, fairness and limits
+
+- Fairness group canonical form: `session:{session_id}:{fairness_key}` for
+  session requests, `direct:{fairness_key}` for direct requests; omitted key is
+  `default`.
+- `fifo`: lowest `(submitted_at_ms, request_id)`.
+- `fair_share` (default): lowest `(served_work_units_for_group,
+  submitted_at_ms, request_id)`. Served work is cumulative per group over the
+  scheduler lifetime: `1 + prompt_tokens + generated_tokens` from a bounded
+  report (minimum 1 when no report exists), added when a request becomes
+  terminal (including rejected session requests and cancelled/failed outcomes).
+- Selection occurs only when no request is active; an active request is not
+  preempted. Fair-share prevents a busy group from permanently starving another
+  queued group in normal completion flow but has no aging/decay, priority
+  classes, real-time guarantee or cross-process coordination; cumulative
+  historical work is not reset by idle/`scheduler_configure`. FIFO can starve
+  later submissions behind continuous earlier submissions. Queue capacity can
+  be filled by a fast submitting client before slower clients submit.
+
+### 9.4 Lifecycle, deadlines, cancellation and shutdown
+
+States: `queued`, `running`, `cancelling`, terminal `completed`, `cancelled`,
+`expired`, `timed_out`, `rejected`, `failed`.
+
+- Queued -> `running` when selected (`started_at_ms`, `queue_wait_ms`);
+  queued -> `cancelled` (`cancelled_while_queued`) by `scheduler_cancel`;
+  queued -> `expired` (`queue_wait_timeout`) when
+  `now_ms >= submitted_at_ms + max_queue_wait_ms`. Queue-wait expiry is checked
+  on scheduler control-line handling/polls and before selection.
+- Running execution deadline uses the existing bounded `timeout_ms`; expiry
+  yields terminal `timed_out` (`execution_timeout`) with bounded report
+  outcome `timed_out`. Bounded resource failures map to `failed`
+  (`resource_limit` etc.); session budget rejections map to `rejected`
+  (`session_rejected`) with typed `rejection` and `bounded: null`.
+- `scheduler_cancel` on queued request: immediate `result` with
+  `cancelled: true`, `cancel_requested: true`, `request`, and a
+  `scheduler_terminal` event; on running/cancelling: sets the shared
+  cooperative cancel flag, state becomes `cancelling`, returns
+  `cancelled: false`, `cancel_requested: true`, and emits terminal
+  `scheduler_terminal` when execution stops (`cancel_requested`, or
+  `service_shutdown` on shutdown). Terminal/unknown IDs return
+  `request_already_terminal` / `request_not_found`. Legacy
+  `{"command":"cancel"}` remains accepted and cancels the active scheduler
+  request cooperatively.
+- `scheduler_request_status` returns `result` with the full request record
+  (timing, deadline fields, `cancel_requested`, `terminal_reason`, optional
+  `stop_reason`/`error`/`rejection`/`session_record`/`bounded`) or
+  `request_not_found` (unknown or evicted).
+- Streaming: scheduled execution emits async `scheduler_token` events
+  (`id: null`, `request_id`, `session_id`, `text`) and one async
+  `scheduler_terminal` (`id: null`, `request_id`, `session_id`, `state`,
+  `request`). Immediate command replies still echo the request `id`.
+- Input EOF / service shutdown: queued requests become `cancelled` with
+  `terminal_reason: "service_shutdown"`; active execution is cooperatively
+  cancelled and terminated with `service_shutdown`; terminal events are
+  drained before process exit.
+- Session association/budget: session scheduler requests execute inside the
+  active `ExecutionSession`, consume/record session budgets, reject exhausted
+  or oversize requests before decode (`rejected`), and never silently reset
+  session exhaustion. Session cleanup/owners remain governed by N4.1; direct
+  and mutating session commands are rejected with `scheduler_busy` while the
+  scheduler is not idle.
+
+### 9.5 Failure and bypass behavior
+
+- While `active_request_id` is set or any request is `queued`, any command
+  other than the scheduler commands and legacy `cancel` returns
+  `scheduler_busy` without executing or mutating owner state (status includes
+  `scheduler` and `active_session_id`). This prevents bypassing queue bounds,
+  order, deadlines or session budgets via direct/session commands.
+- `scheduler_configure` while busy returns `scheduler_busy`; invalid config
+  updates leave prior configuration unchanged.
+- Existing direct and session commands behave exactly as before whenever the
+  scheduler is idle; direct mode on a terminated service fails closed through
+  the existing bounded outcome (`failed`/`illegal_state` with report) until
+  `load` succeeds.
+
+### 9.6 Representative scheduler exchange (semantics validated on dense CPU fixture)
+
+```json
+{"id":1,"command":"scheduler_configure","scheduler_policy":"fair_share","max_queue":8,"max_history":32}
+{"id":2,"command":"scheduler_submit","prompt_tokens":[1],"max_generated_tokens":2,"temperature":0,"timeout_ms":60000,"fairness_key":"a"}
+{"id":3,"command":"scheduler_submit","prompt_tokens":[1],"max_generated_tokens":2,"temperature":0,"timeout_ms":60000,"fairness_key":"b","max_queue_wait_ms":5000}
+{"id":4,"command":"scheduler_status"}
+{"id":5,"command":"scheduler_request_status","request_id":2}
+{"id":6,"command":"scheduler_cancel","request_id":2}
+```
+
+Expected: both submits return monotonic IDs/queue depth; while busy direct and
+session commands return `scheduler_busy`; async `scheduler_token` events carry
+request/session IDs; each request terminates with `scheduler_terminal` and
+record; fair-share alternates groups by cumulative served work; cancellation of
+a queued request is immediate, active cancellation is cooperative; after drain
+`scheduler_status` is idle and direct/session commands work again.

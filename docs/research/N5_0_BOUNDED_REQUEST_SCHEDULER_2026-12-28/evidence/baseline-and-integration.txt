@@ -1,0 +1,34 @@
+N5.0 baseline/integration evidence summary (2026-12-28)
+
+Baseline public/local main at start: 409b1b6c8b3a86ba2c74e8d51d77c6447681894e
+Concurrent public main fetched: 26a4970ba77e8d5f57c65c29e6a790bfbc5fcc3d
+Pre-rebase N5 implementation commit: 789d7bb (feat(runtime): add bounded request scheduler to local service)
+Rebased N5 commit: 9d71a85
+RAMforge macro-fix commit: ef5fb7a (fix(runtime): pass active session into bounded KV clear macro)
+
+Baseline N5 tree (789d7bb on 409b1b6):
+- cargo build ramforge-cli: exit 0; binary SHA-256 9af5169c6396208a92aeac8a9ee2ed1d5cc5ea15e9238a02c32575eb0e898218
+- cargo check --workspace --all-targets --offline --locked: exit 0
+- cargo clippy --workspace --all-targets --offline --locked: exit 0, 0 errors, 183 warning lines
+- focused unit tests: request_scheduler 10/0; service_server 12/0; execution_session 2/0; bounded_generation 14/0; session_campaign 2/0
+- workspace: 1417 passed / 0 failed / 160 ignored across 48 suites
+- dense CPU fixture: bounded_generation_fixture 3/0; execution_session_fixture 8/0; prefix_reuse_matches_fresh_generation 1/0; service_cancellation_is_explicit 1/0
+- N5 JSON-lines harness: 100/100 PASS
+- N4.0/N4.1 regression harness: 124/124 PASS
+- rustfmt check request_scheduler.rs/service_server.rs: exit 0; git diff --check exit 0
+- fixture SHA-256 94788a58bb81431b7058837ec2371c303edb20384b615f0afabfa81539294e0d
+
+Concurrent public main integration:
+- cargo fetch --locked: exit 0 (forgeCORE 5e80585 fetched)
+- clean integrated cargo check with temp 16-patch CPU native: FAILED exit 101 in external forge-core:
+  crates/forge-core/src/context/gpu_paged_kv.rs E0521 line 235; E0502 lines 264, 273 (5 errors total)
+- RAMforge macro hygiene bug in public main inference_service.rs fixed in ef5fb7a
+- fresh 16-patch CPU native tree /var/tmp/ramforge-native-n50-cpu16: native_patches.py apply/verify-applied/verify-series PASS (16 patches/30 files, manifest SHA-256 68576294bbcb33e2da7085b8c35b5c8440b12112c481d86a3a1c942dce398c01); verify-native-r124.sh --skip-cuda exit 0; libllama SHA-256 55b1dd4200fb855d08332026fc2f595c5f86dc52593e91890ee35f63c7a8bfd4
+- diagnostic temp forge-core copy with 5 compile fixes only:
+  cargo check --workspace --all-targets: exit 0
+  binary SHA-256 82065247bfd51514569047571df7a848523e2155db09ea9f194e3af27ff383d8
+  focused tests 10/12/2/14/2 PASS
+  N5 JSON-lines 100/100 PASS
+  N4.0/N4.1 124/124 PASS
+  full integrated workspace run aborted during test link: /tmp tmpfs no space (not a test failure)
+- external handoff: https://github.com/NeonMC23/forgeCORE/issues/25
