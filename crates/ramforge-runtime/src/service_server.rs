@@ -8,12 +8,15 @@
 use std::io::{BufRead, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::{mpsc, Arc};
+use std::time::Instant;
 
 use serde::Deserialize;
 
 use crate::bounded_generation::{
-    BoundedGenerationRequest, ContextReusePolicy, GenerationOutcome, GenerationResourceLimits,
+    BoundedGenerationReport, BoundedGenerationRequest, ContextReusePolicy, GenerationOutcome,
+    GenerationResourceLimits,
 };
 use crate::execution_session::{
     ExecutionSession, ExecutionSessionBudgetStatus, ExecutionSessionPolicy,
@@ -29,6 +32,11 @@ use crate::memory_hierarchy::{
 };
 use crate::model_requirements::{model_requirements, ModelRequirementConfig};
 use crate::performance::ObservationProfile;
+use crate::request_scheduler::{
+    bounded_execution_work_units, RequestScheduler, RequestSchedulerConfig, RequestSchedulerPolicy,
+    ScheduledExecutionResult, ScheduledRequestRecord, ScheduledRequestState, SchedulerCancelError,
+    SchedulerCancelOutcome, SchedulerConfigureError, SchedulerSubmitError,
+};
 use crate::staging_plan::{StagingRequest, DEFAULT_STAGING_SAFETY_MARGIN_BYTES};
 
 #[derive(Debug, Deserialize)]
@@ -76,6 +84,22 @@ struct LineRequest {
     /// `ExecutionSessionPolicy::default()` when omitted).
     #[serde(default)]
     session_policy: Option<ExecutionSessionPolicy>,
+    /// Scheduler request identity/status/cancel operations.
+    #[serde(default)]
+    request_id: Option<u64>,
+    /// Logical fairness group within the request's session/direct scope.
+    #[serde(default)]
+    fairness_key: Option<String>,
+    /// Queue wait deadline relative to submission (ms).
+    #[serde(default)]
+    max_queue_wait_ms: Option<u64>,
+    /// Scheduler configuration fields (`scheduler_configure`).
+    #[serde(default)]
+    scheduler_policy: Option<RequestSchedulerPolicy>,
+    #[serde(default)]
+    max_queue: Option<usize>,
+    #[serde(default)]
+    max_history: Option<usize>,
     /// Optional staged-layer pipeline request fields (`stage_prepare`).
     #[serde(default)]
     layers: Vec<u32>,
@@ -340,6 +364,727 @@ fn session_unload_cleanup_ok(report: &ServiceUnloadReport) -> bool {
             .is_none_or(|mapping| mapping.mapping_count == 0 && mapping.mapped_bytes == 0)
 }
 
+const MAX_BUSY_CONTROL_LINES_BEFORE_JOB: usize = 64;
+const MAX_BUSY_CONTROL_LINES_PER_POLL: usize = 64;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SchedulerProtocolErrorCode {
+    InvalidSchedulerConfig,
+    SchedulerBusy,
+    QueueFull,
+    RequestNotFound,
+    RequestAlreadyTerminal,
+    InternalState,
+}
+
+impl SchedulerProtocolErrorCode {
+    fn label(self) -> &'static str {
+        match self {
+            Self::InvalidSchedulerConfig => "invalid_scheduler_config",
+            Self::SchedulerBusy => "scheduler_busy",
+            Self::QueueFull => "queue_full",
+            Self::RequestNotFound => "request_not_found",
+            Self::RequestAlreadyTerminal => "request_already_terminal",
+            Self::InternalState => "internal_state",
+        }
+    }
+}
+
+fn scheduler_now_ms(epoch: Instant) -> u64 {
+    u64::try_from(epoch.elapsed().as_millis()).unwrap_or(u64::MAX)
+}
+
+fn current_active_session_id(owner: &Option<ServerOwner>) -> Option<u64> {
+    match owner {
+        Some(ServerOwner::Session(active)) => Some(active.session_id),
+        _ => None,
+    }
+}
+
+#[allow(clippy::result_large_err)]
+fn write_scheduler_protocol_error<W: Write>(
+    output: &mut W,
+    id: u64,
+    code: SchedulerProtocolErrorCode,
+    message: impl Into<String>,
+) -> Result<(), ServiceServerError> {
+    write_event(
+        output,
+        serde_json::json!({
+            "id": id,
+            "event": "error",
+            "kind": code.label(),
+            "error": message.into(),
+        }),
+    )
+}
+
+#[allow(clippy::result_large_err)]
+fn write_scheduler_busy_error<W: Write>(
+    output: &mut W,
+    id: u64,
+    scheduler: &RequestScheduler,
+    active_session_id: Option<u64>,
+) -> Result<(), ServiceServerError> {
+    write_event(
+        output,
+        serde_json::json!({
+            "id": id,
+            "event": "error",
+            "kind": SchedulerProtocolErrorCode::SchedulerBusy.label(),
+            "error": "bounded request scheduler is active or has queued requests; use scheduler_* commands and wait for idle before direct/session commands",
+            "active_session_id": active_session_id,
+            "scheduler": scheduler.status(),
+        }),
+    )
+}
+
+#[allow(clippy::result_large_err)]
+fn write_scheduler_terminal_event<W: Write>(
+    output: &mut W,
+    record: &ScheduledRequestRecord,
+) -> Result<(), ServiceServerError> {
+    write_event(
+        output,
+        serde_json::json!({
+            "id": serde_json::Value::Null,
+            "event": "scheduler_terminal",
+            "request_id": record.request_id,
+            "session_id": record.session_id,
+            "state": record.state,
+            "request": record,
+        }),
+    )
+}
+
+#[allow(clippy::result_large_err)]
+fn emit_expired_scheduler_requests<W: Write>(
+    output: &mut W,
+    scheduler: &mut RequestScheduler,
+    now_ms: u64,
+) -> Result<(), ServiceServerError> {
+    for record in scheduler.expire_queued(now_ms) {
+        write_scheduler_terminal_event(output, &record)?;
+    }
+    Ok(())
+}
+
+#[allow(clippy::result_large_err)]
+fn handle_scheduler_control_line<W: Write>(
+    request: &LineRequest,
+    id: u64,
+    output: &mut W,
+    scheduler: &mut RequestScheduler,
+    active_session_id: Option<u64>,
+    cancel: &AtomicBool,
+    epoch: Instant,
+) -> Result<bool, ServiceServerError> {
+    let now_ms = scheduler_now_ms(epoch);
+    match request.command.as_str() {
+        "cancel" => {
+            cancel.store(true, Ordering::Relaxed);
+            write_event(
+                output,
+                serde_json::json!({
+                    "id": id,
+                    "event": "result",
+                    "cancelled": true,
+                }),
+            )?;
+            Ok(true)
+        }
+        "scheduler_status" => {
+            emit_expired_scheduler_requests(output, scheduler, now_ms)?;
+            write_event(
+                output,
+                serde_json::json!({
+                    "id": id,
+                    "event": "result",
+                    "active_session_id": active_session_id,
+                    "scheduler": scheduler.status(),
+                }),
+            )?;
+            Ok(true)
+        }
+        "scheduler_configure" => {
+            if !scheduler.is_idle() {
+                write_event(
+                    output,
+                    serde_json::json!({
+                        "id": id,
+                        "event": "error",
+                        "kind": SchedulerProtocolErrorCode::SchedulerBusy.label(),
+                        "error": "scheduler configuration is allowed only while no request is active or queued",
+                        "scheduler": scheduler.status(),
+                    }),
+                )?;
+                return Ok(true);
+            }
+            let mut config = scheduler.config().clone();
+            if let Some(policy) = request.scheduler_policy {
+                config.policy = policy;
+            }
+            if let Some(max_queue) = request.max_queue {
+                config.max_queue = max_queue;
+            }
+            if let Some(max_history) = request.max_history {
+                config.max_history = max_history;
+            }
+            match scheduler.configure(config) {
+                Ok(config) => {
+                    write_event(
+                        output,
+                        serde_json::json!({
+                            "id": id,
+                            "event": "result",
+                            "config": config,
+                            "scheduler": scheduler.status(),
+                        }),
+                    )?;
+                }
+                Err(SchedulerConfigureError::Busy {
+                    queued_count,
+                    active_request_id,
+                }) => {
+                    write_event(
+                        output,
+                        serde_json::json!({
+                            "id": id,
+                            "event": "error",
+                            "kind": SchedulerProtocolErrorCode::SchedulerBusy.label(),
+                            "error": "scheduler configuration is allowed only while idle",
+                            "queued_count": queued_count,
+                            "active_request_id": active_request_id,
+                        }),
+                    )?;
+                }
+                Err(SchedulerConfigureError::Invalid(error)) => {
+                    write_scheduler_protocol_error(
+                        output,
+                        id,
+                        SchedulerProtocolErrorCode::InvalidSchedulerConfig,
+                        error,
+                    )?;
+                }
+            }
+            Ok(true)
+        }
+        "scheduler_submit" => {
+            emit_expired_scheduler_requests(output, scheduler, now_ms)?;
+            match (active_session_id, request.session_id) {
+                (Some(active), Some(requested)) if active != requested => {
+                    write_event(
+                        output,
+                        serde_json::json!({
+                            "id": id,
+                            "event": "error",
+                            "kind": "invalid_session_id",
+                            "error": format!(
+                                "session_id {requested} does not match active session {active}"
+                            ),
+                            "requested_session_id": requested,
+                            "active_session_id": active,
+                        }),
+                    )?;
+                    return Ok(true);
+                }
+                (Some(active), None) => {
+                    write_event(
+                        output,
+                        serde_json::json!({
+                            "id": id,
+                            "event": "error",
+                            "kind": "session_active",
+                            "error": format!(
+                                "execution session {active} is active; scheduler_submit must include its session_id"
+                            ),
+                            "active_session_id": active,
+                        }),
+                    )?;
+                    return Ok(true);
+                }
+                (None, Some(requested)) => {
+                    write_event(
+                        output,
+                        serde_json::json!({
+                            "id": id,
+                            "event": "error",
+                            "kind": "no_active_session",
+                            "error": format!(
+                                "session_id {requested} supplied but no execution session is active"
+                            ),
+                            "requested_session_id": requested,
+                        }),
+                    )?;
+                    return Ok(true);
+                }
+                _ => {}
+            }
+            let bounded = match bounded_request_from_line(request) {
+                Ok(bounded) => bounded,
+                Err(error) => {
+                    write_event(
+                        output,
+                        serde_json::json!({
+                            "id": id,
+                            "event": "error",
+                            "kind": "invalid_request",
+                            "error": error,
+                        }),
+                    )?;
+                    return Ok(true);
+                }
+            };
+            match scheduler.submit_at(
+                now_ms,
+                active_session_id,
+                request.fairness_key.clone(),
+                bounded,
+                request.max_queue_wait_ms,
+            ) {
+                Ok(record) => {
+                    let request_id = record.request_id;
+                    write_event(
+                        output,
+                        serde_json::json!({
+                            "id": id,
+                            "event": "result",
+                            "scheduled": true,
+                            "request_id": request_id,
+                            "queue_depth": scheduler.queued_count(),
+                            "active_request_id": scheduler.active_request_id(),
+                            "max_queue": scheduler.config().max_queue,
+                            "policy": scheduler.config().policy,
+                            "request": record,
+                        }),
+                    )?;
+                }
+                Err(SchedulerSubmitError::QueueFull {
+                    max_queue,
+                    queue_depth,
+                }) => {
+                    write_event(
+                        output,
+                        serde_json::json!({
+                            "id": id,
+                            "event": "error",
+                            "kind": SchedulerProtocolErrorCode::QueueFull.label(),
+                            "error": format!(
+                                "scheduler queue is full ({queue_depth}/{max_queue}); request not admitted"
+                            ),
+                            "max_queue": max_queue,
+                            "queue_depth": queue_depth,
+                            "policy": scheduler.config().policy,
+                        }),
+                    )?;
+                }
+                Err(SchedulerSubmitError::InvalidRequest(error))
+                | Err(SchedulerSubmitError::InvalidFairnessKey(error)) => {
+                    write_event(
+                        output,
+                        serde_json::json!({
+                            "id": id,
+                            "event": "error",
+                            "kind": "invalid_request",
+                            "error": error,
+                        }),
+                    )?;
+                }
+                Err(SchedulerSubmitError::RequestIdExhausted) => {
+                    write_scheduler_protocol_error(
+                        output,
+                        id,
+                        SchedulerProtocolErrorCode::InternalState,
+                        "scheduler request id space exhausted",
+                    )?;
+                }
+            }
+            Ok(true)
+        }
+        "scheduler_request_status" => {
+            emit_expired_scheduler_requests(output, scheduler, now_ms)?;
+            let Some(request_id) = request.request_id else {
+                write_event(
+                    output,
+                    serde_json::json!({
+                        "id": id,
+                        "event": "error",
+                        "kind": "invalid_request",
+                        "error": "scheduler_request_status requires request_id",
+                    }),
+                )?;
+                return Ok(true);
+            };
+            if let Some(record) = scheduler.record(request_id) {
+                write_event(
+                    output,
+                    serde_json::json!({
+                        "id": id,
+                        "event": "result",
+                        "request": record,
+                    }),
+                )?;
+            } else {
+                write_event(
+                    output,
+                    serde_json::json!({
+                        "id": id,
+                        "event": "error",
+                        "kind": SchedulerProtocolErrorCode::RequestNotFound.label(),
+                        "error": format!("scheduler request {request_id} was not found (unknown or evicted history)"),
+                        "request_id": request_id,
+                    }),
+                )?;
+            }
+            Ok(true)
+        }
+        "scheduler_cancel" => {
+            emit_expired_scheduler_requests(output, scheduler, now_ms)?;
+            let Some(request_id) = request.request_id else {
+                write_event(
+                    output,
+                    serde_json::json!({
+                        "id": id,
+                        "event": "error",
+                        "kind": "invalid_request",
+                        "error": "scheduler_cancel requires request_id",
+                    }),
+                )?;
+                return Ok(true);
+            };
+            match scheduler.cancel(request_id, now_ms) {
+                Ok(SchedulerCancelOutcome::QueuedCancelled(record)) => {
+                    write_event(
+                        output,
+                        serde_json::json!({
+                            "id": id,
+                            "event": "result",
+                            "request_id": request_id,
+                            "cancelled": true,
+                            "cancel_requested": true,
+                            "request": &record,
+                        }),
+                    )?;
+                    write_scheduler_terminal_event(output, &record)?;
+                }
+                Ok(SchedulerCancelOutcome::ActiveCancelRequested(record)) => {
+                    cancel.store(true, Ordering::Relaxed);
+                    write_event(
+                        output,
+                        serde_json::json!({
+                            "id": id,
+                            "event": "result",
+                            "request_id": request_id,
+                            "cancelled": false,
+                            "cancel_requested": true,
+                            "request": record,
+                        }),
+                    )?;
+                }
+                Err(SchedulerCancelError::RequestAlreadyTerminal(record)) => {
+                    write_event(
+                        output,
+                        serde_json::json!({
+                            "id": id,
+                            "event": "error",
+                            "kind": SchedulerProtocolErrorCode::RequestAlreadyTerminal.label(),
+                            "error": format!("scheduler request {request_id} is already terminal"),
+                            "request_id": request_id,
+                            "request": record,
+                        }),
+                    )?;
+                }
+                Err(SchedulerCancelError::RequestNotFound(request_id)) => {
+                    write_scheduler_protocol_error(
+                        output,
+                        id,
+                        SchedulerProtocolErrorCode::RequestNotFound,
+                        format!("scheduler request {request_id} not found"),
+                    )?;
+                }
+            }
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+#[allow(clippy::result_large_err)]
+fn process_scheduler_control_lines<W: Write>(
+    receiver: &Receiver<String>,
+    output: &mut W,
+    scheduler: &mut RequestScheduler,
+    active_session_id: Option<u64>,
+    cancel: &AtomicBool,
+    epoch: Instant,
+    input_closed: &mut bool,
+) -> Result<(), ServiceServerError> {
+    emit_expired_scheduler_requests(output, scheduler, scheduler_now_ms(epoch))?;
+    for _ in 0..MAX_BUSY_CONTROL_LINES_PER_POLL {
+        match receiver.try_recv() {
+            Ok(line) => {
+                if line.trim().is_empty() {
+                    continue;
+                }
+                let request: LineRequest = match serde_json::from_str(&line) {
+                    Ok(request) => request,
+                    Err(error) => {
+                        write_event(
+                            output,
+                            serde_json::json!({
+                                "id": serde_json::Value::Null,
+                                "event": "error",
+                                "kind": "invalid_request",
+                                "error": error.to_string(),
+                            }),
+                        )?;
+                        continue;
+                    }
+                };
+                let id = request.id.unwrap_or(0);
+                if handle_scheduler_control_line(
+                    &request,
+                    id,
+                    output,
+                    scheduler,
+                    active_session_id,
+                    cancel,
+                    epoch,
+                )? {
+                    continue;
+                }
+                write_scheduler_busy_error(output, id, scheduler, active_session_id)?;
+            }
+            Err(TryRecvError::Empty) => break,
+            Err(TryRecvError::Disconnected) => {
+                *input_closed = true;
+                cancel.store(true, Ordering::Relaxed);
+                break;
+            }
+        }
+    }
+    emit_expired_scheduler_requests(output, scheduler, scheduler_now_ms(epoch))?;
+    Ok(())
+}
+
+fn rejected_execution_result(message: String) -> ScheduledExecutionResult {
+    ScheduledExecutionResult {
+        state: ScheduledRequestState::Rejected,
+        terminal_reason: Some("execution_rejected".to_string()),
+        stop_reason: None,
+        error: Some(message),
+        rejection: None,
+        session_record: None,
+        bounded: None,
+        work_units: 1,
+    }
+}
+
+fn session_execution_result(
+    outcome: SessionRequestOutcome,
+    input_closed: bool,
+) -> ScheduledExecutionResult {
+    let SessionRequestOutcome {
+        accepted,
+        rejection,
+        bounded,
+        record,
+        ..
+    } = outcome;
+    if !accepted {
+        let error = rejection
+            .as_ref()
+            .map(|rejection| rejection.detail.clone())
+            .unwrap_or_else(|| "session request rejected".to_string());
+        return ScheduledExecutionResult {
+            state: ScheduledRequestState::Rejected,
+            terminal_reason: Some("session_rejected".to_string()),
+            stop_reason: None,
+            error: Some(error),
+            rejection,
+            session_record: Some(record),
+            bounded: None,
+            work_units: 1,
+        };
+    }
+    let outcome_code = record.outcome;
+    let state = match outcome_code {
+        Some(GenerationOutcome::Completed) => ScheduledRequestState::Completed,
+        Some(GenerationOutcome::Cancelled) => ScheduledRequestState::Cancelled,
+        Some(GenerationOutcome::TimedOut) => ScheduledRequestState::TimedOut,
+        _ => ScheduledRequestState::Failed,
+    };
+    let terminal_reason = if input_closed && state == ScheduledRequestState::Cancelled {
+        Some("service_shutdown".to_string())
+    } else {
+        Some(
+            match outcome_code {
+                Some(GenerationOutcome::Completed) => "completed",
+                Some(GenerationOutcome::Cancelled) => "cancelled",
+                Some(GenerationOutcome::TimedOut) => "execution_timeout",
+                Some(GenerationOutcome::ResourceLimit) => "resource_limit",
+                _ => "failed",
+            }
+            .to_string(),
+        )
+    };
+    let stop_reason = record.stop_reason.map(|reason| reason.label().to_string());
+    let error = record
+        .error
+        .clone()
+        .or_else(|| bounded.as_ref().and_then(|report| report.error.clone()));
+    let work_units = bounded
+        .as_ref()
+        .map(bounded_execution_work_units)
+        .unwrap_or(1);
+    ScheduledExecutionResult {
+        state,
+        terminal_reason,
+        stop_reason,
+        error,
+        rejection: None,
+        session_record: Some(record),
+        bounded,
+        work_units,
+    }
+}
+
+fn direct_execution_result(
+    report: BoundedGenerationReport,
+    input_closed: bool,
+) -> ScheduledExecutionResult {
+    let outcome = report.outcome;
+    let state = match outcome {
+        GenerationOutcome::Completed => ScheduledRequestState::Completed,
+        GenerationOutcome::Cancelled => ScheduledRequestState::Cancelled,
+        GenerationOutcome::TimedOut => ScheduledRequestState::TimedOut,
+        GenerationOutcome::Failed | GenerationOutcome::ResourceLimit => {
+            ScheduledRequestState::Failed
+        }
+    };
+    let terminal_reason = if input_closed && state == ScheduledRequestState::Cancelled {
+        Some("service_shutdown".to_string())
+    } else {
+        Some(
+            match outcome {
+                GenerationOutcome::Completed => "completed",
+                GenerationOutcome::Cancelled => "cancelled",
+                GenerationOutcome::TimedOut => "execution_timeout",
+                GenerationOutcome::ResourceLimit => "resource_limit",
+                GenerationOutcome::Failed => "failed",
+            }
+            .to_string(),
+        )
+    };
+    let stop_reason = Some(report.stop_reason.label().to_string());
+    let error = report.error.clone();
+    let work_units = bounded_execution_work_units(&report);
+    ScheduledExecutionResult {
+        state,
+        terminal_reason,
+        stop_reason,
+        error,
+        rejection: None,
+        session_record: None,
+        bounded: Some(report),
+        work_units,
+    }
+}
+
+#[allow(clippy::result_large_err)]
+fn execute_next_scheduler_request<W: Write>(
+    owner: &mut Option<ServerOwner>,
+    scheduler: &mut RequestScheduler,
+    output: &mut W,
+    receiver: &Receiver<String>,
+    cancel: &Arc<AtomicBool>,
+    epoch: Instant,
+    input_closed: &mut bool,
+) -> Result<bool, ServiceServerError> {
+    emit_expired_scheduler_requests(output, scheduler, scheduler_now_ms(epoch))?;
+    let Some((scheduled, bounded_request)) = scheduler.select_next(scheduler_now_ms(epoch)) else {
+        return Ok(false);
+    };
+    let request_id = scheduled.request_id;
+    let session_id = scheduled.session_id;
+    cancel.store(false, Ordering::Relaxed);
+    let cancel_flag: &AtomicBool = cancel.as_ref();
+    let closed_flag = AtomicBool::new(false);
+    let mut sink_io_error: Option<ServiceServerError> = None;
+    let execution_result;
+    {
+        let mut sink = |piece: &str| -> Result<(), String> {
+            if let Err(error) = write_event(
+                output,
+                serde_json::json!({
+                    "id": serde_json::Value::Null,
+                    "event": "scheduler_token",
+                    "request_id": request_id,
+                    "session_id": session_id,
+                    "text": piece,
+                }),
+            ) {
+                sink_io_error = Some(error);
+                return Err("transport closed".to_string());
+            }
+            let mut closed_now = false;
+            if let Err(error) = process_scheduler_control_lines(
+                receiver,
+                output,
+                scheduler,
+                session_id,
+                cancel_flag,
+                epoch,
+                &mut closed_now,
+            ) {
+                sink_io_error = Some(error);
+                return Err("transport closed".to_string());
+            }
+            if closed_now {
+                closed_flag.store(true, Ordering::Relaxed);
+            }
+            Ok(())
+        };
+        execution_result = if let Some(expected_session_id) = session_id {
+            match owner.as_mut() {
+                Some(ServerOwner::Session(active)) if active.session_id == expected_session_id => {
+                    let outcome =
+                        active
+                            .session
+                            .execute_bounded(bounded_request, cancel_flag, &mut sink);
+                    session_execution_result(outcome, closed_flag.load(Ordering::Relaxed))
+                }
+                _ => rejected_execution_result(format!(
+                    "session {expected_session_id} unavailable for scheduled request {request_id}"
+                )),
+            }
+        } else {
+            match owner.as_mut() {
+                Some(ServerOwner::Direct(service)) => {
+                    let report = service.generate_bounded(&bounded_request, cancel_flag, &mut sink);
+                    direct_execution_result(report, closed_flag.load(Ordering::Relaxed))
+                }
+                _ => rejected_execution_result(format!(
+                    "direct service unavailable for scheduled request {request_id}"
+                )),
+            }
+        };
+        drop(sink);
+    }
+    if let Some(error) = sink_io_error {
+        return Err(error);
+    }
+    if closed_flag.load(Ordering::Relaxed) {
+        *input_closed = true;
+        cancel_flag.store(true, Ordering::Relaxed);
+    }
+    let finished = scheduler
+        .finish_active(request_id, scheduler_now_ms(epoch), execution_result)
+        .map_err(ServiceServerError::Io)?;
+    write_scheduler_terminal_event(output, &finished)?;
+    Ok(true)
+}
+
 /// Serve JSON-lines over stdin/stdout. The caller owns the loaded service.
 ///
 /// A client sends one JSON object per line. Generation streams `token` events
@@ -353,9 +1098,23 @@ fn session_unload_cleanup_ok(report: &ServiceUnloadReport) -> bool {
 /// service commands are rejected with `session_active` so session limits
 /// cannot be bypassed. Existing clients that never open a session retain the
 /// prior direct service behavior.
+///
+/// The opt-in `scheduler_submit`/`scheduler_*` commands queue bounded requests
+/// over the single context with explicit capacity, stable request ids,
+/// deadlines, deterministic FIFO or session/fairness-key fair-share ordering
+/// and cancellation. While the scheduler is active or has queued requests,
+/// synchronous direct/session commands are rejected with `scheduler_busy` so
+/// scheduler admission/budget/order cannot be bypassed; once idle, direct and
+/// session behavior is unchanged.
+#[allow(clippy::result_large_err)]
 pub fn serve_stdio(service: InferenceService) -> Result<(), ServiceServerError> {
     let mut owner: Option<ServerOwner> = Some(ServerOwner::Direct(service));
     let mut next_session_id: u64 = 1;
+    let scheduler_epoch = Instant::now();
+    let mut scheduler = RequestScheduler::new(RequestSchedulerConfig::default())
+        .expect("default scheduler configuration is valid");
+    let mut input_closed = false;
+    let mut busy_control_lines = 0usize;
     let cancel = Arc::new(AtomicBool::new(false));
     let (sender, receiver) = mpsc::channel::<String>();
     let reader_cancel = Arc::clone(&cancel);
@@ -374,7 +1133,59 @@ pub fn serve_stdio(service: InferenceService) -> Result<(), ServiceServerError> 
 
     let stdout = std::io::stdout();
     let mut output = stdout.lock();
-    for line in receiver {
+    loop {
+        if input_closed {
+            let pending =
+                scheduler.shutdown_pending(scheduler_now_ms(scheduler_epoch), "service_shutdown");
+            for record in pending {
+                write_scheduler_terminal_event(&mut output, &record)?;
+            }
+            break;
+        }
+        let line = if scheduler.is_idle() {
+            receiver.recv().ok()
+        } else if busy_control_lines >= MAX_BUSY_CONTROL_LINES_BEFORE_JOB {
+            busy_control_lines = 0;
+            if execute_next_scheduler_request(
+                &mut owner,
+                &mut scheduler,
+                &mut output,
+                &receiver,
+                &cancel,
+                scheduler_epoch,
+                &mut input_closed,
+            )? {
+                continue;
+            }
+            receiver.recv().ok()
+        } else {
+            match receiver.try_recv() {
+                Ok(line) => {
+                    busy_control_lines = busy_control_lines.saturating_add(1);
+                    Some(line)
+                }
+                Err(TryRecvError::Empty) => {
+                    busy_control_lines = 0;
+                    if execute_next_scheduler_request(
+                        &mut owner,
+                        &mut scheduler,
+                        &mut output,
+                        &receiver,
+                        &cancel,
+                        scheduler_epoch,
+                        &mut input_closed,
+                    )? {
+                        continue;
+                    }
+                    receiver.recv().ok()
+                }
+                Err(TryRecvError::Disconnected) => None,
+            }
+        };
+        let Some(line) = line else {
+            input_closed = true;
+            continue;
+        };
         if line.trim().is_empty() {
             continue;
         }
@@ -394,6 +1205,22 @@ pub fn serve_stdio(service: InferenceService) -> Result<(), ServiceServerError> 
             }
         };
         let id = request.id.unwrap_or(0);
+        let active_session_id = current_active_session_id(&owner);
+        if handle_scheduler_control_line(
+            &request,
+            id,
+            &mut output,
+            &mut scheduler,
+            active_session_id,
+            &cancel,
+            scheduler_epoch,
+        )? {
+            continue;
+        }
+        if !scheduler.is_idle() {
+            write_scheduler_busy_error(&mut output, id, &scheduler, active_session_id)?;
+            continue;
+        }
         match request.command.as_str() {
             "capabilities" => write_event(
                 &mut output,
@@ -1615,6 +2442,63 @@ mod tests {
         let mut zero_requests = policy;
         zero_requests.max_requests = 0;
         assert!(validate_protocol_session_policy(&zero_requests).is_err());
+    }
+
+    #[test]
+    fn request_parses_scheduler_submit_and_configure_fields() {
+        let submit: LineRequest = serde_json::from_str(
+            r#"{"command":"scheduler_submit","session_id":2,"fairness_key":"client-a","max_queue_wait_ms":750,"prompt_tokens":[1],"max_generated_tokens":4,"timeout_ms":5000}"#,
+        )
+        .unwrap();
+        assert_eq!(submit.session_id, Some(2));
+        assert_eq!(submit.fairness_key.as_deref(), Some("client-a"));
+        assert_eq!(submit.max_queue_wait_ms, Some(750));
+        assert_eq!(submit.request_id, None);
+        let bounded = bounded_request_from_line(&submit).unwrap();
+        assert_eq!(bounded.max_generated_tokens, 4);
+        assert_eq!(bounded.timeout_ms, Some(5000));
+
+        let status: LineRequest =
+            serde_json::from_str(r#"{"command":"scheduler_request_status","request_id":17}"#)
+                .unwrap();
+        assert_eq!(status.request_id, Some(17));
+        let configure: LineRequest = serde_json::from_str(
+            r#"{"command":"scheduler_configure","scheduler_policy":"fifo","max_queue":2,"max_history":8}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            configure.scheduler_policy,
+            Some(RequestSchedulerPolicy::Fifo)
+        );
+        assert_eq!(configure.max_queue, Some(2));
+        assert_eq!(configure.max_history, Some(8));
+        let config = RequestSchedulerConfig {
+            policy: configure.scheduler_policy.unwrap(),
+            max_queue: configure.max_queue.unwrap(),
+            max_history: configure.max_history.unwrap(),
+        };
+        assert!(config.validate().is_ok());
+    }
+
+    #[test]
+    fn scheduler_protocol_error_codes_are_stable() {
+        assert_eq!(
+            SchedulerProtocolErrorCode::InvalidSchedulerConfig.label(),
+            "invalid_scheduler_config"
+        );
+        assert_eq!(
+            SchedulerProtocolErrorCode::SchedulerBusy.label(),
+            "scheduler_busy"
+        );
+        assert_eq!(SchedulerProtocolErrorCode::QueueFull.label(), "queue_full");
+        assert_eq!(
+            SchedulerProtocolErrorCode::RequestNotFound.label(),
+            "request_not_found"
+        );
+        assert_eq!(
+            SchedulerProtocolErrorCode::RequestAlreadyTerminal.label(),
+            "request_already_terminal"
+        );
     }
 
     #[test]

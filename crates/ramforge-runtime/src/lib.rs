@@ -120,6 +120,7 @@ pub use profiling::{
     MAX_CALIBRATION_RUNS, MAX_STORED_MODELS, PROFILING_SCHEMA_VERSION,
 };
 pub mod profile;
+pub mod request_scheduler;
 pub mod residency;
 pub mod residency_engine;
 pub mod residency_plan;
@@ -560,6 +561,16 @@ pub use inference_service::{
     ServiceCapabilities, ServiceContextLifetime, ServiceError, ServiceModelLifetime, ServiceState,
     ServiceStatus, ServiceUnloadReport, StagedLayerStatus, StagingLifecycleStatus,
     TokenGenerationOptions, INFERENCE_SERVICE_API_VERSION,
+};
+pub use request_scheduler::{
+    bounded_execution_work_units, RequestScheduler, RequestSchedulerConfig,
+    RequestSchedulerCounters, RequestSchedulerPolicy, RequestSchedulerStatus,
+    ScheduledExecutionResult, ScheduledRequestRecord, ScheduledRequestState,
+    ScheduledRequestSummary, SchedulerCancelError, SchedulerCancelOutcome,
+    SchedulerConfigureError, SchedulerFairnessGroupSummary, SchedulerSubmitError,
+    DEFAULT_SCHEDULER_MAX_HISTORY, DEFAULT_SCHEDULER_MAX_QUEUE,
+    MAX_SCHEDULER_FAIRNESS_KEY_BYTES, MAX_SCHEDULER_MAX_HISTORY,
+    MAX_SCHEDULER_MAX_QUEUE, REQUEST_SCHEDULER_SCHEMA_VERSION,
 };
 pub use service_server::{serve_stdio, ServiceServerError};
 pub use host_staging::{
