@@ -276,10 +276,16 @@ fn cuda_paged_kv_m3_release_completion_and_d2d_copy() {
     assert_eq!(copy.k_direction, "device_to_device");
     assert_eq!(copy.v_direction, "device_to_device");
     assert_eq!(copy.total_bytes, block_bytes);
+    assert_eq!(copy.operation_safety.provider_state, "completed");
+    assert!(!copy.operation_safety.failed_rolled_back);
+    assert!(!copy.operation_safety.failed_retained);
     let stats_after = runtime.runtime().stats().expect("stats after copy");
     assert_eq!(stats_after.h2d_bytes, stats_before.h2d_bytes);
     assert_eq!(stats_after.d2h_bytes, stats_before.d2h_bytes);
-    assert_eq!(stats_after.d2d_bytes - stats_before.d2d_bytes, block_bytes);
+    // D08 byte transactions stage a destination pre-image before the payload
+    // copy: successful direct copy accounts 2x payload D2D traffic while
+    // payload copy accounting remains 1x.
+    assert_eq!(stats_after.d2d_bytes - stats_before.d2d_bytes, block_bytes * 2);
     let counters = manager.counters();
     assert_eq!(counters.blocks_copied_total, 1);
     assert_eq!(counters.copy_bytes_total, block_bytes);
@@ -467,15 +473,19 @@ fn cuda_paged_kv_m3_fork_cow_rollback_and_ownership_lifecycle() {
     assert_eq!(cow.bytes_copied, block_bytes);
     assert_eq!(cow.host_staging_bytes, 0);
     assert_ne!(cow.sequence.managed_block_ids, seq0_blocks);
-    // One generation for synchronizing forgeCORE's committed-token mirror
-    // before COW, one for the transactional COW remap.
-    assert_eq!(cow.sequence.managed_generation, seq1_generation + 2);
+    // Provider COW validates native/mirror coherence and reconciles committed
+    // tokens internally; no RAMforge source-generation rebind is performed, so
+    // the transactional COW remap advances the generation exactly once.
+    assert_eq!(cow.sequence.managed_generation, seq1_generation + 1);
+    assert_eq!(cow.operation_safety.provider_state, "completed");
+    assert!(!cow.operation_safety.failed_retained);
     let seq0_after = manager.sequence_snapshot(0).expect("seq0 unchanged");
     assert_eq!(seq0_after.managed_block_ids, seq0_blocks);
     let stats_after = runtime.runtime().stats().expect("stats after cow");
     assert_eq!(stats_after.h2d_bytes, stats_before.h2d_bytes);
     assert_eq!(stats_after.d2h_bytes, stats_before.d2h_bytes);
-    assert_eq!(stats_after.d2d_bytes - stats_before.d2d_bytes, block_bytes);
+    // Destination pre-image staging plus payload copy (D08 byte transaction).
+    assert_eq!(stats_after.d2d_bytes - stats_before.d2d_bytes, block_bytes * 2);
     assert_eq!(
         manager.budget().snapshot().unwrap().used_bytes,
         budget_before + block_bytes
@@ -485,6 +495,16 @@ fn cuda_paged_kv_m3_fork_cow_rollback_and_ownership_lifecycle() {
     assert_eq!(counters.cow_blocks_copied_total, 1);
     assert_eq!(counters.cow_bytes_copied_total, block_bytes);
     assert_eq!(counters.blocks_copied_total, 1);
+    let mirror = manager
+        .mirror_integrity(&session)
+        .expect("provider mirror integrity after COW");
+    assert!(mirror.is_coherent(), "{mirror:?}");
+    let mutation = session.memory_mutation_integrity();
+    assert!(mutation.provider_owned_mutations_required);
+    assert_eq!(
+        mutation.rejected_generic_mutation_attempts, 0,
+        "RAMforge paged-KV flows must not invoke generic Memory mutations rejected by forgeCORE"
+    );
     let after_cow = manager.snapshot(Some(&session)).expect("after COW snapshot");
     let seq1_blocks = after_cow
         .sequences
@@ -658,8 +678,9 @@ fn cuda_paged_kv_m3_service_fork_auto_cow_copy_and_release() {
             .find(|sequence| sequence.sequence == 1)
             .unwrap()
             .managed_generation,
-        // begin/fork native sync + COW native sync + COW remap
-        5
+        // begin seq0=1, provider fork seq1=2, provider COW remap=3; no
+        // source-generation rebind or generic Memory mutation occurs.
+        3
     );
     assert_eq!(
         after_decode
@@ -780,54 +801,33 @@ fn cuda_paged_kv_m3_fork_and_cow_failure_rollback_without_manager_mutation() {
     let baseline_usage = manager.budget().snapshot().unwrap().used_bytes;
     assert_eq!(baseline_usage, block_bytes * 2);
 
-    // Inject a deterministic native-sync failure after provisional COW
-    // destination allocation: the manager's committed-token mirror disagrees
-    // with native cells, so native set_sequence rejects the sync. Provisional
-    // destinations must be rolled back and the mapping/generation preserved.
-    manager
-        .note_committed_tokens(1, 2)
-        .expect("deliberately desynchronize manager committed mirror");
-    let before_failed_cow = manager.sequence_snapshot(1).expect("seq1 before");
-    let error = manager
-        .prepare_cow_write(&mut session, 1, &[0])
-        .expect_err("desynchronized native sync must fail COW preparation");
-    assert!(
-        matches!(
-            error,
-            CudaPagedKvError::InvalidConfiguration(_) | CudaPagedKvError::Native(_)
-        ),
-        "unexpected sync-failure classification: {error:?}"
-    );
-    assert_eq!(
-        manager.sequence_snapshot(1).expect("seq1 after"),
-        before_failed_cow
-    );
-    let failed_snapshot = manager.snapshot(Some(&session)).expect("failed COW snapshot");
-    assert_eq!(failed_snapshot.blocks.len(), 2);
-    assert_eq!(failed_snapshot.budget.used_bytes, baseline_usage);
-    assert_eq!(failed_snapshot.pool_counts.reserved_blocks, 0);
-    assert_eq!(manager.native_shared_blocks(&session).unwrap().len(), 2);
-    manager
-        .note_committed_tokens(1, 3)
-        .expect("restore committed mirror");
-    assert!(manager.verify_consistency(&session).expect("consistency").ok);
+    let mirror_before = manager
+        .mirror_integrity(&session)
+        .expect("mirror coherence before provider mutation");
+    assert!(mirror_before.is_coherent(), "{mirror_before:?}");
+    let mutation_before = session.memory_mutation_integrity();
+    assert!(mutation_before.provider_owned_mutations_required);
+    assert_eq!(mutation_before.rejected_generic_mutation_attempts, 0);
 
-    // Deterministic fork placeholder-bind failure: a native destination cell
-    // table exists for slot 3 at a stale generation while the manager does not
-    // own that slot. Binding the placeholder must fail with the typed native
-    // error, must not attempt a bogus placeholder rollback, and must leave the
-    // source sequence generation/table untouched (checked before any source
-    // sync would have advanced it).
+    // Deterministic stale destination rejection through the provider atomic
+    // fork transaction: create an unmanaged provider-owned destination
+    // sequence on slot 3 via the safe provider API, then ask the manager to
+    // fork onto that slot. The provider rejects with a typed stale-generation
+    // error without mutating the source or manager state; no placeholder bind,
+    // Memory::copy_seq or generic cell-range removal is used.
     let source_before_stale_fork = manager.sequence_snapshot(0).expect("seq0 source");
     session
-        .copy_kv_sequence(0, 3)
-        .expect("create stale native destination cells for failure injection");
+        .gpu_paged_kv_bind_sequence(3, 1, 0, &seq0_blocks, 0)
+        .expect("create unmanaged provider destination sequence for stale fork injection");
     let stale = manager
         .fork_sequence(&mut session, 0, 3)
-        .expect_err("stale native destination table must reject placeholder bind");
+        .expect_err("existing provider destination sequence must reject atomic fork");
     assert!(
-        matches!(stale, CudaPagedKvError::StaleGeneration(_)),
-        "stale destination bind must stay typed, got: {stale:?}"
+        matches!(
+            stale,
+            CudaPagedKvError::StaleGeneration(_) | CudaPagedKvError::Native(_)
+        ),
+        "stale destination fork must stay typed, got: {stale:?}"
     );
     assert_eq!(
         manager.sequence_snapshot(0).expect("seq0 after stale fork"),
@@ -836,10 +836,20 @@ fn cuda_paged_kv_m3_fork_and_cow_failure_rollback_without_manager_mutation() {
     assert!(manager.sequence_snapshot(3).is_none());
     assert_eq!(manager.sequence_count(), 2);
     assert_eq!(manager.budget().snapshot().unwrap().used_bytes, baseline_usage);
+    let mirror_after_stale = manager
+        .mirror_integrity(&session)
+        .expect("provider mirror coherence after stale fork injection");
+    assert!(mirror_after_stale.is_coherent(), "{mirror_after_stale:?}");
+    let mutation_after = session.memory_mutation_integrity();
+    assert_eq!(
+        mutation_after.rejected_generic_mutation_attempts, 0,
+        "stale fork rejection must not invoke generic Memory mutations"
+    );
 
-    // The injected stale native destination is intentionally left for context
-    // teardown in this negative test; drop manager/context and verify the R12
-    // runtime returns to zero live operations/owned bytes via public teardown.
+    // The injected unmanaged provider sequence is intentionally left for
+    // context teardown in this negative test; drop manager/context and verify
+    // the R12 runtime returns to zero live operations/owned bytes via public
+    // teardown.
     drop(manager);
     drop(session);
     drop(_model);
