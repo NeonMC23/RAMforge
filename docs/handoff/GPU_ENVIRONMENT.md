@@ -2,14 +2,19 @@
 
 > **Historical snapshot (2026-11-21):** this document records the v0.5.0-era
 > native environment and `libggml-cuda.so.0.25.1` observations. Current
-> FC-ASYNC-03 candidate baseline (2026-12-23) is forgeCORE `666ffa94...` /
-> native `b13531` (`517de4be...`) with the unchanged 14-patch / 30-file manifest
-> `c6a3ac77...` and `libggml-cuda.so.1.3.0` (CUDA digest
-> `a64c20eb71d93dd57a819c28012ffc70cf1105bf2b6dbcda8703fa705a07676f`); see
-> `docs/research/FC_ASYNC_03_TRANSFER_PIPELINE_SEMANTICS_2026-12-23/README.md`
-> for FC-ASYNC-03 validation scope. The earlier FC-ASYNC-02 and N2.3 baselines
-> remain recorded in their dated research reports
-> (`docs/research/FC_ASYNC_02_CONSUMER_INTEGRATION_AND_VALIDATION_2026-12-23/README.md`,
+> FC-PAGED-KV provider adoption baseline (2026-12-28, **source only; validation
+> NOT EXECUTED**) pins forgeCORE `5e805850d0e1eed7a5d6023e69f474b028791665` /
+> native `b13531` (`517de4be...`) with the **16-patch / 30-file** manifest
+> `68576294...`; the canonical native tree has not been rebuilt from the old
+> 14-patch manifest `c6a3ac77...` / CUDA digest
+> `a64c20eb71d93dd57a819c28012ffc70cf1105bf2b6dbcda8703fa705a07676f` (digest
+> carried forward pending 16-patch rebuild/verification); see
+> `docs/research/FC_PAGED_KV_NATIVE_TRANSACTION_ADOPTION_2026-12-28/README.md`.
+> Earlier FC-ASYNC-06/03/02 and N2.3 baselines remain recorded in their dated
+> research reports
+> (`docs/research/FC_ASYNC_06_HOST_RESIDENT_EXPERT_MEMORY_AND_SUSTAINED_INFERENCE_2026-12-23/README.md`,
+> `docs/research/FC_ASYNC_03_TRANSFER_PIPELINE_SEMANTICS_2026-12-23/README.md`,
+> `docs/research/FC_ASYNC_02_CONSUMER_INTEGRATION_AND_VALIDATION_2026-12-23/README.md`,
 > `docs/research/M1_N2_3_PRODUCTION_ADOPTION_AND_NEMOCHONK_READINESS_2026-12-23/README.md`).
 
 This document records the resolved NVIDIA environment and the physical CUDA

@@ -1,6 +1,6 @@
 # forgeCORE → RAMforge integration contract
 
-**Status:** current reference (2026-12-23; FC-ASYNC-06 host-resident expert memory & native MoE cache provider adoption: forgeCORE `fce6ffce74214aef90be996d4854395aaf85ca02` dependency pin with unchanged native `b13531` `517de4be6d22b2a9d6612a384d8d4520ba519cd5` and manifest `c6a3ac772b6828d941c0095bb9c30700a15397338966987d911af40b3866aa9c`; additive `ModelOptions::host_resident_tensor_patterns` and `ContextOptions::moe_cache_size`/`moe_cache_cpu_share` expose native host tensor placement and bounded device MoE caching without native changes. Earlier FC-ASYNC-05 MXFP4/provider async upload and FC-ASYNC-04 bounded CPU contracts remain. Existing public Rust API/C ABI/layouts/contract versions remain compatible/additive; no native change. FC-ASYNC-06 validation scope is in `docs/research/FC_ASYNC_06_HOST_RESIDENT_EXPERT_MEMORY_AND_SUSTAINED_INFERENCE_2026-12-23/README.md`.)
+**Status:** current reference (2026-12-28; **FC-PAGED-KV native transactional contract adoption — source only, validation NOT EXECUTED**: forgeCORE `5e805850d0e1eed7a5d6023e69f474b028791665` dependency pin with native `b13531` `517de4be6d22b2a9d6612a384d8d4520ba519cd5` and **16-patch / 30-file** manifest `68576294bbcb33e2da7085b8c35b5c8440b12112c481d86a3a1c942dce398c01` (adds atomic populated paged-KV fork patch 0015 and atomic expert group patch 0016). RAMforge now consumes `CUDA_PAGED_KV_POPULATED_FORK_CONTRACT_VERSION=1`, `PAGED_KV_MUTATION_INTEGRITY_CONTRACT_VERSION=1`, `NATIVE_EXPERT_GROUP_ATOMICITY_CONTRACT_VERSION=1` and `CUDA_PAGED_KV_BYTE_TRANSACTION_CONTRACT_VERSION=1`/`GpuOperationSafetyState::FailedRolledBack`; removed the placeholder/`Memory::copy_seq` fork workaround, guarded generic Memory/state mutations under provider-owned paged-KV, routed callback expert cleanup through atomic group unbind, and propagated rolled-back vs retained/process-restart safety. Existing public signatures/layouts/contract versions remain additive/compatible except deliberate fail-closed rejection of unsupported generic-KV-with-paged-KV combinations. No compile/build/native rebuild/test/GPU run; report `docs/research/FC_PAGED_KV_NATIVE_TRANSACTION_ADOPTION_2026-12-28/README.md`. Earlier FC-ASYNC-06 `fce6ffce...` / 14-patch validation records remain historical.)
 
 RAMforge consumes the safe Rust facade of the independent
 [forgeCORE](https://github.com/NeonMC23/forgeCORE) repository. This document
@@ -14,7 +14,7 @@ RAMforge declares one direct forgeCORE dependency in the workspace manifest:
 
 ```toml
 [workspace.dependencies]
-forge-core = { git = "https://github.com/NeonMC23/forgeCORE.git", rev = "fce6ffce74214aef90be996d4854395aaf85ca02", package = "forge-core" }
+forge-core = { git = "https://github.com/NeonMC23/forgeCORE.git", rev = "5e805850d0e1eed7a5d6023e69f474b028791665", package = "forge-core" }
 ```
 
 - The revision is an **immutable full 40-character commit SHA**, not a branch
@@ -31,22 +31,32 @@ forge-core = { git = "https://github.com/NeonMC23/forgeCORE.git", rev = "fce6ffc
 - R14 supplies the stable ownership extension used by M3:
   `NATIVE_STREAMING_RELEASE_COMPLETION_CONTRACT_VERSION = 1` and
   `CUDA_PAGED_KV_OWNERSHIP_CONTRACT_VERSION = 1`.
-- Public revision `fce6ffce74...` is the FC-ASYNC-06 provider revision: it is
-  additive on FC-ASYNC-05 (`391c627c...`) and exposes two generic loader/context
-  knobs without changing native code: `ModelOptions::host_resident_tensor_patterns`
-  (validated regex patterns forwarded as native `tensor_buft_overrides` with the
-  CPU buffer type) and `ContextOptions::moe_cache_size` /
-  `ContextOptions::moe_cache_cpu_share` (forwarded to the existing native
-  `llama_context_params` MoE cache fields for host-resident routed experts).
-  The FC-ASYNC-05 `DType::MXFP4 = 39` and provider-owned async expert-demand
-  upload API remain intact, as do FC-ASYNC-01–03 async job/publication
-  foundations and FC-N14/FC-N15 ExpertStreaming hardening (native manifest
-  `c6a3ac772b6828d941c0095bb9c30700a15397338966987d911af40b3866aa9c`,
-  14 patches / 30 files); existing public API/C ABI/layout/contract versions
-  are unchanged/additive; upstream pin remains `b13531`
-  `517de4be6d22b2a9d6612a384d8d4520ba519cd5`. Earlier FC-ASYNC-05
-  `391c627c...`, FC-ASYNC-03 `666ffa94...`, FC-ASYNC-02 `692d600...`,
-  N2.3 `8fe14e3...` / manifest `65a4b14b...` and `55166f98...` are historical.
+- Public revision `5e805850d0e1eed7a5d6023e69f474b028791665` is the
+  FC-PAGED-KV-D08/B3 public provider baseline (additive on B2/B1/N3.5-01):
+  - populated model-level GPU paged-KV fork patch 0015 +
+    `CUDA_PAGED_KV_POPULATED_FORK_CONTRACT_VERSION = 1`;
+  - `PAGED_KV_MUTATION_INTEGRITY_CONTRACT_VERSION = 1` generic Memory/state
+    mutation guards under provider-owned paged-KV, mirror coherence and
+    explicit `gpu_paged_kv_sync_mirror`;
+  - expert group atomicity patch 0016 +
+    `NATIVE_EXPERT_GROUP_ATOMICITY_CONTRACT_VERSION = 1`
+    (`llama_context_stream_bind_expert_group` /
+    `llama_context_stream_unbind_expert_group`);
+  - `CUDA_PAGED_KV_BYTE_TRANSACTION_CONTRACT_VERSION = 1` transactional
+    copy/COW destination bytes and `GpuOperationSafetyState::FailedRolledBack`.
+  Native provenance advances to **16 patches / 30 changed files** on unchanged
+  upstream `b13531` `517de4be6d22b2a9d6612a384d8d4520ba519cd5`; manifest
+  SHA-256
+  `68576294bbcb33e2da7085b8c35b5c8440b12112c481d86a3a1c942dce398c01`.
+  The FC-ASYNC-06 host-resident tensor placement/MoE-cache options, FC-ASYNC-05
+  `DType::MXFP4 = 39`/provider async demand upload, FC-ASYNC-01–03 async
+  foundations and N3.5-01 observation contracts remain intact. Earlier
+  `fce6ffce...` / manifest `c6a3ac77...` (14/30), FC-ASYNC-05 `391c627c...`,
+  FC-ASYNC-03 `666ffa94...`, FC-ASYNC-02 `692d600...`, N2.3 `8fe14e3...` /
+  manifest `65a4b14b...` and `55166f98...` are historical.
+  **Validation NOT EXECUTED**: compilation, native patch replay/rebuild,
+  ABI probes, tests and hardware checks are deferred; the canonical native tree
+  is still the 14-patch tree until separately rebuilt.
 - The pin is guarded by
   `crates/ramforge-runtime/tests/forgecore_dependency_contract.rs`.
 
@@ -86,7 +96,7 @@ generated ABI constants, or raw `forge_sys` symbols.
 | CUDA staging (advanced/backend-specific) | `Context` staged-layer/pending/standby/pool/invalidation methods and `forge_core::staging`; requires a matching CUDA native build and returns explicit errors when unsupported |
 | R12.0 GPU runtime adapter | `forge_core::{GpuRuntime, GpuDeviceInfo, GpuBuffer, GpuStreamKind, GpuMemoryAccess, GpuError}` via `ramforge-runtime::gpu_runtime::R12GpuRuntime`; safe owner-thread runtime/device selection, reports, loaded-library inspection and explicit paged-KV procedure probing |
 | Async expert-transfer H2D consumer (contract version 1) | `forge_core::{GpuRuntime, GpuBuffer, GpuExpertTransferJob, GpuExpertTransferState, GpuExpertTransferSnapshot, GpuTransferAccounting, GPU_EXPERT_TRANSFER_CONTRACT_VERSION}` via `ramforge-runtime::CudaExternalExpertManager` async methods and `CudaAsyncExpertTransfer*` reports/snapshots. RAMforge owns bounded pending/staging admission, separate `DeviceMemoryBudget` charge, policy ids, pinned staging/device owner lifetime, completion polling/registration orchestration, explicit quiescent-boundary bind and fail-closed retention; forgeCORE owns provider identity, explicit native retention, provider stream/fence, completion proof, shutdown gating and completion-time accounting. Scope is owned runtime-minted `HostPinned` → owned writable `DeviceLocal` H2D on one runtime/device/owner thread for validated F32 routed expert slices; no borrowed host, views, D2H/D2D/H2H, in-flight cancellation, automatic publication, scheduler/prefetch/overlap, device-loss recovery or performance claim. FC-ASYNC-03 adds bounded all-or-nothing publication groups over this contract: explicit provider completion -> native registration -> explicit `publish_async_expert_group` binding separation, group/member progress reports, refusal of generic binding for unpublished group resources, cleanup barrier until publish/discard, partial-group `FailedRetained` plus safe-member discard, lifecycle/cancellation-stage reports, fail-closed refusal of new sync/async registration/binding/overwrite after async failure, and release/drain metadata hardening. Validated on RTX 3050 `tiny-qwen2moe` F32 fixture including group publish parity and real post-submit registration-failure injection; see `docs/research/FC_ASYNC_03_TRANSFER_PIPELINE_SEMANTICS_2026-12-23/README.md` (FC-ASYNC-02 report remains historical). |
-| R12.4 CUDA paged-KV (model-level, M1/M2/R15/M3) | `forge_core::{GpuPagedKvLayout, GpuPagedKvBlockDescriptor, GpuPagedKvCowDestination, GpuPagedKvCopyOperation, NativeStreamingReleaseCompletion}` and `Context::gpu_paged_kv_*` via `ForgeCoreContextOptions::paged_kv` and `ForgeCoreSession` forwarding methods; RAMforge `CudaPagedKvManager` owns block-pool policy, reuse/eviction, shared-owner tracking, assignment generations, VRAM reservations and cleanup while forgeCORE owns native resources/generations/leases/observations. M3 consumes R14 `gpu_paged_kv_release_block_with_completion`, `gpu_paged_kv_release_completion`, `gpu_paged_kv_copy_block`, `gpu_paged_kv_fork_sequence`, `gpu_paged_kv_cow_prepare_write` and `gpu_paged_kv_shared_blocks`; release finalization requires exact completion `Destroyed` plus owner-buffer quiescence. Model-level fork/COW synchronize the unchanged sequence table via public `gpu_paged_kv_bind_sequence` and clone native cell metadata for fork via public `Context::memory()`/`Memory::copy_seq` (no K/V payload copy) to satisfy R14 native committed-token invariants. M3.1 admission planning separately estimates logical page growth and deduplicated COW spare-block demand from live shared/immutable ownership, reports both in admission decisions/rejections and adds `cow_spare_capacity_insufficient`; manager/budget allocation remains authoritative. No direct `forge-sys`/ggml access or host-staged copy fallback. |
+| R12.4 CUDA paged-KV (model-level, M1/M2/R15/M3 + FC-PAGED-KV B1/B2/B3/D08 adoption) | `forge_core::{GpuPagedKvLayout, GpuPagedKvBlockDescriptor, GpuPagedKvCowDestination, GpuPagedKvCopyOperation, GpuPagedKvMirrorIntegrityObservation, GpuOperationObservation, GpuOperationSafetyState, MemoryMutationIntegrityObservation, NativeStreamingReleaseCompletion}` and `Context::gpu_paged_kv_*`/`memory_mutation_integrity` via `ForgeCoreContextOptions::paged_kv` and `ForgeCoreSession` forwarding methods; RAMforge `CudaPagedKvManager` owns block-pool policy, reuse/eviction, shared-owner tracking, assignment generations, VRAM reservations and cleanup while forgeCORE owns native resources/generations/leases/observations, mirror coherence and transaction safety. M3 consumes R14 `gpu_paged_kv_release_block_with_completion`, `gpu_paged_kv_release_completion`, `gpu_paged_kv_copy_block`, `gpu_paged_kv_fork_sequence`, `gpu_paged_kv_cow_prepare_write` and `gpu_paged_kv_shared_blocks`; release finalization requires exact completion `Destroyed` plus owner-buffer quiescence. Populated fork is the single provider transaction (no placeholder or `Memory::copy_seq`); provider fork/COW reconcile decode-owned mirror committed-token lag internally and generic Memory/state mutations are rejected while provider-owned paged-KV is active (RAMforge prechecks/guards generic paths and exposes explicit mirror integrity/sync). D08 copy/COW failures preserve `FailedRolledBack` versus `FailedRetained`/`ProcessRestart` in reports/errors and service operational state; COW destination bytes are provider-transactional. M3.1 admission planning separately estimates logical page growth and deduplicated COW spare-block demand from live shared/immutable ownership, reports both in admission decisions/rejections and adds `cow_spare_capacity_insufficient`; manager/budget allocation remains authoritative. No direct `forge-sys`/ggml access or host-staged copy fallback. |
 | R15 GPU operational orchestration | RAMforge `gpu_runtime::discover_r12_gpu` (read-only forgeCORE device/driver discovery, no initialize/probe), `gpu_operational` (operational state model, bounded transitions/faults/recovery outcomes, capability/readiness assessment, cleanup orchestration), `gpu_admission` (pure typed preflight/admission and counters), `inference_service` operational status/preflight/recovery APIs and CLI `kv cuda-paged-status`. Uses only public forgeCORE device/runtime/paged-KV observations; forgeCORE retains device init, native registry/leases/generations/synchronization/cleanup ownership. M3 adds pending-release completion, shared-block and COW diagnostics without changing R15 state/admission policy. |
 | Error translation | forgeCORE `Error` and `ResidencyError` are translated into RAMforge's `ForgeCoreAdapterError` domain at the adapter boundary; RAMforge does not parse native internals or depend on private error strings |
 
@@ -103,29 +113,33 @@ prebuilt native tree selected by `FORGE_LLAMA_DIR` (default in
 `scripts/test.sh`: sibling `../native`, then `/var/tmp/forge-native`):
 
 - native upstream pin: `b13531` / `517de4be6d22b2a9d6612a384d8d4520ba519cd5`;
-- with forgeCORE's 14-patch / 30-changed-file native series applied
-  (patches `0001`–`0014`; manifest SHA-256
-  `c6a3ac772b6828d941c0095bb9c30700a15397338966987d911af40b3866aa9c`; applied
+- with forgeCORE's **16-patch / 30-changed-file** native series applied
+  (patches `0001`–`0016`; manifest SHA-256
+  `68576294bbcb33e2da7085b8c35b5c8440b12112c481d86a3a1c942dce398c01`; applied
   `ggml/src/ggml-cuda/ggml-cuda.cu` SHA-256
   `364cb4f63945a7dbbd745fed4b6ba46510f7d1565ff893f60f3ab38c82778e82`,
+  `include/llama.h` SHA-256
+  `8056ea7c256c4ffb3a4e134064b4cec1cd2486e1740f1a9a386133549140651f`,
   `src/llama-context.cpp` SHA-256
-  `210707682e389e55701f4dc933f143e606a4b898b3807e0662c51dc03c020a79`, and
+  `30185c017ec9a49d0fa094a17b12dd5cb00c35f760cf5f7c16912f6843f4f30e`, and
   `src/llama-kv-cache.cpp` SHA-256
-  `c5b31f0cd049fa8839323c87c3868f0761f8867d8a3dcdcee0de8d841ba11426`;
-  patch 0007 templates the stream FFI guard, patch 0010 wraps CUDA expert
-  pointer-table allocation cleanup, and patch 0014 adds paged-KV CUDA metadata
-  stream ordering). CPU libraries `libllama.so.1.2.0`, `libggml.so.1.3.0`,
-  `libggml-base.so.1.3.0`, `libggml-cpu.so.1.3.0` under `build/bin` and CUDA
-  `build-cuda/bin/libggml-cuda.so.1.3.0` are required (reference SHA-256
-  `a64c20eb71d93dd57a819c28012ffc70cf1105bf2b6dbcda8703fa705a07676f`). The fresh candidate native tree built and
-  validated for this campaign is `/var/tmp/forge-async02-native` and is
-  installed at the canonical sibling `/home/neon/Documents/CODE LOCAL/forge/native`;
-  the previous N2.3 tree is preserved at
-  `/var/tmp/ramforge-native-n23-backup-2026-12-23` and must not be mixed with
-  candidate artifacts. R14's
-  copy/fork/COW uses the existing R12.0 D2D transfer and R13 CUDA-event paths;
-  the callback-scoped CUDA dynamic-expert contract and async expert H2D jobs
-  use this CUDA-enabled native build.
+  `8a2efa0d90268ee1ad7f7b926ff4ed7cee2be35a21e4c3c66e10a2244c9a8ebd`;
+  patch 0015 adds atomic populated paged-KV fork and patch 0016 adds atomic
+  model-level expert group bind/replace/unbind). CPU libraries
+  `libllama.so.1.2.0`, `libggml.so.1.3.0`, `libggml-base.so.1.3.0`,
+  `libggml-cpu.so.1.3.0` under `build/bin` and CUDA
+  `build-cuda/bin/libggml-cuda.so.1.3.0` are required. The carried-forward
+  CUDA artifact reference SHA-256 is
+  `a64c20eb71d93dd57a819c28012ffc70cf1105bf2b6dbcda8703fa705a07676f`
+  (validated pre-0015/0016 build; patches 0015/0016 add no `ggml-cuda` source;
+  the 16-patch rebuild/digest is **NOT EXECUTED/verified**). The canonical
+  sibling native tree `/home/neon/Documents/CODE LOCAL/forge/native` is still
+  the 14-patch FC-ASYNC-06 tree and must not be mixed with a future 16-patch
+  build until separately rebuilt and verified. R14's copy/fork/COW uses the
+  existing R12.0 D2D transfer and R13 CUDA-event paths; callback-scoped CUDA
+  dynamic-expert contracts and async expert H2D jobs use this CUDA-enabled
+  native build; the additive 0015/0016 C symbols are checked by
+  `scripts/verify-native-r124.sh`.
 
 The native tree is produced by forgeCORE's `scripts/setup-native.sh` and
 `scripts/setup-native-cuda.sh` (see forgeCORE `docs/NATIVE.md`) or rebuilt
@@ -273,22 +287,24 @@ GGUF path (`FORGE_TEST_MODEL`, `FORGE_GPTNEOX_MODEL`,
   logical owners or a missing active resource entry. Blocks stay
   `pending-release` and charged until the completion reports `Destroyed` and
   owner buffers are quiescent; forced context-drop finalization likewise
-  retains unresolved pending blocks. Model-level fork binds and validates the
-  destination placeholder before syncing the source at the same future
-  generation, so stale destination metadata fails typed without mutating the
-  source; later failures roll back the proven placeholder and surface rollback
-  errors. Model-level fork/COW use public forgeCORE R14 APIs plus the public
-  `Memory::copy_seq` cell-position metadata sync required by native
-  `paged_kv_set_sequence` for committed prefixes; this does not copy K/V
-  payload bytes. COW preparation is transactional but synchronous with
-  targeted waits, rolls spare blocks back on allocation/native-sync failure
-  and aligns manager generation if an unexpected native COW result requires a
-  restore; it does not provide `Send + Sync` completion handles or full
-  real-model COW decode proof. A narrow Qwen2.5-1.5B RTX 3050 fork/one-token
-  auto-COW parity test plus deterministic failure-injection/rollback tests
-  (with hardware async-copy/`Failed` completion injection still unavailable)
-  are recorded in
-  `docs/research/R12_4_CUDA_PAGED_KV/M3_R14_OWNERSHIP_AND_COW.md`.
+  retains unresolved pending blocks. On the 2026-12-28 provider pin,
+  populated model-level fork uses the single provider transaction
+  `gpu_paged_kv_fork_sequence` (patch 0015); the obsolete placeholder +
+  `Memory::copy_seq` workaround is removed. Provider fork/COW validate
+  native/mirror coherence and reconcile decode-owned committed-token lag
+  internally; RAMforge no longer performs source-generation rebinds or
+  generic Memory mutations for paged-KV, and generic contiguous mutation
+  paths fail closed while provider-owned paged-KV is active (B2). D08 makes
+  copy/COW destination bytes transactional with provider-owned preimages and
+  `FailedRolledBack` versus `FailedRetained`/`ProcessRestart` safety
+  propagation; RAMforge retains destination records and escalates service
+  state on unproven rollback/quarantine instead of freeing them. COW
+  preparation remains synchronous with targeted waits and does not provide
+  `Send + Sync` completion handles. Earlier M3/M3.x hardware evidence was
+  recorded on the prior 14-patch pin and is historical; the new provider
+  revision and RAMforge adoption are **source-inspected only, NOT VALIDATED**
+  (no compile/native rebuild/tests/GPU), see
+  `docs/research/FC_PAGED_KV_NATIVE_TRANSACTION_ADOPTION_2026-12-28/README.md`.
 - M3.1 adds pure COW-aware decode admission over the existing manager snapshot
   and `DeviceMemoryBudget`: logical page growth and unique shared/immutable
   page COW destinations are counted separately, deduplicated by physical block

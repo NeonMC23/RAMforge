@@ -7,10 +7,12 @@ RAMforge is the main local inference runtime product and central source of truth
 Dependency direction: `RAMforge Studio → RAMforge → forgeCORE → llama.cpp/ggml → hardware`.
 
 - **RAMforge** (this repository) owns inference orchestration and supervision, memory/resource/device management, model execution and lifecycle, the official `ramforge` CLI and `ramforge-tui`, runtime benchmarks/reliability/operational tooling, and stable integration interfaces.
-- **forgeCORE** (<https://github.com/NeonMC23/forgeCORE>) is the independent foundational native abstraction over llama.cpp/ggml. RAMforge consumes `forge-core` through a pinned immutable Git revision (`fce6ffce74214aef90be996d4854395aaf85ca02`) and does not call llama.cpp/ggml FFI directly. The consumption contract, fresh-checkout steps and deliberate upgrade procedure are in [docs/FORGECORE_INTEGRATION.md](docs/FORGECORE_INTEGRATION.md).
+- **forgeCORE** (<https://github.com/NeonMC23/forgeCORE>) is the independent foundational native abstraction over llama.cpp/ggml. RAMforge consumes `forge-core` through a pinned immutable Git revision (`5e805850d0e1eed7a5d6023e69f474b028791665`) and does not call llama.cpp/ggml FFI directly. The consumption contract, fresh-checkout steps and deliberate upgrade procedure are in [docs/FORGECORE_INTEGRATION.md](docs/FORGECORE_INTEGRATION.md).
 - **RAMforge Studio** (<https://github.com/NeonMC23/RAMforge-Studio>, renamed from `NeonMC23/forge`) is the future model-engineering environment. Studio consumes RAMforge through stable interfaces; RAMforge does not depend on Studio.
 
 Integration surfaces available today are the official CLI (`--json` outputs), the local JSON-lines service (`ramforge serve --stdio`), and the Rust library crates. See the Studio foundation documentation for the ecosystem map and staged integration strategy: <https://github.com/NeonMC23/RAMforge-Studio/blob/main/docs/studio/INTEGRATION_CONTRACT.md>.
+
+> **Paged-KV transactional provider adoption (FC-PAGED-KV consumer campaign, 2026-12-28 — source only; validation NOT EXECUTED):** RAMforge pins forgeCORE `5e805850d0e1eed7a5d6023e69f474b028791665` (native `b13531` + **16-patch / 30-file** series, manifest `68576294bbcb33e2da7085b8c35b5c8440b12112c481d86a3a1c942dce398c01`; validation/rebuild **NOT RUN**, canonical native tree still the old 14-patch build). Removed the placeholder-bind + `Memory::copy_seq` populated-fork workaround; fork now uses the provider's single atomic `gpu_paged_kv_fork_sequence` transaction; manager fork/COW rely on provider mirror reconciliation instead of source-generation rebinds or generic memory mutations. Guarded/removed generic `Memory`/state mutation paths while provider-owned paged-KV is active (`try_clear_kv`, range removal, state export/import/size; contiguous generation/probes/snapshots fail closed), added provider mirror-integrity/sync and mutation-integrity observations, routed callback expert cleanup through atomic `unbind_expert_group`, and propagated transactional copy/COW outcomes (`FailedRolledBack` vs `FailedRetained`/`ProcessRestart`) through manager errors, reports, service state and fail-closed retention. All Rust/native/GPU tests and validation are **unexecuted by explicit mission direction**; see [adoption evidence](docs/research/FC_PAGED_KV_NATIVE_TRANSACTION_ADOPTION_2026-12-28/README.md). No runtime/hardware correctness claim; manual validation NOT TESTED. Tracking: RAMforge issue #60, Project #6 item `PVTI_lAHOBCifs84BwXpczhVqFs8` Status Review.
 
 > **Generic bounded CPU inference (2026-12-23):** `ramforge serve --bounded-cpu` now executes `nemochonk` (and existing forgeCORE-supported architectures) through a metadata/architecture-capability/policy-driven bounded CPU gate, without model-name or target-fingerprint special cases in the generic path. On the actual 53.38 GB NemoChonk MoE target, two fresh standard-path processes produced deterministic greedy outputs `[1] → [1035,1032]` (`"# "`) and `café naïve — résumé` → `[1266,1035]` (`"\n\n#"`), with bounded admission/residency within the 864.8 MB anonymous allowance, clean unload (two-shard mappings 2→0), and unchanged artifact/provider/native pins. General/GPU/unbounded `nemochonk` execution remains fail-closed (`NotYet`); no CUDA async-pipeline, long-context, sampling, quality, performance or production claim. Tested workspace 1,338/0/144. See [FC-ASYNC-04 evidence](docs/research/FC_ASYNC_04_MOE_RUNTIME_READINESS_AND_FIRST_REAL_INFERENCE_2026-12-23/README.md).
 
@@ -111,12 +113,11 @@ ramforge run MODEL.gguf --ram 8G --prompt "Hello" --backend forgecore
 Use `ramforge run ... --backend forgecore` to select it. The default
 `--backend legacy` path remains available as the comparison/reference
 `InferenceEngine`; ForgeCore failures never fall back to it implicitly. The
-adapter is pinned to verified forgeCORE commit
-`fce6ffce74214aef90be996d4854395aaf85ca02` through a Git dependency in the
+adapter is pinned to forgeCORE commit
+`5e805850d0e1eed7a5d6023e69f474b028791665` through a Git dependency in the
 workspace manifest (no sibling checkout, no local `[patch]` override) and keeps
 direct `forge-sys` and llama.cpp/ggml FFI out of RAMforge. That forgeCORE
-revision exposes `ModelOptions::use_extra_bufts`, generic host-resident tensor placement patterns (`ModelOptions::host_resident_tensor_patterns`), native MoE cache options (`ContextOptions::moe_cache_size`/`moe_cache_cpu_share`), which RAMforge uses to
-disable CPU weight repacking when requested, along with the documented
+revision exposes `ModelOptions::use_extra_bufts`, generic host-resident tensor placement patterns (`ModelOptions::host_resident_tensor_patterns`), native MoE cache options (`ContextOptions::moe_cache_size`/`moe_cache_cpu_share`), atomic populated GPU paged-KV fork, mutation-integrity/mirror-coherence guards, atomic model-level expert group operations and transactional copy/COW destination-byte semantics, which RAMforge consumes along with the documented
 residency, observation, expert-boundary and callback-scoped CUDA dynamic-expert
 APIs. The exact consumed
 interface and upgrade procedure are documented in
@@ -1026,12 +1027,13 @@ A Mistral 7B Q4_K_M GGUF (about 4.37 GB of weights, represented as llama-compati
 ## Build & Test
 
 Cargo resolves `forge-core` from its pinned forgeCORE Git revision
-`fce6ffce74214aef90be996d4854395aaf85ca02` and its lockfile; no sibling
+`5e805850d0e1eed7a5d6023e69f474b028791665` and its lockfile; no sibling
 forgeCORE source checkout is required. The native shared libraries are
 supplied separately through `FORGE_LLAMA_DIR`, pointing at the pinned
 llama.cpp/ggml b13531 tree (`517de4be6d22b2a9d6612a384d8d4520ba519cd5`)
-with forgeCORE's 14-patch / 30-file native series applied (patches 0001–0014;
-manifest SHA-256 `c6a3ac772b6828d941c0095bb9c30700a15397338966987d911af40b3866aa9c`; see forgeCORE `docs/NATIVE.md`).
+with forgeCORE's **16-patch / 30-file** native series applied (patches 0001–0016;
+manifest SHA-256 `68576294bbcb33e2da7085b8c35b5c8440b12112c481d86a3a1c942dce398c01`; see forgeCORE `docs/NATIVE.md`).
+The canonical native tree must be rebuilt/re-verified for the 16-patch series before native/Runtime validation; no rebuild has been performed in the source-only adoption campaign.
 Before CUDA validation run
 `scripts/verify-native-r124.sh --root "$FORGE_LLAMA_DIR"` (optionally
 `--expected-sha256 HEX` for an independently rebuilt artifact) to verify the
