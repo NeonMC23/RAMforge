@@ -10613,8 +10613,8 @@ impl InferenceService {
         }
 
         macro_rules! clear_kv_or_fail {
-            ($context:expr) => {{
-                if let Err(error) = session.try_clear_kv() {
+            ($context:expr, $session:expr) => {{
+                if let Err(error) = $session.try_clear_kv() {
                     self.prefix_cache = None;
                     self.state = ServiceState::Failed;
                     let message = format!("{}: KV clear failed: {error}", $context);
@@ -10838,7 +10838,7 @@ impl InferenceService {
             let lease = match cache.lookup_prefix(&context_key, &prompt_tokens, max_prefix_tokens) {
                 Ok(lease) => lease,
                 Err(error) => {
-                    clear_kv_or_fail!("native KV lookup reset");
+                    clear_kv_or_fail!("native KV lookup reset", session);
                     self.prefix_cache = None;
                     self.state = ServiceState::Ready;
                     report.stop_reason = GenerationStopReason::NativeDecodeError;
@@ -10862,14 +10862,14 @@ impl InferenceService {
                 .map(|lease| lease.prefix_tokens())
                 .unwrap_or(0);
             if cache_prefix_len > reused {
-                clear_kv_or_fail!("native KV restore reset");
+                clear_kv_or_fail!("native KV restore reset", session);
                 let lease = lease.expect("cache prefix length implies a lease");
                 let import_result = session.import_seq_state(0, lease.snapshot());
                 drop(lease);
                 match import_result {
                     Ok(()) => {
                         if let Err(error) = cache.record_restore(true, cache_prefix_len as u64) {
-                            clear_kv_or_fail!("native KV restore accounting reset");
+                            clear_kv_or_fail!("native KV restore accounting reset", session);
                             self.prefix_cache = None;
                             self.state = ServiceState::Ready;
                             report.stop_reason = GenerationStopReason::NativeDecodeError;
@@ -10897,7 +10897,7 @@ impl InferenceService {
                         restored_from_cache = true;
                     }
                     Err(_) => {
-                        clear_kv_or_fail!("native KV failed-restore reset");
+                        clear_kv_or_fail!("native KV failed-restore reset", session);
                         let _ = cache.record_restore(false, 0);
                         reused = 0;
                         self.prefix_cache = None;
@@ -10906,9 +10906,9 @@ impl InferenceService {
             } else {
                 drop(lease);
                 if reused == 0 {
-                    clear_kv_or_fail!("prefix reset before generation");
+                    clear_kv_or_fail!("prefix reset before generation", session);
                 } else if let Err(error) = session.remove_kv_range(0, reused as u32, None) {
-                    clear_kv_or_fail!("prefix trim fallback reset");
+                    clear_kv_or_fail!("prefix trim fallback reset", session);
                     reused = 0;
                     self.prefix_cache = None;
                     report.prefix_trim_fallback = true;
@@ -10918,10 +10918,10 @@ impl InferenceService {
                 }
             }
         } else if reused == 0 {
-            clear_kv_or_fail!("prefix reset before generation");
+            clear_kv_or_fail!("prefix reset before generation", session);
         } else if let Err(error) = session.remove_kv_range(0, reused as u32, None) {
             let attempted_reused = reused;
-            clear_kv_or_fail!("prefix trim fallback reset");
+            clear_kv_or_fail!("prefix trim fallback reset", session);
             reused = 0;
             self.prefix_cache = None;
             report.prefix_trim_fallback = true;
