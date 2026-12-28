@@ -39,7 +39,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::device_budget::{DeviceBudgetError, DeviceBudgetSnapshot, DeviceMemoryBudget};
-use crate::forgecore::{ForgeCoreAdapterError, ForgeCoreSession};
+use crate::forgecore::{ForgeCoreAdapterError, ForgeCoreSession, ProviderSafetyObservation};
 use crate::gpu_runtime::{GpuDeviceSnapshot, R12GpuRuntime};
 
 pub const CUDA_EXTERNAL_EXPERT_SCHEMA_VERSION: u32 = 1;
@@ -83,6 +83,27 @@ pub enum CudaExternalExpertError {
     PendingReleaseTimeout(String),
     #[error("CUDA external expert admission rejected: {0}")]
     Busy(String),
+    #[error("CUDA external expert provider requires context recovery/process restart (quarantine/retained state): {0}")]
+    ProviderQuarantined(String),
+}
+
+fn external_expert_provider_error(
+    session: &ForgeCoreSession,
+    operation: &str,
+    error: ForgeCoreAdapterError,
+) -> CudaExternalExpertError {
+    let safety = session.provider_safety_observation();
+    if safety.requires_recovery()
+        || safety.requires_process_restart()
+        || error.to_string().contains("FailedRetained")
+    {
+        CudaExternalExpertError::ProviderQuarantined(format!(
+            "{operation}: {error}; provider safety requires context recovery/process restart: {}",
+            safety.summary()
+        ))
+    } else {
+        CudaExternalExpertError::ForgeCore(error)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -283,6 +304,8 @@ pub struct CudaExternalExpertSnapshot {
     pub tensor_bindings: Vec<CudaExternalExpertTensorBindingSnapshot>,
     pub budget: DeviceBudgetSnapshot,
     pub native_state: Option<CudaExternalExpertNativeStateSnapshot>,
+    #[serde(default)]
+    pub provider_safety: Option<ProviderSafetyObservation>,
 }
 
 /// Provider/caller-visible state of one RAMforge async expert-upload job.
@@ -2823,7 +2846,14 @@ impl CudaExternalExpertManager {
         }
         let expected = expected_binding_generation.unwrap_or(self.binding_generation);
         let previous = self.tensor_bindings.get(tensor_name).cloned();
-        let outcome = session.gpu_expert_bind_group(tensor_name, &refs, expected)?;
+        let outcome = match session.gpu_expert_bind_group(tensor_name, &refs, expected) {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                let mapped = external_expert_provider_error(session, "gpu_expert_bind_group", error);
+                self.stats.last_error = Some(mapped.to_string());
+                return Err(mapped);
+            }
+        };
         self.binding_generation = outcome.binding_generation;
         for resource in self.resources.values_mut() {
             if resource.tensor_name == tensor_name {
@@ -2874,7 +2904,15 @@ impl CudaExternalExpertManager {
             )));
         };
         let expected = expected_binding_generation.unwrap_or(self.binding_generation);
-        let outcome = session.gpu_expert_unbind_group(tensor_name, &binding.refs, expected)?;
+        let outcome = match session.gpu_expert_unbind_group(tensor_name, &binding.refs, expected) {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                let mapped =
+                    external_expert_provider_error(session, "gpu_expert_unbind_group", error);
+                self.stats.last_error = Some(mapped.to_string());
+                return Err(mapped);
+            }
+        };
         self.binding_generation = outcome.binding_generation;
         self.tensor_bindings.remove(tensor_name);
         for resource in self.resources.values_mut() {
@@ -3431,6 +3469,7 @@ impl CudaExternalExpertManager {
             tensor_bindings,
             budget: self.budget.snapshot()?,
             native_state,
+            provider_safety: session.map(ForgeCoreSession::provider_safety_observation),
         })
     }
 }

@@ -1,15 +1,16 @@
 #!/usr/bin/env sh
 # Verify that a native llama.cpp/ggml tree matches the pinned forgeCORE
-# 14-patch / 30-file build required by RAMforge's forge-core dependency
-# (public forgeCORE revision fce6ffce74214aef90be996d4854395aaf85ca02;
-# forgeCORE 14-patch/30-file manifest SHA-256 c6a3ac772b6828d941c0095bb9c30700a15397338966987d911af40b3866aa9c).
+# 16-patch / 30-file build required by RAMforge's forge-core dependency
+# (public forgeCORE revision 5e805850d0e1eed7a5d6023e69f474b028791665;
+# forgeCORE 16-patch/30-file manifest SHA-256 68576294bbcb33e2da7085b8c35b5c8440b12112c481d86a3a1c942dce398c01).
 # The file name is retained for compatibility with existing evidence scripts.
 #
 # This script intentionally does not modify the native tree. It verifies:
 #   1. the upstream llama.cpp b13531 pin;
 #   2. the applied critical source file hashes and 30-file patch state
-#      (14 patches; patch 0014 adds paged-KV CUDA metadata stream ordering);
-#   3. the CPU build libraries exist;
+#      (16 patches; patch 0015 adds atomic populated paged-KV fork, patch 0016
+#      adds atomic model-level expert group bind/replace/unbind);
+#   3. the CPU build libraries and additive libllama C ABI symbols exist;
 #   4. the CUDA artifact SHA-256 and required R12.2/R12.3/R12.4 proc symbols.
 #
 # Usage:
@@ -17,11 +18,12 @@
 #   FORGE_LLAMA_DIR=/path/to/native-r124-tree scripts/verify-native-r124.sh
 #   scripts/verify-native-r124.sh --root PATH --skip-cuda
 #
-# The reference artifact hash for the pinned 14-patch native build is the
-# canonical production adoption build artifact (filled from the production
-# adoption build). Pass --expected-sha256 HEX when validating an independently
-# rebuilt artifact in a different toolchain environment; record the actual
-# hash in evidence.
+# The default reference CUDA artifact hash was recorded for the validated
+# pre-0015/0016 native build; patches 0015/0016 change llama C++ sources only
+# (no ggml-cuda source), so it is carried forward pending the authorized clean
+# 16-patch rebuild/digest verification. Pass --expected-sha256 HEX when
+# validating an independently rebuilt artifact in a different toolchain
+# environment; record the actual hash in evidence.
 set -eu
 
 ROOT=""
@@ -71,7 +73,9 @@ if [ ! -d "$ROOT/src/.git" ]; then
 fi
 
 EXPECTED_PIN="517de4be6d22b2a9d6612a384d8d4520ba519cd5"
-EXPECTED_PATCH_0014_SHA="66396433e5455f858524860b9ee643887a236533a7a7ca00475bb5bbc9bf7e5d"
+EXPECTED_PATCH_0015_SHA="27ac810b422c37d1708c5ad89d28e77d1478e54f7a92faf79d8be8c3b4521b8e"
+EXPECTED_PATCH_0016_SHA="3afbc3b6cab2111ae037cea6f136201231fa8dbead90ff8be0768deb7588abaa"
+EXPECTED_MANIFEST_SHA="68576294bbcb33e2da7085b8c35b5c8440b12112c481d86a3a1c942dce398c01"
 EXPECTED_CHANGED_FILES="30"
 
 actual_pin="$(git -C "$ROOT/src" rev-parse HEAD)"
@@ -88,10 +92,10 @@ if [ "$untracked" != "0" ]; then
 fi
 modified_count="$(git -C "$ROOT/src" status --porcelain=v1 | awk 'NF{count++} END{print count+0}')"
 if [ "$modified_count" != "$EXPECTED_CHANGED_FILES" ]; then
-    echo "verify-native-r124: expected $EXPECTED_CHANGED_FILES modified files for the 14-patch series, got $modified_count" >&2
+    echo "verify-native-r124: expected $EXPECTED_CHANGED_FILES modified files for the 16-patch series, got $modified_count" >&2
     exit 1
 fi
-echo "patch-series: $modified_count changed files; 14-patch series, patch 0014 checksum $EXPECTED_PATCH_0014_SHA"
+echo "patch-series: $modified_count changed files; 16-patch series; patches 0015/0016 checksums $EXPECTED_PATCH_0015_SHA / $EXPECTED_PATCH_0016_SHA; manifest SHA-256 $EXPECTED_MANIFEST_SHA"
 
 check_sha() {
     relative="$1"
@@ -107,9 +111,14 @@ check_sha() {
 
 check_sha "ggml/include/ggml-cuda.h" "1b6ba110a89def673e2f7053d5828e012ee544e49048116b079debb725392301"
 check_sha "ggml/src/ggml-cuda/ggml-cuda.cu" "364cb4f63945a7dbbd745fed4b6ba46510f7d1565ff893f60f3ab38c82778e82"
-check_sha "include/llama.h" "5b72a91c382b93ebc655abe642415517add79385fdd74e9dd8f8c30617fcc714"
-check_sha "src/llama-context.cpp" "210707682e389e55701f4dc933f143e606a4b898b3807e0662c51dc03c020a79"
-check_sha "src/llama-kv-cache.cpp" "c5b31f0cd049fa8839323c87c3868f0761f8867d8a3dcdcee0de8d841ba11426"
+check_sha "include/llama.h" "8056ea7c256c4ffb3a4e134064b4cec1cd2486e1740f1a9a386133549140651f"
+check_sha "src/llama-context.cpp" "30185c017ec9a49d0fa094a17b12dd5cb00c35f760cf5f7c16912f6843f4f30e"
+check_sha "src/llama-context.h" "f1cc7cea0649d705bc8ade1a42e9532516f617e85fa6bdc9e98f0111e9fa2103"
+check_sha "src/llama-kv-cache.cpp" "8a2efa0d90268ee1ad7f7b926ff4ed7cee2be35a21e4c3c66e10a2244c9a8ebd"
+check_sha "src/llama-kv-cache.h" "4af784719a0b48bedc12c948a9c5cc144f5ef631ef0a7e3bc39c9febb1204408"
+check_sha "src/llama-memory.h" "e5905fbfa5bb84808bd9cc6a5217c5ad6f386e98601c72cf1be9ec641a7946d1"
+check_sha "src/llama-model.cpp" "9af2d0dbbaf6841e415a443eb5628e169d76ece6a6ffe1a6ded2bec9887e35f1"
+check_sha "src/llama-model.h" "b813e376d90ccdf0f84da6c684541c5a40c24ffc0593ce159703c549533fa692"
 
 for lib in "$ROOT/build/bin/libllama.so.1.2.0" "$ROOT/build/bin/libggml.so.1.3.0" "$ROOT/build/bin/libggml-base.so.1.3.0" "$ROOT/build/bin/libggml-cpu.so.1.3.0"; do
     if [ ! -f "$lib" ]; then
@@ -118,6 +127,18 @@ for lib in "$ROOT/build/bin/libllama.so.1.2.0" "$ROOT/build/bin/libggml.so.1.3.0
     fi
 done
 echo "cpu-libraries: present"
+
+LLAMA_LIB="$ROOT/build/bin/libllama.so.1.2.0"
+llama_symbols="llama_context_paged_kv_fork_sequence
+llama_context_stream_bind_expert_group
+llama_context_stream_unbind_expert_group"
+for symbol in $llama_symbols; do
+    if ! nm -D "$LLAMA_LIB" | grep -q "[[:space:]]T[[:space:]]$symbol$"; then
+        echo "verify-native-r124: required additive libllama symbol missing: $symbol" >&2
+        exit 1
+    fi
+done
+echo "llama-symbols: verified $(printf '%s\n' $llama_symbols | wc -l | tr -d ' ') additive 0015/0016 symbols"
 
 if [ "$SKIP_CUDA" = "1" ]; then
     echo "verify-native-r124: CPU-only verification complete"
@@ -150,4 +171,4 @@ for symbol in $symbols; do
     fi
 done
 echo "cuda-procs: verified $(printf '%s\n' $symbols | wc -l | tr -d ' ') required symbols"
-echo "verify-native-r124: pinned 14-patch native artifact and patch state verified"
+echo "verify-native-r124: pinned 16-patch native artifact and patch state verified"

@@ -39,7 +39,9 @@ use crate::expert_cache::{
     expert_model_id, DemandProvenance, ExpertCacheCloseReport, ExpertCacheConfig, ExpertCacheError,
     ExpertCacheManager, ExpertDemand, ExpertWindowReport, ExpertWindowToken,
 };
-use crate::forgecore::{ForgeCoreAdapterError, ForgeCoreModel, ForgeCoreSession};
+use crate::forgecore::{
+    ForgeCoreAdapterError, ForgeCoreModel, ForgeCoreSession, ProviderSafetyObservation,
+};
 use crate::gpu_execution::{
     AdaptiveResidencyPolicy, GPU_EXECUTION_ADAPTIVE_HARD_MAX_PENDING_EXPERT_TRANSFERS,
 };
@@ -447,6 +449,8 @@ pub struct CudaDynamicExpertEvidenceSnapshot {
     pub native_live_resources: Option<u32>,
     pub native_bound_resources: Option<u32>,
     pub context_fallback: Option<CudaExpertFallbackObservationSnapshot>,
+    #[serde(default)]
+    pub provider_safety: Option<ProviderSafetyObservation>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -830,24 +834,10 @@ impl CudaDynamicExpertHandler {
             return Ok(());
         }
         if resource.bound {
-            let outcome = execution
-                .unbind_expert_buffer(
-                    resource.resource_id,
-                    resource.resource_generation,
-                    self.binding_generation,
-                )
-                .map_err(|error| {
-                    format!(
-                        "unbind callback expert resource {} ({} expert {}): {error}",
-                        resource.resource_id, resource.tensor_name, resource.expert
-                    )
-                })?;
-            self.binding_generation = outcome.binding_generation;
-            resource.bound = false;
-            resource.binding_generation = outcome.binding_generation;
-            if let Ok(mut state) = lock_shared(&self.shared) {
-                state.stats.unbind_operations = state.stats.unbind_operations.saturating_add(1);
-            }
+            return Err(format!(
+                "callback expert resource {} ({} expert {}) is still bound; refusing per-resource unbind/release because expert tensor groups are only mutated through the provider atomic unbind_expert_group transaction",
+                resource.resource_id, resource.tensor_name, resource.expert
+            ));
         }
         let (outcome, completion) = execution
             .release_expert_buffer_with_completion(
@@ -924,8 +914,65 @@ impl CudaDynamicExpertHandler {
         resources: &mut [ActiveCudaResource],
     ) -> Vec<String> {
         let mut errors = Vec::new();
+        // Unbind each tensor's complete bound group with one provider atomic
+        // group transaction (NATIVE_EXPERT_GROUP_ATOMICITY_CONTRACT_VERSION = 1)
+        // before releasing individual unbound resources. Never reconstruct
+        // group atomicity with per-resource unbind_expert_buffer calls.
+        let mut bound_groups: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+        for (index, resource) in resources.iter().enumerate() {
+            if !resource.released && resource.registered && resource.bound {
+                bound_groups
+                    .entry(resource.tensor_name.clone())
+                    .or_default()
+                    .push(index);
+            }
+        }
+        for (tensor_name, indices) in bound_groups.into_iter().rev() {
+            let refs: Vec<NativeStreamingResourceRef> = indices
+                .iter()
+                .map(|index| {
+                    let resource = &resources[*index];
+                    NativeStreamingResourceRef::new(
+                        resource.resource_id,
+                        resource.resource_generation,
+                    )
+                })
+                .collect();
+            match execution.unbind_expert_group(
+                &tensor_name,
+                &refs,
+                self.binding_generation,
+            ) {
+                Ok(outcome) => {
+                    self.binding_generation = outcome.binding_generation;
+                    for index in &indices {
+                        let resource = &mut resources[*index];
+                        resource.bound = false;
+                        resource.binding_generation = outcome.binding_generation;
+                    }
+                    if let Ok(mut state) = lock_shared(&self.shared) {
+                        state.stats.unbind_operations =
+                            state.stats.unbind_operations.saturating_add(1);
+                    }
+                }
+                Err(error) => {
+                    errors.push(format!(
+                        "unbind callback expert group {} ({} resource(s)): {error}",
+                        tensor_name,
+                        refs.len()
+                    ));
+                }
+            }
+        }
         for resource in resources.iter_mut().rev() {
             if resource.released {
+                continue;
+            }
+            if resource.registered && resource.bound {
+                errors.push(format!(
+                    "callback expert resource {} ({} expert {}) retained after failed atomic group unbind",
+                    resource.resource_id, resource.tensor_name, resource.expert
+                ));
                 continue;
             }
             if let Err(error) = self.release_active_resource(execution, resource) {
@@ -3424,6 +3471,7 @@ impl CudaDynamicExpertBridge {
                     .count() as u32,
             ),
             context_fallback: fallback,
+            provider_safety: Some(session.provider_safety_observation()),
         })
     }
 

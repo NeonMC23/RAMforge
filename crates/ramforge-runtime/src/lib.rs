@@ -358,12 +358,16 @@ pub use crate::cuda_paged_kv::{
     CudaPagedKvCopyReport, CudaPagedKvCowCapability, CudaPagedKvCowReport, CudaPagedKvError,
     CudaPagedKvEvictionPolicy, CudaPagedKvEvictionReport, CudaPagedKvEvictionSkip,
     CudaPagedKvLayoutSnapshot, CudaPagedKvLogicalBlockBinding, CudaPagedKvManager,
-    CudaPagedKvNativeStateSnapshot, CudaPagedKvPendingReleaseReport, CudaPagedKvPoolCounters,
-    CudaPagedKvPoolCounts, CudaPagedKvReleaseCompletionSnapshot,
+    CudaPagedKvMirrorIntegritySnapshot, CudaPagedKvMutationIntegritySnapshot,
+    CudaPagedKvNativeStateSnapshot, CudaPagedKvOperationSafety, CudaPagedKvPendingReleaseReport,
+    CudaPagedKvPoolCounters, CudaPagedKvPoolCounts, CudaPagedKvReleaseCompletionSnapshot,
     CudaPagedKvSequenceReleaseReport, CudaPagedKvSequenceSnapshot, CudaPagedKvSnapshot,
     LogitProbeReport, LogitProbeStep, NativeStreamingObservationSnapshot,
     NativeStreamingStateSnapshot, CUDA_PAGED_KV_CONTRACT_VERSION,
-    CUDA_PAGED_KV_DIAGNOSTIC_SCHEMA_VERSION, CUDA_PAGED_KV_SCHEMA_VERSION,
+    CUDA_PAGED_KV_DIAGNOSTIC_SCHEMA_VERSION, CUDA_PAGED_KV_PROVIDER_BYTE_TRANSACTION_CONTRACT_VERSION,
+    CUDA_PAGED_KV_PROVIDER_EXPERT_GROUP_ATOMICITY_CONTRACT_VERSION,
+    CUDA_PAGED_KV_PROVIDER_FORK_CONTRACT_VERSION,
+    CUDA_PAGED_KV_PROVIDER_MUTATION_INTEGRITY_CONTRACT_VERSION, CUDA_PAGED_KV_SCHEMA_VERSION,
     CUDA_PAGED_KV_SUPPORTED_ARCHITECTURES,
 };
 pub use crate::cuda_paged_kv_bench::{
@@ -416,8 +420,10 @@ pub use crate::gpu_runtime::{
     discover_r12_gpu, loaded_cuda_library_paths, GpuAdapterError, GpuDeviceCapabilitiesSnapshot,
     GpuDeviceSnapshot, GpuMemorySnapshot, GpuRuntimeStatsSnapshot, R12CapabilityState,
     R12GpuDiscoveryReport, R12GpuRuntime, R12GpuRuntimeReport, R12PagedKvProbeResult,
-    R12_4_NATIVE_UPSTREAM_PIN, R12_4_REFERENCE_CUDA_ARTIFACT_SHA256,
-    R12_GPU_ADAPTER_SCHEMA_VERSION, R12_NATIVE_REQUIRED_PROCS,
+    R12_4_FORGECORE_REV, R12_4_NATIVE_SERIES_CHANGED_FILES, R12_4_NATIVE_SERIES_MANIFEST_SHA256,
+    R12_4_NATIVE_SERIES_PATCHES, R12_4_NATIVE_UPSTREAM_PIN,
+    R12_4_REFERENCE_CUDA_ARTIFACT_SHA256, R12_GPU_ADAPTER_SCHEMA_VERSION,
+    R12_NATIVE_REQUIRED_PROCS,
 };
 pub use crate::weight_streaming::{
     resolve_weight_unit, weight_tier_boundaries, ResidentWeightSegment, ResidentWeightUnit,
@@ -439,8 +445,12 @@ pub use forge_core::{
     ExpertRoutingSummary, ExpertSlice, ExpertSliceId, ExpertTensorInfo, ExpertTensorKind,
     ExpertWindowOutcome, ModelExpertInfo, NodeDispatchBackend, NodeDispatchEvent,
     NodeDispatchOptions, NodeDispatchSource, NodeDispatchSummary, NodeSamplingStrategy,
-    PageReleaseResult, PageSample, PageSampleStatus, SeqState, State, TensorMappingInfo,
-    MAX_NODE_DISPATCH_EVENTS,
+    GpuOperationObservation, GpuOperationSafetyState, GpuPagedKvMirrorCoherence,
+    GpuPagedKvMirrorIntegrityObservation, MemoryMutationIntegrityObservation,
+    MemoryMutationPolicy, PageReleaseResult, PageSample, PageSampleStatus, SeqState, State,
+    TensorMappingInfo, CUDA_PAGED_KV_BYTE_TRANSACTION_CONTRACT_VERSION,
+    CUDA_PAGED_KV_POPULATED_FORK_CONTRACT_VERSION, NATIVE_EXPERT_GROUP_ATOMICITY_CONTRACT_VERSION,
+    PAGED_KV_MUTATION_INTEGRITY_CONTRACT_VERSION, MAX_NODE_DISPATCH_EVENTS,
 };
 pub use cooperative::{
     assess_cooperative, ActivityVerdict, CooperativeEvidence, COOPERATIVE_EVIDENCE_SCHEMA_VERSION,

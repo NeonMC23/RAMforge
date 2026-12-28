@@ -7,7 +7,7 @@
 
 use std::path::PathBuf;
 
-const EXPECTED_FORGECORE_REV: &str = "fce6ffce74214aef90be996d4854395aaf85ca02";
+const EXPECTED_FORGECORE_REV: &str = "5e805850d0e1eed7a5d6023e69f474b028791665";
 const FORGECORE_GIT_URL: &str = "https://github.com/NeonMC23/forgeCORE.git";
 
 fn workspace_root() -> PathBuf {
@@ -71,6 +71,27 @@ fn workspace_pins_full_forgecore_git_revision_without_local_patch() {
     assert!(
         !lock.contains("../forgeCORE"),
         "lockfile must not reference a local forgeCORE path"
+    );
+}
+
+#[test]
+fn pinned_forgecore_exposes_paged_kv_transaction_contracts() {
+    assert_eq!(
+        forge_core::CUDA_PAGED_KV_POPULATED_FORK_CONTRACT_VERSION,
+        1
+    );
+    assert_eq!(forge_core::PAGED_KV_MUTATION_INTEGRITY_CONTRACT_VERSION, 1);
+    assert_eq!(
+        forge_core::NATIVE_EXPERT_GROUP_ATOMICITY_CONTRACT_VERSION,
+        1
+    );
+    assert_eq!(
+        forge_core::CUDA_PAGED_KV_BYTE_TRANSACTION_CONTRACT_VERSION,
+        1
+    );
+    assert_ne!(
+        forge_core::GpuOperationSafetyState::FailedRolledBack,
+        forge_core::GpuOperationSafetyState::FailedRetained
     );
 }
 

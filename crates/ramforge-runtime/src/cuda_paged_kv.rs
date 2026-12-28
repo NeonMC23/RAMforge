@@ -25,23 +25,24 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use forge_core::{
-    GpuBuffer, GpuDeviceId, GpuError, GpuMemoryAccess, GpuPagedKvBlockDescriptor,
-    GpuPagedKvBlockObservation, GpuPagedKvCopyObservation, GpuPagedKvCopyState,
-    GpuPagedKvCowDestination, GpuPagedKvLayout, GpuPagedKvLayoutDerived,
-    GpuPagedKvSequenceObservation, GpuPagedKvState, GpuRuntime, GpuRuntimeStats, GpuStreamKind,
-    GpuTransferDirection, GpuTransferRequest, NativeStreamingLease,
-    CUDA_PAGED_KV_OWNERSHIP_CONTRACT_VERSION,
-    NativeStreamingObservation, NativeStreamingOperationLease,
-    NativeStreamingReleaseCompletion, NativeStreamingReleaseObservation,
-    NativeStreamingReleaseOutcome, NativeStreamingReleaseState, NativeStreamingResourceRef,
-    NativeStreamingState,
+    GpuBuffer, GpuDeviceId, GpuError, GpuMemoryAccess, GpuOperationObservation,
+    GpuOperationSafetyState, GpuPagedKvBlockDescriptor, GpuPagedKvBlockObservation,
+    GpuPagedKvCopyObservation, GpuPagedKvCopyState, GpuPagedKvCowDestination, GpuPagedKvLayout,
+    GpuPagedKvLayoutDerived, GpuPagedKvMirrorIntegrityObservation, GpuPagedKvSequenceObservation,
+    GpuPagedKvState, GpuRuntime, GpuRuntimeStats, GpuStreamKind, GpuTransferDirection,
+    GpuTransferRequest, MemoryMutationIntegrityObservation, NativeStreamingLease,
+    NativeStreamingObservation, NativeStreamingOperationLease, NativeStreamingReleaseCompletion,
+    NativeStreamingReleaseObservation, NativeStreamingReleaseOutcome, NativeStreamingReleaseState,
+    NativeStreamingResourceRef, NativeStreamingState,
+    CUDA_PAGED_KV_BYTE_TRANSACTION_CONTRACT_VERSION, CUDA_PAGED_KV_OWNERSHIP_CONTRACT_VERSION,
+    PAGED_KV_MUTATION_INTEGRITY_CONTRACT_VERSION,
 };
 
 use ramforge_core::MetadataValue;
 
 use crate::context_config::KvCacheType;
 use crate::device_budget::{DeviceBudgetError, DeviceBudgetSnapshot, DeviceMemoryBudget};
-use crate::forgecore::{ForgeCoreModelMetadata, ForgeCoreSession};
+use crate::forgecore::{ForgeCoreAdapterError, ForgeCoreModelMetadata, ForgeCoreSession, ProviderSafetyObservation};
 use crate::gpu_runtime::{
     GpuAdapterError, GpuDeviceSnapshot, R12GpuRuntime, R12GpuRuntimeReport, R12PagedKvProbeResult,
 };
@@ -51,6 +52,18 @@ pub const CUDA_PAGED_KV_SCHEMA_VERSION: u32 = 1;
 pub const CUDA_PAGED_KV_CONTRACT_VERSION: u32 = 1;
 pub const CUDA_PAGED_KV_DIAGNOSTIC_SCHEMA_VERSION: u32 = 1;
 pub const CUDA_PAGED_KV_SUPPORTED_ARCHITECTURES: [&str; 3] = ["llama", "qwen2", "qwen2moe"];
+
+/// Provider-owned paged-KV guarantees consumed by RAMforge at the current pin:
+/// populated sequence fork, mutation-integrity/mirror coherence, atomic expert
+/// group operations and transactional copy/COW destination bytes.
+pub const CUDA_PAGED_KV_PROVIDER_FORK_CONTRACT_VERSION: u32 =
+    forge_core::CUDA_PAGED_KV_POPULATED_FORK_CONTRACT_VERSION;
+pub const CUDA_PAGED_KV_PROVIDER_MUTATION_INTEGRITY_CONTRACT_VERSION: u32 =
+    PAGED_KV_MUTATION_INTEGRITY_CONTRACT_VERSION;
+pub const CUDA_PAGED_KV_PROVIDER_BYTE_TRANSACTION_CONTRACT_VERSION: u32 =
+    CUDA_PAGED_KV_BYTE_TRANSACTION_CONTRACT_VERSION;
+pub const CUDA_PAGED_KV_PROVIDER_EXPERT_GROUP_ATOMICITY_CONTRACT_VERSION: u32 =
+    forge_core::NATIVE_EXPERT_GROUP_ATOMICITY_CONTRACT_VERSION;
 
 /// Structured, bounded classification for CUDA paged-KV model/config
 /// compatibility. It classifies failures without exposing raw native internals;
@@ -171,6 +184,10 @@ pub enum CudaPagedKvError {
     Shutdown,
     #[error("CUDA paged-KV internal error: {0}")]
     Internal(String),
+    #[error("CUDA paged-KV operation failed and provider destination bytes were rolled back (FailedRolledBack): {0}")]
+    FailedRolledBack(String),
+    #[error("CUDA paged-KV operation failed with retained provider resources requiring process restart (FailedRetained/ProcessRestart): {0}")]
+    FailedRetained(String),
 }
 
 impl From<DeviceBudgetError> for CudaPagedKvError {
@@ -583,6 +600,206 @@ pub struct CudaPagedKvPendingReleaseReport {
     pub completions: Vec<CudaPagedKvReleaseCompletionSnapshot>,
 }
 
+/// RAMforge translation of forgeCORE's operation-safety outcome for paged-KV
+/// copy/COW transactions. `failed_rolled_back` is the successful byte-restore
+/// outcome (`FailedRolledBack`, no quarantine/retention); `failed_retained`
+/// means provider resources/process quarantine remain (`FailedRetained` +
+/// `ProcessRestart`), and RAMforge must not free or reuse affected resources.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CudaPagedKvOperationSafety {
+    pub provider_state: String,
+    pub failed_rolled_back: bool,
+    pub failed_retained: bool,
+    pub recovery: String,
+    pub process_restart_required: bool,
+    pub failure: Option<String>,
+    pub affected_resources: u32,
+    pub retained_operation_leases: u32,
+    pub retained_read_leases: u32,
+    pub retained_write_leases: u32,
+    pub retained_tensors: u32,
+    pub retained_transfer_operations: u32,
+    #[serde(default)]
+    pub context_health: Option<String>,
+    #[serde(default)]
+    pub context_recovery: Option<String>,
+}
+
+impl CudaPagedKvOperationSafety {
+    pub fn requires_recovery(&self) -> bool {
+        self.failed_retained || self.process_restart_required || self.recovery == "process_restart"
+    }
+}
+
+fn provider_operation_state_label(state: GpuOperationSafetyState) -> &'static str {
+    match state {
+        GpuOperationSafetyState::InFlight => "in_flight",
+        GpuOperationSafetyState::Completed => "completed",
+        GpuOperationSafetyState::FailedRetained => "failed_retained",
+        GpuOperationSafetyState::FailedRolledBack => "failed_rolled_back",
+        _ => "unknown",
+    }
+}
+
+fn provider_recovery_label(recovery: forge_core::GpuRecoveryRequirement) -> &'static str {
+    match recovery {
+        forge_core::GpuRecoveryRequirement::None => "none",
+        forge_core::GpuRecoveryRequirement::ProcessRestart => "process_restart",
+        _ => "unknown",
+    }
+}
+
+fn operation_safety_from_provider(
+    observation: &GpuOperationObservation,
+    provider: &ProviderSafetyObservation,
+) -> CudaPagedKvOperationSafety {
+    let state = observation.state;
+    let failed_retained = state == GpuOperationSafetyState::FailedRetained;
+    let provider_requires_recovery = provider.requires_recovery();
+    let process_restart_required = failed_retained
+        || matches!(
+            observation.recovery,
+            forge_core::GpuRecoveryRequirement::ProcessRestart
+        )
+        || provider_requires_recovery
+        || provider.requires_process_restart();
+    CudaPagedKvOperationSafety {
+        provider_state: provider_operation_state_label(state).to_string(),
+        failed_rolled_back: state == GpuOperationSafetyState::FailedRolledBack
+            && !process_restart_required,
+        failed_retained: failed_retained || provider_requires_recovery,
+        recovery: if process_restart_required {
+            "process_restart".to_string()
+        } else {
+            provider_recovery_label(observation.recovery).to_string()
+        },
+        process_restart_required,
+        failure: observation
+            .failure
+            .as_ref()
+            .map(|failure| failure.message.clone()),
+        affected_resources: observation.affected_resources,
+        retained_operation_leases: observation.retained_operation_leases,
+        retained_read_leases: observation.retained_read_leases,
+        retained_write_leases: observation.retained_write_leases,
+        retained_tensors: observation.retained_tensors,
+        retained_transfer_operations: observation.retained_transfer_operations,
+        context_health: provider.context_health.clone(),
+        context_recovery: provider.context_recovery.clone(),
+    }
+}
+
+fn operation_safety_from_provider_snapshot(
+    state_label: &str,
+    failure: Option<String>,
+    provider: &ProviderSafetyObservation,
+) -> CudaPagedKvOperationSafety {
+    let provider_requires_recovery = provider.requires_recovery();
+    let failed_retained = state_label == "failed_retained" || provider_requires_recovery;
+    let process_restart_required =
+        failed_retained || provider.requires_process_restart();
+    CudaPagedKvOperationSafety {
+        provider_state: state_label.to_string(),
+        failed_rolled_back: state_label == "failed_rolled_back" && !process_restart_required,
+        failed_retained,
+        recovery: if process_restart_required {
+            "process_restart".to_string()
+        } else if state_label == "failed_rolled_back" {
+            "none".to_string()
+        } else {
+            "none".to_string()
+        },
+        process_restart_required,
+        failure,
+        affected_resources: 0,
+        retained_operation_leases: 0,
+        retained_read_leases: 0,
+        retained_write_leases: 0,
+        retained_tensors: 0,
+        retained_transfer_operations: 0,
+        context_health: provider.context_health.clone(),
+        context_recovery: provider.context_recovery.clone(),
+    }
+}
+
+fn completed_operation_safety(session: &ForgeCoreSession) -> CudaPagedKvOperationSafety {
+    operation_safety_from_provider_snapshot(
+        "completed",
+        None,
+        &session.provider_safety_observation(),
+    )
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CudaPagedKvMirrorIntegritySnapshot {
+    pub contract_version: u32,
+    pub coherence: String,
+    pub native_registered_blocks: u32,
+    pub mirrored_registered_blocks: u32,
+    pub native_active_sequences: u32,
+    pub mirrored_sequences: u32,
+    pub checked_sequences: u32,
+    pub native_committed_tokens: u64,
+    pub mirrored_committed_tokens: u64,
+    pub committed_lag_sequences: u32,
+    pub native_block_references: u64,
+    pub mirrored_block_references: u64,
+    pub detail: Option<String>,
+}
+
+impl From<GpuPagedKvMirrorIntegrityObservation> for CudaPagedKvMirrorIntegritySnapshot {
+    fn from(value: GpuPagedKvMirrorIntegrityObservation) -> Self {
+        let coherence = match value.coherence {
+            forge_core::GpuPagedKvMirrorCoherence::Coherent => "coherent",
+            forge_core::GpuPagedKvMirrorCoherence::Inconsistent => "inconsistent",
+            _ => "unknown",
+        };
+        Self {
+            contract_version: value.contract_version,
+            coherence: coherence.to_string(),
+            native_registered_blocks: value.native_registered_blocks,
+            mirrored_registered_blocks: value.mirrored_registered_blocks,
+            native_active_sequences: value.native_active_sequences,
+            mirrored_sequences: value.mirrored_sequences,
+            checked_sequences: value.checked_sequences,
+            native_committed_tokens: value.native_committed_tokens,
+            mirrored_committed_tokens: value.mirrored_committed_tokens,
+            committed_lag_sequences: value.committed_lag_sequences,
+            native_block_references: value.native_block_references,
+            mirrored_block_references: value.mirrored_block_references,
+            detail: value.detail,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CudaPagedKvMutationIntegritySnapshot {
+    pub contract_version: u32,
+    pub policy: String,
+    pub direct_mutations_allowed: bool,
+    pub provider_owned_mutations_required: bool,
+    pub paged_kv_session_active: bool,
+    pub rejected_generic_mutation_attempts: u64,
+}
+
+impl From<MemoryMutationIntegrityObservation> for CudaPagedKvMutationIntegritySnapshot {
+    fn from(value: MemoryMutationIntegrityObservation) -> Self {
+        let policy = match value.policy {
+            forge_core::MemoryMutationPolicy::Native => "native",
+            forge_core::MemoryMutationPolicy::ProviderOwnedPagedKv => "provider_owned_paged_kv",
+            _ => "unknown",
+        };
+        Self {
+            contract_version: value.contract_version,
+            policy: policy.to_string(),
+            direct_mutations_allowed: value.direct_mutations_allowed,
+            provider_owned_mutations_required: value.provider_owned_mutations_required,
+            paged_kv_session_active: value.paged_kv_session_active,
+            rejected_generic_mutation_attempts: value.rejected_generic_mutation_attempts,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CudaPagedKvCopyReport {
     pub schema_version: u32,
@@ -601,6 +818,8 @@ pub struct CudaPagedKvCopyReport {
     pub v_direction: String,
     pub host_staging_bytes: u64,
     pub completed: bool,
+    #[serde(default)]
+    pub operation_safety: CudaPagedKvOperationSafety,
 }
 
 fn transfer_direction_label(direction: GpuTransferDirection) -> String {
@@ -664,6 +883,8 @@ pub struct CudaPagedKvCowReport {
     pub copied_blocks: Vec<CudaPagedKvCopyObservationSnapshot>,
     pub bytes_copied: u64,
     pub host_staging_bytes: u64,
+    #[serde(default)]
+    pub operation_safety: CudaPagedKvOperationSafety,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -969,6 +1190,10 @@ pub struct CudaPagedKvSnapshot {
     pub clean: bool,
     #[serde(default)]
     pub consistency: Option<CudaPagedKvConsistencyCheck>,
+    #[serde(default)]
+    pub provider_mirror_integrity: Option<CudaPagedKvMirrorIntegritySnapshot>,
+    #[serde(default)]
+    pub provider_mutation_integrity: Option<CudaPagedKvMutationIntegritySnapshot>,
     pub cpu_baseline_spread_policy: String,
 }
 
@@ -2322,9 +2547,23 @@ impl CudaPagedKvManager {
         let resource_id = block.resource_id;
         let resource_generation = block.resource_generation;
         let reservation_id = block.reservation_id;
-        let (outcome, completion) = session
-            .gpu_paged_kv_release_block_with_completion(resource_id, resource_generation)
-            .map_err(|error| map_forge_gpu_error(&format!("release block {block_id}"), error))?;
+        let release_result = session
+            .gpu_paged_kv_release_block_with_completion(resource_id, resource_generation);
+        let (outcome, completion) = match release_result {
+            Ok(result) => result,
+            Err(error) => {
+                let mapped =
+                    map_forge_gpu_error(&format!("release block {block_id}"), error);
+                let safety = session.provider_safety_observation();
+                if safety.requires_recovery() || safety.requires_process_restart() {
+                    return Err(CudaPagedKvError::FailedRetained(format!(
+                        "{mapped}; provider safety requires process restart: {}",
+                        safety.summary()
+                    )));
+                }
+                return Err(mapped);
+            }
+        };
         let observation = completion.query();
         let completion_destroyed =
             matches!(observation.state, NativeStreamingReleaseState::Destroyed);
@@ -2673,9 +2912,20 @@ impl CudaPagedKvManager {
         })?;
         self.validate_sequence_owned(&record, sequence)?;
         session.synchronize();
-        session
-            .gpu_paged_kv_unbind_sequence(sequence, record.generation)
-            .map_err(|error| map_forge_gpu_error(&format!("unbind sequence {sequence}"), error))?;
+        if let Err(error) =
+            session.gpu_paged_kv_unbind_sequence(sequence, record.generation)
+        {
+            let mapped =
+                map_forge_gpu_error(&format!("unbind sequence {sequence}"), error);
+            let safety = session.provider_safety_observation();
+            if safety.requires_recovery() || safety.requires_process_restart() {
+                return Err(CudaPagedKvError::FailedRetained(format!(
+                    "{mapped}; provider safety requires process restart: {}",
+                    safety.summary()
+                )));
+            }
+            return Err(mapped);
+        }
         self.sequences.remove(&sequence);
         let tick = self.next_tick();
         let mut release_ids = Vec::new();
@@ -3598,6 +3848,14 @@ impl CudaPagedKvManager {
             && budget.used_bytes == 0
             && native_clean
             && consistency.as_ref().is_none_or(|check| check.ok);
+        let provider_mirror_integrity = session.and_then(|session| {
+            session
+                .gpu_paged_kv_mirror_integrity()
+                .ok()
+                .map(CudaPagedKvMirrorIntegritySnapshot::from)
+        });
+        let provider_mutation_integrity = session
+            .map(|session| session.memory_mutation_integrity().into());
         Ok(CudaPagedKvSnapshot {
             schema_version: CUDA_PAGED_KV_SCHEMA_VERSION,
             contract_version: CUDA_PAGED_KV_CONTRACT_VERSION,
@@ -3614,6 +3872,8 @@ impl CudaPagedKvManager {
             pending_release_bytes,
             clean,
             consistency,
+            provider_mirror_integrity,
+            provider_mutation_integrity,
             cpu_baseline_spread_policy:
                 "Qwen2.5-1.5B Q4_0 behavioral comparison only; strict logit parity is not claimed"
                     .to_string(),
@@ -3655,109 +3915,57 @@ impl CudaPagedKvManager {
             .map_err(|error| CudaPagedKvError::Native(format!("query paged-KV sequences: {error}")))
     }
 
-    /// Rebind the unchanged sequence table with the manager's current
-    /// committed-token count so forgeCORE's internal paged-KV store mirror and
-    /// native table are synchronized before fork/COW operations. This is a
-    /// metadata rebind with a new sequence generation; it does not copy KV
-    /// payload bytes or allocate blocks.
-    fn sync_native_sequence_state(
+    /// Read-only provider native/mirror coherence observation for the active
+    /// model-level CUDA paged-KV session.
+    pub fn mirror_integrity(
+        &self,
+        session: &ForgeCoreSession,
+    ) -> Result<GpuPagedKvMirrorIntegrityObservation, CudaPagedKvError> {
+        session
+            .gpu_paged_kv_mirror_integrity()
+            .map_err(|error| map_forge_gpu_error("query paged-KV mirror integrity", error))
+    }
+
+    /// Explicit provider mirror committed-token synchronization. Fork/COW
+    /// provider operations reconcile committed-token lag internally; callers
+    /// should use this only when an explicit mirror sync observation is
+    /// required. Manager committed-token bookkeeping is updated from the
+    /// authoritative native observations returned after the provider sync.
+    pub fn sync_provider_mirror(
         &mut self,
         session: &mut ForgeCoreSession,
-        sequence: u32,
-    ) -> Result<(), CudaPagedKvError> {
-        let record = self.sequences.get(&sequence).cloned().ok_or_else(|| {
-            CudaPagedKvError::InvalidSequence(format!("sequence {sequence} is not bound"))
-        })?;
-        self.validate_sequence_owned(&record, sequence)?;
-        let next_generation = record
-            .generation
-            .checked_add(1)
-            .ok_or_else(|| CudaPagedKvError::Internal("sequence generation overflow".to_string()))?;
-        let block_ids = record.block_ids();
+    ) -> Result<GpuPagedKvMirrorIntegrityObservation, CudaPagedKvError> {
         let observation = session
-            .gpu_paged_kv_bind_sequence(
-                sequence,
-                next_generation,
-                record.generation,
-                &block_ids,
-                record.committed_tokens,
-            )
-            .map_err(|error| map_forge_gpu_error("sync sequence native state", error))?;
-        if observation.block_ids != block_ids
-            || observation.committed_tokens != record.committed_tokens
-        {
-            return Err(CudaPagedKvError::Native(format!(
-                "native sequence {sequence} rebind returned unexpected table/committed tokens"
-            )));
+            .gpu_paged_kv_sync_mirror()
+            .map_err(|error| map_forge_gpu_error("sync paged-KV mirror", error))?;
+        let native_sequences = session
+            .gpu_paged_kv_sequences()
+            .map_err(|error| map_forge_gpu_error("observe synced paged-KV sequences", error))?;
+        for native in native_sequences {
+            if let Some(record) = self.sequences.get_mut(&native.sequence) {
+                if record.generation == native.generation
+                    && record.block_ids() == native.block_ids
+                    && native.committed_tokens <= record.capacity_tokens
+                {
+                    record.committed_tokens = native.committed_tokens;
+                }
+            }
         }
-        let updated = self.sequences.get_mut(&sequence).ok_or_else(|| {
-            CudaPagedKvError::Internal("sequence disappeared during native sync".to_string())
-        })?;
-        updated.generation = observation.generation.max(next_generation);
-        updated.capacity_tokens = updated.capacity_tokens.max(observation.capacity_tokens);
-        Ok(())
+        Ok(observation)
     }
 
-    /// Remove a provisional destination sequence table and its copied native
-    /// KV cell metadata after a failed fork. Used only for the placeholder
-    /// table created by RAMforge before `gpu_paged_kv_fork_sequence`.
-    fn rollback_placeholder_sequence(
-        session: &mut ForgeCoreSession,
-        destination_sequence: u32,
-        placeholder_generation: u64,
-    ) -> Vec<String> {
-        let mut errors = Vec::new();
-        if let Err(error) =
-            session.gpu_paged_kv_unbind_sequence(destination_sequence, placeholder_generation)
-        {
-            errors.push(format!(
-                "unbind placeholder sequence {destination_sequence}: {error}"
-            ));
-        }
-        if let Err(error) = session.remove_kv_range(destination_sequence, 0, None) {
-            errors.push(format!(
-                "clear placeholder native cells sequence {destination_sequence}: {error}"
-            ));
-        }
-        errors
-    }
-
-    fn rollback_placeholder_error(
-        session: &mut ForgeCoreSession,
-        destination_sequence: u32,
-        placeholder_generation: u64,
-        primary: CudaPagedKvError,
-    ) -> CudaPagedKvError {
-        let rollback = Self::rollback_placeholder_sequence(
-            session,
-            destination_sequence,
-            placeholder_generation,
-        );
-        if rollback.is_empty() {
-            primary
-        } else {
-            CudaPagedKvError::Internal(format!(
-                "{primary}; fork placeholder rollback errors: {}",
-                rollback.join("; ")
-            ))
-        }
-    }
-
-    /// Fork a sequence's block table and shared-prefix ownership into a new
-    /// destination sequence through forgeCORE R14 `gpu_paged_kv_fork_sequence`.
-    /// RAMforge tracks the additional sequence owner on every shared block;
-    /// no new block allocation or VRAM budget increase occurs.
+    /// Fork a sequence's block table, committed prefix, native cell membership
+    /// and shared-prefix ownership into a new destination sequence through the
+    /// provider-owned atomic `gpu_paged_kv_fork_sequence` transaction
+    /// (`CUDA_PAGED_KV_POPULATED_FORK_CONTRACT_VERSION = 1`).
     ///
-    /// forgeCORE R14 native `paged_kv_set_sequence` validates that the
-    /// destination sequence's committed token count matches its native KV cell
-    /// positions. A fresh destination has no cells, so for committed prefixes
-    /// RAMforge first validates/binds a placeholder destination at the next
-    /// source generation, then rebinds the unchanged source at that same
-    /// generation and clones native cell metadata via public `Memory::copy_seq`
-    /// (no K/V payload copy; paged blocks stay shared), then commits the shared
-    /// block table and ownership through `gpu_paged_kv_fork_sequence`. A
-    /// placeholder-bind failure leaves the source untouched without rollback;
-    /// later failures roll the proven placeholder back before returning.
+    /// RAMforge validates manager ownership/generation preconditions, asks
+    /// forgeCORE to perform the native/Rust-mirror transaction, and mirrors the
+    /// new sequence owner on shared blocks only after native success. No
+    /// placeholder bind, generic `Memory::copy_seq`, source generation rebind
+    /// or generic cell-range removal is used. Provider fork reconciles source
+    /// native committed tokens and commits both mirrors atomically; RAMforge
+    /// adopts the authoritative committed-token count for its own bookkeeping.
     pub fn fork_sequence(
         &mut self,
         session: &mut ForgeCoreSession,
@@ -3781,167 +3989,55 @@ impl CudaPagedKvManager {
             )));
         }
         self.validate_sequence_owned(&source_record, source_sequence)?;
-
         let source_block_ids = source_record.block_ids();
-        // The source metadata rebind below advances the source generation by
-        // one; bind the placeholder at that future generation so a failure to
-        // bind the destination leaves the source completely untouched.
-        let placeholder_generation =
-            source_record
-                .generation
-                .checked_add(1)
-                .ok_or_else(|| {
-                    CudaPagedKvError::Internal(
-                        "source sequence generation overflow during fork".to_string(),
-                    )
-                })?;
-        let destination_generation =
-            placeholder_generation
-                .checked_add(1)
-                .ok_or_else(|| CudaPagedKvError::Internal(
-                    "destination sequence generation overflow".to_string(),
-                ))?;
-
-        // Bind a placeholder destination table carrying zero committed tokens
-        // (its native cell metadata is still empty). If this validation fails,
-        // no placeholder was created and no rollback is required.
-        if let Err(error) = session.gpu_paged_kv_bind_sequence(
-            destination_sequence,
-            placeholder_generation,
-            0,
-            &source_block_ids,
-            0,
-        ) {
-            return Err(map_forge_gpu_error(
-                "bind fork placeholder sequence",
-                error,
-            ));
+        // Prevalidate every source block before the native transaction so no
+        // fallible manager bookkeeping remains after provider commit.
+        if source_record.blocks.iter().any(|binding| {
+            !self.blocks.contains_key(&binding.block_id)
+        }) {
+            return Err(CudaPagedKvError::Internal(format!(
+                "source sequence {source_sequence} references a missing managed block"
+            )));
         }
-
-        if let Err(error) = self.sync_native_sequence_state(session, source_sequence) {
-            return Err(Self::rollback_placeholder_error(
-                session,
+        let destination_generation = source_record
+            .generation
+            .checked_add(1)
+            .ok_or_else(|| {
+                CudaPagedKvError::Internal(
+                    "destination sequence generation overflow during fork".to_string(),
+                )
+            })?;
+        let observation = session
+            .gpu_paged_kv_fork_sequence(
+                source_sequence,
                 destination_sequence,
-                placeholder_generation,
-                error,
-            ));
-        }
-        let source_record = match self.sequences.get(&source_sequence).cloned() {
-            Some(record) if record.generation == placeholder_generation => record,
-            Some(record) => {
-                let error = CudaPagedKvError::Internal(format!(
-                    "source sequence {source_sequence} generation {} after native sync did not match placeholder generation {placeholder_generation}",
-                    record.generation
-                ));
-                return Err(Self::rollback_placeholder_error(
-                    session,
-                    destination_sequence,
-                    placeholder_generation,
-                    error,
-                ));
-            }
-            None => {
-                let error = CudaPagedKvError::Internal(
-                    "source sequence disappeared during native sync".to_string(),
-                );
-                return Err(Self::rollback_placeholder_error(
-                    session,
-                    destination_sequence,
-                    placeholder_generation,
-                    error,
-                ));
-            }
-        };
-        let native_source = match session.gpu_paged_kv_sequence(source_sequence) {
-            Ok(observation) => observation,
-            Err(error) => {
-                let mapped = map_forge_gpu_error("query fork source sequence", error);
-                return Err(Self::rollback_placeholder_error(
-                    session,
-                    destination_sequence,
-                    placeholder_generation,
-                    mapped,
-                ));
-            }
-        };
-        if native_source.generation != source_record.generation
-            || native_source.block_ids != source_block_ids
-            || native_source.committed_tokens != source_record.committed_tokens
-        {
-            let error = CudaPagedKvError::StaleGeneration(format!(
-                "source sequence {source_sequence} manager/native table identity is stale"
-            ));
-            return Err(Self::rollback_placeholder_error(
-                session,
-                destination_sequence,
-                placeholder_generation,
-                error,
-            ));
-        }
-
-        // Clone the source's native KV cell positions via public
-        // Memory::copy_seq. In external paged mode this copies only metadata
-        // and native block references; K/V payload bytes remain shared until
-        // COW.
-        if let Err(error) = session.copy_kv_sequence(source_sequence, destination_sequence) {
-            let mapped = map_forge_gpu_error("copy fork native cell metadata", error);
-            return Err(Self::rollback_placeholder_error(
-                session,
-                destination_sequence,
-                placeholder_generation,
-                mapped,
-            ));
-        }
-        let observation_result = session.gpu_paged_kv_fork_sequence(
-            source_sequence,
-            destination_sequence,
-            destination_generation,
-            placeholder_generation,
-        );
-        let observation = match observation_result {
-            Ok(observation) => observation,
-            Err(error) => {
-                let mapped = map_forge_gpu_error("fork paged-KV sequence", error);
-                return Err(Self::rollback_placeholder_error(
-                    session,
-                    destination_sequence,
-                    placeholder_generation,
-                    mapped,
-                ));
-            }
-        };
+                destination_generation,
+                0,
+            )
+            .map_err(|error| map_forge_gpu_error("fork paged-KV sequence", error))?;
         if observation.generation != destination_generation
             || observation.block_ids != source_block_ids
-            || observation.committed_tokens != source_record.committed_tokens
+            || observation.committed_tokens > source_record.capacity_tokens
         {
-            let rollback = Self::rollback_placeholder_sequence(
-                session,
-                destination_sequence,
-                observation.generation,
-            );
-            return Err(CudaPagedKvError::Native(format!(
-                "forgeCORE fork sequence {source_sequence} -> {destination_sequence} returned an unexpected table (generation={}, expected={destination_generation}, committed={}, expected={}, blocks={:?}); rollback errors: {}",
+            return Err(CudaPagedKvError::Internal(format!(
+                "forgeCORE fork sequence {source_sequence} -> {destination_sequence} returned an unexpected table (generation={}, expected={destination_generation}, committed={}, capacity={}, blocks={:?})",
                 observation.generation,
                 observation.committed_tokens,
-                source_record.committed_tokens,
+                source_record.capacity_tokens,
                 observation.block_ids,
-                rollback.join("; ")
             )));
         }
         let tick = self.next_tick();
+        let committed_tokens = observation.committed_tokens;
+        if let Some(source) = self.sequences.get_mut(&source_sequence) {
+            source.committed_tokens = committed_tokens;
+            source.last_used_tick = tick;
+        }
         for binding in &source_record.blocks {
-            let Some(block) = self.blocks.get_mut(&binding.block_id) else {
-                let rollback = Self::rollback_placeholder_sequence(
-                    session,
-                    destination_sequence,
-                    observation.generation,
-                );
-                return Err(CudaPagedKvError::Internal(format!(
-                    "source sequence {source_sequence} block {} disappeared during fork; rollback errors: {}",
-                    binding.block_id,
-                    rollback.join("; ")
-                )));
-            };
+            let block = self
+                .blocks
+                .get_mut(&binding.block_id)
+                .expect("prevalidated fork source block must exist");
             block.owners.insert(destination_sequence);
             Self::sync_block_primary_owner(block);
             block.last_used_tick = tick;
@@ -3951,7 +4047,7 @@ impl CudaPagedKvManager {
             DeviceSequence {
                 generation: observation.generation,
                 blocks: source_record.blocks.clone(),
-                committed_tokens: observation.committed_tokens,
+                committed_tokens,
                 capacity_tokens: observation
                     .capacity_tokens
                     .max(source_record.capacity_tokens),
@@ -4049,6 +4145,7 @@ impl CudaPagedKvManager {
                 copied_blocks: Vec::new(),
                 bytes_copied: 0,
                 host_staging_bytes: 0,
+                operation_safety: completed_operation_safety(session),
             });
         }
         let mut destinations = Vec::with_capacity(needed.len());
@@ -4119,29 +4216,9 @@ impl CudaPagedKvManager {
             ));
             replacement.insert(*source_block_id, destination_block_id);
         }
-        if let Err(error) = self.sync_native_sequence_state(session, sequence) {
-            let rollback = self.rollback_reserved_blocks(session, &allocated);
-            if rollback.is_empty() {
-                return Err(error);
-            }
-            return Err(CudaPagedKvError::Internal(format!(
-                "{error}; COW provisional rollback errors: {}",
-                rollback.join("; ")
-            )));
-        }
-        let Some(record) = self.sequences.get(&sequence).cloned() else {
-            let error = CudaPagedKvError::Internal(
-                "sequence disappeared during COW native sync".to_string(),
-            );
-            let rollback = self.rollback_reserved_blocks(session, &allocated);
-            if rollback.is_empty() {
-                return Err(error);
-            }
-            return Err(CudaPagedKvError::Internal(format!(
-                "{error}; COW provisional rollback errors: {}",
-                rollback.join("; ")
-            )));
-        };
+        // Provider COW validates native/mirror coherence and reconciles
+        // decode-owned committed-token lag internally; no generic Memory
+        // mutation or source-generation rebind is required or permitted here.
         let mut expected_block_ids = record.block_ids();
         for block_id in &mut expected_block_ids {
             if let Some(replacement_id) = replacement.get(block_id) {
@@ -4213,13 +4290,39 @@ impl CudaPagedKvManager {
             Ok(report) => report,
             Err(error) => {
                 let mapped = map_forge_gpu_error("prepare COW write", error);
+                let provider_safety = session.provider_safety_observation();
+                if provider_safety.requires_recovery() {
+                    return Err(CudaPagedKvError::FailedRetained(format!(
+                        "{mapped}; provider safety requires process restart after COW failure: {}; retained {} allocated reserved destination block(s) {:?} and skipped manager rollback",
+                        provider_safety.summary(),
+                        allocated.len(),
+                        allocated
+                    )));
+                }
                 let rollback = self.rollback_reserved_blocks(session, &allocated);
-                if rollback.is_empty() {
+                if !rollback.is_empty() {
+                    return Err(CudaPagedKvError::Internal(format!(
+                        "{mapped}; COW provisional rollback errors: {}",
+                        rollback.join("; ")
+                    )));
+                }
+                let preflight_like = matches!(
+                    &mapped,
+                    CudaPagedKvError::InvalidConfiguration(_)
+                        | CudaPagedKvError::Unsupported(_)
+                        | CudaPagedKvError::InvalidSequence(_)
+                        | CudaPagedKvError::StaleGeneration(_)
+                        | CudaPagedKvError::BlockNotFound(_)
+                        | CudaPagedKvError::BlockInUse(_)
+                        | CudaPagedKvError::Busy(_)
+                        | CudaPagedKvError::OutOfMemory(_)
+                        | CudaPagedKvError::Budget(_)
+                );
+                if preflight_like {
                     return Err(mapped);
                 }
-                return Err(CudaPagedKvError::Internal(format!(
-                    "{mapped}; COW provisional rollback errors: {}",
-                    rollback.join("; ")
+                return Err(CudaPagedKvError::FailedRolledBack(format!(
+                    "{mapped}; provider context is healthy after COW transaction failure (destination bytes restored or preflight-rejected; resources released) per CUDA_PAGED_KV_BYTE_TRANSACTION_CONTRACT_VERSION=1"
                 )));
             }
         };
@@ -4264,7 +4367,7 @@ impl CudaPagedKvManager {
                 // from its partially committed table. Physically releasing
                 // them here would leave dangling native references and budget
                 // ownership divergence; retain them tracked fail-closed.
-                return Err(CudaPagedKvError::Internal(format!(
+                let detail = format!(
                     "forgeCORE COW result did not match manager preconditions (changed={}, expected_blocks={:?}, native_blocks={:?}, host_staging_bytes={}); restore={restore_status}; rollback skipped: retained {} allocated destination block(s) {:?} for unverified native table",
                     native_report.changed,
                     expected_block_ids,
@@ -4272,7 +4375,15 @@ impl CudaPagedKvManager {
                     native_report.host_staging_bytes,
                     allocated.len(),
                     allocated
-                )));
+                );
+                let provider_safety = session.provider_safety_observation();
+                if provider_safety.requires_recovery() {
+                    return Err(CudaPagedKvError::FailedRetained(format!(
+                        "{detail}; provider safety requires process restart: {}",
+                        provider_safety.summary()
+                    )));
+                }
+                return Err(CudaPagedKvError::Internal(detail));
             }
             let rollback = self.rollback_reserved_blocks(session, &allocated);
             return Err(CudaPagedKvError::Internal(format!(
@@ -4374,6 +4485,7 @@ impl CudaPagedKvManager {
                 .collect(),
             bytes_copied: native_report.bytes_copied,
             host_staging_bytes: native_report.host_staging_bytes,
+            operation_safety: completed_operation_safety(session),
         })
     }
 
@@ -4395,18 +4507,23 @@ impl CudaPagedKvManager {
         CudaPagedKvCowCapability {
             supported: true,
             required_native_contract:
-                "forgeCORE R14 CUDA_PAGED_KV_OWNERSHIP_CONTRACT_VERSION=1 (native D2D copy_block, fork_sequence, transactional cow_prepare_write, shared-block observations)"
+                "forgeCORE R14 CUDA_PAGED_KV_OWNERSHIP_CONTRACT_VERSION=1 + CUDA_PAGED_KV_POPULATED_FORK_CONTRACT_VERSION=1 + PAGED_KV_MUTATION_INTEGRITY_CONTRACT_VERSION=1 + CUDA_PAGED_KV_BYTE_TRANSACTION_CONTRACT_VERSION=1 (atomic provider populated fork, native/mirror coherence, transactional copy/COW destination bytes with FailedRolledBack/FailedRetained safety, native D2D copy_block, shared-block observations)"
                     .to_string(),
             reason:
-                "forgeCORE R14 native D2D copy/fork/COW is integrated through the safe adapter; COW preparation is transactional and synchronous with targeted completion waits, does not use host staging, and does not provide async commit scheduling"
+                "provider native D2D copy/fork/COW is integrated through the safe adapter; populated fork is one provider transaction with no placeholder/Memory::copy_seq workaround; COW preparation is transactional and synchronous with targeted completion waits, does not use host staging, distinguishes FailedRolledBack from FailedRetained/ProcessRestart, and does not provide async commit scheduling"
                     .to_string(),
         }
     }
 
     /// Copy one registered source block's K and V allocations into a reserved,
-    /// unowned destination block through forgeCORE's native CUDA D2D path.
+    /// unowned destination block through forgeCORE's transactional native CUDA
+    /// D2D path (`CUDA_PAGED_KV_BYTE_TRANSACTION_CONTRACT_VERSION = 1`).
     /// Uses targeted completion waits (no global device synchronization) and
-    /// zero host staging bytes.
+    /// zero host staging bytes. A proven failure restoration
+    /// (`FailedRolledBack`) releases the reserved destination safely; a
+    /// fail-closed `FailedRetained`/`ProcessRestart` outcome retains the
+    /// destination block record and surfaces process-restart recovery instead
+    /// of freeing potentially referenced resources.
     pub fn copy_block(
         &mut self,
         session: &mut ForgeCoreSession,
@@ -4451,16 +4568,37 @@ impl CudaPagedKvManager {
         let mut stream = self
             .runtime
             .create_stream(self.device, GpuStreamKind::Transfer)?;
-        let operation_result: Result<CudaPagedKvCopyReport, CudaPagedKvError> = (|| {
-            let mut operation = session
-                .gpu_paged_kv_copy_block(
-                    source_resource_id,
-                    source_generation,
-                    destination_resource_id,
-                    destination_generation,
-                    &stream,
-                )
-                .map_err(|error| map_forge_gpu_error("copy paged-KV block", error))?;
+        let mut operation = match session.gpu_paged_kv_copy_block(
+            source_resource_id,
+            source_generation,
+            destination_resource_id,
+            destination_generation,
+            &stream,
+        ) {
+            Ok(operation) => operation,
+            Err(error) => {
+                let _ = stream.release();
+                let mapped = map_forge_gpu_error("copy paged-KV block", error);
+                let provider_safety = session.provider_safety_observation();
+                if provider_safety.requires_recovery() {
+                    return Err(CudaPagedKvError::FailedRetained(format!(
+                        "{mapped}; provider safety requires process restart: {}; retained reserved destination block {destination_block_id} and skipped manager rollback",
+                        provider_safety.summary()
+                    )));
+                }
+                if let Err(rollback_error) = self.release_block_internal(
+                    session,
+                    destination_block_id,
+                    ReleaseReason::Rollback,
+                ) {
+                    return Err(CudaPagedKvError::Internal(format!(
+                        "{mapped}; rollback of destination block {destination_block_id} failed: {rollback_error}"
+                    )));
+                }
+                return Err(mapped);
+            }
+        };
+        let mut operation_result: Result<CudaPagedKvCopyReport, CudaPagedKvError> = (|| {
             let state = operation
                 .wait_timeout(Duration::from_secs(30))
                 .map_err(|error| match error {
@@ -4499,7 +4637,7 @@ impl CudaPagedKvManager {
                         .to_string(),
                 ));
             }
-            let report = CudaPagedKvCopyReport {
+            Ok(CudaPagedKvCopyReport {
                 schema_version: CUDA_PAGED_KV_SCHEMA_VERSION,
                 contract_version: observation.contract_version,
                 source_block_id,
@@ -4516,35 +4654,74 @@ impl CudaPagedKvManager {
                 v_direction: transfer_direction_label(observation.v_direction),
                 host_staging_bytes: observation.host_staging_bytes,
                 completed: true,
+                operation_safety: CudaPagedKvOperationSafety::default(),
+            })
+        })();
+        let pre_drop_safety = operation.safety();
+        let provider_safety_before = session.provider_safety_observation();
+        let operation_safety =
+            operation_safety_from_provider(&pre_drop_safety, &provider_safety_before);
+        // Resolve provider completion/failure/retention and release or leak any
+        // provider-owned preimages before classifying the manager outcome.
+        drop(operation);
+        let _ = stream.release();
+        let provider_safety_after = session.provider_safety_observation();
+        if operation_result.is_ok()
+            && !operation_safety.requires_recovery()
+            && !provider_safety_after.requires_recovery()
+        {
+            let total_bytes = {
+                let report = operation_result.as_mut().expect("completed copy report");
+                report.operation_safety = operation_safety;
+                report.total_bytes
             };
             self.counters.blocks_copied_total =
                 self.counters.blocks_copied_total.saturating_add(1);
             self.counters.copy_bytes_total = self
                 .counters
                 .copy_bytes_total
-                .saturating_add(report.total_bytes);
-            Ok(report)
-        })();
-        let _ = stream.release();
-        if operation_result.is_err() {
-            // A failed direct copy must not leave a partially initialized
-            // reserved destination usable for sequence binding. Roll it back
-            // and surface any rollback failure alongside the original error.
-            if let Err(rollback_error) = self.release_block_internal(
-                session,
-                destination_block_id,
-                ReleaseReason::Rollback,
-            ) {
-                let original = operation_result
-                    .err()
-                    .map(|error| error.to_string())
-                    .unwrap_or_else(|| "direct copy failed".to_string());
-                return Err(CudaPagedKvError::Internal(format!(
-                    "{original}; rollback of destination block {destination_block_id} failed: {rollback_error}"
-                )));
-            }
+                .saturating_add(total_bytes);
+            return operation_result;
         }
-        operation_result
+        let original = match operation_result {
+            Ok(mut report) => {
+                report.operation_safety = operation_safety.clone();
+                CudaPagedKvError::Internal(format!(
+                    "paged-KV copy observation validation failed or provider safety requires recovery after completed transfer: {report:?}"
+                ))
+            }
+            Err(error) => error,
+        };
+        if operation_safety.requires_recovery() || provider_safety_after.requires_recovery() {
+            return Err(CudaPagedKvError::FailedRetained(format!(
+                "{original}; provider operation safety state={} failed_rolled_back={} failed_retained={} process_restart_required={}; provider_context={}; retained reserved destination block {destination_block_id} and skipped manager rollback",
+                operation_safety.provider_state,
+                operation_safety.failed_rolled_back,
+                operation_safety.failed_retained,
+                provider_safety_after.process_restart_required,
+                provider_safety_after.summary()
+            )));
+        }
+        // Provider is healthy: either the operation rolled byte-for-byte back
+        // to its pre-image (FailedRolledBack), the preflight/preimage failed
+        // without writing destination bytes, or a local observation check
+        // failed after a completed transfer. The reserved unowned destination
+        // block is not bound to any sequence, so releasing it is safe.
+        if let Err(rollback_error) = self.release_block_internal(
+            session,
+            destination_block_id,
+            ReleaseReason::Rollback,
+        ) {
+            return Err(CudaPagedKvError::Internal(format!(
+                "{original}; rollback of destination block {destination_block_id} failed: {rollback_error}"
+            )));
+        }
+        if operation_safety.failed_rolled_back {
+            return Err(CudaPagedKvError::FailedRolledBack(format!(
+                "{original}; provider operation safety state FailedRolledBack: exact destination bytes restored and provider leases/preimages released; destination block {destination_block_id} released"
+            )));
+        }
+        Err(original)
     }
 
     /// Compatibility wrapper kept for existing M2 call sites; performs the
@@ -5815,5 +5992,59 @@ mod tests {
         assert_eq!(bytes_32, bytes_16 * 2);
         assert_eq!(paged_kv_block_count_for_tokens(32, 16), Some(2));
         assert_eq!(paged_kv_block_count_for_tokens(32, 32), Some(1));
+    }
+
+    #[test]
+    fn operation_safety_distinguishes_rolled_back_from_retained_process_restart() {
+        let healthy = ProviderSafetyObservation {
+            context_id: Some(1),
+            context_health: Some("healthy".to_string()),
+            context_recovery: Some("none".to_string()),
+            context_can_decode: Some(true),
+            context_can_destroy_cleanly: Some(true),
+            model_health: Some("healthy".to_string()),
+            model_can_open_context: Some(true),
+            model_can_destroy_cleanly: Some(true),
+            process_restart_required: false,
+            ..ProviderSafetyObservation::default()
+        };
+        let rolled_back = operation_safety_from_provider_snapshot(
+            "failed_rolled_back",
+            Some("copy failed; destination restored".to_string()),
+            &healthy,
+        );
+        assert!(rolled_back.failed_rolled_back);
+        assert!(!rolled_back.failed_retained);
+        assert!(!rolled_back.requires_recovery());
+        assert_eq!(rolled_back.recovery, "none");
+
+        let retained = operation_safety_from_provider_snapshot(
+            "failed_retained",
+            Some("completion unproven".to_string()),
+            &healthy,
+        );
+        assert!(!retained.failed_rolled_back);
+        assert!(retained.failed_retained);
+        assert!(retained.requires_recovery());
+        assert!(retained.process_restart_required);
+        assert_eq!(retained.recovery, "process_restart");
+
+        let quarantined = ProviderSafetyObservation {
+            context_health: Some("quarantined".to_string()),
+            context_recovery: Some("process_restart".to_string()),
+            context_can_decode: Some(false),
+            context_can_destroy_cleanly: Some(false),
+            process_restart_required: true,
+            ..ProviderSafetyObservation::default()
+        };
+        let rolled_back_with_quarantine = operation_safety_from_provider_snapshot(
+            "failed_rolled_back",
+            Some("copy failed".to_string()),
+            &quarantined,
+        );
+        assert!(!rolled_back_with_quarantine.failed_rolled_back);
+        assert!(rolled_back_with_quarantine.failed_retained);
+        assert!(rolled_back_with_quarantine.requires_recovery());
+        assert!(rolled_back_with_quarantine.process_restart_required);
     }
 }

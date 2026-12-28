@@ -741,6 +741,20 @@ impl NativeKvStateCache {
         Ok(())
     }
 
+    fn ensure_native_kv_state_allowed(
+        session: &ForgeCoreSession,
+        operation: &str,
+    ) -> Result<(), NativeKvStateError> {
+        if session.provider_owned_paged_kv_active() {
+            return Err(NativeKvStateError::ForgeCore(
+                ForgeCoreAdapterError::State(format!(
+                    "{operation} refused: provider-owned CUDA paged-KV is active; generic state snapshot/export/import and Memory mutations are rejected by forgeCORE"
+                )),
+            ));
+        }
+        Ok(())
+    }
+
     /// Native session helper: reserve, export sequence state, and commit.
     pub fn store_from_session(
         &self,
@@ -748,6 +762,7 @@ impl NativeKvStateCache {
         sequence: u32,
         prefix_tokens: &[u32],
     ) -> Result<NativeKvStateStoreReport, NativeKvStateError> {
+        Self::ensure_native_kv_state_allowed(session, "native KV state export")?;
         let context_key = NativeKvContextKey::from_session(session);
         let expected_bytes = session.seq_state_size(sequence)?;
         let reservation = self.reserve_export(&context_key, prefix_tokens, expected_bytes)?;
@@ -778,6 +793,7 @@ impl NativeKvStateCache {
         sequence: u32,
         prompt_tokens: &[u32],
     ) -> Result<Option<NativeKvStateRestoreReport>, NativeKvStateError> {
+        Self::ensure_native_kv_state_allowed(session, "native KV state restore")?;
         let max_prefix_tokens = prompt_tokens.len().saturating_sub(1);
         if max_prefix_tokens == 0 {
             return Ok(None);
@@ -790,7 +806,7 @@ impl NativeKvStateCache {
         let entry_id = lease.entry_id();
         let tokens = lease.prefix_tokens();
         let imported_bytes = lease.snapshot_bytes();
-        session.clear_kv();
+        session.try_clear_kv()?;
         let import_result = session.import_seq_state(sequence, lease.snapshot());
         drop(lease);
         match import_result {
@@ -805,9 +821,16 @@ impl NativeKvStateCache {
                 }))
             }
             Err(error) => {
-                session.clear_kv();
+                let clear_result = session.try_clear_kv();
                 self.record_restore(false, 0)?;
-                Err(error.into())
+                match clear_result {
+                    Ok(()) => Err(error.into()),
+                    Err(clear_error) => Err(NativeKvStateError::ForgeCore(
+                        ForgeCoreAdapterError::State(format!(
+                            "{error}; KV clear after failed native state restore also failed: {clear_error}"
+                        )),
+                    )),
+                }
             }
         }
     }

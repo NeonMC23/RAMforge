@@ -41,7 +41,7 @@ export FORGE_LLAMA_DIR
 lib_dir="$FORGE_LLAMA_DIR/$build_dir/bin"
 if [ ! -d "$lib_dir" ]; then
     echo "RAMforge test: native library directory not found: $lib_dir" >&2
-    echo "Set FORGE_LLAMA_DIR to a llama.cpp/ggml b13531 tree built with shared libraries and forgeCORE's tracked 14-patch series." >&2
+    echo "Set FORGE_LLAMA_DIR to a llama.cpp/ggml b13531 tree built with shared libraries and forgeCORE's tracked 16-patch series." >&2
     echo "Cargo fetches forge-core from its pinned Git revision; no sibling forgeCORE checkout is required." >&2
     exit 1
 fi

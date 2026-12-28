@@ -19,20 +19,30 @@ use forge_core::{
 
 pub const R12_GPU_ADAPTER_SCHEMA_VERSION: u32 = 1;
 
-/// Reference CUDA artifact SHA-256 for the pinned 14-patch native build
-/// (`b13531` plus forgeCORE 14-patch native series at current pin). The runtime
-/// adapter does not reject another independently rebuilt artifact by hash;
-/// build verification records and checks the actual artifact separately.
+/// Reference CUDA artifact SHA-256 retained from the validated pre-0015/0016
+/// native build. The current pin applies forgeCORE's 16-patch / 30-file native
+/// series (`b13531` + patches 0001–0016); patches 0015/0016 change llama
+/// context/model C++ sources and no `ggml-cuda` source, so this reference is
+/// carried forward pending an authorized clean rebuild and digest check (pass
+/// `--expected-sha256` to verify an independently rebuilt artifact). The
+/// runtime adapter does not reject another independently rebuilt artifact by
+/// hash; build verification records and checks the actual artifact separately.
 pub const R12_4_REFERENCE_CUDA_ARTIFACT_SHA256: &str =
     "a64c20eb71d93dd57a819c28012ffc70cf1105bf2b6dbcda8703fa705a07676f";
 
 pub const R12_4_NATIVE_UPSTREAM_PIN: &str = "517de4be6d22b2a9d6612a384d8d4520ba519cd5";
+pub const R12_4_NATIVE_SERIES_PATCHES: u32 = 16;
+pub const R12_4_NATIVE_SERIES_CHANGED_FILES: u32 = 30;
+pub const R12_4_NATIVE_SERIES_MANIFEST_SHA256: &str =
+    "68576294bbcb33e2da7085b8c35b5c8440b12112c481d86a3a1c942dce398c01";
 
-/// forgeCORE dependency revision pinned by RAMforge. Benchmark report fields
-/// emit this current pin; historical campaign evidence records the pin that
-/// each campaign actually executed (for example earlier R12.4 M1 evidence at
-/// `c7d80731e0aabf830e402f87699c1d6dacb0509f`).
-pub const R12_4_FORGECORE_REV: &str = "fce6ffce74214aef90be996d4854395aaf85ca02";
+/// forgeCORE dependency revision pinned by RAMforge (FC-PAGED-KV-D08 public
+/// provider baseline with B1 populated fork, B2 mutation integrity/mirror
+/// coherence, B3 atomic expert groups and D08 byte transactions).
+/// Benchmark report fields emit this current pin; historical campaign evidence
+/// records the pin that each campaign actually executed (for example earlier
+/// R12.4 M1 evidence at `c7d80731e0aabf830e402f87699c1d6dacb0509f`).
+pub const R12_4_FORGECORE_REV: &str = "5e805850d0e1eed7a5d6023e69f474b028791665";
 
 /// Required native procedure symbols for R12.2, R12.3 and R12.4.
 pub const R12_NATIVE_REQUIRED_PROCS: &[&str] = &[

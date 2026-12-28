@@ -19,8 +19,9 @@ use forge_core::{
     FlashAttnType, GpuBuffer, GpuDeviceId, GpuError, GpuExpertBufferDescriptor,
     GpuExpertDemandHandler, GpuLayers, GpuPagedKvBlockDescriptor, GpuPagedKvBlockObservation,
     GpuPagedKvCopyOperation, GpuPagedKvCowDestination, GpuPagedKvCowReport, GpuPagedKvLayout,
-    GpuPagedKvSequenceObservation, GpuPagedKvState, GpuRuntime, GpuStream, Model, ModelExpertInfo,
-    ModelLifetimeState, ModelLoadMode, ModelOptions, NativeStreamingLease,
+    GpuPagedKvMirrorIntegrityObservation, GpuPagedKvSequenceObservation, GpuPagedKvState,
+    GpuRuntime, GpuStream, GpuStreamingSafetyObservation, MemoryMutationIntegrityObservation,
+    Model, ModelExpertInfo, ModelLifetimeState, ModelLoadMode, ModelOptions, NativeStreamingLease,
     NativeStreamingObservation, NativeStreamingOperationLease, NativeStreamingReleaseCompletion,
     NativeStreamingReleaseOutcome, NativeStreamingResourceRef, NativeStreamingState,
     NodeDispatchEvent, NodeDispatchOptions, NodeDispatchSummary, PageReleaseResult, ResidencyError,
@@ -1417,12 +1418,53 @@ impl ForgeCoreSession {
         }
     }
 
+    /// Read-only provider mutation-integrity policy for this session's context.
+    /// When a model-level CUDA paged-KV session is active, forgeCORE owns
+    /// sequence/block state and generic `Context::memory()` mutations are
+    /// refused; use the provider `gpu_paged_kv_*` APIs instead.
+    pub fn memory_mutation_integrity(&self) -> MemoryMutationIntegrityObservation {
+        self.context.memory_mutation_integrity()
+    }
+
+    /// True while forgeCORE requires provider-owned paged-KV mutations for this
+    /// context (a model-level GPU paged-KV session is open).
+    pub fn provider_owned_paged_kv_active(&self) -> bool {
+        self.memory_mutation_integrity().provider_owned_mutations_required
+    }
+
+    fn ensure_native_kv_mutation_allowed(
+        &self,
+        operation: &str,
+    ) -> Result<(), ForgeCoreAdapterError> {
+        if self.provider_owned_paged_kv_active() {
+            return Err(ForgeCoreAdapterError::State(format!(
+                "{operation} refused before native mutation: provider-owned paged-KV is active; generic Memory/state mutations are rejected by forgeCORE and callers must use the provider gpu_paged_kv_* APIs"
+            )));
+        }
+        Ok(())
+    }
+
     /// Clear the KV cache while keeping the context and any staged layer
     /// allocations alive. Native memory objects are owned by the context.
+    ///
+    /// This compatibility wrapper never performs a generic `Memory::clear`
+    /// when provider-owned paged-KV is active; use [`Self::try_clear_kv`] when
+    /// the refusal must be observable.
     pub fn clear_kv(&mut self) {
-        if let Some(mut memory) = self.context.memory() {
-            memory.clear(true);
-        }
+        let _ = self.try_clear_kv();
+    }
+
+    /// Fallible KV clear. Refuses before calling generic `Memory::clear` when a
+    /// model-level CUDA paged-KV session is active; provider-owned sequence
+    /// cleanup must go through the provider paged-KV APIs.
+    pub fn try_clear_kv(&mut self) -> Result<(), ForgeCoreAdapterError> {
+        self.ensure_native_kv_mutation_allowed("clear KV")?;
+        let Some(mut memory) = self.context.memory() else {
+            return Ok(());
+        };
+        memory
+            .try_clear(true)
+            .map_err(|error| ForgeCoreAdapterError::Context(error.to_string()))
     }
 
     pub fn context_length(&self) -> u32 {
@@ -1624,6 +1666,7 @@ impl ForgeCoreSession {
 
     /// Native serialized state size. This is not allocated or resident memory.
     pub fn state_size(&mut self) -> Result<u64, ForgeCoreAdapterError> {
+        self.ensure_native_kv_mutation_allowed("query whole-context KV state size")?;
         self.context
             .state_size()
             .map_err(|error| ForgeCoreAdapterError::Context(error.to_string()))
@@ -1633,6 +1676,7 @@ impl ForgeCoreSession {
     ///
     /// This is a serialization size, not allocated or resident memory.
     pub fn seq_state_size(&mut self, sequence: u32) -> Result<u64, ForgeCoreAdapterError> {
+        self.ensure_native_kv_mutation_allowed("query sequence KV state size")?;
         self.context
             .seq_state_size(sequence)
             .map_err(|error| ForgeCoreAdapterError::State(error.to_string()))
@@ -1646,6 +1690,7 @@ impl ForgeCoreSession {
         &mut self,
         sequence: u32,
     ) -> Result<forge_core::SeqState, ForgeCoreAdapterError> {
+        self.ensure_native_kv_mutation_allowed("export sequence KV state")?;
         self.context
             .export_seq_state(sequence)
             .map_err(|error| ForgeCoreAdapterError::State(error.to_string()))
@@ -1661,6 +1706,7 @@ impl ForgeCoreSession {
         sequence: u32,
         state: &forge_core::SeqState,
     ) -> Result<(), ForgeCoreAdapterError> {
+        self.ensure_native_kv_mutation_allowed("import sequence KV state")?;
         self.context
             .import_seq_state(sequence, state)
             .map_err(|error| ForgeCoreAdapterError::State(error.to_string()))
@@ -2132,6 +2178,40 @@ impl ForgeCoreSession {
             .map_err(map_gpu_error)
     }
 
+    /// Read-only provider native/mirror coherence observation for the active
+    /// model-level paged-KV session. Returns a structured `Inconsistent`
+    /// observation instead of fabricating a combined view.
+    pub fn gpu_paged_kv_mirror_integrity(
+        &self,
+    ) -> Result<GpuPagedKvMirrorIntegrityObservation, ForgeCoreAdapterError> {
+        self.context
+            .gpu_paged_kv_mirror_integrity()
+            .map_err(map_gpu_error)
+    }
+
+    /// Ask forgeCORE to reconcile decode-owned mirror `committed_tokens` lag
+    /// from authoritative native sequence facts, refusing structural
+    /// incoherence. This is an explicit provider operation and is not needed
+    /// on every observation because provider fork/COW and sequence binding
+    /// reconcile where their contracts require it.
+    pub fn gpu_paged_kv_sync_mirror(
+        &mut self,
+    ) -> Result<GpuPagedKvMirrorIntegrityObservation, ForgeCoreAdapterError> {
+        self.context
+            .gpu_paged_kv_sync_mirror()
+            .map_err(map_gpu_error)
+    }
+
+    /// Bounded provider safety observation for the context-attached paged-KV
+    /// store (health/quarantine and retained-operation counters).
+    pub fn gpu_paged_kv_safety_observation(
+        &self,
+    ) -> Result<GpuStreamingSafetyObservation, ForgeCoreAdapterError> {
+        self.context
+            .gpu_paged_kv_safety_observation()
+            .map_err(map_gpu_error)
+    }
+
     pub fn gpu_paged_kv_resource_observation(
         &self,
         resource_id: u64,
@@ -2518,28 +2598,12 @@ impl ForgeCoreSession {
         start: u32,
         end: Option<u32>,
     ) -> Result<(), ForgeCoreAdapterError> {
+        self.ensure_native_kv_mutation_allowed("remove KV range")?;
         let mut memory = self.context.memory().ok_or_else(|| {
             ForgeCoreAdapterError::Context("context has no memory object".to_string())
         })?;
         memory
             .remove_range(seq, start, end)
-            .map_err(|error| ForgeCoreAdapterError::Context(error.to_string()))
-    }
-
-    /// Copy one sequence's native KV cell metadata (`Memory::copy_seq`) to
-    /// another sequence. In external paged-KV mode this clones the native
-    /// position/sequence cell table without copying K/V payload bytes; block
-    /// payload sharing and refcounts are owned by forgeCORE's paged-KV store.
-    pub fn copy_kv_sequence(
-        &mut self,
-        source_sequence: u32,
-        destination_sequence: u32,
-    ) -> Result<(), ForgeCoreAdapterError> {
-        let mut memory = self.context.memory().ok_or_else(|| {
-            ForgeCoreAdapterError::Context("context has no memory object".to_string())
-        })?;
-        memory
-            .copy_seq(source_sequence, destination_sequence)
             .map_err(|error| ForgeCoreAdapterError::Context(error.to_string()))
     }
 

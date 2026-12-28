@@ -43,9 +43,10 @@ use crate::cuda_paged_kv::{
     CudaPagedKvAttachment, CudaPagedKvBlockObservationSnapshot, CudaPagedKvCleanupReport,
     CudaPagedKvConfig, CudaPagedKvConsistencyCheck, CudaPagedKvCopyReport,
     CudaPagedKvCowCapability, CudaPagedKvCowReport, CudaPagedKvError, CudaPagedKvEvictionReport,
-    CudaPagedKvManager, CudaPagedKvPendingReleaseReport, CudaPagedKvPoolCounters,
-    CudaPagedKvPoolCounts, CudaPagedKvSequenceReleaseReport, CudaPagedKvSequenceSnapshot,
-    CudaPagedKvSnapshot, LogitProbeReport, LogitProbeStep,
+    CudaPagedKvManager, CudaPagedKvMirrorIntegritySnapshot, CudaPagedKvMutationIntegritySnapshot,
+    CudaPagedKvPendingReleaseReport, CudaPagedKvPoolCounters, CudaPagedKvPoolCounts,
+    CudaPagedKvSequenceReleaseReport, CudaPagedKvSequenceSnapshot, CudaPagedKvSnapshot,
+    LogitProbeReport, LogitProbeStep,
 };
 use crate::device_budget::DeviceMemoryBudget;
 use crate::dynamic_expert::{
@@ -1124,9 +1125,43 @@ fn cuda_paged_kv_service_error(error: CudaPagedKvError) -> ServiceError {
         | CudaPagedKvError::CopyFailed(_)
         | CudaPagedKvError::Native(_)
         | CudaPagedKvError::Shutdown
-        | CudaPagedKvError::Internal(_) => {
+        | CudaPagedKvError::Internal(_)
+        | CudaPagedKvError::FailedRolledBack(_)
+        | CudaPagedKvError::FailedRetained(_) => {
             ServiceError::Execution(format!("CUDA paged KV: {error}"))
         }
+    }
+}
+
+/// Translate a paged-KV manager error while preserving forgeCORE operation
+/// safety outcomes. `FailedRolledBack` (proven byte restoration, clean leases)
+/// is operation-local and leaves the operational state reusable;
+/// `FailedRetained` or any provider context/model/process safety observation
+/// requiring recovery escalates fail-closed to `Failed` and blocks further
+/// paged-KV work until cleanup/restart rather than treating resources as free.
+fn map_cuda_paged_kv_operation_error(
+    operational: &mut GpuOperationalTracker,
+    service_state: &mut ServiceState,
+    operation: &str,
+    error: CudaPagedKvError,
+    safety: &ProviderSafetyObservation,
+) -> ServiceError {
+    let provider_retained = matches!(&error, CudaPagedKvError::FailedRetained(_));
+    let mapped = cuda_paged_kv_service_error(error);
+    let requires_recovery =
+        provider_retained || safety.requires_recovery() || safety.requires_process_restart();
+    if requires_recovery {
+        let detail = format!(
+            "provider safety requires context recovery/process restart: {}",
+            safety.summary()
+        );
+        let escalation = format!("{mapped}; {detail}");
+        let _ = operational.mark_failed("provider_safety_retained", escalation.clone());
+        *service_state = ServiceState::Failed;
+        append_error_context(mapped, detail)
+    } else {
+        operational.record_operation_error(operation, &mapped.to_string());
+        mapped
     }
 }
 
@@ -1254,6 +1289,18 @@ fn evaluate_gpu_admission_live(
     attachment: &CudaPagedKvAttachment,
     request: &GpuPagedKvAdmissionRequest,
 ) -> GpuAdmissionDecision {
+    let provider_safety = session.provider_safety_observation();
+    if provider_safety.requires_recovery() || provider_safety.requires_process_restart() {
+        return reject_admission_without_runtime(
+            operational.state(),
+            operational.lifecycle_generation(),
+            format!(
+                "provider safety requires context recovery/process restart: {}",
+                provider_safety.summary()
+            ),
+            request,
+        );
+    }
     match attachment.manager.snapshot(Some(session)) {
         Ok(snapshot) => {
             let context = build_gpu_admission_context(
@@ -1329,6 +1376,15 @@ fn isolate_sequence_failure(
     original_message: String,
 ) -> ServiceError {
     let original = original_message.clone();
+    let safety = session.provider_safety_observation();
+    if safety.requires_recovery() || safety.requires_process_restart() {
+        let detail = format!(
+            "{original_message}; provider safety requires context recovery/process restart: {}; retained sequence {sequence} and skipped isolation cleanup",
+            safety.summary()
+        );
+        let _ = operational.mark_failed("provider_safety_retained", detail.clone());
+        return ServiceError::Execution(detail);
+    }
     match manager.cancel_sequence(session, sequence) {
         Ok(report) if report.errors.is_empty() => match manager.verify_consistency(session) {
             Ok(check) if check.ok => {
@@ -1394,6 +1450,18 @@ fn cleanup_pool_after_generate_error(
     operation: &str,
     original: ServiceError,
 ) -> (ServiceError, Option<CudaPagedKvCleanupReport>) {
+    let safety = session.provider_safety_observation();
+    if safety.requires_recovery() || safety.requires_process_restart() {
+        let detail = format!(
+            "provider safety requires context recovery/process restart: {}",
+            safety.summary()
+        );
+        let _ = operational.mark_failed(
+            "provider_safety_retained",
+            format!("{original}; {detail}"),
+        );
+        return (append_error_context(original, detail), None);
+    }
     match attachment.manager.cleanup(session) {
         Ok(report) if report.complete => {
             operational.record_operation_error(operation, &original.to_string());
@@ -1868,6 +1936,15 @@ fn update_bounded_peaks(report: &mut BoundedGenerationReport) {
 /// quarantine/recovery requirements, the service transitions to `Failed` and
 /// leaves the unsafe context for explicit recovery/unload; otherwise the KV
 /// cache is cleared and the context remains reusable.
+fn clear_kv_checked(
+    session: &mut ForgeCoreSession,
+    context: &str,
+) -> Result<(), ServiceError> {
+    session
+        .try_clear_kv()
+        .map_err(|error| ServiceError::Execution(format!("{context}: KV clear failed: {error}")))
+}
+
 fn legacy_provider_decode_failure(
     session: &mut ForgeCoreSession,
     error: String,
@@ -1881,8 +1958,12 @@ fn legacy_provider_decode_failure(
                 safety.summary()
             ),
         )
+    } else if let Err(clear_error) = session.try_clear_kv() {
+        (
+            ServiceState::Failed,
+            format!("{error}; KV clear after decode failure also failed: {clear_error}"),
+        )
     } else {
-        session.clear_kv();
         (ServiceState::Ready, error)
     }
 }
@@ -3254,12 +3335,41 @@ impl InferenceService {
                 reason,
             }));
         }
+        let provider_safety = self.provider_safety_observation();
+        if provider_safety.requires_recovery() || provider_safety.requires_process_restart() {
+            return Err(ServiceError::Operational(GpuOperationalError::NotReady {
+                operation: operation.to_string(),
+                state,
+                reason: format!(
+                    "provider safety requires context recovery/process restart: {}",
+                    provider_safety.summary()
+                ),
+            }));
+        }
         if self.cuda_paged_kv.is_none() || self.session.is_none() {
             return Err(ServiceError::Operational(GpuOperationalError::NotReady {
                 operation: operation.to_string(),
                 state,
                 reason: "live CUDA paged-KV attachment/session is unavailable".to_string(),
             }));
+        }
+        Ok(())
+    }
+
+    /// Reject generic contiguous-KV mutation paths while a model-level CUDA
+    /// paged-KV session owns sequence/block state. forgeCORE B2 fails closed on
+    /// generic `Context::memory()`/state mutations in that mode; RAMforge must
+    /// not invoke or silently rely on them.
+    fn ensure_generic_kv_mutations_allowed(&self, operation: &str) -> Result<(), ServiceError> {
+        let provider_owned = self.cuda_paged_kv_config.is_some()
+            || self
+                .session
+                .as_ref()
+                .is_some_and(ForgeCoreSession::provider_owned_paged_kv_active);
+        if provider_owned {
+            return Err(ServiceError::UnsupportedExecution(format!(
+                "{operation} is not supported with provider-owned CUDA paged KV: generic Memory/state mutations are rejected by forgeCORE; use the provider-owned cuda_paged_kv_* sequence APIs"
+            )));
         }
         Ok(())
     }
@@ -3484,16 +3594,21 @@ impl InferenceService {
                 }
             },
         };
-        if let Err(error) =
+        let create_result =
             attachment
                 .manager
-                .create_sequence(session, sequence, required_tokens, 0)
-        {
-            let mapped = cuda_paged_kv_service_error(error);
+                .create_sequence(session, sequence, required_tokens, 0);
+        if let Err(error) = create_result {
+            let safety = session.provider_safety_observation();
+            let mapped = map_cuda_paged_kv_operation_error(
+                &mut self.cuda_paged_kv_operational,
+                &mut self.state,
+                "begin_sequence",
+                error,
+                &safety,
+            );
             self.cuda_paged_kv_admission
                 .record_boundary_rejection("begin_sequence", &mapped.to_string());
-            self.cuda_paged_kv_operational
-                .record_operation_error("begin_sequence", &mapped.to_string());
             return Err(mapped);
         }
         let logits = match session.decode_sequence_tokens(prompt_tokens, 0, sequence) {
@@ -3501,14 +3616,19 @@ impl InferenceService {
             Err(error) => {
                 let original =
                     format!("CUDA paged KV prompt decode failed on sequence {sequence}: {error}");
-                return Err(isolate_sequence_failure(
+                let result = isolate_sequence_failure(
                     &mut self.cuda_paged_kv_operational,
                     &mut attachment.manager,
                     session,
                     sequence,
                     "begin_sequence.prompt_decode",
                     original,
-                ));
+                );
+                let safety = session.provider_safety_observation();
+                if safety.requires_recovery() || safety.requires_process_restart() {
+                    self.state = ServiceState::Failed;
+                }
+                return Err(result);
             }
         };
         session.synchronize();
@@ -3518,14 +3638,19 @@ impl InferenceService {
         {
             let original =
                 format!("CUDA paged KV prompt bookkeeping failed on sequence {sequence}: {error}");
-            return Err(isolate_sequence_failure(
+            let result = isolate_sequence_failure(
                 &mut self.cuda_paged_kv_operational,
                 &mut attachment.manager,
                 session,
                 sequence,
                 "begin_sequence.bookkeeping",
                 original,
-            ));
+            );
+            let safety = session.provider_safety_observation();
+            if safety.requires_recovery() || safety.requires_process_restart() {
+                self.state = ServiceState::Failed;
+            }
+            return Err(result);
         }
         cuda_paged_kv_reply(&attachment.manager, sequence, logits.values())
     }
@@ -3619,32 +3744,43 @@ impl InferenceService {
                 .record_boundary_rejection("decode_sequence", &error.to_string());
             return Err(error);
         }
-        if let Err(error) =
+        let capacity_result =
             attachment
                 .manager
-                .ensure_sequence_capacity(session, sequence, total_tokens, committed)
-        {
+                .ensure_sequence_capacity(session, sequence, total_tokens, committed);
+        if let Err(error) = capacity_result {
             // Boundary revalidation failed despite accepted preflight. The
             // manager rolled back before native decode and the sequence remains
-            // valid at its previous committed length.
-            let mapped = cuda_paged_kv_service_error(error);
+            // valid at its previous committed length unless provider safety
+            // reports retained resources.
+            let safety = session.provider_safety_observation();
+            let mapped = map_cuda_paged_kv_operation_error(
+                &mut self.cuda_paged_kv_operational,
+                &mut self.state,
+                "decode_sequence",
+                error,
+                &safety,
+            );
             self.cuda_paged_kv_admission
                 .record_boundary_rejection("decode_sequence", &mapped.to_string());
-            self.cuda_paged_kv_operational
-                .record_operation_error("decode_sequence", &mapped.to_string());
             return Err(mapped);
         }
         let decode_positions = (committed..total_tokens).collect::<Vec<_>>();
-        if let Err(error) =
+        let cow_result =
             attachment
                 .manager
-                .prepare_cow_write(session, sequence, &decode_positions)
-        {
-            let mapped = cuda_paged_kv_service_error(error);
+                .prepare_cow_write(session, sequence, &decode_positions);
+        if let Err(error) = cow_result {
+            let safety = session.provider_safety_observation();
+            let mapped = map_cuda_paged_kv_operation_error(
+                &mut self.cuda_paged_kv_operational,
+                &mut self.state,
+                "decode_sequence.cow",
+                error,
+                &safety,
+            );
             self.cuda_paged_kv_admission
                 .record_boundary_rejection("decode_sequence.cow", &mapped.to_string());
-            self.cuda_paged_kv_operational
-                .record_operation_error("decode_sequence.cow", &mapped.to_string());
             return Err(mapped);
         }
         let logits = match session.decode_sequence_tokens(tokens, committed, sequence) {
@@ -3652,14 +3788,19 @@ impl InferenceService {
             Err(error) => {
                 let original =
                     format!("CUDA paged KV decode failed on sequence {sequence}: {error}");
-                return Err(isolate_sequence_failure(
+                let result = isolate_sequence_failure(
                     &mut self.cuda_paged_kv_operational,
                     &mut attachment.manager,
                     session,
                     sequence,
                     "decode_sequence",
                     original,
-                ));
+                );
+                let safety = session.provider_safety_observation();
+                if safety.requires_recovery() || safety.requires_process_restart() {
+                    self.state = ServiceState::Failed;
+                }
+                return Err(result);
             }
         };
         session.synchronize();
@@ -3669,14 +3810,19 @@ impl InferenceService {
         {
             let original =
                 format!("CUDA paged KV decode bookkeeping failed on sequence {sequence}: {error}");
-            return Err(isolate_sequence_failure(
+            let result = isolate_sequence_failure(
                 &mut self.cuda_paged_kv_operational,
                 &mut attachment.manager,
                 session,
                 sequence,
                 "decode_sequence.bookkeeping",
                 original,
-            ));
+            );
+            let safety = session.provider_safety_observation();
+            if safety.requires_recovery() || safety.requires_process_restart() {
+                self.state = ServiceState::Failed;
+            }
+            return Err(result);
         }
         cuda_paged_kv_reply(&attachment.manager, sequence, logits.values())
     }
@@ -3719,16 +3865,21 @@ impl InferenceService {
                 .allocate_sequence_slot(session)
                 .map_err(cuda_paged_kv_service_error)?,
         };
-        match attachment
-            .manager
-            .fork_sequence(session, source_sequence, destination)
-        {
+        let fork_result =
+            attachment
+                .manager
+                .fork_sequence(session, source_sequence, destination);
+        match fork_result {
             Ok(snapshot) => Ok(snapshot),
             Err(error) => {
-                let mapped = cuda_paged_kv_service_error(error);
-                self.cuda_paged_kv_operational
-                    .record_operation_error("fork_sequence", &mapped.to_string());
-                Err(mapped)
+                let safety = session.provider_safety_observation();
+                Err(map_cuda_paged_kv_operation_error(
+                    &mut self.cuda_paged_kv_operational,
+                    &mut self.state,
+                    "fork_sequence",
+                    error,
+                    &safety,
+                ))
             }
         }
     }
@@ -3763,16 +3914,21 @@ impl InferenceService {
                 expected: "CUDA paged-KV attachment".to_string(),
                 actual: self.state,
             })?;
-        match attachment
-            .manager
-            .prepare_cow_write(session, sequence, positions)
-        {
+        let cow_result =
+            attachment
+                .manager
+                .prepare_cow_write(session, sequence, positions);
+        match cow_result {
             Ok(report) => Ok(report),
             Err(error) => {
-                let mapped = cuda_paged_kv_service_error(error);
-                self.cuda_paged_kv_operational
-                    .record_operation_error("prepare_cow_write", &mapped.to_string());
-                Err(mapped)
+                let safety = session.provider_safety_observation();
+                Err(map_cuda_paged_kv_operation_error(
+                    &mut self.cuda_paged_kv_operational,
+                    &mut self.state,
+                    "prepare_cow_write",
+                    error,
+                    &safety,
+                ))
             }
         }
     }
@@ -3805,16 +3961,20 @@ impl InferenceService {
                 expected: "CUDA paged-KV attachment".to_string(),
                 actual: self.state,
             })?;
-        let report = match attachment
+        let finish_result = attachment
             .manager
-            .unbind_sequence_to_pool(session, sequence)
-        {
+            .unbind_sequence_to_pool(session, sequence);
+        let report = match finish_result {
             Ok(report) => report,
             Err(error) => {
-                let mapped = cuda_paged_kv_service_error(error);
-                self.cuda_paged_kv_operational
-                    .record_operation_error("finish_sequence", &mapped.to_string());
-                return Err(mapped);
+                let safety = session.provider_safety_observation();
+                return Err(map_cuda_paged_kv_operation_error(
+                    &mut self.cuda_paged_kv_operational,
+                    &mut self.state,
+                    "finish_sequence",
+                    error,
+                    &safety,
+                ));
             }
         };
         if let Err(error) = attachment.manager.drain_pending_releases(session) {
@@ -3859,11 +4019,25 @@ impl InferenceService {
                 expected: "CUDA paged-KV attachment".to_string(),
                 actual: self.state,
             })?;
-        match attachment.manager.cancel_sequence(session, sequence) {
+        let cancel_result = attachment.manager.cancel_sequence(session, sequence);
+        match cancel_result {
             Ok(report) => Ok(report),
             Err(error) => {
+                let safety = session.provider_safety_observation();
+                let provider_retained = matches!(&error, CudaPagedKvError::FailedRetained(_))
+                    || safety.requires_recovery()
+                    || safety.requires_process_restart();
+                if provider_retained {
+                    return Err(map_cuda_paged_kv_operation_error(
+                        &mut self.cuda_paged_kv_operational,
+                        &mut self.state,
+                        "cancel_sequence",
+                        error,
+                        &safety,
+                    ));
+                }
                 let local = matches!(
-                    error,
+                    &error,
                     CudaPagedKvError::InvalidSequence(_)
                         | CudaPagedKvError::BlockNotFound(_)
                         | CudaPagedKvError::InvalidConfiguration(_)
@@ -3918,11 +4092,25 @@ impl InferenceService {
                 expected: "CUDA paged-KV attachment".to_string(),
                 actual: self.state,
             })?;
-        match attachment.manager.unload_sequence(session, sequence) {
+        let unload_result = attachment.manager.unload_sequence(session, sequence);
+        match unload_result {
             Ok(report) => Ok(report),
             Err(error) => {
+                let safety = session.provider_safety_observation();
+                let provider_retained = matches!(&error, CudaPagedKvError::FailedRetained(_))
+                    || safety.requires_recovery()
+                    || safety.requires_process_restart();
+                if provider_retained {
+                    return Err(map_cuda_paged_kv_operation_error(
+                        &mut self.cuda_paged_kv_operational,
+                        &mut self.state,
+                        "unload_sequence",
+                        error,
+                        &safety,
+                    ));
+                }
                 let local = matches!(
-                    error,
+                    &error,
                     CudaPagedKvError::InvalidSequence(_)
                         | CudaPagedKvError::BlockNotFound(_)
                         | CudaPagedKvError::InvalidConfiguration(_)
@@ -3974,22 +4162,39 @@ impl InferenceService {
                 expected: "CUDA paged-KV attachment".to_string(),
                 actual: self.state,
             })?;
-        match attachment.manager.evict_free_blocks(session, max_blocks) {
+        let eviction_result = attachment.manager.evict_free_blocks(session, max_blocks);
+        match eviction_result {
             Ok(report) => {
                 if !report.errors.is_empty() {
-                    self.cuda_paged_kv_operational.record_operation_error(
-                        "evict_free_blocks",
-                        &format!("eviction report errors: {:?}", report.errors),
-                    );
+                    let safety = session.provider_safety_observation();
+                    if safety.requires_recovery() || safety.requires_process_restart() {
+                        self.state = ServiceState::Failed;
+                        let _ = self.cuda_paged_kv_operational.mark_failed(
+                            "provider_safety_retained",
+                            format!(
+                                "eviction report errors with provider recovery required: {:?}; {}",
+                                report.errors,
+                                safety.summary()
+                            ),
+                        );
+                    } else {
+                        self.cuda_paged_kv_operational.record_operation_error(
+                            "evict_free_blocks",
+                            &format!("eviction report errors: {:?}", report.errors),
+                        );
+                    }
                 }
                 Ok(report)
             }
             Err(error) => {
-                let original = error.to_string();
-                let mapped = cuda_paged_kv_service_error(error);
-                self.cuda_paged_kv_operational
-                    .record_operation_error("evict_free_blocks", &original);
-                Err(mapped)
+                let safety = session.provider_safety_observation();
+                Err(map_cuda_paged_kv_operation_error(
+                    &mut self.cuda_paged_kv_operational,
+                    &mut self.state,
+                    "evict_free_blocks",
+                    error,
+                    &safety,
+                ))
             }
         }
     }
@@ -4018,12 +4223,25 @@ impl InferenceService {
                 expected: "CUDA paged-KV attachment".to_string(),
                 actual: self.state,
             })?;
-        attachment
-            .manager
-            .drain_pending_releases(session)
-            .map_err(|error| {
+        let drain_result = attachment.manager.drain_pending_releases(session);
+        match drain_result {
+            Ok(finalized) => Ok(finalized),
+            Err(error) => {
+                let safety = session.provider_safety_observation();
+                if safety.requires_recovery()
+                    || safety.requires_process_restart()
+                    || matches!(&error, CudaPagedKvError::FailedRetained(_))
+                {
+                    return Err(map_cuda_paged_kv_operation_error(
+                        &mut self.cuda_paged_kv_operational,
+                        &mut self.state,
+                        "drain_pending_releases",
+                        error,
+                        &safety,
+                    ));
+                }
                 let original = error.to_string();
-                escalate_operation_failure(
+                Err(escalate_operation_failure(
                     &mut self.cuda_paged_kv_operational,
                     "drain_pending_releases",
                     original.clone(),
@@ -4031,8 +4249,9 @@ impl InferenceService {
                     format!(
                         "pending-release drain failed; accounting may be incomplete: {original}"
                     ),
-                )
-            })
+                ))
+            }
+        }
     }
 
     /// Wait with bounded timeout for pending deferred releases to complete.
@@ -4061,13 +4280,18 @@ impl InferenceService {
                 expected: "CUDA paged-KV attachment".to_string(),
                 actual: self.state,
             })?;
-        match attachment.manager.wait_pending_releases(session, timeout) {
+        let wait_result = attachment.manager.wait_pending_releases(session, timeout);
+        match wait_result {
             Ok(report) => Ok(report),
             Err(error) => {
-                let mapped = cuda_paged_kv_service_error(error);
-                self.cuda_paged_kv_operational
-                    .record_operation_error("wait_pending_releases", &mapped.to_string());
-                Err(mapped)
+                let safety = session.provider_safety_observation();
+                Err(map_cuda_paged_kv_operation_error(
+                    &mut self.cuda_paged_kv_operational,
+                    &mut self.state,
+                    "wait_pending_releases",
+                    error,
+                    &safety,
+                ))
             }
         }
     }
@@ -4100,6 +4324,83 @@ impl InferenceService {
                     .map(CudaPagedKvBlockObservationSnapshot::from)
                     .collect()
             })
+    }
+
+    /// Provider native/Rust-mirror coherence observation for the active
+    /// paged-KV session (read-only). `coherence="inconsistent"` reports a
+    /// structural mismatch; provider mutations fail closed until coherent.
+    pub fn cuda_paged_kv_mirror_integrity(
+        &self,
+    ) -> Result<Option<CudaPagedKvMirrorIntegritySnapshot>, ServiceError> {
+        let Some(attachment) = self.cuda_paged_kv.as_ref() else {
+            return Ok(None);
+        };
+        let session = self
+            .session
+            .as_ref()
+            .ok_or_else(|| ServiceError::InvalidState {
+                expected: "session ready".to_string(),
+                actual: self.state,
+            })?;
+        attachment
+            .manager
+            .mirror_integrity(session)
+            .map(|observation| Some(observation.into()))
+            .map_err(cuda_paged_kv_service_error)
+    }
+
+    /// Explicit provider mirror committed-token synchronization. Fork/COW
+    /// reconcile decode-owned lag internally; this entry point is for callers
+    /// requiring an explicit post-sync observation.
+    pub fn cuda_paged_kv_sync_mirror(
+        &mut self,
+    ) -> Result<Option<CudaPagedKvMirrorIntegritySnapshot>, ServiceError> {
+        if self.state != ServiceState::Ready {
+            return Err(ServiceError::InvalidState {
+                expected: "ready".to_string(),
+                actual: self.state,
+            });
+        }
+        self.require_cuda_paged_kv_ready("sync_mirror")?;
+        let session = self
+            .session
+            .as_mut()
+            .ok_or_else(|| ServiceError::InvalidState {
+                expected: "session ready".to_string(),
+                actual: self.state,
+            })?;
+        let attachment = self
+            .cuda_paged_kv
+            .as_mut()
+            .ok_or_else(|| ServiceError::InvalidState {
+                expected: "CUDA paged-KV attachment".to_string(),
+                actual: self.state,
+            })?;
+        let result = attachment.manager.sync_provider_mirror(session);
+        match result {
+            Ok(observation) => Ok(Some(observation.into())),
+            Err(error) => {
+                let safety = session.provider_safety_observation();
+                Err(map_cuda_paged_kv_operation_error(
+                    &mut self.cuda_paged_kv_operational,
+                    &mut self.state,
+                    "sync_mirror",
+                    error,
+                    &safety,
+                ))
+            }
+        }
+    }
+
+    /// Read-only provider mutation-integrity policy for the live session,
+    /// including rejected generic-mutation attempts. Normal paged-KV flows keep
+    /// rejected attempts at zero by using provider APIs only.
+    pub fn cuda_paged_kv_mutation_integrity(
+        &self,
+    ) -> Option<CudaPagedKvMutationIntegritySnapshot> {
+        self.session
+            .as_ref()
+            .map(|session| session.memory_mutation_integrity().into())
     }
 
     pub fn cuda_paged_kv_pending_release_report(
@@ -4195,13 +4496,18 @@ impl InferenceService {
                 expected: "CUDA paged-KV attachment".to_string(),
                 actual: self.state,
             })?;
-        match attachment.manager.release_block(session, block_id) {
+        let release_result = attachment.manager.release_block(session, block_id);
+        match release_result {
             Ok(outcome) => Ok(outcome),
             Err(error) => {
-                let mapped = cuda_paged_kv_service_error(error);
-                self.cuda_paged_kv_operational
-                    .record_operation_error("release_block", &mapped.to_string());
-                Err(mapped)
+                let safety = session.provider_safety_observation();
+                Err(map_cuda_paged_kv_operation_error(
+                    &mut self.cuda_paged_kv_operational,
+                    &mut self.state,
+                    "release_block",
+                    error,
+                    &safety,
+                ))
             }
         }
     }
@@ -4234,15 +4540,23 @@ impl InferenceService {
                 expected: "CUDA paged-KV attachment".to_string(),
                 actual: self.state,
             })?;
-        let result = attachment
-            .manager
-            .copy_block(session, source_block_id, destination_block_id)
-            .map_err(cuda_paged_kv_service_error);
-        if let Err(error) = result.as_ref() {
-            self.cuda_paged_kv_operational
-                .record_operation_error("copy_block", &error.to_string());
+        let result =
+            attachment
+                .manager
+                .copy_block(session, source_block_id, destination_block_id);
+        match result {
+            Ok(report) => Ok(report),
+            Err(error) => {
+                let safety = session.provider_safety_observation();
+                Err(map_cuda_paged_kv_operation_error(
+                    &mut self.cuda_paged_kv_operational,
+                    &mut self.state,
+                    "copy_block",
+                    error,
+                    &safety,
+                ))
+            }
         }
-        result
     }
 
     /// Combined host + per-device diagnostic budget snapshot. Host and device
@@ -4686,6 +5000,7 @@ impl InferenceService {
                     native_live_resources: None,
                     native_bound_resources: None,
                     context_fallback: None,
+                    provider_safety: None,
                 }))
             }
         }
@@ -4829,6 +5144,7 @@ impl InferenceService {
                 "sequence probe requires at least one prompt".to_string(),
             ));
         }
+        self.ensure_generic_kv_mutations_allowed("sequence probe")?;
         self.ensure_inference_execution_supported()?;
         self.ensure_session()?;
         if self.model.is_none() {
@@ -4868,7 +5184,9 @@ impl InferenceService {
             )));
         }
         self.prefix_cache = None;
-        session.clear_kv();
+        session
+            .try_clear_kv()
+            .map_err(|error| ServiceError::Execution(format!("sequence probe KV reset failed: {error}")))?;
         let mut outputs = Vec::with_capacity(tokenized.len());
         if batched {
             let sequences = tokenized
@@ -4944,6 +5262,7 @@ impl InferenceService {
                 "sequence generation max_tokens must be in 1..=128".to_string(),
             ));
         }
+        self.ensure_generic_kv_mutations_allowed("sequence generation probe")?;
         self.ensure_inference_execution_supported()?;
         self.ensure_session()?;
         let native_model = self.model.as_ref().ok_or_else(|| {
@@ -4973,7 +5292,9 @@ impl InferenceService {
             )));
         }
         self.prefix_cache = None;
-        session.clear_kv();
+        session
+            .try_clear_kv()
+            .map_err(|error| ServiceError::Execution(format!("sequence generation KV reset failed: {error}")))?;
         let mut generated = vec![Vec::<u32>::new(); tokenized.len()];
         let mut prefill_ns = 0u64;
         let mut generation_ns = 0u64;
@@ -5134,6 +5455,7 @@ impl InferenceService {
                 }
             }
         }
+        self.ensure_generic_kv_mutations_allowed("batched generation")?;
         self.ensure_inference_execution_supported()?;
         self.ensure_session()?;
         let native_model = self.model.as_ref().ok_or_else(|| {
@@ -5166,7 +5488,9 @@ impl InferenceService {
         let effective_batch = session.effective_batch_tokens();
         let batch_limit = usize::try_from(effective_batch).unwrap_or(1).max(1);
         let start = Instant::now();
-        session.clear_kv();
+        session
+            .try_clear_kv()
+            .map_err(|error| ServiceError::Execution(format!("batched generation KV reset failed: {error}")))?;
         let total_prompt_tokens = tokenized.iter().map(Vec::len).sum::<usize>();
         let mut logits = Vec::with_capacity(tokenized.len());
         let mut prefill_ns = 0u64;
@@ -5372,6 +5696,7 @@ impl InferenceService {
                 "continuous generation requires at least one request".to_string(),
             ));
         }
+        self.ensure_generic_kv_mutations_allowed("continuous generation")?;
         self.ensure_inference_execution_supported()?;
         self.ensure_session()?;
         let native_model = self.model.as_ref().ok_or_else(|| {
@@ -10287,6 +10612,30 @@ impl InferenceService {
             }};
         }
 
+        macro_rules! clear_kv_or_fail {
+            ($context:expr) => {{
+                if let Err(error) = session.try_clear_kv() {
+                    self.prefix_cache = None;
+                    self.state = ServiceState::Failed;
+                    let message = format!("{}: KV clear failed: {error}", $context);
+                    report.stop_reason = GenerationStopReason::NativeDecodeError;
+                    report.outcome = GenerationOutcome::Failed;
+                    report.error = Some(message.clone());
+                    report.stop_detail = Some(message);
+                    report.successful = false;
+                    report.state_after = self.state;
+                    report.context_disposition = GenerationContextDisposition::ServiceFailed;
+                    report.resource_observations.push(if full_mapping_boundary {
+                        capture_generation_resource_observation("after_stop", &mapping_paths, None)
+                    } else {
+                        capture_generation_guard_boundary_observation("after_stop")
+                    });
+                    update_bounded_peaks(&mut report);
+                    return report;
+                }
+            }};
+        }
+
         if let Err(error) = request.validate() {
             fail_predecode!(GenerationStopReason::InvalidRequest, error);
         }
@@ -10295,6 +10644,9 @@ impl InferenceService {
                 GenerationStopReason::Unsupported,
                 "bounded generation is not supported with CUDA paged KV".to_string()
             );
+        }
+        if let Err(error) = self.ensure_generic_kv_mutations_allowed("bounded generation") {
+            fail_predecode!(GenerationStopReason::Unsupported, error.to_string());
         }
         if self.state != ServiceState::Ready {
             fail_predecode!(
@@ -10486,7 +10838,7 @@ impl InferenceService {
             let lease = match cache.lookup_prefix(&context_key, &prompt_tokens, max_prefix_tokens) {
                 Ok(lease) => lease,
                 Err(error) => {
-                    session.clear_kv();
+                    clear_kv_or_fail!("native KV lookup reset");
                     self.prefix_cache = None;
                     self.state = ServiceState::Ready;
                     report.stop_reason = GenerationStopReason::NativeDecodeError;
@@ -10510,14 +10862,14 @@ impl InferenceService {
                 .map(|lease| lease.prefix_tokens())
                 .unwrap_or(0);
             if cache_prefix_len > reused {
-                session.clear_kv();
+                clear_kv_or_fail!("native KV restore reset");
                 let lease = lease.expect("cache prefix length implies a lease");
                 let import_result = session.import_seq_state(0, lease.snapshot());
                 drop(lease);
                 match import_result {
                     Ok(()) => {
                         if let Err(error) = cache.record_restore(true, cache_prefix_len as u64) {
-                            session.clear_kv();
+                            clear_kv_or_fail!("native KV restore accounting reset");
                             self.prefix_cache = None;
                             self.state = ServiceState::Ready;
                             report.stop_reason = GenerationStopReason::NativeDecodeError;
@@ -10545,7 +10897,7 @@ impl InferenceService {
                         restored_from_cache = true;
                     }
                     Err(_) => {
-                        session.clear_kv();
+                        clear_kv_or_fail!("native KV failed-restore reset");
                         let _ = cache.record_restore(false, 0);
                         reused = 0;
                         self.prefix_cache = None;
@@ -10554,9 +10906,9 @@ impl InferenceService {
             } else {
                 drop(lease);
                 if reused == 0 {
-                    session.clear_kv();
+                    clear_kv_or_fail!("prefix reset before generation");
                 } else if let Err(error) = session.remove_kv_range(0, reused as u32, None) {
-                    session.clear_kv();
+                    clear_kv_or_fail!("prefix trim fallback reset");
                     reused = 0;
                     self.prefix_cache = None;
                     report.prefix_trim_fallback = true;
@@ -10566,10 +10918,10 @@ impl InferenceService {
                 }
             }
         } else if reused == 0 {
-            session.clear_kv();
+            clear_kv_or_fail!("prefix reset before generation");
         } else if let Err(error) = session.remove_kv_range(0, reused as u32, None) {
             let attempted_reused = reused;
-            session.clear_kv();
+            clear_kv_or_fail!("prefix trim fallback reset");
             reused = 0;
             self.prefix_cache = None;
             report.prefix_trim_fallback = true;
@@ -10597,19 +10949,27 @@ impl InferenceService {
                 let requested_state: ServiceState = $state;
                 let provider_safety = session.provider_safety_observation();
                 let provider_requires_recovery = provider_safety.requires_recovery();
-                if !provider_requires_recovery {
-                    session.clear_kv();
-                }
+                let clear_failure = if provider_requires_recovery {
+                    None
+                } else {
+                    session.try_clear_kv().err()
+                };
                 self.prefix_cache = None;
-                self.state = if provider_requires_recovery {
+                self.state = if provider_requires_recovery || clear_failure.is_some() {
                     ServiceState::Failed
                 } else {
                     requested_state
                 };
+                let reported_message = match clear_failure.as_ref() {
+                    Some(clear_error) => format!(
+                        "{message}; KV clear after decode failure also failed: {clear_error}"
+                    ),
+                    None => message.clone(),
+                };
                 report.stop_reason = $stop;
                 report.outcome = GenerationOutcome::Failed;
-                report.error = Some(message.clone());
-                report.stop_detail = Some(message);
+                report.error = Some(reported_message.clone());
+                report.stop_detail = Some(reported_message);
                 report.successful = false;
                 report.prompt_tokens_decoded = prompt_decoded_count;
                 report.continuation_tokens_decoded = continuation_decodes;
@@ -10626,6 +10986,10 @@ impl InferenceService {
                     report.warnings.push(format!(
                         "provider safety requires context replacement/process restart: {}",
                         provider_safety.summary()
+                    ));
+                } else if let Some(clear_error) = clear_failure {
+                    report.warnings.push(format!(
+                        "KV clear after decode failure failed; service marked failed: {clear_error}"
                     ));
                 }
                 report.resource_observations.push(if full_mapping_boundary {
@@ -10648,9 +11012,19 @@ impl InferenceService {
             ($abort:expr) => {{
                 let abort = $abort;
                 let detail = abort.detail();
-                session.clear_kv();
+                let clear_failure = session.try_clear_kv().err();
+                let detail = match clear_failure.as_ref() {
+                    Some(clear_error) => format!(
+                        "{detail}; KV clear after abort also failed: {clear_error}"
+                    ),
+                    None => detail,
+                };
                 self.prefix_cache = None;
-                self.state = ServiceState::Ready;
+                self.state = if clear_failure.is_some() {
+                    ServiceState::Failed
+                } else {
+                    ServiceState::Ready
+                };
                 report.stop_reason = abort.stop_reason();
                 report.outcome = abort.outcome();
                 report.stop_detail = Some(detail.clone());
@@ -10662,7 +11036,11 @@ impl InferenceService {
                 report.partial_token_ids = token_ids.clone();
                 report.partial_text = Some(text.clone());
                 report.state_after = self.state;
-                report.context_disposition = GenerationContextDisposition::ReusableAfterKvClear;
+                report.context_disposition = if self.state == ServiceState::Failed {
+                    GenerationContextDisposition::ServiceFailed
+                } else {
+                    GenerationContextDisposition::ReusableAfterKvClear
+                };
                 report.resource_observations.push(if full_mapping_boundary {
                     capture_generation_resource_observation("after_stop", &mapping_paths, None)
                 } else {
@@ -11323,6 +11701,7 @@ impl InferenceService {
         if self.cuda_paged_kv_config.is_some() {
             return self.generate_cuda_paged_kv(options, controls, cancel, sink);
         }
+        self.ensure_generic_kv_mutations_allowed("contiguous text generation")?;
         if self.state != ServiceState::Ready {
             return Err(ServiceError::InvalidState {
                 expected: "ready".to_string(),
@@ -11406,6 +11785,7 @@ impl InferenceService {
                 "explicit token-ID generation is not supported with CUDA paged KV".to_string(),
             ));
         }
+        self.ensure_generic_kv_mutations_allowed("explicit token-ID generation")?;
         if self.state != ServiceState::Ready {
             return Err(ServiceError::InvalidState {
                 expected: "ready".to_string(),
@@ -11469,6 +11849,7 @@ impl InferenceService {
     where
         F: FnMut(&str) -> Result<(), String>,
     {
+        self.ensure_generic_kv_mutations_allowed("contiguous token generation")?;
         if self.state != ServiceState::Ready {
             return Err(ServiceError::InvalidState {
                 expected: "ready".to_string(),
@@ -11521,7 +11902,10 @@ impl InferenceService {
                 .map(|lease| lease.prefix_tokens())
                 .unwrap_or(0);
             if cache_prefix_len > reused {
-                session.clear_kv();
+                if let Err(error) = clear_kv_checked(session, "native KV restore reset") {
+                    self.state = ServiceState::Failed;
+                    return Err(error);
+                }
                 let lease = lease.expect("cache prefix length implies a lease");
                 let import_result = session.import_seq_state(0, lease.snapshot());
                 drop(lease);
@@ -11542,16 +11926,25 @@ impl InferenceService {
                         // Fail open: clear the failed restore and re-prefill
                         // the prompt from position 0. The cache records the
                         // failure; generation stays correct.
-                        session.clear_kv();
+                        let clear_result =
+                            clear_kv_checked(session, "native KV failed-restore reset");
                         let _ = cache.record_restore(false, 0);
                         reused = 0;
                         self.prefix_cache = None;
+                        if let Err(error) = clear_result {
+                            self.state = ServiceState::Failed;
+                            return Err(error);
+                        }
                     }
                 }
             } else {
                 drop(lease);
                 if reused == 0 {
-                    session.clear_kv();
+                    if let Err(error) = clear_kv_checked(session, "prefix reset before generation")
+                    {
+                        self.state = ServiceState::Failed;
+                        return Err(error);
+                    }
                 } else if let Err(error) = session.remove_kv_range(0, reused as u32, None) {
                     self.prefix_cache = None;
                     return Err(ServiceError::Execution(format!(
@@ -11560,7 +11953,10 @@ impl InferenceService {
                 }
             }
         } else if reused == 0 {
-            session.clear_kv();
+            if let Err(error) = clear_kv_checked(session, "prefix reset before generation") {
+                self.state = ServiceState::Failed;
+                return Err(error);
+            }
         } else if let Err(error) = session.remove_kv_range(0, reused as u32, None) {
             // Fail closed: a partial trim would leave a prefix claim that is not
             // backed by resident KV state.
@@ -11885,6 +12281,7 @@ impl InferenceService {
                 "contiguous logit probe cannot run on a CUDA paged-KV service".to_string(),
             ));
         }
+        self.ensure_generic_kv_mutations_allowed("contiguous logit probe")?;
         if self.state != ServiceState::Ready {
             return Err(ServiceError::InvalidState {
                 expected: "ready".to_string(),
@@ -11921,7 +12318,12 @@ impl InferenceService {
             )));
         }
         self.prefix_cache = None;
-        session.clear_kv();
+        if let Err(error) = session.try_clear_kv() {
+            self.state = ServiceState::Failed;
+            return Err(ServiceError::Execution(format!(
+                "contiguous probe reset failed: {error}"
+            )));
+        }
         let mut steps = Vec::with_capacity(continuation_tokens.len() + 1);
         let logits = match session.decode_tokens(&prompt_tokens, 0) {
             Ok(logits) => logits,
@@ -11935,7 +12337,12 @@ impl InferenceService {
                         safety.summary()
                     )));
                 }
-                session.clear_kv();
+                if let Err(clear_error) = session.try_clear_kv() {
+                    self.state = ServiceState::Failed;
+                    return Err(ServiceError::Execution(format!(
+                        "contiguous probe prompt decode failed: {error}; KV clear also failed: {clear_error}"
+                    )));
+                }
                 self.state = ServiceState::Ready;
                 return Err(ServiceError::Execution(error.to_string()));
             }
@@ -11961,7 +12368,12 @@ impl InferenceService {
                             safety.summary()
                         )));
                     }
-                    session.clear_kv();
+                    if let Err(clear_error) = session.try_clear_kv() {
+                        self.state = ServiceState::Failed;
+                        return Err(ServiceError::Execution(format!(
+                            "contiguous probe continuation decode at position {position} failed: {error}; KV clear also failed: {clear_error}"
+                        )));
+                    }
                     self.state = ServiceState::Ready;
                     return Err(ServiceError::Execution(format!(
                         "contiguous probe continuation decode at position {position} failed: {error}"
@@ -12355,7 +12767,14 @@ impl InferenceService {
             if let Some(report) = report {
                 self.last_cuda_paged_kv_cleanup = Some(report);
             }
-            self.state = ServiceState::Ready;
+            let provider_safety = session.provider_safety_observation();
+            self.state = if provider_safety.requires_recovery()
+                || provider_safety.requires_process_restart()
+            {
+                ServiceState::Failed
+            } else {
+                ServiceState::Ready
+            };
             return Err(error);
         }
         self.state = ServiceState::Generating;
@@ -12392,7 +12811,14 @@ impl InferenceService {
                         ),
                     ));
                 }
-                self.state = ServiceState::Ready;
+                let provider_safety = session.provider_safety_observation();
+                self.state = if provider_safety.requires_recovery()
+                    || provider_safety.requires_process_restart()
+                {
+                    ServiceState::Failed
+                } else {
+                    ServiceState::Ready
+                };
                 return Err(error);
             }
         };
@@ -12412,7 +12838,14 @@ impl InferenceService {
             if let Some(report) = report {
                 self.last_cuda_paged_kv_cleanup = Some(report);
             }
-            self.state = ServiceState::Ready;
+            let provider_safety = session.provider_safety_observation();
+            self.state = if provider_safety.requires_recovery()
+                || provider_safety.requires_process_restart()
+            {
+                ServiceState::Failed
+            } else {
+                ServiceState::Ready
+            };
             return Err(error);
         }
         let prompt_ns = duration_ns(prompt_started.elapsed());
@@ -12464,7 +12897,14 @@ impl InferenceService {
                     if let Some(report) = report {
                         self.last_cuda_paged_kv_cleanup = Some(report);
                     }
-                    self.state = ServiceState::Ready;
+                    let provider_safety = session.provider_safety_observation();
+                    self.state = if provider_safety.requires_recovery()
+                        || provider_safety.requires_process_restart()
+                    {
+                        ServiceState::Failed
+                    } else {
+                        ServiceState::Ready
+                    };
                     return Err(error);
                 }
             };
@@ -12495,7 +12935,14 @@ impl InferenceService {
                     if let Some(report) = report {
                         self.last_cuda_paged_kv_cleanup = Some(report);
                     }
-                    self.state = ServiceState::Ready;
+                    let provider_safety = session.provider_safety_observation();
+                    self.state = if provider_safety.requires_recovery()
+                        || provider_safety.requires_process_restart()
+                    {
+                        ServiceState::Failed
+                    } else {
+                        ServiceState::Ready
+                    };
                     return Err(error);
                 }
             };
@@ -12513,7 +12960,14 @@ impl InferenceService {
                     if let Some(report) = report {
                         self.last_cuda_paged_kv_cleanup = Some(report);
                     }
-                    self.state = ServiceState::Ready;
+                    let provider_safety = session.provider_safety_observation();
+                    self.state = if provider_safety.requires_recovery()
+                        || provider_safety.requires_process_restart()
+                    {
+                        ServiceState::Failed
+                    } else {
+                        ServiceState::Ready
+                    };
                     return Err(error);
                 }
             }
@@ -12563,7 +13017,14 @@ impl InferenceService {
                 if let Some(report) = report {
                     self.last_cuda_paged_kv_cleanup = Some(report);
                 }
-                self.state = ServiceState::Ready;
+                let provider_safety = session.provider_safety_observation();
+                self.state = if provider_safety.requires_recovery()
+                    || provider_safety.requires_process_restart()
+                {
+                    ServiceState::Failed
+                } else {
+                    ServiceState::Ready
+                };
                 return Err(error);
             }
             if let Err(error) = attachment.manager.ensure_sequence_capacity(
@@ -12585,7 +13046,14 @@ impl InferenceService {
                 if let Some(report) = report {
                     self.last_cuda_paged_kv_cleanup = Some(report);
                 }
-                self.state = ServiceState::Ready;
+                let provider_safety = session.provider_safety_observation();
+                self.state = if provider_safety.requires_recovery()
+                    || provider_safety.requires_process_restart()
+                {
+                    ServiceState::Failed
+                } else {
+                    ServiceState::Ready
+                };
                 return Err(error);
             }
             let decode_io_before = process_io();
@@ -12617,7 +13085,14 @@ impl InferenceService {
                             ),
                         ));
                     }
-                    self.state = ServiceState::Ready;
+                    let provider_safety = session.provider_safety_observation();
+                    self.state = if provider_safety.requires_recovery()
+                        || provider_safety.requires_process_restart()
+                    {
+                        ServiceState::Failed
+                    } else {
+                        ServiceState::Ready
+                    };
                     return Err(error);
                 }
             };
@@ -12634,7 +13109,14 @@ impl InferenceService {
                 if let Some(report) = report {
                     self.last_cuda_paged_kv_cleanup = Some(report);
                 }
-                self.state = ServiceState::Ready;
+                let provider_safety = session.provider_safety_observation();
+                self.state = if provider_safety.requires_recovery()
+                    || provider_safety.requires_process_restart()
+                {
+                    ServiceState::Failed
+                } else {
+                    ServiceState::Ready
+                };
                 return Err(error);
             }
             token_io.push(token_io_sample(
@@ -12668,7 +13150,14 @@ impl InferenceService {
                         format!("normal generation cleanup incomplete: {original}"),
                     );
                     self.last_cuda_paged_kv_cleanup = Some(report);
-                    self.state = ServiceState::Ready;
+                    let provider_safety = session.provider_safety_observation();
+                    self.state = if provider_safety.requires_recovery()
+                        || provider_safety.requires_process_restart()
+                    {
+                        ServiceState::Failed
+                    } else {
+                        ServiceState::Ready
+                    };
                     return Err(error);
                 }
                 Err(error) => {
@@ -12680,7 +13169,14 @@ impl InferenceService {
                         "generate_cleanup_failed",
                         format!("normal generation cleanup failed: {original}"),
                     );
-                    self.state = ServiceState::Ready;
+                    let provider_safety = session.provider_safety_observation();
+                    self.state = if provider_safety.requires_recovery()
+                        || provider_safety.requires_process_restart()
+                    {
+                        ServiceState::Failed
+                    } else {
+                        ServiceState::Ready
+                    };
                     return Err(error);
                 }
             };
@@ -12697,7 +13193,14 @@ impl InferenceService {
                     "sequence_cancel_failed",
                     format!("cancelled generate sequence cleanup failed: {original}"),
                 );
-                self.state = ServiceState::Ready;
+                let provider_safety = session.provider_safety_observation();
+                self.state = if provider_safety.requires_recovery()
+                    || provider_safety.requires_process_restart()
+                {
+                    ServiceState::Failed
+                } else {
+                    ServiceState::Ready
+                };
                 return Err(error);
             }
             let _ = attachment.manager.drain_pending_releases(session);
@@ -12720,7 +13223,14 @@ impl InferenceService {
                         "generate_release_failed",
                         format!("normal generation sequence release incomplete: {original}"),
                     );
-                    self.state = ServiceState::Ready;
+                    let provider_safety = session.provider_safety_observation();
+                    self.state = if provider_safety.requires_recovery()
+                        || provider_safety.requires_process_restart()
+                    {
+                        ServiceState::Failed
+                    } else {
+                        ServiceState::Ready
+                    };
                     return Err(error);
                 }
                 Err(error) => {
@@ -12732,7 +13242,14 @@ impl InferenceService {
                         "generate_release_failed",
                         format!("normal generation sequence release failed: {original}"),
                     );
-                    self.state = ServiceState::Ready;
+                    let provider_safety = session.provider_safety_observation();
+                    self.state = if provider_safety.requires_recovery()
+                        || provider_safety.requires_process_restart()
+                    {
+                        ServiceState::Failed
+                    } else {
+                        ServiceState::Ready
+                    };
                     return Err(error);
                 }
             }
@@ -12751,7 +13268,14 @@ impl InferenceService {
                 if let Some(report) = report {
                     self.last_cuda_paged_kv_cleanup = Some(report);
                 }
-                self.state = ServiceState::Ready;
+                let provider_safety = session.provider_safety_observation();
+                self.state = if provider_safety.requires_recovery()
+                    || provider_safety.requires_process_restart()
+                {
+                    ServiceState::Failed
+                } else {
+                    ServiceState::Ready
+                };
                 return Err(error);
             }
         };
@@ -12817,7 +13341,14 @@ impl InferenceService {
         // service fields.
         drop(decoder);
         self.prefix_cache = None;
-        self.state = ServiceState::Ready;
+        let provider_safety = session.provider_safety_observation();
+        self.state = if provider_safety.requires_recovery()
+            || provider_safety.requires_process_restart()
+        {
+            ServiceState::Failed
+        } else {
+            ServiceState::Ready
+        };
         if stop_reason == "cancelled" {
             return Err(ServiceError::Cancelled);
         }
@@ -12851,6 +13382,7 @@ impl InferenceService {
     where
         F: FnMut(&str) -> Result<(), String>,
     {
+        self.ensure_generic_kv_mutations_allowed("speculative generation")?;
         if self.state != ServiceState::Ready {
             return Err(ServiceError::InvalidState {
                 expected: "ready".to_string(),
@@ -12924,8 +13456,15 @@ impl InferenceService {
                 actual: self.state,
             })?;
         if reused == 0 {
-            target.clear_kv();
-            draft.clear_kv();
+            for session in [&mut *target, &mut *draft] {
+                if let Err(error) = session.try_clear_kv() {
+                    self.prefix_cache = None;
+                    self.state = ServiceState::Failed;
+                    return Err(ServiceError::Execution(format!(
+                        "speculative KV reset failed: {error}"
+                    )));
+                }
+            }
         } else {
             for session in [&mut *target, &mut *draft] {
                 if let Err(error) = session.remove_kv_range(0, reused as u32, None) {
@@ -15043,6 +15582,11 @@ impl ContinuousEngine for ForgeCoreContinuousEngine<'_> {
     }
 
     fn release_sequence(&mut self, sequence: u32) -> Result<(), String> {
+        if self.session.provider_owned_paged_kv_active() {
+            return Err(format!(
+                "continuous release_sequence refuses generic KV range removal while provider-owned paged-KV is active (sequence {sequence})"
+            ));
+        }
         self.session
             .remove_kv_range(sequence, 0, None)
             .map_err(|error| error.to_string())
