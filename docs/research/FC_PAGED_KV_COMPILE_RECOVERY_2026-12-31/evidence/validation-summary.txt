@@ -1,0 +1,28 @@
+FC-PAGED-KV compile recovery & N5 integration recovery validation summary (2026-12-31)
+
+forgeCORE:
+- baseline public 5e80585 check: failed 5 lib errors (E0521 + 4x E0502) + 3 test-target errors (E0277 x2, E0599 NotBound)
+- upstream correction: ba4c740 fix(paged-kv): restore B2 mirror integrity compilation; b76b470 docs source-only evidence
+- follow-up: 954bbb6 all-target compile fixes (Debug derives, test expectation/input, synchronize calls); 10ed781 docs executed CPU validation
+- final public HEAD: 10ed781afb45f712b7628a8b024ed6c9d2a79a70
+- check --workspace --all-targets exit 0
+- focused: paged-kv unit 4/0; expert-group 14/0; paged CPU contract 3/0; public_api_contract 6/0
+- forge-core --lib: 215 passed / 0 failed / 5 ignored
+- workspace: 576 passed / 0 failed / 90 ignored across 61 test binaries
+- clippy: exit 0, 0 errors, 11 pre-existing warning lines
+- verify-native-pin exit 0; check-docs exit 0 (809 links/157 files); check-fixtures exit 0; scoped rustfmt/diff exit 0
+- native: unchanged b13531 517de4be6d22b2a9d6612a384d8d4520ba519cd5, 16 patches/30 files, manifest 68576294bbcb33e2da7085b8c35b5c8440b12112c481d86a3a1c942dce398c01
+- GPU/CUDA hardware validation deferred
+
+RAMforge:
+- initial HEAD 7038c0e2e862dcbcceb270880d14dbbe63473776 clean; pin adoption commit 3c8a75c
+- pin: 10ed781afb45f712b7628a8b024ed6c9d2a79a70 in Cargo.toml, Cargo.lock x3, gpu_runtime const, dependency contract test, verifier comment
+- check --workspace --all-targets exit 0; dependency contract 3/0
+- focused: request_scheduler 10/0; service_server 12/0; execution_session 2/0; bounded_generation 14/0; session_campaign 2/0
+- build ramforge CLI exit 0; binary SHA-256 6a2c4fb951318d65b06dc43b2a7be96194db6686e605dab2bfca2af354ab5e5e
+- clippy exit 0, 0 errors, 190 warning lines
+- workspace: 1419 passed / 0 failed / 160 ignored across 48 suites
+- fixtures: bounded 3/0; session 8/0; prefix reuse 1/0; cancellation 1/0
+- JSON-lines: N5 100/100; N4.0/N4.1 124/124
+- native verify (temp 16-patch CPU tree) exit 0; canonical old 14-patch tree untouched and expected-fails 16-patch verifier
+- GPU/CUDA hardware validation deferred

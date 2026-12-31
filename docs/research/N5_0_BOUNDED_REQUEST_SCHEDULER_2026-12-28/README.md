@@ -99,3 +99,39 @@ Public `main` advanced during N5.0 work from `409b1b6` to `26a4970` (FC-PAGED-KV
 
 - Tracked compact: this report; `evidence/baseline-and-integration.txt`; handoff `docs/handoff/FORGECORE_5E80585_COMPILE_FIX_HANDOFF_2026-12-28.md`.
 - External full root `/home/neon/Documents/CODE LOCAL/forge/n5-validation-evidence/`: `verification/` logs (build, check, clippy, focused tests, workspace, fixtures, N5 JSON-lines, N4 regression, native verifier, fmt/diff, integrated clean-failure log, diagnostic integrated check/tests/harness, native 16-patch replay/build), `tools/` (`validate_n50.py`, `validate_n40_n41.py`), `baseline-and-integration.txt`, and post-publish `publication.txt` / `final-post-publish-integrity.txt`.
+
+
+## 6. Post-publication resolution (2026-12-31)
+
+The external forgeCORE `5e80585` compile blocker recorded in section 3.2 was
+corrected publicly in forgeCORE issue #25 (`ba4c740` B2 status lifetime/borrow
+fix; `954bbb6` follow-up all-target test compile fixes; executed CPU validation
+evidence at public `10ed781afb45f712b7628a8b024ed6c9d2a79a70`). RAMforge adopted
+that exact public revision in commit `3c8a75c` (`chore(deps): adopt forgeCORE
+10ed781 compile recovery`), updating `Cargo.toml`, all three `Cargo.lock`
+source entries, `R12_4_FORGECORE_REV`, `EXPECTED_FORGECORE_REV` and the verifier
+header; no local patch or native modification was used.
+
+Integrated validation against the real published dependency on the separated
+16-patch CPU native tree (`/var/tmp/ramforge-native-n50-cpu16`; canonical
+old 14-patch tree untouched):
+- `cargo check --workspace --all-targets --offline --locked` **exit 0**;
+  dependency contract test **3/0**;
+- Clippy **exit 0, 0 errors**, 190 warning lines (pre-existing classes);
+- workspace **1,419 passed / 0 failed / 160 ignored across 48 suites**;
+- focused unit tests request_scheduler **10/0**, service_server **12/0**,
+  execution_session **2/0**, bounded_generation **14/0**, session_campaign
+  **2/0**;
+- dense CPU fixture bounded **3/0**, session **8/0**, prefix reuse **1/0**,
+  cancellation **1/0**;
+- N5.0 JSON-lines harness **100/100** and N4.0/N4.1 regression **124/124**;
+- 16-patch CPU native verifier **exit 0** (manifest `68576294...`, 3 additive
+  symbols), `cargo tree` resolves forge-core/forge-staging/forge-sys to
+  `10ed781...`; `git diff --check` exit 0.
+- Full details/evidence: `docs/research/FC_PAGED_KV_COMPILE_RECOVERY_2026-12-31/README.md`
+  and external `/home/neon/Documents/CODE LOCAL/forge/fc25-recovery-evidence/`.
+
+N5.0 is unblocked on the integrated public CPU baseline; Hub issue #61 /
+Project #6 item `PVTI_lAHOBCifs84BwXpczhVqV7A` and forgeCORE issue #25 are
+updated after publication. GPU/CUDA/NemoChonk/DeepSeek/hardware validation
+remains deferred/not tested.

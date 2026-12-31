@@ -1,6 +1,6 @@
 # forgeCORE → RAMforge integration contract
 
-**Status:** current reference (2026-12-28; **FC-PAGED-KV native transactional contract adoption — source only, validation NOT EXECUTED**: forgeCORE `5e805850d0e1eed7a5d6023e69f474b028791665` dependency pin with native `b13531` `517de4be6d22b2a9d6612a384d8d4520ba519cd5` and **16-patch / 30-file** manifest `68576294bbcb33e2da7085b8c35b5c8440b12112c481d86a3a1c942dce398c01` (adds atomic populated paged-KV fork patch 0015 and atomic expert group patch 0016). RAMforge now consumes `CUDA_PAGED_KV_POPULATED_FORK_CONTRACT_VERSION=1`, `PAGED_KV_MUTATION_INTEGRITY_CONTRACT_VERSION=1`, `NATIVE_EXPERT_GROUP_ATOMICITY_CONTRACT_VERSION=1` and `CUDA_PAGED_KV_BYTE_TRANSACTION_CONTRACT_VERSION=1`/`GpuOperationSafetyState::FailedRolledBack`; removed the placeholder/`Memory::copy_seq` fork workaround, guarded generic Memory/state mutations under provider-owned paged-KV, routed callback expert cleanup through atomic group unbind, and propagated rolled-back vs retained/process-restart safety. Existing public signatures/layouts/contract versions remain additive/compatible except deliberate fail-closed rejection of unsupported generic-KV-with-paged-KV combinations. No compile/build/native rebuild/test/GPU run; report `docs/research/FC_PAGED_KV_NATIVE_TRANSACTION_ADOPTION_2026-12-28/README.md`. Earlier FC-ASYNC-06 `fce6ffce...` / 14-patch validation records remain historical.)
+**Status:** current reference (2026-12-31; **FC-PAGED-KV compile recovery + CPU validation**: forgeCORE `10ed781afb45f712b7628a8b024ed6c9d2a79a70` dependency pin with native `b13531` `517de4be6d22b2a9d6612a384d8d4520ba519cd5` and **16-patch / 30-file** manifest `68576294bbcb33e2da7085b8c35b5c8440b12112c481d86a3a1c942dce398c01` (adds atomic populated paged-KV fork patch 0015 and atomic expert group patch 0016). RAMforge now consumes `CUDA_PAGED_KV_POPULATED_FORK_CONTRACT_VERSION=1`, `PAGED_KV_MUTATION_INTEGRITY_CONTRACT_VERSION=1`, `NATIVE_EXPERT_GROUP_ATOMICITY_CONTRACT_VERSION=1` and `CUDA_PAGED_KV_BYTE_TRANSACTION_CONTRACT_VERSION=1`/`GpuOperationSafetyState::FailedRolledBack`; removed the placeholder/`Memory::copy_seq` fork workaround, guarded generic Memory/state mutations under provider-owned paged-KV, routed callback expert cleanup through atomic group unbind, and propagated rolled-back vs retained/process-restart safety. Existing public signatures/layouts/contract versions remain additive/compatible except deliberate fail-closed rejection of unsupported generic-KV-with-paged-KV combinations. CPU compile/check/Clippy/unit/workspace/JSON-lines validation passed after forgeCORE issue #25 compile recovery and RAMforge pin adoption `3c8a75c`; canonical 16-patch native rebuild and GPU/hardware validation remain deferred. Reports `docs/research/FC_PAGED_KV_COMPILE_RECOVERY_2026-12-31/README.md` and `docs/research/FC_PAGED_KV_NATIVE_TRANSACTION_ADOPTION_2026-12-28/README.md`. Earlier FC-ASYNC-06 `fce6ffce...` / 14-patch validation records remain historical.)
 
 RAMforge consumes the safe Rust facade of the independent
 [forgeCORE](https://github.com/NeonMC23/forgeCORE) repository. This document
@@ -14,7 +14,7 @@ RAMforge declares one direct forgeCORE dependency in the workspace manifest:
 
 ```toml
 [workspace.dependencies]
-forge-core = { git = "https://github.com/NeonMC23/forgeCORE.git", rev = "5e805850d0e1eed7a5d6023e69f474b028791665", package = "forge-core" }
+forge-core = { git = "https://github.com/NeonMC23/forgeCORE.git", rev = "10ed781afb45f712b7628a8b024ed6c9d2a79a70", package = "forge-core" }
 ```
 
 - The revision is an **immutable full 40-character commit SHA**, not a branch
@@ -31,8 +31,9 @@ forge-core = { git = "https://github.com/NeonMC23/forgeCORE.git", rev = "5e80585
 - R14 supplies the stable ownership extension used by M3:
   `NATIVE_STREAMING_RELEASE_COMPLETION_CONTRACT_VERSION = 1` and
   `CUDA_PAGED_KV_OWNERSHIP_CONTRACT_VERSION = 1`.
-- Public revision `5e805850d0e1eed7a5d6023e69f474b028791665` is the
-  FC-PAGED-KV-D08/B3 public provider baseline (additive on B2/B1/N3.5-01):
+- Public revision `10ed781afb45f712b7628a8b024ed6c9d2a79a70` is the
+  FC-PAGED-KV-D08/B3 provider baseline plus forgeCORE issue #25 B2 compile
+  correction and validated all-target test fixes (additive on B2/B1/N3.5-01):
   - populated model-level GPU paged-KV fork patch 0015 +
     `CUDA_PAGED_KV_POPULATED_FORK_CONTRACT_VERSION = 1`;
   - `PAGED_KV_MUTATION_INTEGRITY_CONTRACT_VERSION = 1` generic Memory/state
@@ -301,10 +302,12 @@ GGUF path (`FORGE_TEST_MODEL`, `FORGE_GPTNEOX_MODEL`,
   state on unproven rollback/quarantine instead of freeing them. COW
   preparation remains synchronous with targeted waits and does not provide
   `Send + Sync` completion handles. Earlier M3/M3.x hardware evidence was
-  recorded on the prior 14-patch pin and is historical; the new provider
-  revision and RAMforge adoption are **source-inspected only, NOT VALIDATED**
-  (no compile/native rebuild/tests/GPU), see
-  `docs/research/FC_PAGED_KV_NATIVE_TRANSACTION_ADOPTION_2026-12-28/README.md`.
+  recorded on the prior 14-patch pin and is historical; the corrected provider
+  revision `10ed781...` and RAMforge adoption `3c8a75c` are **CPU validated**
+  (check, Clippy 0 errors, workspace 1,419/0/160, focused/fixture/JSON-lines
+  checks, 16-patch CPU native verifier exit 0 on a separated tree), while
+  canonical 16-patch native rebuild and GPU/hardware validation remain
+  deferred; see `docs/research/FC_PAGED_KV_COMPILE_RECOVERY_2026-12-31/README.md`.
 - M3.1 adds pure COW-aware decode admission over the existing manager snapshot
   and `DeviceMemoryBudget`: logical page growth and unique shared/immutable
   page COW destinations are counted separately, deduplicated by physical block

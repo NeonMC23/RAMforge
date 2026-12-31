@@ -267,3 +267,22 @@ on provider retention/quarantine.
 - **Generic API compatibility:** unsupported combinations with provider-owned
   paged-KV now return explicit errors instead of silently invoking generic
   mutations; callers must use `cuda_paged_kv_*` APIs.
+
+
+## 6. Post-publication compile recovery and integrated CPU validation (2026-12-31)
+
+The source-only adoption at `5e80585` was found to have five compile errors in
+`forge-core` (`gpu_paged_kv.rs`: one E0521 over-constrained status-label
+lifetime and four E0502 observation borrow conflicts). forgeCORE corrected
+these publicly (`ba4c740`, follow-up all-target test compile fixes `954bbb6`,
+CPU validation evidence `10ed781afb45f712b7628a8b024ed6c9d2a79a70`); RAMforge
+adopted that exact public revision in commit `3c8a75c`.
+
+Integrated validation on the separated canonical-16-patch-equivalent CPU native
+tree passed: check exit 0, Clippy 0 errors/190 warning lines, workspace 1,419
+passed / 0 failed / 160 ignored, dense-fixture suites 3/8/1/1, N5.0 JSON-lines
+100/100, N4 regression 124/124, dependency contract 3/0, 16-patch CPU native
+verifier exit 0. No native source/manifest was modified; canonical old 14-patch
+native tree and deferred CUDA/GPU/hardware validation remain as documented in
+section 5. Full recovery report:
+`docs/research/FC_PAGED_KV_COMPILE_RECOVERY_2026-12-31/README.md`.

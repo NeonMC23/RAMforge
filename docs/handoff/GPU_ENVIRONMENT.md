@@ -2,13 +2,16 @@
 
 > **Historical snapshot (2026-11-21):** this document records the v0.5.0-era
 > native environment and `libggml-cuda.so.0.25.1` observations. Current
-> FC-PAGED-KV provider adoption baseline (2026-12-28, **source only; validation
-> NOT EXECUTED**) pins forgeCORE `5e805850d0e1eed7a5d6023e69f474b028791665` /
-> native `b13531` (`517de4be...`) with the **16-patch / 30-file** manifest
-> `68576294...`; the canonical native tree has not been rebuilt from the old
-> 14-patch manifest `c6a3ac77...` / CUDA digest
+> FC-PAGED-KV provider adoption plus issue #25 compile-recovery baseline
+> (2026-12-31, **CPU validated on a separated 16-patch tree; GPU/CUDA hardware
+> validation deferred**) pins forgeCORE
+> `10ed781afb45f712b7628a8b024ed6c9d2a79a70` / native `b13531`
+> (`517de4be...`) with the **16-patch / 30-file** manifest `68576294...`; the
+> canonical native tree has not been rebuilt from the old 14-patch manifest
+> `c6a3ac77...` / CUDA digest
 > `a64c20eb71d93dd57a819c28012ffc70cf1105bf2b6dbcda8703fa705a07676f` (digest
 > carried forward pending 16-patch rebuild/verification); see
+> `docs/research/FC_PAGED_KV_COMPILE_RECOVERY_2026-12-31/README.md` and
 > `docs/research/FC_PAGED_KV_NATIVE_TRANSACTION_ADOPTION_2026-12-28/README.md`.
 > Earlier FC-ASYNC-06/03/02 and N2.3 baselines remain recorded in their dated
 > research reports

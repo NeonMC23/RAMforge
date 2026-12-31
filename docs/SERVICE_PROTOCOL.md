@@ -8,17 +8,19 @@ authentication, persistent sessions or concurrent request execution. One model
 and one native context are owned by the process; N5.0 queues logical requests
 but executes at most one at a time.
 
-> **Validation status (updated 2026-12-28):** N4.0/N4.1 were validated on the
+> **Validation status (updated 2026-12-31):** N4.0/N4.1 were validated on the
 > dense CPU fixture, JSON-lines protocol checks and full workspace regression
 > (`docs/research/N4_0_N4_1_VALIDATION_CAMPAIGN_2026-12-28/README.md`,
 > workspace 1,405/0/160, 124 assertions, fix `441a3e5`). N5.0 scheduler was
 > validated on the N4 base (`409b1b6`): workspace 1,417/0/160, focused tests
 > 10/12/2/14/2, dense-fixture extras, N5 JSON-lines **100/100** and N4
-> regression **124/124**. After concurrent public `main` advanced to `26a4970`
-> (forgeCORE `5e80585`), integrated clean compilation is blocked by five
-> external `forge-core` compile errors (forgeCORE handoff issue #25); integrated
-> diagnostic checks with a temporary local forgeCORE fix passed (check exit 0,
-> focused tests and 100/100 + 124/124 JSON-lines). See
+> regression **124/124**. The concurrent forgeCORE `5e80585` compile blocker
+> (issue #25) was corrected in public forgeCORE `10ed781...` and adopted by
+> RAMforge (`3c8a75c`); the real public-dependency integrated CPU baseline
+> passes check, Clippy (0 errors), workspace **1,419 passed / 0 failed / 160
+> ignored**, dense-fixture suites, N5 JSON-lines **100/100**, N4 regression
+> **124/124** and the 16-patch native CPU verifier on a separated tree. See
+> `docs/research/FC_PAGED_KV_COMPILE_RECOVERY_2026-12-31/README.md` and
 > `docs/research/N5_0_BOUNDED_REQUEST_SCHEDULER_2026-12-28/README.md`.
 > GPU/CUDA/NemoChonk/DeepSeek hardware validation remains **Deferred / Not
 > tested**; no hardware readiness, performance or production-readiness claim is
