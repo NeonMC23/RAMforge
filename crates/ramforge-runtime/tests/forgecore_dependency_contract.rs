@@ -76,10 +76,7 @@ fn workspace_pins_full_forgecore_git_revision_without_local_patch() {
 
 #[test]
 fn pinned_forgecore_exposes_paged_kv_transaction_contracts() {
-    assert_eq!(
-        forge_core::CUDA_PAGED_KV_POPULATED_FORK_CONTRACT_VERSION,
-        1
-    );
+    assert_eq!(forge_core::CUDA_PAGED_KV_POPULATED_FORK_CONTRACT_VERSION, 1);
     assert_eq!(forge_core::PAGED_KV_MUTATION_INTEGRITY_CONTRACT_VERSION, 1);
     assert_eq!(
         forge_core::NATIVE_EXPERT_GROUP_ATOMICITY_CONTRACT_VERSION,
@@ -100,7 +97,10 @@ fn pinned_forgecore_exposes_transfer_cancellation_retirement_and_session_contrac
     assert_eq!(forge_core::GPU_CANCELLATION_CONTRACT_VERSION, 1);
     assert_eq!(forge_core::GPU_OWNER_RETIREMENT_CONTRACT_VERSION, 1);
     assert_eq!(forge_core::GPU_SESSION_RETIREMENT_CONTRACT_VERSION, 1);
-    assert_eq!(ramforge_runtime::R12_4_FORGECORE_REV, EXPECTED_FORGECORE_REV);
+    assert_eq!(
+        ramforge_runtime::R12_4_FORGECORE_REV,
+        EXPECTED_FORGECORE_REV
+    );
 
     let token = forge_core::GpuCancellationRequest::new();
     assert_eq!(

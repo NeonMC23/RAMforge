@@ -460,6 +460,14 @@ pub struct R12PagedKvProbeResult {
     pub error: Option<String>,
     pub loaded_cuda_library_paths: Vec<String>,
     pub loaded_cuda_library_sha256: Option<String>,
+    #[serde(default)]
+    pub session_retirement_contract_version: Option<u32>,
+    #[serde(default)]
+    pub session_retirement_pending_handles: Option<u32>,
+    #[serde(default)]
+    pub session_retirement_clear: Option<bool>,
+    #[serde(default)]
+    pub session_shutdown_gate: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -614,10 +622,15 @@ impl R12GpuRuntime {
         };
         let paths = loaded_cuda_library_paths();
         let sha256 = paths.first().and_then(|path| sha256_file(path).ok());
-        let result = GpuPagedKv::open(&self.runtime, self.device.id, layout)
-            .and_then(|paged| paged.shutdown());
+        let result = GpuPagedKv::open(&self.runtime, self.device.id, layout).and_then(
+            |mut paged| {
+                let retirement = paged.retirement_observation()?;
+                let state = paged.try_shutdown()?;
+                Ok((state, retirement))
+            },
+        );
         match result {
-            Ok(state) => R12PagedKvProbeResult {
+            Ok((state, retirement)) => R12PagedKvProbeResult {
                 schema_version: R12_GPU_ADAPTER_SCHEMA_VERSION,
                 state: R12CapabilityState::Supported,
                 runtime_contract_version: GpuRuntime::contract_version(),
@@ -626,17 +639,36 @@ impl R12GpuRuntime {
                 error: None,
                 loaded_cuda_library_paths: paths,
                 loaded_cuda_library_sha256: sha256,
+                session_retirement_contract_version: Some(retirement.contract_version),
+                session_retirement_pending_handles: Some(retirement.pending),
+                session_retirement_clear: Some(retirement.is_clear()),
+                session_shutdown_gate: "clear".to_string(),
             },
-            Err(error) => R12PagedKvProbeResult {
-                schema_version: R12_GPU_ADAPTER_SCHEMA_VERSION,
-                state: R12CapabilityState::Unsupported,
-                runtime_contract_version: GpuRuntime::contract_version(),
-                device: self.device_snapshot(),
-                paged_kv_contract_version: None,
-                error: Some(error.to_string()),
-                loaded_cuda_library_paths: paths,
-                loaded_cuda_library_sha256: sha256,
-            },
+            Err(error) => {
+                let gate = match &error {
+                    GpuError::Busy(_) => "busy_pending_owner_thread_drain",
+                    GpuError::DeviceUnavailable(_) => "failed_retained_restart_required",
+                    GpuError::InvalidState(_) => "invalid_state",
+                    _ => "error",
+                }
+                .to_string();
+                R12PagedKvProbeResult {
+                    schema_version: R12_GPU_ADAPTER_SCHEMA_VERSION,
+                    state: R12CapabilityState::Unsupported,
+                    runtime_contract_version: GpuRuntime::contract_version(),
+                    device: self.device_snapshot(),
+                    paged_kv_contract_version: None,
+                    error: Some(error.to_string()),
+                    loaded_cuda_library_paths: paths,
+                    loaded_cuda_library_sha256: sha256,
+                    session_retirement_contract_version: Some(
+                        forge_core::GPU_SESSION_RETIREMENT_CONTRACT_VERSION,
+                    ),
+                    session_retirement_pending_handles: None,
+                    session_retirement_clear: None,
+                    session_shutdown_gate: gate,
+                }
+            }
         }
     }
 

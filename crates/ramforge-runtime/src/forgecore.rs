@@ -19,7 +19,8 @@ use forge_core::{
     FlashAttnType, GpuBuffer, GpuDeviceId, GpuError, GpuExpertBufferDescriptor,
     GpuExpertDemandHandler, GpuLayers, GpuPagedKvBlockDescriptor, GpuPagedKvBlockObservation,
     GpuPagedKvCopyOperation, GpuPagedKvCowDestination, GpuPagedKvCowReport, GpuPagedKvLayout,
-    GpuPagedKvMirrorIntegrityObservation, GpuPagedKvSequenceObservation, GpuPagedKvState,
+    GpuPagedKvMirrorIntegrityObservation, GpuPagedKvScratchObservation,
+    GpuPagedKvSequenceObservation, GpuPagedKvState,
     GpuRuntime, GpuStream, GpuStreamingSafetyObservation, MemoryMutationIntegrityObservation,
     Model, ModelExpertInfo, ModelLifetimeState, ModelLoadMode, ModelOptions, NativeStreamingLease,
     NativeStreamingObservation, NativeStreamingOperationLease, NativeStreamingReleaseCompletion,
@@ -2131,6 +2132,28 @@ impl ForgeCoreSession {
                 destination_generation,
                 stream,
             )
+            .map_err(map_gpu_error)
+    }
+
+    /// Read-only accounting for the paged-KV transactional scratch pool.
+    pub fn gpu_paged_kv_scratch_pool_observation(
+        &self,
+    ) -> Result<GpuPagedKvScratchObservation, ForgeCoreAdapterError> {
+        self.context
+            .gpu_paged_kv_scratch_pool_observation()
+            .map_err(map_gpu_error)
+    }
+
+    /// Bound/trim retained idle paged-KV scratch buffers. Setting both limits
+    /// to zero discards idle cached buffers immediately without touching active
+    /// transaction leases.
+    pub fn set_gpu_paged_kv_scratch_cache_limit(
+        &mut self,
+        max_cached_bytes: u64,
+        max_cached_buffers: u32,
+    ) -> Result<(), ForgeCoreAdapterError> {
+        self.context
+            .set_gpu_paged_kv_scratch_cache_limit(max_cached_bytes, max_cached_buffers)
             .map_err(map_gpu_error)
     }
 

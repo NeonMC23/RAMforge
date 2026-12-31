@@ -269,7 +269,8 @@ pub use crate::cuda_dynamic_expert::{
     CudaDynamicExpertResidualState, ProviderExpertTransferPolicy,
 };
 pub use crate::cuda_external_experts::{
-    CudaAsyncExpertCancellationReport, CudaAsyncExpertTransferCancellationDisposition,
+    CudaAsyncExpertAbandonmentReport, CudaAsyncExpertCancellationReport,
+    CudaAsyncExpertLifecycleDiagnostics, CudaAsyncExpertTransferCancellationDisposition,
     CudaAsyncExpertTransferDrainReport, CudaAsyncExpertTransferGroupMemberReport,
     CudaAsyncExpertTransferGroupMemberState, CudaAsyncExpertTransferGroupPublishReport,
     CudaAsyncExpertTransferGroupReport, CudaAsyncExpertTransferGroupSpec,
@@ -277,7 +278,8 @@ pub use crate::cuda_external_experts::{
     CudaAsyncExpertTransferGroupsSnapshot, CudaAsyncExpertTransferLifecycleReport,
     CudaAsyncExpertTransferLifecycleStage, CudaAsyncExpertTransferReport,
     CudaAsyncExpertTransferSnapshot, CudaAsyncExpertTransferState, CudaAsyncExpertTransferStats,
-    CudaAsyncExpertTransferSubmission, CudaAsyncProviderAccountingSnapshot,
+    CudaAsyncExpertTransferSubmission, CudaAsyncExpertTransferSubmissionResult,
+    CudaAsyncProviderAccountingSnapshot, CudaCancellationOutcome,
     CudaExternalExpertBindReport, CudaExternalExpertCleanupReport, CudaExternalExpertDrainReport,
     CudaExternalExpertError, CudaExternalExpertManager, CudaExternalExpertNativeStateSnapshot,
     CudaExternalExpertRegistrationReport, CudaExternalExpertReleaseReport,
@@ -363,7 +365,8 @@ pub use crate::cuda_paged_kv::{
     CudaPagedKvLayoutSnapshot, CudaPagedKvLogicalBlockBinding, CudaPagedKvManager,
     CudaPagedKvMirrorIntegritySnapshot, CudaPagedKvMutationIntegritySnapshot,
     CudaPagedKvNativeStateSnapshot, CudaPagedKvOperationSafety, CudaPagedKvPendingReleaseReport,
-    CudaPagedKvPoolCounters, CudaPagedKvPoolCounts, CudaPagedKvReleaseCompletionSnapshot,
+    CudaPagedKvPendingCopySnapshot, CudaPagedKvPoolCounters, CudaPagedKvPoolCounts,
+    CudaPagedKvReleaseCompletionSnapshot, CudaPagedKvRetirementSnapshot,
     CudaPagedKvSequenceReleaseReport, CudaPagedKvSequenceSnapshot, CudaPagedKvSnapshot,
     LogitProbeReport, LogitProbeStep, NativeStreamingObservationSnapshot,
     NativeStreamingStateSnapshot, CUDA_PAGED_KV_CONTRACT_VERSION,
@@ -451,8 +454,10 @@ pub use forge_core::{
     GpuOperationObservation, GpuOperationSafetyState, GpuPagedKvMirrorCoherence,
     GpuPagedKvMirrorIntegrityObservation, MemoryMutationIntegrityObservation,
     MemoryMutationPolicy, PageReleaseResult, PageSample, PageSampleStatus, SeqState, State,
-    TensorMappingInfo, CUDA_PAGED_KV_BYTE_TRANSACTION_CONTRACT_VERSION,
-    CUDA_PAGED_KV_POPULATED_FORK_CONTRACT_VERSION, NATIVE_EXPERT_GROUP_ATOMICITY_CONTRACT_VERSION,
+    GpuPagedKvScratchObservation, TensorMappingInfo, CUDA_PAGED_KV_BYTE_TRANSACTION_CONTRACT_VERSION,
+    CUDA_PAGED_KV_POPULATED_FORK_CONTRACT_VERSION,
+    CUDA_PAGED_KV_PRESSURE_RECLAMATION_CONTRACT_VERSION,
+    CUDA_PAGED_KV_SCRATCH_POOL_CONTRACT_VERSION, NATIVE_EXPERT_GROUP_ATOMICITY_CONTRACT_VERSION,
     PAGED_KV_MUTATION_INTEGRITY_CONTRACT_VERSION, MAX_NODE_DISPATCH_EVENTS,
 };
 pub use cooperative::{

@@ -41,6 +41,7 @@ use crate::cuda_dynamic_expert::{
 use crate::cuda_paged_kv::{
     layout_for_model, validate_model_metadata_binding, validate_model_preflight,
     CudaPagedKvAttachment, CudaPagedKvBlockObservationSnapshot, CudaPagedKvCleanupReport,
+    CudaPagedKvRetirementSnapshot,
     CudaPagedKvConfig, CudaPagedKvConsistencyCheck, CudaPagedKvCopyReport,
     CudaPagedKvCowCapability, CudaPagedKvCowReport, CudaPagedKvError, CudaPagedKvEvictionReport,
     CudaPagedKvManager, CudaPagedKvMirrorIntegritySnapshot, CudaPagedKvMutationIntegritySnapshot,
@@ -624,6 +625,8 @@ pub struct ServiceStatus {
     #[serde(default)]
     pub cuda_paged_kv_clean: Option<bool>,
     #[serde(default)]
+    pub cuda_paged_kv_retirement: Option<CudaPagedKvRetirementSnapshot>,
+    #[serde(default)]
     pub cuda_paged_kv_combined_budget: Option<HostDeviceBudgetSnapshot>,
     #[serde(default)]
     pub cuda_paged_kv_operational_state: Option<GpuOperationalState>,
@@ -699,6 +702,8 @@ pub struct CudaPagedKvDiagnosticsSnapshot {
     pub pending_release_report: Option<CudaPagedKvPendingReleaseReport>,
     #[serde(default)]
     pub shared_block_resources: Option<Vec<CudaPagedKvBlockObservationSnapshot>>,
+    #[serde(default)]
+    pub retirement: Option<CudaPagedKvRetirementSnapshot>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1126,6 +1131,8 @@ fn cuda_paged_kv_service_error(error: CudaPagedKvError) -> ServiceError {
         | CudaPagedKvError::Budget(_)
         | CudaPagedKvError::PendingReleaseTimeout(_)
         | CudaPagedKvError::CopyFailed(_)
+        | CudaPagedKvError::CopyPendingRetirement(_)
+        | CudaPagedKvError::CleanupIncomplete(_)
         | CudaPagedKvError::Native(_)
         | CudaPagedKvError::Shutdown
         | CudaPagedKvError::Internal(_)
@@ -4744,6 +4751,7 @@ impl InferenceService {
             cow_capability,
             pending_release_report,
             shared_block_resources,
+            retirement,
         ) = if let Some(attachment) = self.cuda_paged_kv.as_ref() {
             let paged_kv = attachment
                 .snapshot(self.session.as_ref())
@@ -4772,9 +4780,10 @@ impl InferenceService {
                 Some(attachment.manager.cow_capability()),
                 pending_release_report,
                 shared_block_resources,
+                attachment.manager.retirement_snapshot().ok(),
             )
         } else {
-            (None, None, None, None, None, None)
+            (None, None, None, None, None, None, None)
         };
         Ok(Some(CudaPagedKvDiagnosticsSnapshot {
             schema_version: 1,
@@ -4791,6 +4800,7 @@ impl InferenceService {
             last_recovery_outcome: operational.last_recovery_outcome,
             pending_release_report,
             shared_block_resources,
+            retirement,
         }))
     }
 
@@ -7193,6 +7203,10 @@ impl InferenceService {
             cuda_paged_kv_counters: paged_counters,
             cuda_paged_kv_pending_release_bytes: paged_pending_bytes,
             cuda_paged_kv_clean: paged_clean,
+            cuda_paged_kv_retirement: self
+                .cuda_paged_kv
+                .as_ref()
+                .and_then(|attachment| attachment.manager.retirement_snapshot().ok()),
             cuda_paged_kv_combined_budget: paged_combined_budget,
             cuda_paged_kv_operational_state: paged_operational_exposed
                 .then_some(paged_operational_snapshot.state),
@@ -15784,6 +15798,38 @@ mod tests {
         assert_eq!(output.prompt_tokens, 7);
         assert!(output.prompt_digest.contains("len=3"));
     }
+
+    #[test]
+    fn cuda_paged_kv_retirement_errors_map_to_service_execution_without_losing_detail() {
+        let pending = cuda_paged_kv_service_error(CudaPagedKvError::CopyPendingRetirement(
+            "owner-thread drain pending".to_string(),
+        ));
+        match pending {
+            ServiceError::Execution(message) => {
+                assert!(message.contains("owner-thread drain pending"));
+            }
+            other => panic!("unexpected service error: {other:?}"),
+        }
+        let cleanup = cuda_paged_kv_service_error(CudaPagedKvError::CleanupIncomplete(
+            "retry drain".to_string(),
+        ));
+        assert!(matches!(cleanup, ServiceError::Execution(message) if message.contains("retry drain")));
+        let busy = cuda_paged_kv_service_error(CudaPagedKvError::Busy("drain".to_string()));
+        assert!(matches!(busy, ServiceError::Execution(message) if message.contains("drain")));
+        let retained = cuda_paged_kv_service_error(CudaPagedKvError::FailedRetained(
+            "process restart required".to_string(),
+        ));
+        assert!(matches!(retained, ServiceError::Execution(message) if message.contains("process restart required")));
+        let unsupported = cuda_paged_kv_service_error(CudaPagedKvError::Unsupported(
+            "no cuda".to_string(),
+        ));
+        assert!(matches!(unsupported, ServiceError::UnsupportedExecution(_)));
+        let config = cuda_paged_kv_service_error(CudaPagedKvError::InvalidConfiguration(
+            "bad layout".to_string(),
+        ));
+        assert!(matches!(config, ServiceError::Configuration(_)));
+    }
+
 }
 
 struct ForgeCoreContinuousEngine<'a> {

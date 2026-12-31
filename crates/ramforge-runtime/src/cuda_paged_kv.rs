@@ -25,16 +25,21 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use forge_core::{
-    GpuBuffer, GpuDeviceId, GpuError, GpuMemoryAccess, GpuOperationObservation,
-    GpuOperationSafetyState, GpuPagedKvBlockDescriptor, GpuPagedKvBlockObservation,
-    GpuPagedKvCopyObservation, GpuPagedKvCopyState, GpuPagedKvCowDestination, GpuPagedKvLayout,
-    GpuPagedKvLayoutDerived, GpuPagedKvMirrorIntegrityObservation, GpuPagedKvSequenceObservation,
-    GpuPagedKvState, GpuRuntime, GpuRuntimeStats, GpuStreamKind, GpuTransferDirection,
-    GpuTransferRequest, MemoryMutationIntegrityObservation, NativeStreamingLease,
+    GpuBuffer, GpuDeviceId, GpuError, GpuMemoryAccess,
+    GpuOperationObservation, GpuOperationSafetyState, GpuOwnerRetirementObservation,
+    GpuOwnerRetirementOutcome, GpuOwnerRetirementQueue, GpuPagedKvBlockDescriptor,
+    GpuPagedKvBlockObservation, GpuPagedKvCopyObservation, GpuPagedKvCopyState,
+    GpuPagedKvCowDestination, GpuPagedKvLayout, GpuPagedKvLayoutDerived,
+    GpuPagedKvMirrorIntegrityObservation, GpuPagedKvScratchObservation,
+    GpuPagedKvSequenceObservation, GpuPagedKvState, GpuRuntime, GpuRuntimeStats, GpuStream,
+    GpuStreamKind, GpuTransferDirection, GpuTransferRequest, MemoryMutationIntegrityObservation,
+    NativeStreamingLease,
     NativeStreamingObservation, NativeStreamingOperationLease, NativeStreamingReleaseCompletion,
     NativeStreamingReleaseObservation, NativeStreamingReleaseOutcome, NativeStreamingReleaseState,
     NativeStreamingResourceRef, NativeStreamingState,
     CUDA_PAGED_KV_BYTE_TRANSACTION_CONTRACT_VERSION, CUDA_PAGED_KV_OWNERSHIP_CONTRACT_VERSION,
+    CUDA_PAGED_KV_PRESSURE_RECLAMATION_CONTRACT_VERSION, GPU_CANCELLATION_CONTRACT_VERSION,
+    GPU_OWNER_RETIREMENT_CONTRACT_VERSION, GPU_SESSION_RETIREMENT_CONTRACT_VERSION,
     PAGED_KV_MUTATION_INTEGRITY_CONTRACT_VERSION,
 };
 
@@ -42,7 +47,7 @@ use ramforge_core::MetadataValue;
 
 use crate::context_config::KvCacheType;
 use crate::device_budget::{DeviceBudgetError, DeviceBudgetSnapshot, DeviceMemoryBudget};
-use crate::forgecore::{ForgeCoreAdapterError, ForgeCoreModelMetadata, ForgeCoreSession, ProviderSafetyObservation};
+use crate::forgecore::{ForgeCoreModelMetadata, ForgeCoreSession, ProviderSafetyObservation};
 use crate::gpu_runtime::{
     GpuAdapterError, GpuDeviceSnapshot, R12GpuRuntime, R12GpuRuntimeReport, R12PagedKvProbeResult,
 };
@@ -172,6 +177,10 @@ pub enum CudaPagedKvError {
     PendingReleaseTimeout(String),
     #[error("CUDA paged-KV copy failed: {0}")]
     CopyFailed(String),
+    #[error("CUDA paged-KV copy retirement pending on owner-thread drain: {0}")]
+    CopyPendingRetirement(String),
+    #[error("CUDA paged-KV cleanup incomplete: {0}")]
+    CleanupIncomplete(String),
     #[error("CUDA paged-KV out of memory: {0}")]
     OutOfMemory(String),
     #[error("CUDA paged-KV device budget: {0}")]
@@ -1168,6 +1177,58 @@ pub struct CudaPagedKvCowCapability {
     pub reason: String,
 }
 
+/// Serializable mirror of the provider's transactional scratch-pool
+/// observation (FC-PAGED-KV-D09/D10, contract versions 1).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct CudaPagedKvScratchPoolSnapshot {
+    pub contract_version: u32,
+    pub pressure_reclamation_contract_version: u32,
+    pub max_cached_bytes: u64,
+    pub max_cached_buffers: u32,
+    pub cached_bytes: u64,
+    pub cached_buffers: u32,
+    pub active_leases: u32,
+    pub active_capacity_bytes: u64,
+    pub peak_reserved_bytes: u64,
+    pub reuse_count: u64,
+    pub allocation_requests: u64,
+    pub allocation_failures: u64,
+    pub allocation_retries: u64,
+    pub allocation_retry_failures: u64,
+    pub pressure_reclaim_events: u64,
+    pub pressure_reclaimed_buffers: u64,
+    pub pressure_reclaimed_bytes: u64,
+    pub release_count: u64,
+    pub discard_count: u64,
+}
+
+impl From<GpuPagedKvScratchObservation> for CudaPagedKvScratchPoolSnapshot {
+    fn from(value: GpuPagedKvScratchObservation) -> Self {
+        Self {
+            contract_version: value.contract_version,
+            pressure_reclamation_contract_version:
+                CUDA_PAGED_KV_PRESSURE_RECLAMATION_CONTRACT_VERSION,
+            max_cached_bytes: value.max_cached_bytes,
+            max_cached_buffers: value.max_cached_buffers,
+            cached_bytes: value.cached_bytes,
+            cached_buffers: value.cached_buffers,
+            active_leases: value.active_leases,
+            active_capacity_bytes: value.active_capacity_bytes,
+            peak_reserved_bytes: value.peak_reserved_bytes,
+            reuse_count: value.reuse_count,
+            allocation_requests: value.allocation_requests,
+            allocation_failures: value.allocation_failures,
+            allocation_retries: value.allocation_retries,
+            allocation_retry_failures: value.allocation_retry_failures,
+            pressure_reclaim_events: value.pressure_reclaim_events,
+            pressure_reclaimed_buffers: value.pressure_reclaimed_buffers,
+            pressure_reclaimed_bytes: value.pressure_reclaimed_bytes,
+            release_count: value.release_count,
+            discard_count: value.discard_count,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CudaPagedKvSnapshot {
     pub schema_version: u32,
@@ -1194,6 +1255,10 @@ pub struct CudaPagedKvSnapshot {
     pub provider_mirror_integrity: Option<CudaPagedKvMirrorIntegritySnapshot>,
     #[serde(default)]
     pub provider_mutation_integrity: Option<CudaPagedKvMutationIntegritySnapshot>,
+    #[serde(default)]
+    pub retirement: CudaPagedKvRetirementSnapshot,
+    #[serde(default)]
+    pub scratch_pool: Option<CudaPagedKvScratchPoolSnapshot>,
     pub cpu_baseline_spread_policy: String,
 }
 
@@ -1290,6 +1355,50 @@ struct DeviceBlock {
     reuse_rejection_reason: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct CudaPagedKvPendingCopySnapshot {
+    pub source_block_id: u64,
+    pub destination_block_id: u64,
+    pub owner_queue_pending: bool,
+    pub failed_retained: bool,
+    pub operation_state: String,
+    pub operation_safety: Option<CudaPagedKvOperationSafety>,
+    pub base_owner_buffers_retained: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct CudaPagedKvRetirementSnapshot {
+    pub schema_version: u32,
+    pub cancellation_contract_version: u32,
+    pub owner_retirement_contract_version: u32,
+    pub session_retirement_contract_version: u32,
+    pub owner_queue_pending: u32,
+    pub owner_queue_completed_and_released: u64,
+    pub owner_queue_failed_rolled_back_and_released: u64,
+    pub owner_queue_failed_retained: u64,
+    pub owner_queue_total_retired: u64,
+    pub pending_copy: Option<CudaPagedKvPendingCopySnapshot>,
+    pub owner_thread_drain_pending: bool,
+    pub session_shutdown_blocked: bool,
+    pub shutdown_gate: String,
+    pub process_restart_required: bool,
+    pub fully_released_terminal: bool,
+    pub notes: Vec<String>,
+}
+
+#[derive(Debug)]
+struct PendingPagedCopy {
+    source_block_id: u64,
+    destination_block_id: u64,
+    baseline_completed_and_released: u64,
+    baseline_failed_rolled_back_and_released: u64,
+    baseline_failed_retained: u64,
+    failed_retained: bool,
+    operation_state: String,
+    operation_safety: Option<CudaPagedKvOperationSafety>,
+    stream: Option<GpuStream>,
+}
+
 #[derive(Debug, Clone)]
 struct DeviceSequence {
     generation: u64,
@@ -1322,6 +1431,8 @@ pub struct CudaPagedKvManager {
     max_free_blocks: u32,
     eviction_policy: CudaPagedKvEvictionPolicy,
     counters: CudaPagedKvPoolCounters,
+    retirement_queue: GpuOwnerRetirementQueue,
+    pending_copy: Option<PendingPagedCopy>,
 }
 
 impl CudaPagedKvManager {
@@ -1360,6 +1471,8 @@ impl CudaPagedKvManager {
             max_free_blocks: 0,
             eviction_policy: CudaPagedKvEvictionPolicy::EvictFreeLru,
             counters: CudaPagedKvPoolCounters::default(),
+            retirement_queue: GpuOwnerRetirementQueue::new(),
+            pending_copy: None,
         })
     }
 
@@ -1387,6 +1500,214 @@ impl CudaPagedKvManager {
 
     pub fn counters(&self) -> CudaPagedKvPoolCounters {
         self.counters.clone()
+    }
+
+    pub fn pending_copy_blocks(&self) -> Option<(u64, u64)> {
+        self.pending_copy
+            .as_ref()
+            .map(|pending| (pending.source_block_id, pending.destination_block_id))
+    }
+
+    pub fn retirement_observation(
+        &self,
+    ) -> Result<GpuOwnerRetirementObservation, CudaPagedKvError> {
+        self.retirement_queue
+            .observation()
+            .map_err(CudaPagedKvError::from)
+    }
+
+    pub fn retirement_snapshot(&self) -> Result<CudaPagedKvRetirementSnapshot, CudaPagedKvError> {
+        let obs = self.retirement_observation()?;
+        let pending_copy = self.pending_copy.as_ref().map(|pending| {
+            let owner_queue_pending = self
+                .retirement_queue
+                .observation()
+                .map(|observation| observation.pending > 0)
+                .unwrap_or(true);
+            CudaPagedKvPendingCopySnapshot {
+                source_block_id: pending.source_block_id,
+                destination_block_id: pending.destination_block_id,
+                owner_queue_pending,
+                failed_retained: pending.failed_retained
+                    || obs.failed_retained > pending.baseline_failed_retained,
+                operation_state: pending.operation_state.clone(),
+                operation_safety: pending.operation_safety.clone(),
+                base_owner_buffers_retained: self.blocks.contains_key(&pending.source_block_id)
+                    && self.blocks.contains_key(&pending.destination_block_id),
+            }
+        });
+        let queue_failed = obs.failed_retained > 0
+            || pending_copy
+                .as_ref()
+                .is_some_and(|copy| copy.failed_retained);
+        let pending_copy_draining = pending_copy
+            .as_ref()
+            .is_some_and(|copy| !copy.failed_retained);
+        let owner_thread_drain_pending = obs.pending > 0 || pending_copy_draining;
+        let process_restart_required =
+            queue_failed || forge_core::process_safety_observation().restart_required;
+        let shutdown_gate = if process_restart_required {
+            "failed_retained_restart_required"
+        } else if owner_thread_drain_pending {
+            "busy_owner_thread_drain_pending"
+        } else {
+            "clear"
+        }
+        .to_string();
+        let budget_clean = self
+            .budget
+            .snapshot()
+            .map(|snapshot| snapshot.used_bytes == 0)
+            .unwrap_or(false);
+        let fully_released_terminal = obs.pending == 0
+            && obs.failed_retained == 0
+            && pending_copy.is_none()
+            && self.blocks.is_empty()
+            && self.sequences.is_empty()
+            && budget_clean;
+        Ok(CudaPagedKvRetirementSnapshot {
+            schema_version: CUDA_PAGED_KV_SCHEMA_VERSION,
+            cancellation_contract_version: GPU_CANCELLATION_CONTRACT_VERSION,
+            owner_retirement_contract_version: GPU_OWNER_RETIREMENT_CONTRACT_VERSION,
+            session_retirement_contract_version: GPU_SESSION_RETIREMENT_CONTRACT_VERSION,
+            owner_queue_pending: obs.pending,
+            owner_queue_completed_and_released: obs.completed_and_released,
+            owner_queue_failed_rolled_back_and_released: obs.failed_rolled_back_and_released,
+            owner_queue_failed_retained: obs.failed_retained,
+            owner_queue_total_retired: obs.total_retired,
+            pending_copy,
+            owner_thread_drain_pending,
+            session_shutdown_blocked: owner_thread_drain_pending || process_restart_required,
+            shutdown_gate,
+            process_restart_required,
+            fully_released_terminal,
+            notes: vec![
+                "Model-level Context::gpu_paged_kv_copy_block operations are caller-owned and intentionally unassociated with a provider streaming-session retirement tracker; RAMforge keeps base owner GpuBuffers alive until the owner-thread queue reaches terminal disposition.".to_string(),
+                "Owner-thread retirement queue is bound to the manager's creating thread; wrong-thread access/Drop fails closed and is rejected by the provider.".to_string(),
+                "Session retirement contract version is reported for provider standalone sessions (GpuPagedKv try_shutdown/retirement_observation); it is not fabricated for unassociated Context copies.".to_string(),
+            ],
+        })
+    }
+
+    fn pending_copy_block_reason(&self, block_id: u64) -> Option<String> {
+        self.pending_copy.as_ref().and_then(|pending| {
+            if block_id == pending.source_block_id || block_id == pending.destination_block_id {
+                Some(format!(
+                    "block {block_id} is retained by a pending paged-KV copy retirement (source={}, destination={}); drain the owner-thread retirement queue first",
+                    pending.source_block_id, pending.destination_block_id
+                ))
+            } else {
+                None
+            }
+        })
+    }
+
+    fn drain_owner_copy_retirement(
+        &mut self,
+        session: &mut ForgeCoreSession,
+    ) -> Result<Option<GpuOwnerRetirementOutcome>, CudaPagedKvError> {
+        if self.pending_copy.is_none() {
+            return Ok(None);
+        }
+        let obs = self.retirement_queue.drain()?;
+        let Some(pending) = self.pending_copy.as_ref() else {
+            return Ok(None);
+        };
+        if pending.failed_retained || obs.failed_retained > pending.baseline_failed_retained {
+            if let Some(pending) = self.pending_copy.as_mut() {
+                pending.failed_retained = true;
+            }
+            return Ok(Some(GpuOwnerRetirementOutcome::FailedRetained));
+        }
+        if obs.pending > 0 {
+            return Ok(Some(GpuOwnerRetirementOutcome::PendingOwnerThreadDrain));
+        }
+        let completed =
+            obs.completed_and_released > pending.baseline_completed_and_released;
+        let rolled_back = obs.failed_rolled_back_and_released
+            > pending.baseline_failed_rolled_back_and_released;
+        if !completed && !rolled_back {
+            return Ok(Some(GpuOwnerRetirementOutcome::PendingOwnerThreadDrain));
+        }
+        let mut pending = self.pending_copy.take().expect("pending copy checked");
+        if let Some(mut stream) = pending.stream.take() {
+            let _ = stream.release();
+        }
+        match self.release_block_internal(
+            session,
+            pending.destination_block_id,
+            ReleaseReason::Rollback,
+        ) {
+            Ok(_) => Ok(Some(if completed {
+                GpuOwnerRetirementOutcome::CompletedAndReleased
+            } else {
+                GpuOwnerRetirementOutcome::FailedRolledBackAndReleased
+            })),
+            Err(error) => {
+                self.pending_copy = Some(pending);
+                Err(error)
+            }
+        }
+    }
+
+    /// Retryable in-place shutdown gate for the model-level paged-KV manager.
+    /// Drains the owner-thread copy retirement queue (nonblocking) and refuses
+    /// `Busy` while retired work remains pending, `DeviceUnavailable` after a
+    /// fail-closed failed-retained disposition, or `CleanupIncomplete` when
+    /// other sequences/blocks/budget remain. On refusal the manager, pending
+    /// copy handle, base owner buffers and device budget remain intact so the
+    /// caller can retry on the same owner thread.
+    pub fn try_shutdown(
+        &mut self,
+        session: &mut ForgeCoreSession,
+    ) -> Result<CudaPagedKvCleanupReport, CudaPagedKvError> {
+        let copy_outcome = self.drain_owner_copy_retirement(session)?;
+        if matches!(
+            copy_outcome,
+            Some(GpuOwnerRetirementOutcome::FailedRetained)
+        ) || self
+            .pending_copy
+            .as_ref()
+            .is_some_and(|pending| pending.failed_retained)
+        {
+            return Err(CudaPagedKvError::DeviceUnavailable(
+                "retired paged-KV copy work failed and was retained fail-closed; process restart required"
+                    .to_string(),
+            ));
+        }
+        if self.pending_copy.is_some()
+            || matches!(
+                copy_outcome,
+                Some(GpuOwnerRetirementOutcome::PendingOwnerThreadDrain)
+            )
+        {
+            return Err(CudaPagedKvError::Busy(
+                "retired paged-KV copy work is still pending owner-thread drain; keep the manager and base owner buffers alive and retry"
+                    .to_string(),
+            ));
+        }
+        let queue_observation = self
+            .retirement_queue
+            .try_shutdown()
+            .map_err(CudaPagedKvError::from)?;
+        if queue_observation.failed_retained > 0 {
+            return Err(CudaPagedKvError::DeviceUnavailable(
+                "retired paged-KV work failed and was retained fail-closed; process restart required"
+                    .to_string(),
+            ));
+        }
+        let report = self.cleanup(session)?;
+        if report.complete {
+            Ok(report)
+        } else {
+            Err(CudaPagedKvError::CleanupIncomplete(format!(
+                "{} attached block(s), {} sequence(s), budget_used={}, errors={:?}",
+                report.blocks_remaining,
+                report.sequences_remaining,
+                report.budget_after.used_bytes,
+                report.errors
+            )))
+        }
     }
 
     pub fn device_id(&self) -> GpuDeviceId {
@@ -1632,6 +1953,9 @@ impl CudaPagedKvManager {
         block: &DeviceBlock,
     ) -> (bool, Option<String>) {
         let mut reasons = Vec::new();
+        if let Some(reason) = self.pending_copy_block_reason(block.block_id) {
+            reasons.push(reason);
+        }
         if !block.owners.is_empty() {
             reasons.push(format!(
                 "block is owned by sequence(s) {:?}",
@@ -1662,7 +1986,9 @@ impl CudaPagedKvManager {
             .blocks
             .values()
             .filter(|block| {
-                block.state == CudaPagedKvBlockState::Free && block.owners.is_empty()
+                block.state == CudaPagedKvBlockState::Free
+                    && block.owners.is_empty()
+                    && self.pending_copy_block_reason(block.block_id).is_none()
             })
             .map(|block| (block.last_used_tick, block.block_id))
             .collect::<Vec<_>>();
@@ -1676,6 +2002,9 @@ impl CudaPagedKvManager {
         native_blocks: &BTreeMap<(u64, u64), CudaPagedKvBlockObservationSnapshot>,
     ) -> (bool, Option<String>) {
         let mut reasons = Vec::new();
+        if let Some(reason) = self.pending_copy_block_reason(block.block_id) {
+            reasons.push(reason);
+        }
         if !block.owners.is_empty() {
             reasons.push(format!(
                 "block is owned by sequence(s) {:?}",
@@ -2530,6 +2859,9 @@ impl CudaPagedKvManager {
         block_id: u64,
         _reason: ReleaseReason,
     ) -> Result<NativeStreamingReleaseOutcome, CudaPagedKvError> {
+        if let Some(reason) = self.pending_copy_block_reason(block_id) {
+            return Err(CudaPagedKvError::Busy(reason));
+        }
         let block = self.blocks.get(&block_id).ok_or_else(|| {
             CudaPagedKvError::BlockNotFound(format!("block id {block_id} is not registered"))
         })?;
@@ -2756,8 +3088,9 @@ impl CudaPagedKvManager {
     /// view; only then are owners dropped and VRAM reservations finalized.
     pub fn drain_pending_releases(
         &mut self,
-        _session: &mut ForgeCoreSession,
+        session: &mut ForgeCoreSession,
     ) -> Result<u32, CudaPagedKvError> {
+        let _ = self.drain_owner_copy_retirement(session)?;
         let pending = self
             .blocks
             .iter()
@@ -3387,6 +3720,30 @@ impl CudaPagedKvManager {
     ) -> Result<CudaPagedKvCleanupReport, CudaPagedKvError> {
         let budget_before = self.budget.snapshot()?;
         let mut errors = Vec::new();
+        // FC-PAGED-KV-D09/D10: idle transactional preimage scratch buffers are
+        // cached in runtime-owned allocations until trimmed or the context is
+        // dropped. A clean manager shutdown disables the cache so released
+        // buffers are destroyed instead of lingering in runtime accounting;
+        // active transaction leases are unaffected and release on terminal
+        // proof (or remain retained fail-closed) below.
+        if let Err(error) = session.set_gpu_paged_kv_scratch_cache_limit(0, 0) {
+            errors.push(format!("clear paged-KV scratch cache limit: {error}"));
+        }
+        if let Err(error) = self.drain_owner_copy_retirement(session) {
+            errors.push(format!("drain paged-KV copy retirement: {error}"));
+        }
+        if let Some(pending) = self.pending_copy.as_ref() {
+            errors.push(format!(
+                "pending paged-KV copy retirement retains source block {}, destination block {} and base owner GpuBuffers ({})",
+                pending.source_block_id,
+                pending.destination_block_id,
+                if pending.failed_retained {
+                    "failed-retained; process restart required"
+                } else {
+                    "owner-thread drain pending"
+                }
+            ));
+        }
         let mut sequences_unbound = 0u32;
         let mut blocks_released = 0u32;
         let mut pending_releases = 0u32;
@@ -3404,10 +3761,11 @@ impl CudaPagedKvManager {
         let bound_blocks = self
             .blocks
             .iter()
-            .filter(|(_, block)| {
+            .filter(|(block_id, block)| {
                 block.state != CudaPagedKvBlockState::PendingRelease
                     && block.state != CudaPagedKvBlockState::Mapped
                     && block.owners.is_empty()
+                    && self.pending_copy_block_reason(**block_id).is_none()
             })
             .map(|(block_id, _)| *block_id)
             .collect::<Vec<_>>();
@@ -3456,6 +3814,8 @@ impl CudaPagedKvManager {
         }
         let pool_counts_after = self.pool_counts_from_current_state(session);
         let complete = errors.is_empty()
+            && self.pending_copy.is_none()
+            && self.retirement_queue.observation().map(|obs| obs.pending == 0).unwrap_or(false)
             && sequences_remaining == 0
             && blocks_remaining == 0
             && budget_after.used_bytes == 0
@@ -3485,6 +3845,47 @@ impl CudaPagedKvManager {
     /// records whose completion did not reach `Destroyed` are retained so the
     /// ledger never treats an unproven release as finalized.
     pub fn finalize_after_context_drop(&mut self) {
+        if self.pending_copy.is_some() {
+            let observation = self.retirement_queue.drain().ok();
+            let failed_retained = self.pending_copy.as_ref().is_some_and(|pending| {
+                pending.failed_retained
+                    || observation.as_ref().is_some_and(|obs| {
+                        obs.failed_retained > pending.baseline_failed_retained
+                    })
+            });
+            if failed_retained {
+                if let Some(pending) = self.pending_copy.as_mut() {
+                    pending.failed_retained = true;
+                }
+                // Fail-closed: keep all base owner buffers and budget charges
+                // until process restart. Context teardown cannot prove the
+                // retired operation reached a safe terminal disposition.
+                return;
+            }
+            let Some(observation) = observation else {
+                return;
+            };
+            if observation.pending > 0 {
+                // Owner-thread drain is still required; retain base owners.
+                return;
+            }
+            let mut pending = self.pending_copy.take().expect("pending copy checked");
+            if let Some(mut stream) = pending.stream.take() {
+                let _ = stream.release();
+            }
+            for block_id in [pending.source_block_id, pending.destination_block_id] {
+                if let Some(block) = self.blocks.remove(&block_id) {
+                    drop(block.release_completion);
+                    drop(block.owner_k);
+                    drop(block.owner_v);
+                    let _ = self.budget.finalize_release(block.reservation_id);
+                    self.counters.blocks_released_physical_total = self
+                        .counters
+                        .blocks_released_physical_total
+                        .saturating_add(1);
+                }
+            }
+        }
         let block_ids = self.blocks.keys().copied().collect::<Vec<_>>();
         for block_id in block_ids {
             let completion_destroyed = self
@@ -3856,6 +4257,13 @@ impl CudaPagedKvManager {
         });
         let provider_mutation_integrity = session
             .map(|session| session.memory_mutation_integrity().into());
+        let retirement = self.retirement_snapshot()?;
+        let scratch_pool = session.and_then(|session| {
+            session
+                .gpu_paged_kv_scratch_pool_observation()
+                .ok()
+                .map(CudaPagedKvScratchPoolSnapshot::from)
+        });
         Ok(CudaPagedKvSnapshot {
             schema_version: CUDA_PAGED_KV_SCHEMA_VERSION,
             contract_version: CUDA_PAGED_KV_CONTRACT_VERSION,
@@ -3874,6 +4282,8 @@ impl CudaPagedKvManager {
             consistency,
             provider_mirror_integrity,
             provider_mutation_integrity,
+            retirement,
+            scratch_pool,
             cpu_baseline_spread_policy:
                 "Qwen2.5-1.5B Q4_0 behavioral comparison only; strict logit parity is not claimed"
                     .to_string(),
@@ -4519,29 +4929,75 @@ impl CudaPagedKvManager {
     /// unowned destination block through forgeCORE's transactional native CUDA
     /// D2D path (`CUDA_PAGED_KV_BYTE_TRANSACTION_CONTRACT_VERSION = 1`).
     /// Uses targeted completion waits (no global device synchronization) and
-    /// zero host staging bytes. A proven failure restoration
-    /// (`FailedRolledBack`) releases the reserved destination safely; a
-    /// fail-closed `FailedRetained`/`ProcessRestart` outcome retains the
-    /// destination block record and surfaces process-restart recovery instead
-    /// of freeing potentially referenced resources.
+    /// zero host staging bytes. A pending operation that cannot complete within
+    /// the bounded wait is retired through the manager's owner-thread
+    /// `GpuOwnerRetirementQueue`; base owner GpuBuffers, device budget and the
+    /// reserved destination remain retained until owner-thread drain proves a
+    /// terminal disposition. A proven failure restoration (`FailedRolledBack`)
+    /// releases the reserved destination safely; a fail-closed
+    /// `FailedRetained`/`ProcessRestart` outcome retains the destination block
+    /// record and surfaces process-restart recovery instead of freeing
+    /// potentially referenced resources.
     pub fn copy_block(
         &mut self,
         session: &mut ForgeCoreSession,
         source_block_id: u64,
         destination_block_id: u64,
     ) -> Result<CudaPagedKvCopyReport, CudaPagedKvError> {
+        let stream = self
+            .runtime
+            .create_stream(self.device, GpuStreamKind::Transfer)?;
+        self.copy_block_on_stream(
+            session,
+            source_block_id,
+            destination_block_id,
+            stream,
+            Duration::from_secs(30),
+        )
+    }
+
+    fn copy_block_on_stream(
+        &mut self,
+        session: &mut ForgeCoreSession,
+        source_block_id: u64,
+        destination_block_id: u64,
+        mut stream: GpuStream,
+        wait_timeout: Duration,
+    ) -> Result<CudaPagedKvCopyReport, CudaPagedKvError> {
+        if self.pending_copy.is_some() {
+            let _ = self.drain_owner_copy_retirement(session);
+        }
+        if let Some(pending) = self.pending_copy.as_ref() {
+            let _ = stream.release();
+            if pending.failed_retained {
+                return Err(CudaPagedKvError::FailedRetained(format!(
+                    "previous paged-KV copy retirement failed and was retained (source={}, destination={}); process restart required",
+                    pending.source_block_id, pending.destination_block_id
+                )));
+            }
+            return Err(CudaPagedKvError::Busy(format!(
+                "previous paged-KV copy retirement is still pending owner-thread drain (source={}, destination={})",
+                pending.source_block_id, pending.destination_block_id
+            )));
+        }
         if source_block_id == destination_block_id {
+            let _ = stream.release();
             return Err(CudaPagedKvError::InvalidConfiguration(
                 "paged-KV copy source and destination block ids must differ".to_string(),
             ));
         }
         let (source_resource_id, source_generation) = {
-            let source = self.blocks.get(&source_block_id).ok_or_else(|| {
-                CudaPagedKvError::BlockNotFound(format!(
-                    "source block id {source_block_id} is not registered"
-                ))
-            })?;
+            let source = match self.blocks.get(&source_block_id) {
+                Some(source) => source,
+                None => {
+                    let _ = stream.release();
+                    return Err(CudaPagedKvError::BlockNotFound(format!(
+                        "source block id {source_block_id} is not registered"
+                    )));
+                }
+            };
             if source.state == CudaPagedKvBlockState::PendingRelease {
+                let _ = stream.release();
                 return Err(CudaPagedKvError::BlockInUse(format!(
                     "source block id {source_block_id} is pending release"
                 )));
@@ -4549,25 +5005,30 @@ impl CudaPagedKvManager {
             (source.resource_id, source.resource_generation)
         };
         let (destination_resource_id, destination_generation) = {
-            let destination = self.blocks.get(&destination_block_id).ok_or_else(|| {
-                CudaPagedKvError::BlockNotFound(format!(
-                    "destination block id {destination_block_id} is not registered"
-                ))
-            })?;
+            let destination = match self.blocks.get(&destination_block_id) {
+                Some(destination) => destination,
+                None => {
+                    let _ = stream.release();
+                    return Err(CudaPagedKvError::BlockNotFound(format!(
+                        "destination block id {destination_block_id} is not registered"
+                    )));
+                }
+            };
             if destination.state != CudaPagedKvBlockState::Reserved
                 || !destination.owners.is_empty()
             {
+                let _ = stream.release();
                 return Err(CudaPagedKvError::BlockInUse(format!(
                     "destination block id {destination_block_id} must be reserved and unowned (state={}, owners={:?})",
                     destination.state.label(),
                     destination.owners
                 )));
             }
-            (destination.resource_id, destination.resource_generation)
+            (
+                destination.resource_id,
+                destination.resource_generation,
+            )
         };
-        let mut stream = self
-            .runtime
-            .create_stream(self.device, GpuStreamKind::Transfer)?;
         let mut operation = match session.gpu_paged_kv_copy_block(
             source_resource_id,
             source_generation,
@@ -4598,15 +5059,15 @@ impl CudaPagedKvManager {
                 return Err(mapped);
             }
         };
+        let wait_result = operation.wait_timeout(wait_timeout);
+        let wait_was_pending = matches!(wait_result, Err(GpuError::NotReady(_)));
         let mut operation_result: Result<CudaPagedKvCopyReport, CudaPagedKvError> = (|| {
-            let state = operation
-                .wait_timeout(Duration::from_secs(30))
-                .map_err(|error| match error {
-                    GpuError::NotReady(message) => CudaPagedKvError::CopyFailed(format!(
-                        "forgeCORE paged-KV D2D copy timed out: {message}"
-                    )),
-                    other => CudaPagedKvError::from(other),
-                })?;
+            let state = wait_result.map_err(|error| match error {
+                GpuError::NotReady(message) => CudaPagedKvError::CopyFailed(format!(
+                    "forgeCORE paged-KV D2D copy timed out: {message}"
+                )),
+                other => CudaPagedKvError::from(other),
+            })?;
             if state != GpuPagedKvCopyState::Completed {
                 return Err(CudaPagedKvError::CopyFailed(format!(
                     "forgeCORE paged-KV D2D copy ended in state {state:?}"
@@ -4657,31 +5118,155 @@ impl CudaPagedKvManager {
                 operation_safety: CudaPagedKvOperationSafety::default(),
             })
         })();
-        let pre_drop_safety = operation.safety();
+        let pre_safety = operation.safety();
         let provider_safety_before = session.provider_safety_observation();
         let operation_safety =
-            operation_safety_from_provider(&pre_drop_safety, &provider_safety_before);
-        // Resolve provider completion/failure/retention and release or leak any
-        // provider-owned preimages before classifying the manager outcome.
-        drop(operation);
-        let _ = stream.release();
+            operation_safety_from_provider(&pre_safety, &provider_safety_before);
+        let cancellation_outcome = operation
+            .request_cancel()
+            .ok()
+            .map(|outcome| format!("{outcome:?}"));
+        let baseline = self.retirement_queue.observation()?;
+        let retirement_outcome = self.retirement_queue.retire_paged_kv_copy(operation);
         let provider_safety_after = session.provider_safety_observation();
-        if operation_result.is_ok()
-            && !operation_safety.requires_recovery()
+        let restart_required = forge_core::process_safety_observation().restart_required;
+        let outcome = match retirement_outcome {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                let _ = stream.release();
+                return Err(CudaPagedKvError::Internal(format!(
+                    "owner-thread paged-KV copy retirement failed: {error}"
+                )));
+            }
+        };
+        match outcome {
+            GpuOwnerRetirementOutcome::PendingOwnerThreadDrain => {
+                let pending = PendingPagedCopy {
+                    source_block_id,
+                    destination_block_id,
+                    baseline_completed_and_released: baseline.completed_and_released,
+                    baseline_failed_rolled_back_and_released: baseline
+                        .failed_rolled_back_and_released,
+                    baseline_failed_retained: baseline.failed_retained,
+                    failed_retained: false,
+                    operation_state: "pending".to_string(),
+                    operation_safety: Some(operation_safety),
+                    stream: Some(stream),
+                };
+                self.pending_copy = Some(pending);
+                return Err(CudaPagedKvError::CopyPendingRetirement(format!(
+                    "paged-KV copy blocks {source_block_id}->{destination_block_id} remains pending after wait timeout; cancellation_outcome={}; operation retained on owner-thread retirement queue with reserved destination block and base owner GpuBuffers alive",
+                    cancellation_outcome.as_deref().unwrap_or("unavailable")
+                )));
+            }
+            GpuOwnerRetirementOutcome::FailedRetained => {
+                let _ = stream.release();
+                let original = operation_result
+                    .err()
+                    .map(|error| error.to_string())
+                    .unwrap_or_else(|| "completed paged-KV copy failed safety verification".to_string());
+                self.pending_copy = Some(PendingPagedCopy {
+                    source_block_id,
+                    destination_block_id,
+                    baseline_completed_and_released: baseline.completed_and_released,
+                    baseline_failed_rolled_back_and_released: baseline
+                        .failed_rolled_back_and_released,
+                    baseline_failed_retained: baseline.failed_retained,
+                    failed_retained: true,
+                    operation_state: "failed_retained".to_string(),
+                    operation_safety: Some(operation_safety.clone()),
+                    stream: None,
+                });
+                return Err(CudaPagedKvError::FailedRetained(format!(
+                    "{original}; provider operation safety state={} failed_rolled_back={} failed_retained={} process_restart_required={}; provider_context={}; retained reserved destination block {destination_block_id}, base owner GpuBuffers and device budget",
+                    operation_safety.provider_state,
+                    operation_safety.failed_rolled_back,
+                    operation_safety.failed_retained,
+                    restart_required || provider_safety_after.process_restart_required,
+                    provider_safety_after.summary()
+                )));
+            }
+            GpuOwnerRetirementOutcome::FailedRolledBackAndReleased => {
+                let _ = stream.release();
+                if operation_safety.requires_recovery()
+                    || provider_safety_after.requires_recovery()
+                    || provider_safety_after.requires_process_restart()
+                    || restart_required
+                {
+                    return Err(CudaPagedKvError::FailedRetained(format!(
+                        "provider copy reported FailedRolledBackAndReleased but provider safety requires recovery/restart: {}; retained reserved destination block {destination_block_id}",
+                        provider_safety_after.summary()
+                    )));
+                }
+                let original = operation_result
+                    .err()
+                    .map(|error| error.to_string())
+                    .unwrap_or_else(|| "paged-KV copy failed".to_string());
+                if let Err(rollback_error) = self.release_block_internal(
+                    session,
+                    destination_block_id,
+                    ReleaseReason::Rollback,
+                ) {
+                    return Err(CudaPagedKvError::Internal(format!(
+                        "{original}; rollback of destination block {destination_block_id} failed: {rollback_error}"
+                    )));
+                }
+                return Err(CudaPagedKvError::FailedRolledBack(format!(
+                    "{original}; provider copy retired with FailedRolledBackAndReleased: exact destination bytes restored and provider leases/preimages released; destination block {destination_block_id} released"
+                )));
+            }
+            GpuOwnerRetirementOutcome::CompletedAndReleased => {
+                let _ = stream.release();
+                if wait_was_pending && operation_result.is_err() {
+                    let original = operation_result.expect_err("pending copy result is error");
+                    if operation_safety.requires_recovery()
+                        || provider_safety_after.requires_recovery()
+                        || provider_safety_after.requires_process_restart()
+                        || restart_required
+                    {
+                        return Err(CudaPagedKvError::FailedRetained(format!(
+                            "{original}; completed copy during retirement but provider safety requires recovery/restart; retained destination block {destination_block_id}"
+                        )));
+                    }
+                    if let Err(rollback_error) = self.release_block_internal(
+                        session,
+                        destination_block_id,
+                        ReleaseReason::Rollback,
+                    ) {
+                        return Err(CudaPagedKvError::Internal(format!(
+                            "{original}; rollback of destination block {destination_block_id} failed: {rollback_error}"
+                        )));
+                    }
+                    return Err(original);
+                }
+            }
+            _ => {
+                let _ = stream.release();
+                return Err(CudaPagedKvError::Internal(format!(
+                    "unexpected paged-KV copy retirement outcome {outcome:?}; retaining reserved destination block {destination_block_id}"
+                )));
+            }
+        }
+        // Completed copy: apply the same validation/recovery/rollback policy as
+        // the synchronous path.
+        let operation_safety =
+            operation_safety_from_provider(&pre_safety, &provider_safety_after);
+        if !operation_safety.requires_recovery()
             && !provider_safety_after.requires_recovery()
+            && !provider_safety_after.requires_process_restart()
+            && !restart_required
         {
-            let total_bytes = {
-                let report = operation_result.as_mut().expect("completed copy report");
+            if let Ok(report) = operation_result.as_mut() {
                 report.operation_safety = operation_safety;
-                report.total_bytes
-            };
-            self.counters.blocks_copied_total =
-                self.counters.blocks_copied_total.saturating_add(1);
-            self.counters.copy_bytes_total = self
-                .counters
-                .copy_bytes_total
-                .saturating_add(total_bytes);
-            return operation_result;
+                let total_bytes = report.total_bytes;
+                self.counters.blocks_copied_total =
+                    self.counters.blocks_copied_total.saturating_add(1);
+                self.counters.copy_bytes_total = self
+                    .counters
+                    .copy_bytes_total
+                    .saturating_add(total_bytes);
+                return operation_result;
+            }
         }
         let original = match operation_result {
             Ok(mut report) => {
@@ -4692,21 +5277,20 @@ impl CudaPagedKvManager {
             }
             Err(error) => error,
         };
-        if operation_safety.requires_recovery() || provider_safety_after.requires_recovery() {
+        if operation_safety.requires_recovery()
+            || provider_safety_after.requires_recovery()
+            || provider_safety_after.requires_process_restart()
+            || restart_required
+        {
             return Err(CudaPagedKvError::FailedRetained(format!(
                 "{original}; provider operation safety state={} failed_rolled_back={} failed_retained={} process_restart_required={}; provider_context={}; retained reserved destination block {destination_block_id} and skipped manager rollback",
                 operation_safety.provider_state,
                 operation_safety.failed_rolled_back,
                 operation_safety.failed_retained,
-                provider_safety_after.process_restart_required,
+                restart_required || provider_safety_after.process_restart_required,
                 provider_safety_after.summary()
             )));
         }
-        // Provider is healthy: either the operation rolled byte-for-byte back
-        // to its pre-image (FailedRolledBack), the preflight/preimage failed
-        // without writing destination bytes, or a local observation check
-        // failed after a completed transfer. The reserved unowned destination
-        // block is not bound to any sequence, so releasing it is safe.
         if let Err(rollback_error) = self.release_block_internal(
             session,
             destination_block_id,
@@ -4755,6 +5339,16 @@ pub struct CudaPagedKvAttachment {
 }
 
 impl CudaPagedKvAttachment {
+    /// Retryable manager-level shutdown gate (drains owner-thread copy
+    /// retirement and refuses Busy/DeviceUnavailable without consuming the
+    /// attachment when retired work is unresolved).
+    pub fn try_shutdown(
+        &mut self,
+        session: &mut ForgeCoreSession,
+    ) -> Result<CudaPagedKvCleanupReport, CudaPagedKvError> {
+        self.manager.try_shutdown(session)
+    }
+
     pub fn runtime_report(&self) -> Result<R12GpuRuntimeReport, CudaPagedKvError> {
         self.runtime.report().map_err(Into::into)
     }
@@ -6047,4 +6641,329 @@ mod tests {
         assert!(rolled_back_with_quarantine.requires_recovery());
         assert!(rolled_back_with_quarantine.process_restart_required);
     }
+    #[test]
+    #[ignore = "requires FORGE_TEST_MODEL and a CUDA native build with CUDA paged-KV"]
+    fn gpu_paged_copy_owner_thread_retirement_retains_base_owners_until_retryable_drain() {
+        let Some(path) = std::env::var_os("FORGE_TEST_MODEL").map(std::path::PathBuf::from) else {
+            eprintln!("SKIP: FORGE_TEST_MODEL not set");
+            return;
+        };
+        if !path.is_file() {
+            eprintln!("SKIP: FORGE_TEST_MODEL missing");
+            return;
+        }
+        forge_core::model::set_log_quiet(true);
+        let runtime = crate::R12GpuRuntime::open(Some("cuda:0")).expect("R12 GPU runtime");
+        let registry = crate::DeviceRegistry::discover();
+        let cuda_ordinal = runtime.device().ordinal;
+        let selected = registry
+            .devices()
+            .iter()
+            .find(|device| {
+                device.kind == crate::DeviceKind::Gpu
+                    && device.selectable
+                    && (device.id.as_str().contains(&format!("cuda:{cuda_ordinal}"))
+                        || device.name == runtime.device().name)
+            })
+            .or_else(|| {
+                registry
+                    .devices()
+                    .iter()
+                    .find(|device| device.kind == crate::DeviceKind::Gpu && device.selectable)
+            })
+            .expect("selectable CUDA device")
+            .clone();
+        let device_id = selected.id.clone();
+        let execution = crate::ExecutionConfig {
+            device: crate::DeviceSelection::by_id(device_id),
+            cpu_thread_count: 1,
+            context_length: Some(64),
+            check_tensors: false,
+        };
+        let options = crate::ForgeCoreModelOptions {
+            use_extra_bufts: false,
+            gpu_layers: 999,
+            gpu_device_index: selected.registry_index,
+            load_mode: forge_core::ModelLoadMode::MmapNoPrefetch,
+            ..crate::ForgeCoreModelOptions::default()
+        };
+        let model = crate::ForgeCoreModel::load_for_execution_with_options(
+            &path, execution, &registry, options,
+        )
+        .expect("load GPU model");
+        let mut session = model
+            .open_context(crate::ForgeCoreContextOptions {
+                n_ctx: Some(64),
+                n_threads: 1,
+                n_threads_batch: Some(1),
+                n_batch: Some(16),
+                n_ubatch: Some(16),
+                n_seq_max: Some(2),
+                kv_unified: Some(false),
+                kv_type_k: crate::context_config::KvCacheType::F16,
+                kv_type_v: crate::context_config::KvCacheType::F16,
+                flash_attn: crate::context_config::FlashAttentionMode::Disabled,
+                offload_kqv: Some(true),
+                op_offload: Some(true),
+                paged_kv: true,
+                ..crate::ForgeCoreContextOptions::default()
+            })
+            .expect("open paged context");
+        // 128 MiB K + 128 MiB V per block: large enough that immediate
+        // owner-thread retirement deterministically sees the native D2D copy
+        // still pending after the zero-timeout wait.
+        let one_token_config = CudaPagedKvConfig {
+            block_tokens: 1,
+            kv_type_k: crate::context_config::KvCacheType::F16,
+            kv_type_v: crate::context_config::KvCacheType::F16,
+            device_selector: Some("cuda:0".to_string()),
+            ..CudaPagedKvConfig::default()
+        };
+        let one_token_layout =
+            layout_for_model(model.metadata(), &one_token_config).expect("layout");
+        let per_token_bytes = one_token_layout
+            .validate()
+            .expect("valid one-token layout")
+            .block_bytes_k;
+        let target_block_bytes = 128u64 * 1024 * 1024;
+        assert!(per_token_bytes > 0 && target_block_bytes.is_multiple_of(per_token_bytes));
+        let block_tokens = u32::try_from(target_block_bytes / per_token_bytes)
+            .expect("block token count fits u32");
+        let config = CudaPagedKvConfig {
+            block_tokens,
+            ..one_token_config
+        };
+        let layout = layout_for_model(model.metadata(), &config).expect("large layout");
+        let derived = layout.validate().expect("valid large layout");
+        assert_eq!(derived.block_bytes_k, target_block_bytes);
+        assert_eq!(derived.block_bytes_v, target_block_bytes);
+        session
+            .gpu_paged_kv_open(runtime.runtime(), runtime.device_id(), layout)
+            .expect("open model paged KV");
+        let observed = runtime.device_memory().expect("device memory");
+        let budget = Arc::new(
+            crate::DeviceMemoryBudget::new(
+                format!(
+                    "cuda:{} {}",
+                    runtime.device().ordinal,
+                    runtime.device().name
+                ),
+                observed.free_bytes.min(1024 * 1024 * 1024),
+                0,
+            )
+            .expect("device budget"),
+        );
+        let mut manager = CudaPagedKvManager::new(
+            runtime.runtime_arc(),
+            runtime.device_id(),
+            runtime.device_snapshot(),
+            layout,
+            budget,
+        )
+        .expect("manager");
+        let blocks = manager.allocate_blocks(&mut session, 2).expect("blocks");
+        let (source_block, destination_block) = (blocks[0], blocks[1]);
+        let stream = runtime
+            .runtime()
+            .create_stream(runtime.device_id(), forge_core::GpuStreamKind::Transfer)
+            .expect("transfer stream");
+
+        let err = manager
+            .copy_block_on_stream(
+                &mut session,
+                source_block,
+                destination_block,
+                stream,
+                Duration::from_millis(0),
+            )
+            .expect_err("large D2D copy must retire pending");
+        assert!(
+            matches!(err, CudaPagedKvError::CopyPendingRetirement(_)),
+            "unexpected copy error: {err:?}"
+        );
+        assert_eq!(
+            manager.pending_copy_blocks(),
+            Some((source_block, destination_block))
+        );
+        let snapshot = manager.snapshot(Some(&session)).expect("pending snapshot");
+        assert!(snapshot.retirement.owner_thread_drain_pending);
+        assert_eq!(snapshot.retirement.owner_queue_pending, 1);
+        assert_eq!(
+            snapshot.retirement.shutdown_gate,
+            "busy_owner_thread_drain_pending"
+        );
+        let pending = snapshot
+            .retirement
+            .pending_copy
+            .as_ref()
+            .expect("pending copy snapshot");
+        assert!(pending.base_owner_buffers_retained);
+        assert!(pending.owner_queue_pending);
+        assert!(!pending.failed_retained);
+        let source_snapshot = snapshot
+            .blocks
+            .iter()
+            .find(|block| block.block_id == source_block)
+            .expect("source owner block retained");
+        let destination_snapshot = snapshot
+            .blocks
+            .iter()
+            .find(|block| block.block_id == destination_block)
+            .expect("destination owner block retained");
+        assert!(source_snapshot.owner_k_view_count.unwrap_or(0) >= 1);
+        assert!(source_snapshot.owner_v_view_count.unwrap_or(0) >= 1);
+        assert!(destination_snapshot.owner_k_view_count.unwrap_or(0) >= 1);
+        assert!(destination_snapshot.owner_v_view_count.unwrap_or(0) >= 1);
+        assert!(manager
+            .release_block(&mut session, destination_block)
+            .is_err());
+        let blocked_cleanup = manager.cleanup(&mut session).expect("cleanup report");
+        assert!(!blocked_cleanup.complete);
+        assert!(blocked_cleanup
+            .errors
+            .iter()
+            .any(|error| error.contains("pending paged-KV copy retirement")));
+        assert!(blocked_cleanup.budget_after.used_bytes > 0);
+        assert!(manager.drain_pending_releases(&mut session).is_ok());
+        for _ in 0..3 {
+            assert!(matches!(
+                manager.try_shutdown(&mut session),
+                Err(CudaPagedKvError::Busy(_))
+            ));
+            assert_eq!(
+                manager.pending_copy_blocks(),
+                Some((source_block, destination_block))
+            );
+        }
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(15);
+        let report = loop {
+            match manager.try_shutdown(&mut session) {
+                Ok(report) => break report,
+                Err(CudaPagedKvError::Busy(_)) => {
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "large copy never completed"
+                    );
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                Err(error) => panic!("unexpected shutdown error: {error:?}"),
+            }
+        };
+        assert!(report.complete, "{:?}", report.errors);
+        assert_eq!(report.blocks_remaining, 0);
+        assert_eq!(report.sequences_remaining, 0);
+        assert_eq!(report.budget_after.used_bytes, 0);
+        let terminal = manager.snapshot(Some(&session)).expect("terminal snapshot");
+        assert!(terminal.retirement.fully_released_terminal);
+        assert!(!terminal.retirement.owner_thread_drain_pending);
+        assert_eq!(terminal.retirement.shutdown_gate, "clear");
+        assert_eq!(terminal.retirement.owner_queue_completed_and_released, 1);
+        assert_eq!(terminal.retirement.pending_copy, None);
+        drop(session);
+        drop(model);
+        let stats = runtime.runtime().stats().expect("runtime stats");
+        assert_eq!(stats.current_owned_bytes, 0);
+        assert_eq!(stats.current_registered_bytes, 0);
+        assert_eq!(stats.inflight_operations, 0);
+        runtime.shutdown().expect("runtime shutdown");
+    }
+
+    #[test]
+    fn scratch_pool_snapshot_serde_preserves_reuse_and_pressure_fields() {
+        let snapshot = CudaPagedKvScratchPoolSnapshot {
+            contract_version: forge_core::CUDA_PAGED_KV_SCRATCH_POOL_CONTRACT_VERSION,
+            pressure_reclamation_contract_version:
+                CUDA_PAGED_KV_PRESSURE_RECLAMATION_CONTRACT_VERSION,
+            max_cached_bytes: 64,
+            max_cached_buffers: 2,
+            cached_bytes: 32,
+            cached_buffers: 1,
+            active_leases: 0,
+            active_capacity_bytes: 0,
+            peak_reserved_bytes: 64,
+            reuse_count: 3,
+            allocation_requests: 2,
+            allocation_failures: 0,
+            allocation_retries: 1,
+            allocation_retry_failures: 0,
+            pressure_reclaim_events: 1,
+            pressure_reclaimed_buffers: 1,
+            pressure_reclaimed_bytes: 32,
+            release_count: 4,
+            discard_count: 1,
+        };
+        let value = serde_json::to_value(&snapshot).expect("serialize scratch snapshot");
+        assert_eq!(value["cached_bytes"], 32);
+        assert_eq!(value["reuse_count"], 3);
+        assert_eq!(value["pressure_reclaim_events"], 1);
+        let decoded: CudaPagedKvScratchPoolSnapshot =
+            serde_json::from_value(value).expect("deserialize scratch snapshot");
+        assert_eq!(decoded, snapshot);
+    }
+
+    #[test]
+    fn retirement_snapshot_serde_exposes_pending_retained_and_restart_gate_fields() {
+        let busy = CudaPagedKvRetirementSnapshot {
+            schema_version: CUDA_PAGED_KV_SCHEMA_VERSION,
+            cancellation_contract_version: GPU_CANCELLATION_CONTRACT_VERSION,
+            owner_retirement_contract_version: GPU_OWNER_RETIREMENT_CONTRACT_VERSION,
+            session_retirement_contract_version: GPU_SESSION_RETIREMENT_CONTRACT_VERSION,
+            owner_queue_pending: 1,
+            owner_queue_completed_and_released: 0,
+            owner_queue_failed_rolled_back_and_released: 0,
+            owner_queue_failed_retained: 0,
+            owner_queue_total_retired: 1,
+            pending_copy: Some(CudaPagedKvPendingCopySnapshot {
+                source_block_id: 1,
+                destination_block_id: 2,
+                owner_queue_pending: true,
+                failed_retained: false,
+                operation_state: "pending".to_string(),
+                operation_safety: None,
+                base_owner_buffers_retained: true,
+            }),
+            owner_thread_drain_pending: true,
+            session_shutdown_blocked: true,
+            shutdown_gate: "busy_owner_thread_drain_pending".to_string(),
+            process_restart_required: false,
+            fully_released_terminal: false,
+            notes: vec!["pending copy retained".to_string()],
+        };
+        let value = serde_json::to_value(&busy).expect("serialize retirement snapshot");
+        assert_eq!(value["owner_retirement_contract_version"], 1);
+        assert_eq!(value["session_retirement_contract_version"], 1);
+        assert_eq!(value["owner_queue_pending"], 1);
+        assert_eq!(value["owner_thread_drain_pending"], true);
+        assert_eq!(value["shutdown_gate"], "busy_owner_thread_drain_pending");
+        assert_eq!(value["pending_copy"]["base_owner_buffers_retained"], true);
+        assert_eq!(value["fully_released_terminal"], false);
+        let decoded: CudaPagedKvRetirementSnapshot =
+            serde_json::from_value(value).expect("deserialize retirement snapshot");
+        assert_eq!(decoded, busy);
+
+        let terminal = CudaPagedKvRetirementSnapshot {
+            owner_queue_pending: 0,
+            pending_copy: None,
+            owner_thread_drain_pending: false,
+            session_shutdown_blocked: false,
+            shutdown_gate: "clear".to_string(),
+            fully_released_terminal: true,
+            ..busy
+        };
+        assert_eq!(
+            serde_json::to_value(&terminal).expect("serialize terminal")["shutdown_gate"],
+            "clear"
+        );
+        assert!(CudaPagedKvError::CopyPendingRetirement("source=1 destination=2".to_string())
+            .to_string()
+            .contains("owner-thread drain"));
+        assert!(CudaPagedKvError::FailedRetained("process restart required".to_string())
+            .to_string()
+            .contains("process restart"));
+        assert!(CudaPagedKvError::CleanupIncomplete("pending retirement".to_string())
+            .to_string()
+            .contains("cleanup incomplete"));
+    }
+
 }

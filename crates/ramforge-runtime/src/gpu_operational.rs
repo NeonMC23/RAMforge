@@ -1679,6 +1679,10 @@ mod tests {
                 .then(|| "missing native paged-KV proc".to_string()),
             loaded_cuda_library_paths: vec!["/tmp/libggml-cuda.so".to_string()],
             loaded_cuda_library_sha256: Some("abc".to_string()),
+            session_retirement_contract_version: Some(1),
+            session_retirement_pending_handles: Some(0),
+            session_retirement_clear: Some(true),
+            session_shutdown_gate: "clear".to_string(),
         }
     }
 
