@@ -23,9 +23,11 @@ host-RAM snapshots of contiguous native KV state within the same process.
 > **124/124** and the 16-patch native CPU verifier on a separated tree. See
 > `docs/research/FC_PAGED_KV_COMPILE_RECOVERY_2026-12-31/README.md` and
 > `docs/research/N5_0_BOUNDED_REQUEST_SCHEDULER_2026-12-28/README.md`.
-> **N6.0 session checkpoints are implemented in source only; validation is
-> NOT EXECUTED** (no compile/build/tests/Clippy/model/hardware run). See
-> `docs/research/N6_0_SESSION_CHECKPOINTS_AND_CONTEXT_BRANCH_2026-12-31/README.md`.
+> **N6.0 session checkpoints were CPU validated on 2026-12-31** (check, Clippy
+> 0 errors, focused 9/4/13/10 + dependency 3/0, workspace 1,424/0/161, fixture
+> suites, N6 JSON-lines 105/105, N5 100/100, N4 124/124, native CPU verifier
+> exit 0). See `docs/research/N6_0_CPU_VALIDATION_CAMPAIGN_2026-12-31/README.md`
+> and `docs/research/N6_0_SESSION_CHECKPOINTS_AND_CONTEXT_BRANCH_2026-12-31/README.md`.
 > GPU/CUDA/NemoChonk/DeepSeek hardware validation remains **Deferred / Not
 > tested**; no hardware readiness, performance or production-readiness claim is
 > made.

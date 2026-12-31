@@ -1,0 +1,19 @@
+N6.0 CPU validation summary (2026-12-31)
+Starting RAMforge HEAD 4d019269d48f9797586c0c3af42c7cb790358241 (main, clean)
+forgeCORE pin 10ed781afb45f712b7628a8b024ed6c9d2a79a70
+Native tree /var/tmp/ramforge-native-n50-cpu16: upstream 517de4be6d22b2a9d6612a384d8d4520ba519cd5, 16 patches/30 files, manifest 68576294bbcb33e2da7085b8c35b5c8440b12112c481d86a3a1c942dce398c01, verify-applied/series PASS, libllama 55b1dd4200fb855d08332026fc2f595c5f86dc52593e91890ee35f63c7a8bfd4
+Fixture pythia-70m.Q8_0.gguf SHA-256 94788a58bb81431b7058837ec2371c303edb20384f615f0afabfa81539294e0d
+Validation fix commit cb68a22
+cargo check --workspace --all-targets: exit 0 (pre-existing warnings)
+cargo clippy --workspace --all-targets: exit 0, 0 errors, 190 warning lines
+Focused: native_kv_state 9/0; execution_session 4/0; service_server 13/0; request_scheduler 10/0; forgecore_dependency_contract 3/0
+Workspace: 1424 passed / 0 failed / 161 ignored across 48 suites
+Fixtures: bounded 3/0; session 8/0; prefix reuse 1/0; cancellation 1/0; corrupt restore ignored unit 1/0
+N6 JSON-lines: 105/105 (basic 39, eviction/capacity 27, negative/busy/cancel 39)
+N5 regression JSON-lines: 100/100
+N4.0/N4.1 regression JSON-lines: 124/124
+Native verifier --skip-cuda: exit 0
+git diff --check: exit 0
+Scoped rustfmt: execution_session/native_kv_state/service_server/session_campaign/inference_service_real clean; inference_service 12 pre-existing sections; lib.rs 42 pre-existing sections; no N6-added fmt diff
+Binary SHA-256 5c6b920a6009a39a2442cce0e8b9aa8e2dbf48d740c4ad9c43754b005aa8c32e
+GPU/CUDA/hardware validation deferred / not tested

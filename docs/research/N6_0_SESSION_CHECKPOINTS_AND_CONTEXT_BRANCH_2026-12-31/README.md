@@ -5,7 +5,9 @@
 **Baseline public `main`:** `749fdbd4ba9e63b9cc21e15e169c309ec6219ca2` (N5.0 integrated CPU baseline; forgeCORE pin `10ed781afb45f712b7628a8b024ed6c9d2a79a70`).  
 **Tracking:** RAMforge issue [#62](https://github.com/NeonMC23/RAMforge/issues/62); Project #6 item `PVTI_lAHOBCifs84BwXpczhW6TRM`.
 
-> **Validation boundary:** under the explicit mission restriction, **NO compilation, build, unit/integration/workspace tests, Clippy, benchmarks, native patch replay, ABI probes, verification scripts, model loads, inference or GPU/hardware workloads were executed**. Static formatting (`rustfmt`) and `git diff --check` were executed. All added regression coverage and the milestone itself are **Implemented (source only) / Unexecuted / Untested**. No runtime/performance/hardware claim is made; see section 7 for deferred validation.
+> **Validation status update (2026-12-31):** the authorized CPU validation campaign subsequently completed and **PASSED** (check, Clippy 0 errors, focused native_kv_state 9/0, execution_session 4/0, service_server 13/0, request_scheduler 10/0, dependency contract 3/0, workspace 1,424/0/161, dense fixture suites, N6 JSON-lines 105/105, N5 regression 100/100, N4 regression 124/124, native CPU verifier exit 0). See `docs/research/N6_0_CPU_VALIDATION_CAMPAIGN_2026-12-31/README.md`. GPU/CUDA/hardware validation remains deferred.
+>
+> **Original implementation validation boundary:** at initial publication under the explicit source-only restriction, **NO compilation, build, unit/integration/workspace tests, Clippy, benchmarks, native patch replay, ABI probes, verification scripts, model loads, inference or GPU/hardware workloads were executed**. Static formatting (`rustfmt`) and `git diff --check` were executed. Runtime evidence at that point was source-level only; the authorized validation campaign above now supersedes the unexecuted status.
 
 ## 1. Selected architectural bottleneck and evidence
 
@@ -110,3 +112,17 @@ Then run a dense CPU JSON-lines validation using `serve --stdio --prefix-reuse` 
 - Implementation/docs commits, final RAMforge HEAD, branch/worktree/remote and external publication/integrity records are recorded in `/home/neon/Documents/CODE LOCAL/forge/n6-0-checkpoint-evidence/verification/`.
 - Branch/worktree at implementation: `main` / `/home/neon/Documents/CODE LOCAL/forge/RAMforge`; preserve canonical native/forgeCORE trees unchanged.
 - Next logical step: authorize and execute the deferred N6.0 CPU validation (including the future JSON-lines checkpoint/branch campaign), then consider durable checkpoint export/import or resource-aware scheduler admission/fairness aging as a separate milestone; do not add multi-context or GPU checkpoint claims without evidence and ownership review.
+
+## 9. Authorized CPU validation result (2026-12-31)
+
+The authorized CPU validation campaign passed on final source state (validation
+fix commit `cb68a22`): check exit 0; Clippy 0 errors/190 pre-existing warning
+lines; focused tests native_kv_state 9/0, execution_session 4/0, service_server
+13/0, request_scheduler 10/0, dependency contract 3/0; workspace 1,424 passed
+/ 0 failed / 161 ignored across 48 suites; fixture suites bounded 3/0, session
+8/0, prefix reuse 1/0, cancellation 1/0; N6 JSON-lines 105/105; N5 regression
+100/100; N4.0/N4.1 regression 124/124; native CPU verifier exit 0; git diff
+--check exit 0; no N6-added rustfmt diff. Full report and evidence:
+`docs/research/N6_0_CPU_VALIDATION_CAMPAIGN_2026-12-31/README.md` and external
+`/home/neon/Documents/CODE LOCAL/forge/n6-0-validation-evidence/`. GPU/CUDA/
+hardware validation remains Deferred / Not tested.
