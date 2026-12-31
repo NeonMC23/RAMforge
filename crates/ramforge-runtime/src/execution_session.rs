@@ -2451,6 +2451,266 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires FORGE_TEST_MODEL and a CUDA native build with CUDA paged-KV"]
+    fn gpu_provider_paged_kv_checkpoints_fail_closed_without_corruption() {
+        let Some(path) = std::env::var_os("FORGE_TEST_MODEL").map(std::path::PathBuf::from) else {
+            eprintln!("SKIP: FORGE_TEST_MODEL not set");
+            return;
+        };
+        if !path.is_file() {
+            eprintln!("SKIP: FORGE_TEST_MODEL does not exist");
+            return;
+        }
+        let model_set = ramforge_core::discover_model_set(&path).expect("model set");
+        let gguf = model_set.merged_model();
+        let requirements = crate::model_requirements::model_requirements(
+            &gguf,
+            crate::model_requirements::ModelRequirementConfig {
+                context_tokens: 64,
+                batch_tokens: 1,
+                kv_bytes_per_element: 2,
+            },
+        );
+        let machine = crate::machine_profile::collect_machine_profile(
+            &crate::machine_profile::MachineProfileConfig::default(),
+        );
+        if !machine
+            .devices
+            .iter()
+            .any(|device| device.kind != "cpu" && device.selectable)
+        {
+            eprintln!("SKIP: no selectable CUDA device");
+            return;
+        }
+        let plan = crate::runtime_plan::RuntimePlan::resolve(
+            &machine,
+            &requirements,
+            path.to_string_lossy().as_ref(),
+            crate::runtime_plan::RuntimeProfileKind::Custom,
+            &crate::runtime_plan::CustomRuntimeRequest {
+                context_tokens: Some(64),
+                batch_tokens: Some(1),
+                threads: Some(2),
+                load_mode: Some("mmap-no-prefetch".to_string()),
+                no_repack: Some(true),
+                device: Some("auto".to_string()),
+                gpu_layers: Some(8),
+            },
+        )
+        .expect("GPU plan");
+        let mut service = InferenceService::new(plan)
+            .expect("service")
+            .with_prefix_reuse(true)
+            .with_cuda_paged_kv(crate::cuda_paged_kv::CudaPagedKvConfig {
+                block_tokens: 2,
+                kv_type_k: crate::context_config::KvCacheType::F16,
+                kv_type_v: crate::context_config::KvCacheType::F16,
+                vram_budget_bytes: Some(256 * 1024 * 1024),
+                vram_headroom_bytes: 64 * 1024 * 1024,
+                device_selector: Some("cuda:0".to_string()),
+                max_free_blocks: 0,
+                eviction_policy: crate::cuda_paged_kv::CudaPagedKvEvictionPolicy::EvictFreeLru,
+            })
+            .expect("CUDA paged-KV config");
+        service.load().expect("load model");
+        service.create_session().expect("create context");
+        let begin = service
+            .cuda_paged_kv_begin_sequence(&[1, 2, 3, 4, 5, 6], Some(0), Some(8))
+            .expect("begin provider paged-KV sequence");
+        assert_eq!(begin.committed_tokens, 6);
+        let decode = service
+            .cuda_paged_kv_decode_sequence(0, &[7])
+            .expect("decode provider paged-KV sequence");
+        assert_eq!(decode.committed_tokens, 7);
+        assert!(!decode.last_logits.is_empty());
+        assert!(decode.last_logits.iter().all(|value| value.is_finite()));
+
+        let before = service
+            .cuda_paged_kv_snapshot()
+            .expect("paged snapshot")
+            .expect("attachment");
+        assert_eq!(before.sequences.len(), 1);
+        assert_eq!(before.sequences[0].managed_committed_tokens, 7);
+        assert!(before.budget.used_bytes > 0);
+        let budget_before = before.budget.clone();
+        let sequence_before = before.sequences[0].clone();
+
+        let policy = ExecutionSessionPolicy {
+            max_requests: 4,
+            max_total_generated_tokens: None,
+            max_session_duration_ms: None,
+            resource_limits: GenerationResourceLimits {
+                min_host_available_bytes: Some(128 * 1024 * 1024),
+                max_anonymous_bytes: Some(4 * 1024 * 1024 * 1024),
+                max_anonymous_growth_bytes: None,
+                max_file_backed_resident_bytes: None,
+                max_file_backed_growth_bytes: None,
+            },
+            context_reuse: SessionContextReusePolicy::AllowPrefixReuse,
+            checkpoint_cache: Some(NativeKvStateConfig {
+                max_bytes: 4 * 1024 * 1024,
+                max_entries: 4,
+                max_snapshot_bytes: 2 * 1024 * 1024,
+                min_prefix_tokens: 1,
+                eviction_policy: crate::paged_kv::KvEvictionPolicy::Reject,
+            }),
+        };
+        let mut session = ExecutionSession::open(service, policy);
+        assert_eq!(
+            session.state(),
+            ExecutionSessionState::Ready,
+            "{:?}",
+            session.snapshot().last_error
+        );
+        assert_eq!(session.health(), ExecutionSessionHealth::Healthy);
+        assert!(session.service.cuda_paged_kv_attached());
+
+        let assert_unsupported = |label: &str, error: &Option<SessionCheckpointError>| {
+            let error = error
+                .as_ref()
+                .unwrap_or_else(|| panic!("{label} must return a typed checkpoint error"));
+            assert_eq!(
+                error.code,
+                SessionCheckpointErrorCode::Unsupported,
+                "{label}: {error:?}"
+            );
+            assert!(
+                error.detail.contains("provider-owned CUDA paged-KV"),
+                "{label}: {}",
+                error.detail
+            );
+        };
+
+        let create = session.create_checkpoint();
+        assert!(!create.success);
+        assert_eq!(create.checkpoint_id, None);
+        assert_eq!(create.token_count, 0);
+        assert_eq!(create.bytes, 0);
+        assert_eq!(create.state_after, ExecutionSessionState::Ready);
+        assert_unsupported("create", &create.error);
+
+        let list = session.list_checkpoints();
+        assert!(!list.success);
+        assert!(list.snapshot.is_none());
+        assert!(list.accounting.is_none());
+        assert_eq!(list.active_kv_tokens, None);
+        assert_eq!(list.state_after, ExecutionSessionState::Ready);
+        assert_unsupported("list", &list.error);
+
+        let restore = session.restore_checkpoint(1);
+        assert!(!restore.success);
+        assert_eq!(restore.restored_tokens, 0);
+        assert_eq!(restore.imported_bytes, 0);
+        assert!(!restore.context_reset_performed);
+        assert!(restore.context_key.is_none());
+        assert_eq!(restore.active_kv_tokens, None);
+        assert_eq!(restore.state_after, ExecutionSessionState::Ready);
+        assert_unsupported("restore", &restore.error);
+
+        let release = session.release_checkpoint(1);
+        assert!(!release.success);
+        assert_eq!(release.bytes_released, 0);
+        assert_eq!(release.state_after, ExecutionSessionState::Ready);
+        assert_unsupported("release", &release.error);
+
+        assert_eq!(session.state(), ExecutionSessionState::Ready);
+        assert_eq!(session.health(), ExecutionSessionHealth::Healthy);
+        let snapshot = session.snapshot();
+        assert_eq!(snapshot.state, ExecutionSessionState::Ready);
+        assert!(snapshot.last_error.is_none());
+        let cache = session.checkpoint_cache.as_ref().expect("checkpoint cache");
+        let stats = cache.stats().expect("checkpoint cache stats");
+        assert_eq!(stats.entries, 0);
+        assert_eq!(stats.resident_bytes, 0);
+        assert_eq!(stats.bytes_charged, 0);
+        assert_eq!(stats.active_leases, 0);
+        assert_eq!(stats.pending_exports, 0);
+        assert_eq!(stats.stores_attempted, 0);
+        assert_eq!(stats.restores_attempted, 0);
+        assert_eq!(stats.explicit_releases, 0);
+        assert_eq!(stats.shutdowns, 0);
+        let accounting = cache.verify_accounting().expect("checkpoint accounting");
+        assert!(accounting.ok);
+        assert!(accounting.issues.is_empty());
+        assert_eq!(accounting.expected_entries, 0);
+        assert_eq!(accounting.expected_bytes, 0);
+        assert_eq!(accounting.budget_bytes, 0);
+        let cache_budget = cache.budget_snapshot().expect("checkpoint budget");
+        assert_eq!(cache_budget.used_bytes, 0);
+        assert_eq!(cache_budget.available_bytes, cache_budget.total_bytes);
+        assert_eq!(cache_budget.allocation_count, 0);
+
+        let after = session
+            .service
+            .cuda_paged_kv_snapshot()
+            .expect("paged snapshot after rejections")
+            .expect("attachment remains");
+        assert_eq!(after.sequences.len(), 1);
+        assert_eq!(after.sequences[0].sequence, 0);
+        assert_eq!(
+            after.sequences[0].managed_committed_tokens,
+            sequence_before.managed_committed_tokens
+        );
+        assert_eq!(
+            after.sequences[0].managed_block_ids,
+            sequence_before.managed_block_ids
+        );
+        assert_eq!(after.budget.used_bytes, budget_before.used_bytes);
+        assert_eq!(after.budget.committed_bytes, budget_before.committed_bytes);
+        assert_eq!(after.budget.rejection_count, budget_before.rejection_count);
+        assert_eq!(session.service.state(), ServiceState::Ready);
+        assert_eq!(
+            session.service.cuda_paged_kv_operational_snapshot().state,
+            crate::gpu_operational::GpuOperationalState::Ready
+        );
+
+        let continued = session
+            .service
+            .cuda_paged_kv_decode_sequence(0, &[8])
+            .expect("provider paged-KV decode remains usable after checkpoint rejection");
+        assert_eq!(continued.committed_tokens, 8);
+        assert!(continued.last_logits.iter().all(|value| value.is_finite()));
+        let finish = session
+            .service
+            .cuda_paged_kv_finish_sequence(0)
+            .expect("finish provider paged-KV sequence");
+        assert!(finish.blocks_released >= 1);
+        let cleanup = session
+            .service
+            .cuda_paged_kv_cleanup()
+            .expect("cleanup provider paged-KV")
+            .expect("cleanup report");
+        assert!(cleanup.complete);
+        assert!(cleanup.errors.is_empty());
+        assert!(cleanup.budget_accounting_ok);
+        assert_eq!(cleanup.blocks_remaining, 0);
+        assert_eq!(cleanup.sequences_remaining, 0);
+        assert_eq!(cleanup.budget_after.used_bytes, 0);
+
+        let unload = session.unload();
+        assert_eq!(unload.state_after, ServiceState::Terminated);
+        assert!(unload.errors.is_empty());
+        assert!(!unload.model_present_after);
+        assert!(!unload.session_present_after);
+        assert!(!unload.tokenizer_present_after);
+        assert_eq!(session.state(), ExecutionSessionState::Terminated);
+        let checkpoint_cleanup = session
+            .last_checkpoint_cleanup
+            .as_ref()
+            .expect("checkpoint cleanup report");
+        assert!(checkpoint_cleanup.success);
+        assert!(checkpoint_cleanup.shutdown_complete);
+        assert_eq!(checkpoint_cleanup.entries_released, 0);
+        assert_eq!(checkpoint_cleanup.bytes_released, 0);
+        assert_eq!(checkpoint_cleanup.budget_used_after, 0);
+        assert!(checkpoint_cleanup.error.is_none());
+        assert_eq!(
+            session.service.status().cuda_paged_kv_last_cleanup_complete,
+            Some(true)
+        );
+    }
+
+    #[test]
     fn session_resource_sample_and_release_report_types_are_serializable() {
         let event = crate::bounded_generation::GenerationEmissionEvent {
             sequence: 1,
