@@ -7,7 +7,7 @@
 
 use std::path::PathBuf;
 
-const EXPECTED_FORGECORE_REV: &str = "10ed781afb45f712b7628a8b024ed6c9d2a79a70";
+const EXPECTED_FORGECORE_REV: &str = "2be18b38a3416c02d064f03235defc17a16af0b1";
 const FORGECORE_GIT_URL: &str = "https://github.com/NeonMC23/forgeCORE.git";
 
 fn workspace_root() -> PathBuf {
@@ -93,6 +93,45 @@ fn pinned_forgecore_exposes_paged_kv_transaction_contracts() {
         forge_core::GpuOperationSafetyState::FailedRolledBack,
         forge_core::GpuOperationSafetyState::FailedRetained
     );
+}
+
+#[test]
+fn pinned_forgecore_exposes_transfer_cancellation_retirement_and_session_contracts() {
+    assert_eq!(forge_core::GPU_CANCELLATION_CONTRACT_VERSION, 1);
+    assert_eq!(forge_core::GPU_OWNER_RETIREMENT_CONTRACT_VERSION, 1);
+    assert_eq!(forge_core::GPU_SESSION_RETIREMENT_CONTRACT_VERSION, 1);
+    assert_eq!(ramforge_runtime::R12_4_FORGECORE_REV, EXPECTED_FORGECORE_REV);
+
+    let token = forge_core::GpuCancellationRequest::new();
+    assert_eq!(
+        token.request_cancel(),
+        forge_core::GpuCancellationOutcome::CancelledBeforeSubmission
+    );
+    assert!(token.is_cancelled());
+    let mut queue = forge_core::GpuOwnerRetirementQueue::new();
+    assert!(queue.owner_thread_is_current());
+    let observation = queue.observation().expect("owner-thread observation");
+    assert_eq!(
+        observation.contract_version,
+        forge_core::GPU_OWNER_RETIREMENT_CONTRACT_VERSION
+    );
+    assert_eq!(observation.pending, 0);
+    assert_eq!(queue.try_shutdown().expect("empty queue").pending, 0);
+
+    fn _cancellation_types(
+        _outcome: forge_core::GpuCancellationOutcome,
+        _request: &forge_core::GpuCancellationRequest,
+        _submission: &forge_core::GpuCancellableSubmission<()>,
+    ) {
+    }
+    fn _retirement_types(
+        _outcome: forge_core::GpuOwnerRetirementOutcome,
+        _queue_observation: forge_core::GpuOwnerRetirementObservation,
+        _session_observation: forge_core::GpuSessionRetirementObservation,
+    ) {
+    }
+    let _ = _cancellation_types;
+    let _ = _retirement_types;
 }
 
 #[test]

@@ -1,7 +1,7 @@
 #!/usr/bin/env sh
 # Verify that a native llama.cpp/ggml tree matches the pinned forgeCORE
 # 16-patch / 30-file build required by RAMforge's forge-core dependency
-# (public forgeCORE revision 10ed781afb45f712b7628a8b024ed6c9d2a79a70;
+# (public forgeCORE revision 2be18b38a3416c02d064f03235defc17a16af0b1;
 # forgeCORE 16-patch/30-file manifest SHA-256 68576294bbcb33e2da7085b8c35b5c8440b12112c481d86a3a1c942dce398c01).
 # The file name is retained for compatibility with existing evidence scripts.
 #
@@ -18,16 +18,14 @@
 #   FORGE_LLAMA_DIR=/path/to/native-r124-tree scripts/verify-native-r124.sh
 #   scripts/verify-native-r124.sh --root PATH --skip-cuda
 #
-# The default reference CUDA artifact hash was recorded for the validated
-# pre-0015/0016 native build; patches 0015/0016 change llama C++ sources only
-# (no ggml-cuda source), so it is carried forward pending the authorized clean
-# 16-patch rebuild/digest verification. Pass --expected-sha256 HEX when
-# validating an independently rebuilt artifact in a different toolchain
-# environment; record the actual hash in evidence.
+# The default reference CUDA artifact hash is from the clean 16-patch / 30-file
+# rebuild validated on the RTX 3050 machine (CUDA 13.5.37, GNU 16.2.1). Pass
+# --expected-sha256 HEX when validating an independently rebuilt artifact in a
+# different toolchain environment; record the actual hash in evidence.
 set -eu
 
 ROOT=""
-EXPECTED_SHA="a64c20eb71d93dd57a819c28012ffc70cf1105bf2b6dbcda8703fa705a07676f"
+EXPECTED_SHA="f5d3ea1852b517ace68e3581a32ffb11ca637f17c0981c1353277dd2b27084c4"
 SKIP_CUDA=0
 
 usage() {

@@ -19,16 +19,15 @@ use forge_core::{
 
 pub const R12_GPU_ADAPTER_SCHEMA_VERSION: u32 = 1;
 
-/// Reference CUDA artifact SHA-256 retained from the validated pre-0015/0016
-/// native build. The current pin applies forgeCORE's 16-patch / 30-file native
-/// series (`b13531` + patches 0001–0016); patches 0015/0016 change llama
-/// context/model C++ sources and no `ggml-cuda` source, so this reference is
-/// carried forward pending an authorized clean rebuild and digest check (pass
-/// `--expected-sha256` to verify an independently rebuilt artifact). The
-/// runtime adapter does not reject another independently rebuilt artifact by
-/// hash; build verification records and checks the actual artifact separately.
+/// Reference CUDA artifact SHA-256 recorded for the clean 16-patch / 30-file
+/// native build (`b13531` `517de4be...` + patches 0001–0016) on the RTX 3050
+/// validation machine (CUDA 13.5.37, GNU 16.2.1). Pass `--expected-sha256` to
+/// verify an independently rebuilt artifact in a different toolchain
+/// environment; the runtime adapter does not reject another independently
+/// rebuilt artifact by hash, while build verification records and checks the
+/// actual artifact separately.
 pub const R12_4_REFERENCE_CUDA_ARTIFACT_SHA256: &str =
-    "a64c20eb71d93dd57a819c28012ffc70cf1105bf2b6dbcda8703fa705a07676f";
+    "f5d3ea1852b517ace68e3581a32ffb11ca637f17c0981c1353277dd2b27084c4";
 
 pub const R12_4_NATIVE_UPSTREAM_PIN: &str = "517de4be6d22b2a9d6612a384d8d4520ba519cd5";
 pub const R12_4_NATIVE_SERIES_PATCHES: u32 = 16;
@@ -36,13 +35,14 @@ pub const R12_4_NATIVE_SERIES_CHANGED_FILES: u32 = 30;
 pub const R12_4_NATIVE_SERIES_MANIFEST_SHA256: &str =
     "68576294bbcb33e2da7085b8c35b5c8440b12112c481d86a3a1c942dce398c01";
 
-/// forgeCORE dependency revision pinned by RAMforge (FC-PAGED-KV-D08 public
-/// provider baseline with B1 populated fork, B2 mutation integrity/mirror
-/// coherence, B3 atomic expert groups and D08 byte transactions).
+/// forgeCORE dependency revision pinned by RAMforge (FC-PAGED-KV D08/D09/D10
+/// plus FC-TRANSFER-LIFECYCLE, FC-TRANSFER-CANCELLATION, FC-TRANSFER-RETIREMENT,
+/// FC-SESSION-RETIREMENT and FC-CONTEXT-RETIREMENT validation on the unchanged
+/// native `b13531` + 16-patch/30-file manifest).
 /// Benchmark report fields emit this current pin; historical campaign evidence
 /// records the pin that each campaign actually executed (for example earlier
 /// R12.4 M1 evidence at `c7d80731e0aabf830e402f87699c1d6dacb0509f`).
-pub const R12_4_FORGECORE_REV: &str = "10ed781afb45f712b7628a8b024ed6c9d2a79a70";
+pub const R12_4_FORGECORE_REV: &str = "2be18b38a3416c02d064f03235defc17a16af0b1";
 
 /// Required native procedure symbols for R12.2, R12.3 and R12.4.
 pub const R12_NATIVE_REQUIRED_PROCS: &[&str] = &[
