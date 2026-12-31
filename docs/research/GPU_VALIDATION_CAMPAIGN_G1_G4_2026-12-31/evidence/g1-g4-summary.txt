@@ -1,0 +1,26 @@
+RAMforge x forgeCORE GPU validation campaign G1-G4 summary (2026-12-31)
+
+Starting RAMforge HEAD: 9bf5de8fe59ac37933911e09bc6e7f6809104355 (main, clean)
+Starting public RAMforge main: 9bf5de8fe59ac37933911e09bc6e7f6809104355
+forgeCORE pin: 10ed781afb45f712b7628a8b024ed6c9d2a79a70 (unchanged; observed public 5b480d283ab50784d5bd2b56c8e387a300079f2c not adopted)
+Native pin: llama.cpp b13531 517de4be6d22b2a9d6612a384d8d4520ba519cd5; 16 patches / 30 files; manifest SHA-256 68576294bbcb33e2da7085b8c35b5c8440b12112c481d86a3a1c942dce398c01; verify-applied/verify-series PASS
+Separated validation tree: /var/tmp/ramforge-native-n50-cpu16 (fresh build-cuda; CPU build unchanged); canonical native tree untouched
+GPU: NVIDIA GeForce RTX 3050 Laptop GPU, CC 8.6, 4096 MiB, driver 620.85.02, CUDA UMD 13.5
+CUDA toolkit: cached /home/neon/.cache/ramforge-toolchain/root/opt/cuda, 13.5.37 (nvcc V13.5.37, CUDA_VERSION 13050); libcudart 13.5.37, libcublas/Lt 13.10.0.20
+Build tools: CMake 3.31.6, g++ 16.2.1; 12 cores; 15 GiB RAM
+CUDA tree artifact: build-cuda/bin/libggml-cuda.so.1.3.0 SHA-256 f5d3ea1852b517ace68e3581a32ffb11ca637f17c0981c1353277dd2b27084c4
+CUDA libllama: 27dda68d79a13f910dc4cf53e066a79ee0bb8dd727919c00889f27f0a0f86308
+CPU libllama (unchanged): 55b1dd4200fb855d08332026fc2f595c5f86dc52593e91890ee35f63c7a8bfd4
+Canonical old build-cuda (not used): a64c20eb71d93dd57a819c28012ffc70cf1105bf2b6dbcda8703fa705a07676f
+
+G1 PASS: preflight ready (driver API 13.5, 1 device, source pin/patch ok); runtime smoke 1 MiB H2D/D2H+sync ok; configure/build exit 0 (CMAKE_CUDA_ARCHITECTURES=86-real, GGML_CUDA/FA/GRAPHS ON, NCCL OFF); verify-artifact/verify-load exit 0 with CUDA0+CPU backend devices (requires CUDA toolkit lib dir on LD_LIBRARY_PATH for cached toolkit); verify-native-r124 with expected CUDA hash exit 0 (7 CUDA proc symbols, 3 additive llama symbols).
+G2 PASS (required suites): gpu_foundation_cuda 7/0; cuda_async_real 3/0; cuda_deferred_release_real 2/0; cuda_paged_kv_ownership_real 6/0. Supplementary forgeCORE cuda_expert_transfer_real 2 passed, 1 intermittent failure (expert_transfer_multiple_jobs_retain_distinct_resources_and_complete line 493, 2 fails in 3 isolated runs); forgeCORE-owned handoff https://github.com/NeonMC23/forgeCORE/issues/34; not patched/bypassed.
+G3 PASS: standard GPU JSON-lines 34/34 (execution_mode=gpu, effective_gpu_layers=7, gpu_transformer=6, output_device_type=gpu, device forgecore/gpu/0/cuda0, GPU memory schema/device/buffers/KV observations, bounded generation tokens [5,6,6,6] text '$%%%', scheduler cancellation, clean unload, nvidia-smi 46/3745 -> 46/3745 MiB); --gpu-expert-residency policy 23/23 with --batch 1 --ubatch 1 (admitted projected 386,280,448 B <= free 3,846,701,056 B, post-context total 50,932,224 B within admitted 117,844,992 B, actual GPU generation, residency diagnostics, unload clean, nvidia-smi 49/3742 -> 49/3742 MiB); existing GPU tests service_runs_on_cuda_with_native_placement 1/0, service_cancellation_works_on_cuda 1/0, repeated_gpu_load_unload 1/0 (3 cycles, free 3,846,701,056 B each, drift 15,859,712 B once then 0 B).
+G4 PASS: supported GPU contiguous checkpoint JSON-lines 41/41 (checkpoint id 1, 110,876 bytes, 9 tokens; reset/restore; branch A/B prefix_reused_tokens=9 and token IDs/text equal fresh GPU full-reset baselines; release; session_complete cleanup_ok; clean unload; nvidia-smi 49/3742 -> 49/3742 MiB). Provider-owned CUDA paged-KV rejection GPU test 1/0 (create/list/restore/release fail closed Unsupported with provider-owned CUDA paged-KV reason; state ready/healthy; checkpoint cache entries/budget/accounting 0; provider sequence/blocks/budget unchanged; continued decode to 8 tokens; finish/cleanup complete; unload clean). Existing cuda_paged_kv_tiny_qwen2moe_fixture_lifecycle 1/0.
+Unsupported/limitations: pythia gptneox paged KV unsupported (missing kv head metadata); tiny-qwen2moe direct lifecycle passes but high-level CLI arch registry gate rejects; exploratory cuda-paged-bench on tiny-llama abort in flash baseline not claimed; protocol has no paged-KV attach command (Rust ExecutionSession test used); no large models/NemoChonk/DeepSeek/performance/fault injection/multi-GPU.
+
+Final source validation: test commit 8f0449b (test-only new ignored GPU paged-KV checkpoint test); cargo check exit 0; cargo clippy exit 0 0 errors/190 warning lines; execution_session::tests 4 passed/1 ignored; workspace 1,424 passed / 0 failed / 162 ignored across 48 suites; rustfmt execution_session.rs exit 0; git diff --check exit 0; final GPU test on exact final source 1/0; native verifier including CUDA hash exit 0.
+Fixture hashes: pythia-70m.Q8_0.gguf 94788a58bb81431b7058837ec2371c303edb20384b615f0afabfa81539294e0d; tiny-llama.gguf eaa9b83d8275f3252954ce03b60bd0d3f465108b6a17fa4555d1099b39aa856a; tiny-qwen2moe.gguf b9fdaf407f1151ae707182986791e8e596bb818696df419527c770c57538bee8
+Binary SHA-256: 5c6b920a6009a39a2442cce0e8b9aa8e2dbf48d740c4ad9c43754b005aa8c32e
+Final public HEAD/report commit and publication state: see external /home/neon/Documents/CODE LOCAL/forge/gpu-validation-evidence/verification/publication.txt and final-post-publish-integrity.txt
+Tracker: RAMforge issue #63; forgeCORE handoff #34.

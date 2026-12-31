@@ -28,9 +28,15 @@ host-RAM snapshots of contiguous native KV state within the same process.
 > suites, N6 JSON-lines 105/105, N5 100/100, N4 124/124, native CPU verifier
 > exit 0). See `docs/research/N6_0_CPU_VALIDATION_CAMPAIGN_2026-12-31/README.md`
 > and `docs/research/N6_0_SESSION_CHECKPOINTS_AND_CONTEXT_BRANCH_2026-12-31/README.md`.
-> GPU/CUDA/NemoChonk/DeepSeek hardware validation remains **Deferred / Not
-> tested**; no hardware readiness, performance or production-readiness claim is
-> made.
+> **Bounded RTX 3050 GPU validation G1–G4 was completed on 2026-12-31** on a
+> fresh 16-patch `build-cuda` (CUDA 13.5.37): supported GPU contiguous-KV
+> checkpoint branch/restore matched fresh GPU baselines with full prefix reuse,
+> provider-owned CUDA paged-KV checkpoint operations failed closed without
+> state/accounting/cleanup corruption, and GPU admission/cancellation/clean
+> unload passed (`docs/research/GPU_VALIDATION_CAMPAIGN_G1_G4_2026-12-31/README.md`).
+> NemoChonk/DeepSeek/large-model, performance/soak and hardware fault-injection
+> validation remains **Deferred / Not tested**; no production/performance claim
+> is made.
 
 ## 1. Transport and modes
 
