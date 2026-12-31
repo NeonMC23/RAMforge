@@ -20,7 +20,8 @@ use crate::bounded_generation::{
 };
 use crate::execution_session::{
     ExecutionSession, ExecutionSessionBudgetStatus, ExecutionSessionPolicy,
-    ExecutionSessionSnapshot, ExecutionSessionState, SessionRequestOutcome,
+    ExecutionSessionSnapshot, ExecutionSessionState, SessionCheckpointCleanupReport,
+    SessionRequestOutcome,
 };
 use crate::inference_service::{
     GenerationControls, GenerationOptions, InferenceService, ServiceError, ServiceState,
@@ -87,6 +88,10 @@ struct LineRequest {
     /// Scheduler request identity/status/cancel operations.
     #[serde(default)]
     request_id: Option<u64>,
+    /// Explicit session checkpoint identity (`session_checkpoint_restore` /
+    /// `session_checkpoint_release`).
+    #[serde(default)]
+    checkpoint_id: Option<u64>,
     /// Logical fairness group within the request's session/direct scope.
     #[serde(default)]
     fairness_key: Option<String>,
@@ -352,7 +357,10 @@ fn write_session_active_error<W: Write>(
     )
 }
 
-fn session_unload_cleanup_ok(report: &ServiceUnloadReport) -> bool {
+fn session_unload_cleanup_ok(
+    report: &ServiceUnloadReport,
+    checkpoint_cleanup: Option<&SessionCheckpointCleanupReport>,
+) -> bool {
     report.state_after == ServiceState::Terminated
         && report.errors.is_empty()
         && !report.model_present_after
@@ -362,6 +370,7 @@ fn session_unload_cleanup_ok(report: &ServiceUnloadReport) -> bool {
             .mapping_after
             .as_ref()
             .is_none_or(|mapping| mapping.mapping_count == 0 && mapping.mapped_bytes == 0)
+        && checkpoint_cleanup.is_none_or(|cleanup| cleanup.success && cleanup.shutdown_complete)
 }
 
 const MAX_BUSY_CONTROL_LINES_BEFORE_JOB: usize = 64;
@@ -2048,6 +2057,236 @@ pub fn serve_stdio(service: InferenceService) -> Result<(), ServiceServerError> 
                     }
                 }
             }
+            "session_checkpoint_create" => {
+                let Some(active) =
+                    require_active_session(&mut owner, &mut output, id, request.session_id)?
+                else {
+                    continue;
+                };
+                let session_id = active.session_id;
+                let report = active.session.create_checkpoint();
+                let report_success = report.success;
+                let report_error = report
+                    .error
+                    .as_ref()
+                    .map(|error| error.detail.clone())
+                    .unwrap_or_else(|| "session checkpoint creation failed".to_string());
+                let report_kind = report
+                    .error
+                    .as_ref()
+                    .map(|error| error.code.label())
+                    .unwrap_or("session_operation_failed");
+                let snapshot = active.session.snapshot();
+                let budget = active.session.budget_status();
+                if report_success {
+                    write_event(
+                        &mut output,
+                        serde_json::json!({
+                            "id": id,
+                            "event": "result",
+                            "session_id": session_id,
+                            "report": report,
+                            "session": snapshot,
+                            "budget": budget,
+                        }),
+                    )?;
+                } else {
+                    write_event(
+                        &mut output,
+                        serde_json::json!({
+                            "id": id,
+                            "event": "error",
+                            "kind": report_kind,
+                            "error": report_error,
+                            "session_id": session_id,
+                            "report": report,
+                            "session": snapshot,
+                            "budget": budget,
+                        }),
+                    )?;
+                }
+            }
+            "session_checkpoint_list" => {
+                let Some(active) =
+                    require_active_session(&mut owner, &mut output, id, request.session_id)?
+                else {
+                    continue;
+                };
+                let session_id = active.session_id;
+                let report = active.session.list_checkpoints();
+                let report_success = report.success;
+                let report_error = report
+                    .error
+                    .as_ref()
+                    .map(|error| error.detail.clone())
+                    .unwrap_or_else(|| "session checkpoint listing failed".to_string());
+                let report_kind = report
+                    .error
+                    .as_ref()
+                    .map(|error| error.code.label())
+                    .unwrap_or("session_operation_failed");
+                let snapshot = active.session.snapshot();
+                let budget = active.session.budget_status();
+                if report_success {
+                    write_event(
+                        &mut output,
+                        serde_json::json!({
+                            "id": id,
+                            "event": "result",
+                            "session_id": session_id,
+                            "report": report,
+                            "session": snapshot,
+                            "budget": budget,
+                        }),
+                    )?;
+                } else {
+                    write_event(
+                        &mut output,
+                        serde_json::json!({
+                            "id": id,
+                            "event": "error",
+                            "kind": report_kind,
+                            "error": report_error,
+                            "session_id": session_id,
+                            "report": report,
+                            "session": snapshot,
+                            "budget": budget,
+                        }),
+                    )?;
+                }
+            }
+            "session_checkpoint_restore" => {
+                let Some(active) =
+                    require_active_session(&mut owner, &mut output, id, request.session_id)?
+                else {
+                    continue;
+                };
+                let session_id = active.session_id;
+                let Some(checkpoint_id) = request.checkpoint_id else {
+                    let snapshot = active.session.snapshot();
+                    let budget = active.session.budget_status();
+                    write_event(
+                        &mut output,
+                        serde_json::json!({
+                            "id": id,
+                            "event": "error",
+                            "kind": "invalid_request",
+                            "error": "session_checkpoint_restore requires checkpoint_id",
+                            "session_id": session_id,
+                            "session": snapshot,
+                            "budget": budget,
+                        }),
+                    )?;
+                    continue;
+                };
+                let report = active.session.restore_checkpoint(checkpoint_id);
+                let report_success = report.success;
+                let report_error = report
+                    .error
+                    .as_ref()
+                    .map(|error| error.detail.clone())
+                    .unwrap_or_else(|| "session checkpoint restore failed".to_string());
+                let report_kind = report
+                    .error
+                    .as_ref()
+                    .map(|error| error.code.label())
+                    .unwrap_or("session_operation_failed");
+                let snapshot = active.session.snapshot();
+                let budget = active.session.budget_status();
+                if report_success {
+                    write_event(
+                        &mut output,
+                        serde_json::json!({
+                            "id": id,
+                            "event": "result",
+                            "session_id": session_id,
+                            "report": report,
+                            "session": snapshot,
+                            "budget": budget,
+                        }),
+                    )?;
+                } else {
+                    write_event(
+                        &mut output,
+                        serde_json::json!({
+                            "id": id,
+                            "event": "error",
+                            "kind": report_kind,
+                            "error": report_error,
+                            "session_id": session_id,
+                            "report": report,
+                            "session": snapshot,
+                            "budget": budget,
+                        }),
+                    )?;
+                }
+            }
+            "session_checkpoint_release" => {
+                let Some(active) =
+                    require_active_session(&mut owner, &mut output, id, request.session_id)?
+                else {
+                    continue;
+                };
+                let session_id = active.session_id;
+                let Some(checkpoint_id) = request.checkpoint_id else {
+                    let snapshot = active.session.snapshot();
+                    let budget = active.session.budget_status();
+                    write_event(
+                        &mut output,
+                        serde_json::json!({
+                            "id": id,
+                            "event": "error",
+                            "kind": "invalid_request",
+                            "error": "session_checkpoint_release requires checkpoint_id",
+                            "session_id": session_id,
+                            "session": snapshot,
+                            "budget": budget,
+                        }),
+                    )?;
+                    continue;
+                };
+                let report = active.session.release_checkpoint(checkpoint_id);
+                let report_success = report.success;
+                let report_error = report
+                    .error
+                    .as_ref()
+                    .map(|error| error.detail.clone())
+                    .unwrap_or_else(|| "session checkpoint release failed".to_string());
+                let report_kind = report
+                    .error
+                    .as_ref()
+                    .map(|error| error.code.label())
+                    .unwrap_or("session_operation_failed");
+                let snapshot = active.session.snapshot();
+                let budget = active.session.budget_status();
+                if report_success {
+                    write_event(
+                        &mut output,
+                        serde_json::json!({
+                            "id": id,
+                            "event": "result",
+                            "session_id": session_id,
+                            "report": report,
+                            "session": snapshot,
+                            "budget": budget,
+                        }),
+                    )?;
+                } else {
+                    write_event(
+                        &mut output,
+                        serde_json::json!({
+                            "id": id,
+                            "event": "error",
+                            "kind": report_kind,
+                            "error": report_error,
+                            "session_id": session_id,
+                            "report": report,
+                            "session": snapshot,
+                            "budget": budget,
+                        }),
+                    )?;
+                }
+            }
             "session_reset_context" => {
                 let Some(active) =
                     require_active_session(&mut owner, &mut output, id, request.session_id)?
@@ -2197,20 +2436,23 @@ pub fn serve_stdio(service: InferenceService) -> Result<(), ServiceServerError> 
                     "cancelled"
                 };
                 let unload_report = active.session.unload();
-                let cleanup_ok = session_unload_cleanup_ok(&unload_report);
+                let snapshot = active.session.snapshot();
+                let checkpoint_cleanup = snapshot.last_checkpoint_cleanup.clone();
+                let cleanup_ok =
+                    session_unload_cleanup_ok(&unload_report, checkpoint_cleanup.as_ref());
                 let cleanup_error = if cleanup_ok {
                     None
                 } else {
                     Some(format!(
-                        "session cleanup verification failed: state_after={:?} model_present_after={} session_present_after={} tokenizer_present_after={} errors={:?}",
+                        "session cleanup verification failed: state_after={:?} model_present_after={} session_present_after={} tokenizer_present_after={} errors={:?} checkpoint_cleanup={:?}",
                         unload_report.state_after,
                         unload_report.model_present_after,
                         unload_report.session_present_after,
                         unload_report.tokenizer_present_after,
-                        unload_report.errors
+                        unload_report.errors,
+                        checkpoint_cleanup
                     ))
                 };
-                let snapshot = active.session.snapshot();
                 let budget = active.session.budget_status();
                 let service = active.session.into_service();
                 owner = Some(ServerOwner::Direct(service));
@@ -2224,6 +2466,7 @@ pub fn serve_stdio(service: InferenceService) -> Result<(), ServiceServerError> 
                             "terminal_reason": terminal_reason,
                             "cleanup_ok": true,
                             "unload_report": unload_report,
+                            "checkpoint_cleanup": checkpoint_cleanup,
                             "session": snapshot,
                             "budget": budget,
                         }),
@@ -2242,6 +2485,7 @@ pub fn serve_stdio(service: InferenceService) -> Result<(), ServiceServerError> 
                             "terminal_reason": terminal_reason,
                             "cleanup_ok": false,
                             "unload_report": unload_report,
+                            "checkpoint_cleanup": checkpoint_cleanup,
                             "session": snapshot,
                             "budget": budget,
                         }),
@@ -2536,23 +2780,23 @@ mod tests {
             "notes": []
         }))
         .expect("clean unload report fixture");
-        assert!(session_unload_cleanup_ok(&clean));
+        assert!(session_unload_cleanup_ok(&clean, None));
 
         let mut with_error = clean.clone();
         with_error.errors.push("cleanup error".to_string());
-        assert!(!session_unload_cleanup_ok(&with_error));
+        assert!(!session_unload_cleanup_ok(&with_error, None));
 
         let mut model_present = clean.clone();
         model_present.model_present_after = true;
-        assert!(!session_unload_cleanup_ok(&model_present));
+        assert!(!session_unload_cleanup_ok(&model_present, None));
 
         let mut session_present = clean.clone();
         session_present.session_present_after = true;
-        assert!(!session_unload_cleanup_ok(&session_present));
+        assert!(!session_unload_cleanup_ok(&session_present, None));
 
         let mut tokenizer_present = clean.clone();
         tokenizer_present.tokenizer_present_after = true;
-        assert!(!session_unload_cleanup_ok(&tokenizer_present));
+        assert!(!session_unload_cleanup_ok(&tokenizer_present, None));
 
         let mut mapping_residual = clean.clone();
         mapping_residual
@@ -2560,7 +2804,7 @@ mod tests {
             .as_mut()
             .expect("mapping")
             .mapping_count = 1;
-        assert!(!session_unload_cleanup_ok(&mapping_residual));
+        assert!(!session_unload_cleanup_ok(&mapping_residual, None));
 
         let mut mapped_residual = clean.clone();
         mapped_residual
@@ -2568,11 +2812,59 @@ mod tests {
             .as_mut()
             .expect("mapping")
             .mapped_bytes = 4096;
-        assert!(!session_unload_cleanup_ok(&mapped_residual));
+        assert!(!session_unload_cleanup_ok(&mapped_residual, None));
+
+        let failed_checkpoint_cleanup = SessionCheckpointCleanupReport {
+            schema_version: 1,
+            success: false,
+            entries_released: 0,
+            pending_exports_released: 0,
+            bytes_released: 0,
+            budget_used_after: 128,
+            shutdown_complete: false,
+            error: Some("checkpoint lease still pinned".to_string()),
+        };
+        assert!(!session_unload_cleanup_ok(
+            &clean,
+            Some(&failed_checkpoint_cleanup)
+        ));
 
         let mut not_terminated = clean;
         not_terminated.state_after = ServiceState::Ready;
-        assert!(!session_unload_cleanup_ok(&not_terminated));
+        assert!(!session_unload_cleanup_ok(&not_terminated, None));
+    }
+
+    #[test]
+    fn session_checkpoint_policy_and_request_fields_parse() {
+        let open: LineRequest = serde_json::from_str(
+            r#"{"command":"session_open","session_policy":{"max_requests":4,"context_reuse":"allow_prefix_reuse","checkpoint_cache":{"max_bytes":1048576,"max_entries":4,"max_snapshot_bytes":524288,"min_prefix_tokens":1,"eviction_policy":"evict_unreferenced_lru"}}}"#,
+        )
+        .unwrap();
+        let policy = open.session_policy.expect("session policy");
+        let cache = policy.checkpoint_cache.as_ref().expect("checkpoint cache");
+        assert_eq!(cache.max_bytes, 1_048_576);
+        assert_eq!(cache.max_entries, 4);
+        assert!(validate_protocol_session_policy(&policy).is_ok());
+
+        let mut invalid = policy;
+        invalid.context_reuse =
+            crate::execution_session::SessionContextReusePolicy::FullKvResetPerRequest;
+        assert!(validate_protocol_session_policy(&invalid).is_err());
+
+        let restore: LineRequest = serde_json::from_str(
+            r#"{"command":"session_checkpoint_restore","session_id":9,"checkpoint_id":17}"#,
+        )
+        .unwrap();
+        assert_eq!(restore.checkpoint_id, Some(17));
+        let release: LineRequest = serde_json::from_str(
+            r#"{"command":"session_checkpoint_release","session_id":9,"checkpoint_id":17}"#,
+        )
+        .unwrap();
+        assert_eq!(release.checkpoint_id, Some(17));
+        let create: LineRequest =
+            serde_json::from_str(r#"{"command":"session_checkpoint_create","session_id":9}"#)
+                .unwrap();
+        assert_eq!(create.checkpoint_id, None);
     }
 
     #[test]

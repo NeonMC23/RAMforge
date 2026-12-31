@@ -100,7 +100,10 @@ use crate::machine_profile::{collect_machine_profile, MachineProfileConfig};
 use crate::memory_report::{process_io, process_memory_split, process_rss, ProcessIo};
 use crate::model_requirements::{model_requirements, ModelRequirementConfig};
 use crate::n3_experiment::{N3DecodeObservation, N3ExperimentAuthorization, N3ExperimentInputMode};
-use crate::native_kv_state::{NativeKvContextKey, NativeKvStateCache, NativeKvStateConfig};
+use crate::native_kv_state::{
+    NativeKvContextKey, NativeKvStateCache, NativeKvStateConfig, NativeKvStateError,
+    NativeKvStateId, NativeKvStateRestoreReport, NativeKvStateStoreReport,
+};
 use crate::performance::{
     ExecutionConfigurationSummary, ObservationProfile, PERFORMANCE_SCHEMA_VERSION,
 };
@@ -3224,6 +3227,141 @@ impl InferenceService {
 
     pub fn native_kv_state_cache(&self) -> Option<&Arc<NativeKvStateCache>> {
         self.native_kv_cache.as_ref()
+    }
+
+    /// Compatibility key for explicit native KV checkpoints on the live
+    /// context. `None` when no context exists.
+    pub(crate) fn native_kv_context_key(&self) -> Option<NativeKvContextKey> {
+        self.session.as_ref().map(NativeKvContextKey::from_session)
+    }
+
+    /// Return a fail-closed reason when explicit native KV checkpoint
+    /// operations are unavailable on this service configuration. Context
+    /// readiness itself is checked by the session layer at operation time.
+    pub(crate) fn native_kv_checkpoint_unsupported_reason(&self) -> Option<String> {
+        if self.cuda_paged_kv_config.is_some()
+            || self
+                .session
+                .as_ref()
+                .is_some_and(ForgeCoreSession::provider_owned_paged_kv_active)
+        {
+            return Some(
+                "native KV checkpoints are unsupported while provider-owned CUDA paged-KV is active: generic state snapshot/export/import is rejected by forgeCORE"
+                    .to_string(),
+            );
+        }
+        if !self.prefix_reuse {
+            return Some(
+                "native KV checkpoint restore requires service prefix reuse to be enabled"
+                    .to_string(),
+            );
+        }
+        None
+    }
+
+    /// Export one explicit native sequence-state checkpoint into a session-
+    /// owned bounded cache. The caller supplies the exact resident token
+    /// sequence validated by session lifecycle rules.
+    pub(crate) fn store_native_kv_checkpoint(
+        &mut self,
+        cache: &NativeKvStateCache,
+        tokens: &[u32],
+    ) -> Result<NativeKvStateStoreReport, NativeKvStateError> {
+        let Some(session) = self.session.as_mut() else {
+            return Err(NativeKvStateError::InvalidConfig(
+                "context is not ready for native KV checkpoint export".to_string(),
+            ));
+        };
+        cache.store_from_session(session, 0, tokens)
+    }
+
+    /// Restore one explicit native sequence-state checkpoint into sequence 0,
+    /// replacing current contiguous KV and installing the exact checkpoint
+    /// token sequence as the active reusable prefix. Failures clear KV when
+    /// possible; a failed post-import clear marks the service failed so the
+    /// session must reset/replace the context before further work.
+    pub(crate) fn restore_native_kv_checkpoint(
+        &mut self,
+        cache: &NativeKvStateCache,
+        entry_id: NativeKvStateId,
+        expected_tokens: &[u32],
+    ) -> Result<NativeKvStateRestoreReport, NativeKvStateError> {
+        let prefix_reuse = self.prefix_reuse;
+        let prefix_key = self.prefix_key();
+        let mut failed = false;
+        let result = (|| -> Result<NativeKvStateRestoreReport, NativeKvStateError> {
+            let Some(session) = self.session.as_mut() else {
+                return Err(NativeKvStateError::InvalidConfig(
+                    "context is not ready for native KV checkpoint restore".to_string(),
+                ));
+            };
+            let lease = cache.lease_entry(entry_id)?;
+            if lease.tokens() != expected_tokens {
+                return Err(NativeKvStateError::UnknownEntry(entry_id));
+            }
+            let context_key = NativeKvContextKey::from_session(session);
+            let restored_tokens = u32::try_from(lease.prefix_tokens()).unwrap_or(u32::MAX);
+            let imported_bytes = lease.snapshot_bytes();
+            if let Err(error) = session.try_clear_kv() {
+                drop(lease);
+                failed = true;
+                return Err(NativeKvStateError::ForgeCore(error));
+            }
+            let import_result = session.import_seq_state(0, lease.snapshot());
+            drop(lease);
+            match import_result {
+                Ok(()) => {
+                    if let Err(error) = cache.record_restore(true, u64::from(restored_tokens)) {
+                        if session.try_clear_kv().is_err() {
+                            failed = true;
+                        }
+                        return Err(error);
+                    }
+                    Ok(NativeKvStateRestoreReport {
+                        schema_version: crate::native_kv_state::NATIVE_KV_STATE_SCHEMA_VERSION,
+                        entry_id,
+                        context_key,
+                        restored_tokens,
+                        imported_bytes,
+                    })
+                }
+                Err(error) => {
+                    let clear_result = session.try_clear_kv();
+                    let _ = cache.record_restore(false, 0);
+                    failed = clear_result.is_err();
+                    match clear_result {
+                        Ok(()) => Err(error.into()),
+                        Err(clear_error) => Err(NativeKvStateError::ForgeCore(
+                            crate::forgecore::ForgeCoreAdapterError::State(format!(
+                                "{error}; KV clear after failed native KV checkpoint restore also failed: {clear_error}"
+                            )),
+                        )),
+                    }
+                }
+            }
+        })();
+        match &result {
+            Ok(_) => {
+                self.prefix_cache = if prefix_reuse {
+                    Some(PrefixCache {
+                        key: prefix_key,
+                        tokens: expected_tokens.to_vec(),
+                    })
+                } else {
+                    None
+                };
+                self.state = ServiceState::Ready;
+            }
+            Err(_) => {
+                self.prefix_cache = None;
+                self.state = if failed {
+                    ServiceState::Failed
+                } else {
+                    ServiceState::Ready
+                };
+            }
+        }
+        result
     }
 
     /// Opt into forgeCORE R12.4 model-level CUDA paged-KV execution.

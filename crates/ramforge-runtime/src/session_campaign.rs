@@ -1084,6 +1084,7 @@ mod tests {
                 },
                 context_reuse:
                     crate::execution_session::SessionContextReusePolicy::FullKvResetPerRequest,
+                checkpoint_cache: None,
             },
             requests: vec![SessionCampaignRequestSpec {
                 id: "r1".to_string(),

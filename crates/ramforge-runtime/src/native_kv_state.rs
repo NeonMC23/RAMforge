@@ -665,6 +665,63 @@ impl NativeKvStateCache {
         }
     }
 
+    /// Return metadata for one retained snapshot without pinning or mutating
+    /// LRU state.
+    pub fn entry_info(
+        &self,
+        entry_id: NativeKvStateId,
+    ) -> Result<NativeKvStateEntryInfo, NativeKvStateError> {
+        let state = self.lock_state()?;
+        let Some(entry) = state.entries.get(&entry_id) else {
+            return Err(NativeKvStateError::UnknownEntry(entry_id));
+        };
+        Ok(NativeKvStateEntryInfo {
+            entry_id: entry.id,
+            context_key: entry.context_key.clone(),
+            tokens: entry.tokens.to_vec(),
+            bytes: entry.bytes,
+            pin_count: entry.pin_count,
+            last_used_tick: entry.last_used_tick,
+        })
+    }
+
+    /// Pin one exact retained snapshot for an explicit restore/branch
+    /// operation. The returned lease prevents eviction until dropped and does
+    /// not count as an automatic prefix lookup.
+    pub fn lease_entry(
+        &self,
+        entry_id: NativeKvStateId,
+    ) -> Result<NativeKvStateLease<'_>, NativeKvStateError> {
+        let mut state = self.lock_state()?;
+        Self::check_running(&state)?;
+        let tick = state.next_tick();
+        let (tokens, snapshot, prefix_tokens, snapshot_bytes) = {
+            let entry = state
+                .entries
+                .get_mut(&entry_id)
+                .ok_or(NativeKvStateError::UnknownEntry(entry_id))?;
+            entry.pin_count = entry.pin_count.checked_add(1).ok_or_else(|| {
+                NativeKvStateError::AccountingDrift("lease pin overflow".to_string())
+            })?;
+            entry.last_used_tick = tick;
+            (
+                Arc::clone(&entry.tokens),
+                Arc::clone(&entry.snapshot),
+                entry.tokens.len(),
+                entry.bytes,
+            )
+        };
+        state.refresh();
+        Ok(NativeKvStateLease {
+            cache: self,
+            entry_id,
+            tokens,
+            snapshot,
+            prefix_tokens,
+            snapshot_bytes,
+        })
+    }
+
     pub fn lookup_prefix(
         &self,
         context_key: &NativeKvContextKey,
@@ -1304,6 +1361,43 @@ mod tests {
             ..Default::default()
         };
         assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn entry_info_and_lease_entry_pin_exact_snapshot_without_lookup_accounting() {
+        let config = NativeKvStateConfig {
+            max_bytes: 1024,
+            max_entries: 4,
+            max_snapshot_bytes: 512,
+            min_prefix_tokens: 1,
+            eviction_policy: KvEvictionPolicy::EvictUnreferencedLru,
+        };
+        let (_budget, cache) = new_cache(config, 1024);
+        let context = key("model-a");
+        let entry_id = store(&cache, &context, &[1, 2, 3], &[4, 5, 6]).unwrap();
+        let info = cache.entry_info(entry_id).unwrap();
+        assert_eq!(info.entry_id, entry_id);
+        assert_eq!(info.context_key, context);
+        assert_eq!(info.tokens, vec![1, 2, 3]);
+        assert_eq!(info.bytes, 3);
+        let lease = cache.lease_entry(entry_id).unwrap();
+        assert_eq!(lease.entry_id(), entry_id);
+        assert_eq!(lease.tokens(), &[1, 2, 3]);
+        assert_eq!(lease.prefix_tokens(), 3);
+        assert_eq!(lease.snapshot_bytes(), 3);
+        let stats = cache.stats().unwrap();
+        assert_eq!(stats.active_leases, 1);
+        assert_eq!(stats.lookups, 0);
+        assert!(matches!(
+            cache.shutdown(),
+            Err(NativeKvStateError::ActiveOperations { .. })
+        ));
+        drop(lease);
+        assert_eq!(cache.stats().unwrap().active_leases, 0);
+        assert!(matches!(
+            cache.entry_info(NativeKvStateId::new(999)),
+            Err(NativeKvStateError::UnknownEntry(_))
+        ));
     }
 
     #[test]

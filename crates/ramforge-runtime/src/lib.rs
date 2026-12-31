@@ -177,12 +177,14 @@ pub use hybrid_pipeline::{
 pub use execution_session::{
     ExecutionSession, ExecutionSessionBudgetStatus, ExecutionSessionCapabilities,
     ExecutionSessionHealth, ExecutionSessionPolicy, ExecutionSessionSnapshot,
-    ExecutionSessionState, SessionContextReuseCapability,
+    ExecutionSessionState, SessionCheckpointCleanupReport, SessionCheckpointCreateReport,
+    SessionCheckpointError, SessionCheckpointErrorCode, SessionCheckpointListReport,
+    SessionCheckpointReleaseReport, SessionCheckpointRestoreReport, SessionContextReuseCapability,
     SessionContextReuseMode, SessionContextReusePolicy, SessionContextResetReport,
     SessionExhaustion, SessionExhaustionReason, SessionMappingReleaseReport,
     SessionRecoveryAction, SessionRequestOutcome, SessionRequestRecord,
     SessionRequestRejection, SessionRequestRejectionCode, SessionResourceSample,
-    EXECUTION_SESSION_SCHEMA_VERSION,
+    EXECUTION_SESSION_SCHEMA_VERSION, SESSION_CHECKPOINT_SCHEMA_VERSION,
 };
 pub use bounded_generation::{
     analyze_logits, capture_generation_guard_snapshot, capture_generation_resource_snapshot,

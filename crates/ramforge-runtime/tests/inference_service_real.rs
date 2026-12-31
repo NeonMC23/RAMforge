@@ -645,6 +645,7 @@ fn session_policy(
             max_file_backed_growth_bytes: None,
         },
         context_reuse,
+        checkpoint_cache: None,
     }
 }
 

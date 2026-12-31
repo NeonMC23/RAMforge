@@ -8,6 +8,7 @@
 //! introducing a parallel inference stack.
 
 use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
 use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
@@ -20,13 +21,19 @@ use crate::bounded_generation::{
 };
 use crate::forgecore::ForgeCoreTokenizerInfo;
 use crate::inference_service::{InferenceService, ServiceError, ServiceState, ServiceUnloadReport};
+use crate::native_kv_state::{
+    NativeKvContextKey, NativeKvStateAccountingCheck, NativeKvStateCache, NativeKvStateConfig,
+    NativeKvStateError, NativeKvStateId, NativeKvStateSnapshot, NativeKvStateStats,
+};
 use crate::page_residency::MappingResidency;
 use crate::performance::{
     ExecutionConfigurationSummary, GenerationPerformanceSummary, GenerationTimingBreakdown,
     ObservationProfile, SessionPerformanceSummary,
 };
+use crate::shared_budget::{SharedBudgetSnapshot, SharedMemoryBudget};
 
 pub const EXECUTION_SESSION_SCHEMA_VERSION: u32 = 1;
+pub const SESSION_CHECKPOINT_SCHEMA_VERSION: u32 = 1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -50,6 +57,12 @@ pub struct ExecutionSessionPolicy {
     pub resource_limits: GenerationResourceLimits,
     #[serde(default)]
     pub context_reuse: SessionContextReusePolicy,
+    /// Optional bounded host-resident checkpoint cache for this session.
+    ///
+    /// Disabled by default. Requires `context_reuse = allow_prefix_reuse` and
+    /// a service that supports prefix reuse for this model/context.
+    #[serde(default)]
+    pub checkpoint_cache: Option<NativeKvStateConfig>,
 }
 
 impl Default for ExecutionSessionPolicy {
@@ -60,6 +73,7 @@ impl Default for ExecutionSessionPolicy {
             max_session_duration_ms: None,
             resource_limits: GenerationResourceLimits::default(),
             context_reuse: SessionContextReusePolicy::FullKvResetPerRequest,
+            checkpoint_cache: None,
         }
     }
 }
@@ -75,7 +89,19 @@ impl ExecutionSessionPolicy {
         if self.max_session_duration_ms == Some(0) {
             return Err("session max_session_duration_ms must be greater than zero".to_string());
         }
-        self.resource_limits.validate()
+        self.resource_limits.validate()?;
+        if let Some(config) = &self.checkpoint_cache {
+            config
+                .validate()
+                .map_err(|error| format!("session checkpoint_cache invalid: {error}"))?;
+            if self.context_reuse != SessionContextReusePolicy::AllowPrefixReuse {
+                return Err(
+                    "session checkpoint_cache requires context_reuse allow_prefix_reuse"
+                        .to_string(),
+                );
+            }
+        }
+        Ok(())
     }
 }
 
@@ -288,6 +314,122 @@ pub struct SessionMappingReleaseReport {
     pub error: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionCheckpointErrorCode {
+    Unsupported,
+    NotReady,
+    InvalidTransition,
+    NoActiveKvState,
+    InvalidRequest,
+    UnknownCheckpoint,
+    IncompatibleContext,
+    PrefixTooShort,
+    EmptySnapshot,
+    SnapshotTooLarge,
+    CapacityExceeded,
+    BudgetExceeded,
+    PinnedCheckpoint,
+    NativeStateError,
+}
+
+impl SessionCheckpointErrorCode {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Unsupported => "checkpoint_unsupported",
+            Self::NotReady => "checkpoint_not_ready",
+            Self::InvalidTransition => "invalid_session_transition",
+            Self::NoActiveKvState => "checkpoint_no_active_kv_state",
+            Self::InvalidRequest => "invalid_request",
+            Self::UnknownCheckpoint => "checkpoint_not_found",
+            Self::IncompatibleContext => "checkpoint_incompatible",
+            Self::PrefixTooShort => "checkpoint_prefix_too_short",
+            Self::EmptySnapshot => "checkpoint_empty_snapshot",
+            Self::SnapshotTooLarge => "checkpoint_snapshot_too_large",
+            Self::CapacityExceeded => "checkpoint_capacity_exceeded",
+            Self::BudgetExceeded => "checkpoint_budget_exceeded",
+            Self::PinnedCheckpoint => "checkpoint_pinned",
+            Self::NativeStateError => "checkpoint_native_state_error",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionCheckpointError {
+    pub code: SessionCheckpointErrorCode,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SessionCheckpointCreateReport {
+    pub schema_version: u32,
+    pub success: bool,
+    pub checkpoint_id: Option<u64>,
+    pub tokens: Vec<u32>,
+    pub token_count: u32,
+    pub bytes: u64,
+    pub context_key: Option<NativeKvContextKey>,
+    pub state_after: ExecutionSessionState,
+    pub health_after: ExecutionSessionHealth,
+    pub cache_stats: Option<NativeKvStateStats>,
+    pub budget: Option<SharedBudgetSnapshot>,
+    pub error: Option<SessionCheckpointError>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SessionCheckpointListReport {
+    pub schema_version: u32,
+    pub success: bool,
+    pub state_after: ExecutionSessionState,
+    pub health_after: ExecutionSessionHealth,
+    pub active_kv_tokens: Option<u32>,
+    pub snapshot: Option<NativeKvStateSnapshot>,
+    pub accounting: Option<NativeKvStateAccountingCheck>,
+    pub error: Option<SessionCheckpointError>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SessionCheckpointRestoreReport {
+    pub schema_version: u32,
+    pub success: bool,
+    pub checkpoint_id: u64,
+    pub restored_tokens: u32,
+    pub imported_bytes: u64,
+    pub context_key: Option<NativeKvContextKey>,
+    pub context_reset_performed: bool,
+    pub state_after: ExecutionSessionState,
+    pub health_after: ExecutionSessionHealth,
+    pub active_kv_tokens: Option<u32>,
+    pub cache_stats: Option<NativeKvStateStats>,
+    pub budget: Option<SharedBudgetSnapshot>,
+    pub error: Option<SessionCheckpointError>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SessionCheckpointReleaseReport {
+    pub schema_version: u32,
+    pub success: bool,
+    pub checkpoint_id: u64,
+    pub bytes_released: u64,
+    pub state_after: ExecutionSessionState,
+    pub health_after: ExecutionSessionHealth,
+    pub cache_stats: Option<NativeKvStateStats>,
+    pub budget: Option<SharedBudgetSnapshot>,
+    pub error: Option<SessionCheckpointError>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionCheckpointCleanupReport {
+    pub schema_version: u32,
+    pub success: bool,
+    pub entries_released: u64,
+    pub pending_exports_released: u64,
+    pub bytes_released: u64,
+    pub budget_used_after: u64,
+    pub shutdown_complete: bool,
+    pub error: Option<String>,
+}
+
 /// Remaining and configured budget state for one execution session.
 ///
 /// Request/token/duration budgets are derived from the immutable session
@@ -353,6 +495,8 @@ pub struct ExecutionSessionSnapshot {
     pub last_mapping_release: Option<SessionMappingReleaseReport>,
     pub last_unload_report: Option<ServiceUnloadReport>,
     #[serde(default)]
+    pub last_checkpoint_cleanup: Option<SessionCheckpointCleanupReport>,
+    #[serde(default)]
     pub execution_configuration: Option<ExecutionConfigurationSummary>,
     #[serde(default)]
     pub execution_policy: Option<crate::execution_policy::ExecutionPolicyReport>,
@@ -401,6 +545,9 @@ pub struct ExecutionSession {
     last_context_reset: Option<SessionContextResetReport>,
     last_mapping_release: Option<SessionMappingReleaseReport>,
     last_unload_report: Option<ServiceUnloadReport>,
+    checkpoint_cache: Option<Arc<NativeKvStateCache>>,
+    active_kv_tokens: Option<Vec<u32>>,
+    last_checkpoint_cleanup: Option<SessionCheckpointCleanupReport>,
 }
 
 fn session_health_for_state(state: ExecutionSessionState) -> ExecutionSessionHealth {
@@ -426,6 +573,65 @@ fn session_recovery_action(state: ExecutionSessionState) -> SessionRecoveryActio
         ExecutionSessionState::Exhausted => SessionRecoveryAction::UnloadModel,
         ExecutionSessionState::Ready | ExecutionSessionState::Busy => SessionRecoveryAction::None,
     }
+}
+
+fn session_checkpoint_error(
+    code: SessionCheckpointErrorCode,
+    detail: impl Into<String>,
+) -> SessionCheckpointError {
+    SessionCheckpointError {
+        code,
+        detail: detail.into(),
+    }
+}
+
+fn map_native_kv_checkpoint_error(error: NativeKvStateError) -> SessionCheckpointError {
+    let code = match &error {
+        NativeKvStateError::InvalidConfig(_) | NativeKvStateError::Shutdown => {
+            SessionCheckpointErrorCode::Unsupported
+        }
+        NativeKvStateError::UnknownEntry(_) | NativeKvStateError::SizeMismatch { .. } => {
+            SessionCheckpointErrorCode::UnknownCheckpoint
+        }
+        NativeKvStateError::PinnedEntry { .. } | NativeKvStateError::ActiveOperations { .. } => {
+            SessionCheckpointErrorCode::PinnedCheckpoint
+        }
+        NativeKvStateError::CapacityExceeded { .. } => SessionCheckpointErrorCode::CapacityExceeded,
+        NativeKvStateError::SnapshotTooLarge { .. } => SessionCheckpointErrorCode::SnapshotTooLarge,
+        NativeKvStateError::PrefixTooShort { .. } => SessionCheckpointErrorCode::PrefixTooShort,
+        NativeKvStateError::EmptySnapshot => SessionCheckpointErrorCode::EmptySnapshot,
+        NativeKvStateError::InsufficientMemory { .. } | NativeKvStateError::Budget(_) => {
+            SessionCheckpointErrorCode::BudgetExceeded
+        }
+        NativeKvStateError::ForgeCore(crate::forgecore::ForgeCoreAdapterError::State(message))
+            if message.contains("provider-owned CUDA paged-KV") =>
+        {
+            SessionCheckpointErrorCode::Unsupported
+        }
+        NativeKvStateError::ForgeCore(_)
+        | NativeKvStateError::LockPoisoned
+        | NativeKvStateError::AccountingDrift(_)
+        | NativeKvStateError::InjectedFailure(_) => SessionCheckpointErrorCode::NativeStateError,
+    };
+    session_checkpoint_error(code, error.to_string())
+}
+
+fn checkpointable_kv_tokens(report: &BoundedGenerationReport) -> Option<Vec<u32>> {
+    if report.outcome != GenerationOutcome::Completed
+        || !report.successful
+        || report.context_disposition != GenerationContextDisposition::Reusable
+    {
+        return None;
+    }
+    let generation = report.generation.as_ref()?;
+    let mut tokens = report.prompt_tokens.clone()?;
+    if tokens.is_empty() {
+        return None;
+    }
+    let decoded = usize::try_from(report.continuation_tokens_decoded).ok()?;
+    let count = decoded.min(generation.token_ids.len());
+    tokens.extend_from_slice(&generation.token_ids[..count]);
+    Some(tokens)
 }
 
 /// Aggregate accepted-request timing, throughput, observation-profile and
@@ -678,6 +884,9 @@ impl ExecutionSession {
             last_context_reset: None,
             last_mapping_release: None,
             last_unload_report: None,
+            checkpoint_cache: None,
+            active_kv_tokens: None,
+            last_checkpoint_cleanup: None,
         };
         if let Err(error) = session.policy.validate() {
             session.fail_open(format!("invalid session policy: {error}"));
@@ -706,6 +915,22 @@ impl ExecutionSession {
                 breach.detail
             ));
             return session;
+        }
+        let checkpoint_config = session.policy.checkpoint_cache.clone();
+        if let Some(config) = checkpoint_config {
+            let initialized = SharedMemoryBudget::new(config.max_bytes)
+                .map_err(|error| format!("session checkpoint cache budget failed: {error}"))
+                .and_then(|budget| {
+                    NativeKvStateCache::new(config, Arc::new(budget))
+                        .map_err(|error| format!("session checkpoint cache failed: {error}"))
+                });
+            match initialized {
+                Ok(cache) => session.checkpoint_cache = Some(Arc::new(cache)),
+                Err(error) => {
+                    session.fail_open(error);
+                    return session;
+                }
+            }
         }
         if session.service.state() == ServiceState::Ready {
             let existing_context = session
@@ -1257,6 +1482,7 @@ impl ExecutionSession {
         let bounded = self
             .service
             .generate_bounded(&effective_request, cancel, sink);
+        self.active_kv_tokens = checkpointable_kv_tokens(&bounded);
         let after_stage = format!("after_request_{sequence}");
         let after_observation = self
             .service
@@ -1499,6 +1725,7 @@ impl ExecutionSession {
             return report;
         }
         let service_state = self.service.state();
+        self.active_kv_tokens = None;
         let result = if self.state == ExecutionSessionState::NeedsContextReset
             || service_state == ServiceState::Failed
         {
@@ -1597,6 +1824,7 @@ impl ExecutionSession {
                 self.last_error = Some(message.clone());
                 self.state = ExecutionSessionState::NeedsContextReset;
                 self.health = ExecutionSessionHealth::NeedsContextReset;
+                self.active_kv_tokens = None;
                 report.error = Some(message);
                 report.state_after = self.state;
                 report.health_after = self.health;
@@ -1604,6 +1832,372 @@ impl ExecutionSession {
         }
         report.elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         self.last_mapping_release = Some(report.clone());
+        report
+    }
+
+    fn checkpoint_cache_support_error(&self) -> Option<SessionCheckpointError> {
+        let Some(_) = self.checkpoint_cache.as_ref() else {
+            return Some(session_checkpoint_error(
+                SessionCheckpointErrorCode::Unsupported,
+                "session checkpoint_cache is not configured in ExecutionSessionPolicy",
+            ));
+        };
+        self.service
+            .native_kv_checkpoint_unsupported_reason()
+            .map(|reason| session_checkpoint_error(SessionCheckpointErrorCode::Unsupported, reason))
+    }
+
+    /// Capture the current contiguous native KV state as one bounded host-RAM
+    /// checkpoint. Requires a configured checkpoint cache, prefix-reuse session
+    /// policy and a completed reusable request on the current context.
+    pub fn create_checkpoint(&mut self) -> SessionCheckpointCreateReport {
+        let mut report = SessionCheckpointCreateReport {
+            schema_version: SESSION_CHECKPOINT_SCHEMA_VERSION,
+            success: false,
+            checkpoint_id: None,
+            tokens: Vec::new(),
+            token_count: 0,
+            bytes: 0,
+            context_key: None,
+            state_after: self.state,
+            health_after: self.health,
+            cache_stats: None,
+            budget: None,
+            error: None,
+        };
+        if let Some(error) = self.checkpoint_cache_support_error() {
+            report.error = Some(error);
+            return report;
+        }
+        let Some(cache) = self.checkpoint_cache.clone() else {
+            report.error = Some(session_checkpoint_error(
+                SessionCheckpointErrorCode::Unsupported,
+                "session checkpoint_cache is not configured",
+            ));
+            return report;
+        };
+        if self.state != ExecutionSessionState::Ready || self.service.state() != ServiceState::Ready
+        {
+            report.error = Some(session_checkpoint_error(
+                SessionCheckpointErrorCode::NotReady,
+                format!(
+                    "checkpoint creation requires ready session/service state (session={:?}, service={:?})",
+                    self.state,
+                    self.service.state()
+                ),
+            ));
+            return report;
+        }
+        let Some(tokens) = self.active_kv_tokens.clone() else {
+            report.error = Some(session_checkpoint_error(
+                SessionCheckpointErrorCode::NoActiveKvState,
+                "no completed reusable KV state is available; complete a bounded/session request with reusable context disposition first",
+            ));
+            return report;
+        };
+        match self
+            .service
+            .store_native_kv_checkpoint(cache.as_ref(), &tokens)
+        {
+            Ok(store) => {
+                report.success = true;
+                report.checkpoint_id = Some(store.entry_id.get());
+                report.tokens = tokens;
+                report.token_count = store.prefix_tokens;
+                report.bytes = store.bytes;
+                report.context_key = Some(store.context_key);
+                report.cache_stats = cache.stats().ok();
+                report.budget = cache.budget_snapshot().ok();
+            }
+            Err(error) => {
+                report.error = Some(map_native_kv_checkpoint_error(error));
+                report.cache_stats = cache.stats().ok();
+                report.budget = cache.budget_snapshot().ok();
+            }
+        }
+        report.state_after = self.state;
+        report.health_after = self.health;
+        report
+    }
+
+    /// List retained checkpoints and bounded cache accounting. Read-only;
+    /// allowed in any active session state.
+    pub fn list_checkpoints(&self) -> SessionCheckpointListReport {
+        let mut report = SessionCheckpointListReport {
+            schema_version: SESSION_CHECKPOINT_SCHEMA_VERSION,
+            success: false,
+            state_after: self.state,
+            health_after: self.health,
+            active_kv_tokens: self
+                .active_kv_tokens
+                .as_ref()
+                .and_then(|tokens| u32::try_from(tokens.len()).ok()),
+            snapshot: None,
+            accounting: None,
+            error: None,
+        };
+        if let Some(error) = self.checkpoint_cache_support_error() {
+            report.error = Some(error);
+            return report;
+        }
+        let Some(cache) = self.checkpoint_cache.as_ref() else {
+            report.error = Some(session_checkpoint_error(
+                SessionCheckpointErrorCode::Unsupported,
+                "session checkpoint_cache is not configured",
+            ));
+            return report;
+        };
+        match cache.snapshot() {
+            Ok(snapshot) => {
+                report.snapshot = Some(snapshot);
+                match cache.verify_accounting() {
+                    Ok(accounting) => {
+                        report.success = true;
+                        report.accounting = Some(accounting);
+                    }
+                    Err(error) => {
+                        report.accounting = cache.verify_accounting().ok();
+                        report.error = Some(map_native_kv_checkpoint_error(error));
+                    }
+                }
+            }
+            Err(error) => {
+                report.error = Some(map_native_kv_checkpoint_error(error));
+            }
+        }
+        report
+    }
+
+    /// Restore one checkpoint into the active session context. In a ready
+    /// session the current KV is replaced transactionally; in a
+    /// `needs_context_reset` session a fresh context is reconstructed first.
+    /// Success installs the checkpoint token sequence as the active reusable
+    /// prefix so subsequent `session_request` calls can branch from it.
+    pub fn restore_checkpoint(&mut self, checkpoint_id: u64) -> SessionCheckpointRestoreReport {
+        let mut report = SessionCheckpointRestoreReport {
+            schema_version: SESSION_CHECKPOINT_SCHEMA_VERSION,
+            success: false,
+            checkpoint_id,
+            restored_tokens: 0,
+            imported_bytes: 0,
+            context_key: None,
+            context_reset_performed: false,
+            state_after: self.state,
+            health_after: self.health,
+            active_kv_tokens: self
+                .active_kv_tokens
+                .as_ref()
+                .and_then(|tokens| u32::try_from(tokens.len()).ok()),
+            cache_stats: None,
+            budget: None,
+            error: None,
+        };
+        if let Some(error) = self.checkpoint_cache_support_error() {
+            report.error = Some(error);
+            return report;
+        }
+        let Some(cache) = self.checkpoint_cache.clone() else {
+            report.error = Some(session_checkpoint_error(
+                SessionCheckpointErrorCode::Unsupported,
+                "session checkpoint_cache is not configured",
+            ));
+            return report;
+        };
+        if !matches!(
+            self.state,
+            ExecutionSessionState::Ready | ExecutionSessionState::NeedsContextReset
+        ) {
+            report.error = Some(session_checkpoint_error(
+                SessionCheckpointErrorCode::InvalidTransition,
+                format!(
+                    "checkpoint restore is not allowed in session state {:?}",
+                    self.state
+                ),
+            ));
+            return report;
+        }
+        let entry_id = NativeKvStateId::new(checkpoint_id);
+        let entry = match cache.entry_info(entry_id) {
+            Ok(entry) => entry,
+            Err(error) => {
+                report.error = Some(map_native_kv_checkpoint_error(error));
+                report.cache_stats = cache.stats().ok();
+                report.budget = cache.budget_snapshot().ok();
+                return report;
+            }
+        };
+        report.context_key = Some(entry.context_key.clone());
+        if let Some(current_key) = self.service.native_kv_context_key() {
+            if current_key != entry.context_key {
+                report.error = Some(session_checkpoint_error(
+                    SessionCheckpointErrorCode::IncompatibleContext,
+                    format!(
+                        "checkpoint {} was captured for {} but current context is {}",
+                        checkpoint_id,
+                        entry.context_key.compatibility_summary(),
+                        current_key.compatibility_summary()
+                    ),
+                ));
+                return report;
+            }
+        }
+        let needs_reset = self.state == ExecutionSessionState::NeedsContextReset
+            || self.service.state() != ServiceState::Ready;
+        if needs_reset {
+            let reset = self.reset_context();
+            report.context_reset_performed = true;
+            if !reset.success {
+                report.error = Some(session_checkpoint_error(
+                    SessionCheckpointErrorCode::NotReady,
+                    format!(
+                        "context reset before checkpoint restore failed: {}",
+                        reset
+                            .error
+                            .unwrap_or_else(|| "unknown reset failure".to_string())
+                    ),
+                ));
+                report.state_after = self.state;
+                report.health_after = self.health;
+                return report;
+            }
+            let Some(current_key) = self.service.native_kv_context_key() else {
+                report.error = Some(session_checkpoint_error(
+                    SessionCheckpointErrorCode::NotReady,
+                    "context is unavailable after reset before checkpoint restore",
+                ));
+                report.state_after = self.state;
+                report.health_after = self.health;
+                return report;
+            };
+            if current_key != entry.context_key {
+                report.error = Some(session_checkpoint_error(
+                    SessionCheckpointErrorCode::IncompatibleContext,
+                    format!(
+                        "checkpoint {} is incompatible with rebuilt context {}",
+                        checkpoint_id,
+                        current_key.compatibility_summary()
+                    ),
+                ));
+                report.state_after = self.state;
+                report.health_after = self.health;
+                return report;
+            }
+        }
+        if self.state != ExecutionSessionState::Ready || self.service.state() != ServiceState::Ready
+        {
+            report.error = Some(session_checkpoint_error(
+                SessionCheckpointErrorCode::NotReady,
+                format!(
+                    "checkpoint restore requires ready context (session={:?}, service={:?})",
+                    self.state,
+                    self.service.state()
+                ),
+            ));
+            report.state_after = self.state;
+            report.health_after = self.health;
+            return report;
+        }
+        match self
+            .service
+            .restore_native_kv_checkpoint(cache.as_ref(), entry_id, &entry.tokens)
+        {
+            Ok(restored) => {
+                self.active_kv_tokens = Some(entry.tokens.clone());
+                self.last_error = None;
+                self.resource_observations.push(
+                    self.service
+                        .generation_resource_observation("after_checkpoint_restore", false),
+                );
+                report.success = true;
+                report.restored_tokens = restored.restored_tokens;
+                report.imported_bytes = restored.imported_bytes;
+                report.context_key = Some(restored.context_key);
+                report.active_kv_tokens = u32::try_from(entry.tokens.len()).ok();
+                report.state_after = self.state;
+                report.health_after = self.health;
+                report.cache_stats = cache.stats().ok();
+                report.budget = cache.budget_snapshot().ok();
+            }
+            Err(error) => {
+                let pre_mutation_error = matches!(
+                    &error,
+                    NativeKvStateError::UnknownEntry(_)
+                        | NativeKvStateError::InvalidConfig(_)
+                        | NativeKvStateError::Shutdown
+                );
+                report.error = Some(map_native_kv_checkpoint_error(error));
+                if pre_mutation_error {
+                    report.active_kv_tokens = self
+                        .active_kv_tokens
+                        .as_ref()
+                        .and_then(|tokens| u32::try_from(tokens.len()).ok());
+                } else {
+                    self.active_kv_tokens = None;
+                    if self.service.state() == ServiceState::Failed {
+                        self.state = ExecutionSessionState::Failed;
+                        self.health = ExecutionSessionHealth::Failed;
+                    } else {
+                        self.state = ExecutionSessionState::NeedsContextReset;
+                        self.health = ExecutionSessionHealth::NeedsContextReset;
+                    }
+                    let message = format!(
+                        "checkpoint restore failed: {}",
+                        report
+                            .error
+                            .as_ref()
+                            .map(|error| error.detail.clone())
+                            .unwrap_or_else(|| "unknown native error".to_string())
+                    );
+                    self.last_error = Some(message);
+                    report.active_kv_tokens = None;
+                }
+                report.state_after = self.state;
+                report.health_after = self.health;
+                report.cache_stats = cache.stats().ok();
+                report.budget = cache.budget_snapshot().ok();
+            }
+        }
+        report
+    }
+
+    /// Release one retained checkpoint from the session cache. The live
+    /// context KV (if any) is unaffected; only the host snapshot is freed.
+    pub fn release_checkpoint(&mut self, checkpoint_id: u64) -> SessionCheckpointReleaseReport {
+        let mut report = SessionCheckpointReleaseReport {
+            schema_version: SESSION_CHECKPOINT_SCHEMA_VERSION,
+            success: false,
+            checkpoint_id,
+            bytes_released: 0,
+            state_after: self.state,
+            health_after: self.health,
+            cache_stats: None,
+            budget: None,
+            error: None,
+        };
+        if let Some(error) = self.checkpoint_cache_support_error() {
+            report.error = Some(error);
+            return report;
+        }
+        let Some(cache) = self.checkpoint_cache.clone() else {
+            report.error = Some(session_checkpoint_error(
+                SessionCheckpointErrorCode::Unsupported,
+                "session checkpoint_cache is not configured",
+            ));
+            return report;
+        };
+        match cache.release_entry(NativeKvStateId::new(checkpoint_id)) {
+            Ok(released) => {
+                report.success = true;
+                report.bytes_released = released.bytes_released;
+            }
+            Err(error) => {
+                report.error = Some(map_native_kv_checkpoint_error(error));
+            }
+        }
+        report.state_after = self.state;
+        report.health_after = self.health;
+        report.cache_stats = cache.stats().ok();
+        report.budget = cache.budget_snapshot().ok();
         report
     }
 
@@ -1616,7 +2210,36 @@ impl ExecutionSession {
             }
         }
         let started = Instant::now();
+        self.active_kv_tokens = None;
         let service_report = self.service.unload_with_report();
+        self.last_checkpoint_cleanup =
+            self.checkpoint_cache
+                .take()
+                .map(|cache| match cache.shutdown() {
+                    Ok(report) => SessionCheckpointCleanupReport {
+                        schema_version: SESSION_CHECKPOINT_SCHEMA_VERSION,
+                        success: report.shutdown_complete,
+                        entries_released: report.entries_released,
+                        pending_exports_released: report.pending_exports_released,
+                        bytes_released: report.bytes_released,
+                        budget_used_after: report.budget_used_after,
+                        shutdown_complete: report.shutdown_complete,
+                        error: None,
+                    },
+                    Err(error) => SessionCheckpointCleanupReport {
+                        schema_version: SESSION_CHECKPOINT_SCHEMA_VERSION,
+                        success: false,
+                        entries_released: 0,
+                        pending_exports_released: 0,
+                        bytes_released: 0,
+                        budget_used_after: cache
+                            .budget_snapshot()
+                            .map(|budget| budget.used_bytes)
+                            .unwrap_or(0),
+                        shutdown_complete: false,
+                        error: Some(error.to_string()),
+                    },
+                });
         self.unload_elapsed_ms =
             Some(u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX));
         self.state = ExecutionSessionState::Terminated;
@@ -1686,6 +2309,7 @@ impl ExecutionSession {
             last_context_reset: self.last_context_reset.clone(),
             last_mapping_release: self.last_mapping_release.clone(),
             last_unload_report: self.last_unload_report.clone(),
+            last_checkpoint_cleanup: self.last_checkpoint_cleanup.clone(),
             execution_configuration: Some(self.service.execution_configuration()),
             execution_policy: Some(self.service.execution_policy_report()),
             hybrid_pipeline: Some(self.service.hybrid_pipeline_report()),
@@ -1712,6 +2336,7 @@ mod tests {
                 max_file_backed_growth_bytes: Some(5),
             },
             context_reuse: SessionContextReusePolicy::FullKvResetPerRequest,
+            checkpoint_cache: None,
         };
         assert!(policy.validate().is_ok());
         let mut bad = policy.clone();
@@ -1726,6 +2351,35 @@ mod tests {
         let mut bad = policy;
         bad.resource_limits.max_anonymous_bytes = Some(0);
         assert!(bad.validate().is_err());
+    }
+
+    #[test]
+    fn session_checkpoint_policy_requires_prefix_reuse_and_valid_cache_config() {
+        let mut policy = ExecutionSessionPolicy {
+            context_reuse: SessionContextReusePolicy::AllowPrefixReuse,
+            checkpoint_cache: Some(NativeKvStateConfig {
+                max_bytes: 1024,
+                max_entries: 4,
+                max_snapshot_bytes: 512,
+                min_prefix_tokens: 1,
+                eviction_policy: crate::paged_kv::KvEvictionPolicy::Reject,
+            }),
+            ..ExecutionSessionPolicy::default()
+        };
+        assert!(policy.validate().is_ok());
+        policy.context_reuse = SessionContextReusePolicy::FullKvResetPerRequest;
+        assert!(policy.validate().is_err());
+        policy.context_reuse = SessionContextReusePolicy::AllowPrefixReuse;
+        policy.checkpoint_cache.as_mut().expect("cache").max_entries = 0;
+        assert!(policy.validate().is_err());
+        assert_eq!(
+            SessionCheckpointErrorCode::UnknownCheckpoint.label(),
+            "checkpoint_not_found"
+        );
+        assert_eq!(
+            SessionCheckpointErrorCode::IncompatibleContext.label(),
+            "checkpoint_incompatible"
+        );
     }
 
     #[test]
