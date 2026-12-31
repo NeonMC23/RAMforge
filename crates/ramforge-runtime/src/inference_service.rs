@@ -14687,6 +14687,111 @@ mod tests {
     }
 
     #[test]
+    fn native_kv_checkpoint_unsupported_reasons_cover_prefix_reuse_and_provider_paged_kv() {
+        let plain = InferenceService::new(plan()).expect("service");
+        let reason = plain
+            .native_kv_checkpoint_unsupported_reason()
+            .expect("prefix reuse disabled reason");
+        assert!(reason.contains("prefix reuse"), "{reason}");
+        let prefixed = plain.with_prefix_reuse(true);
+        assert!(prefixed.native_kv_checkpoint_unsupported_reason().is_none());
+        let paged = prefixed
+            .with_cuda_paged_kv(CudaPagedKvConfig::default())
+            .expect("paged KV config");
+        let reason = paged
+            .native_kv_checkpoint_unsupported_reason()
+            .expect("provider-owned paged-KV reason");
+        assert!(reason.contains("provider-owned CUDA paged-KV"), "{reason}");
+    }
+
+    #[test]
+    #[ignore = "requires FORGE_TEST_MODEL and a native build"]
+    fn native_kv_checkpoint_corrupt_import_failure_clears_prefix_and_accounts_failure() {
+        use crate::native_kv_state::NativeKvStateId;
+        use crate::paged_kv::KvEvictionPolicy;
+        let Some(path) = std::env::var_os("FORGE_TEST_MODEL").map(PathBuf::from) else {
+            eprintln!("SKIP: FORGE_TEST_MODEL not set");
+            return;
+        };
+        let model = crate::forgecore::ForgeCoreModel::load_with_options(
+            &path,
+            crate::forgecore::ForgeCoreModelOptions::default(),
+        )
+        .expect("load model");
+        let session = model
+            .open_context(crate::forgecore::ForgeCoreContextOptions {
+                n_ctx: Some(256),
+                n_threads: 2,
+                n_threads_batch: Some(2),
+                n_batch: Some(1),
+                n_ubatch: Some(1),
+                n_seq_max: Some(1),
+                kv_type_k: crate::context_config::KvCacheType::F16,
+                kv_type_v: crate::context_config::KvCacheType::F16,
+                offload_kqv: Some(true),
+                ..Default::default()
+            })
+            .expect("context");
+        let context_key = NativeKvContextKey::from_session(&session);
+        let budget = Arc::new(SharedMemoryBudget::new(1024).expect("budget"));
+        let cache = NativeKvStateCache::new(
+            NativeKvStateConfig {
+                max_bytes: 1024,
+                max_entries: 2,
+                max_snapshot_bytes: 512,
+                min_prefix_tokens: 1,
+                eviction_policy: KvEvictionPolicy::Reject,
+            },
+            budget,
+        )
+        .expect("cache");
+        let reservation = cache
+            .reserve_export(&context_key, &[1, 2, 3], 8)
+            .expect("reserve corrupt snapshot");
+        let entry_id = reservation
+            .commit(forge_core::SeqState::from_bytes(vec![0u8; 8]))
+            .expect("commit corrupt snapshot");
+        assert_eq!(entry_id, NativeKvStateId::new(1));
+
+        let mut service = InferenceService::new(plan()).expect("service");
+        service.session = Some(session);
+        service.state = ServiceState::Ready;
+        service.prefix_reuse = true;
+        service.prefix_cache = Some(PrefixCache {
+            key: service.prefix_key(),
+            tokens: vec![1, 2, 3],
+        });
+        let error = service
+            .restore_native_kv_checkpoint(&cache, entry_id, &[1, 2, 3])
+            .expect_err("corrupt snapshot import must fail");
+        assert!(!error.to_string().is_empty());
+        assert!(
+            service.prefix_cache.is_none(),
+            "failed import must not leave a reusable prefix"
+        );
+        assert_eq!(
+            service.state,
+            ServiceState::Ready,
+            "successful KV clear leaves service ready but empty"
+        );
+        let stats = cache.stats().expect("stats");
+        assert_eq!(stats.restores_failed, 1);
+        assert_eq!(stats.restores_succeeded, 0);
+        assert_eq!(stats.active_leases, 0);
+        assert!(cache.verify_accounting().expect("accounting").ok);
+        let second_error = service
+            .restore_native_kv_checkpoint(&cache, entry_id, &[1, 2, 3])
+            .expect_err("repeated corrupt import must also fail");
+        assert!(!second_error.to_string().is_empty());
+        assert!(service.prefix_cache.is_none());
+        let stats = cache.stats().expect("stats");
+        assert_eq!(stats.restores_failed, 2);
+        assert_eq!(stats.active_leases, 0);
+        assert!(cache.verify_accounting().expect("accounting").ok);
+        cache.shutdown().expect("shutdown");
+    }
+
+    #[test]
     fn native_kv_cache_builder_attaches_and_validates_config() {
         use crate::native_kv_state::{NativeKvStateCache, NativeKvStateConfig};
         use crate::paged_kv::KvEvictionPolicy;

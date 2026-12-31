@@ -634,6 +634,42 @@ fn checkpointable_kv_tokens(report: &BoundedGenerationReport) -> Option<Vec<u32>
     Some(tokens)
 }
 
+fn checkpoint_context_mismatch(
+    checkpoint_id: u64,
+    entry_key: &NativeKvContextKey,
+    current_key: &NativeKvContextKey,
+) -> Option<SessionCheckpointError> {
+    if entry_key == current_key {
+        None
+    } else {
+        Some(session_checkpoint_error(
+            SessionCheckpointErrorCode::IncompatibleContext,
+            format!(
+                "checkpoint {} was captured for {} but current context is {}",
+                checkpoint_id,
+                entry_key.compatibility_summary(),
+                current_key.compatibility_summary()
+            ),
+        ))
+    }
+}
+
+fn checkpoint_restore_failure_lifecycle(
+    service_state: ServiceState,
+) -> (ExecutionSessionState, ExecutionSessionHealth) {
+    if service_state == ServiceState::Failed {
+        (
+            ExecutionSessionState::Failed,
+            ExecutionSessionHealth::Failed,
+        )
+    } else {
+        (
+            ExecutionSessionState::NeedsContextReset,
+            ExecutionSessionHealth::NeedsContextReset,
+        )
+    }
+}
+
 /// Aggregate accepted-request timing, throughput, observation-profile and
 /// storage/fault counters into a reusable session performance summary.
 pub fn summarize_session_performance(
@@ -2028,16 +2064,10 @@ impl ExecutionSession {
         };
         report.context_key = Some(entry.context_key.clone());
         if let Some(current_key) = self.service.native_kv_context_key() {
-            if current_key != entry.context_key {
-                report.error = Some(session_checkpoint_error(
-                    SessionCheckpointErrorCode::IncompatibleContext,
-                    format!(
-                        "checkpoint {} was captured for {} but current context is {}",
-                        checkpoint_id,
-                        entry.context_key.compatibility_summary(),
-                        current_key.compatibility_summary()
-                    ),
-                ));
+            if let Some(error) =
+                checkpoint_context_mismatch(checkpoint_id, &entry.context_key, &current_key)
+            {
+                report.error = Some(error);
                 return report;
             }
         }
@@ -2069,15 +2099,10 @@ impl ExecutionSession {
                 report.health_after = self.health;
                 return report;
             };
-            if current_key != entry.context_key {
-                report.error = Some(session_checkpoint_error(
-                    SessionCheckpointErrorCode::IncompatibleContext,
-                    format!(
-                        "checkpoint {} is incompatible with rebuilt context {}",
-                        checkpoint_id,
-                        current_key.compatibility_summary()
-                    ),
-                ));
+            if let Some(error) =
+                checkpoint_context_mismatch(checkpoint_id, &entry.context_key, &current_key)
+            {
+                report.error = Some(error);
                 report.state_after = self.state;
                 report.health_after = self.health;
                 return report;
@@ -2133,13 +2158,10 @@ impl ExecutionSession {
                         .and_then(|tokens| u32::try_from(tokens.len()).ok());
                 } else {
                     self.active_kv_tokens = None;
-                    if self.service.state() == ServiceState::Failed {
-                        self.state = ExecutionSessionState::Failed;
-                        self.health = ExecutionSessionHealth::Failed;
-                    } else {
-                        self.state = ExecutionSessionState::NeedsContextReset;
-                        self.health = ExecutionSessionHealth::NeedsContextReset;
-                    }
+                    let (state, health) =
+                        checkpoint_restore_failure_lifecycle(self.service.state());
+                    self.state = state;
+                    self.health = health;
                     let message = format!(
                         "checkpoint restore failed: {}",
                         report
@@ -2379,6 +2401,52 @@ mod tests {
         assert_eq!(
             SessionCheckpointErrorCode::IncompatibleContext.label(),
             "checkpoint_incompatible"
+        );
+    }
+
+    fn checkpoint_test_key(context_length: u32) -> NativeKvContextKey {
+        NativeKvContextKey {
+            model_id: "/models/test.gguf".to_string(),
+            model_size_bytes: 1024,
+            n_params: 128,
+            vocab_size: 64,
+            layer_count: 2,
+            embedding_length: 32,
+            head_count: 4,
+            kv_head_count: 2,
+            context_length,
+            n_seq_max: 1,
+            kv_type_k: "f16".to_string(),
+            kv_type_v: "f16".to_string(),
+            kv_unified: false,
+            flash_attn: "auto".to_string(),
+        }
+    }
+
+    #[test]
+    fn checkpoint_context_mismatch_and_restore_failure_lifecycle_are_fail_closed() {
+        let key = checkpoint_test_key(256);
+        assert!(checkpoint_context_mismatch(7, &key, &key.clone()).is_none());
+        let other = checkpoint_test_key(512);
+        let error = checkpoint_context_mismatch(7, &key, &other).expect("mismatch");
+        assert_eq!(error.code, SessionCheckpointErrorCode::IncompatibleContext);
+        assert!(error.detail.contains("checkpoint 7"));
+        assert!(error.detail.contains("ctx=256"));
+        assert!(error.detail.contains("ctx=512"));
+
+        assert_eq!(
+            checkpoint_restore_failure_lifecycle(ServiceState::Ready),
+            (
+                ExecutionSessionState::NeedsContextReset,
+                ExecutionSessionHealth::NeedsContextReset
+            )
+        );
+        assert_eq!(
+            checkpoint_restore_failure_lifecycle(ServiceState::Failed),
+            (
+                ExecutionSessionState::Failed,
+                ExecutionSessionHealth::Failed
+            )
         );
     }
 
