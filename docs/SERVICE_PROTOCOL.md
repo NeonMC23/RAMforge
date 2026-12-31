@@ -34,6 +34,18 @@ host-RAM snapshots of contiguous native KV state within the same process.
 > provider-owned CUDA paged-KV checkpoint operations failed closed without
 > state/accounting/cleanup corruption, and GPU admission/cancellation/clean
 > unload passed (`docs/research/GPU_VALIDATION_CAMPAIGN_G1_G4_2026-12-31/README.md`).
+> **FC-TRANSFER-LIFECYCLE consumer adoption was implemented and validated on
+> 2026-12-31** against forgeCORE
+> `2be18b38a3416c02d064f03235defc17a16af0b1` (unchanged native `b13531` +
+> 16-patch/30-file series): additive paged-KV retirement diagnostics are
+> exposed in `cuda_paged_kv_retirement` on status and `retirement` in
+> `cuda_paged_kv_diagnostics`, including pending-copy ownership/retention,
+> owner-thread drain pending, shutdown gate, restart-required and
+> fully-released terminal fields, plus an additive `scratch_pool` mirror of the provider FC-PAGED-KV-D09/D10 transactional scratch cache counters. Cleanup disables the idle scratch cache so released preimage buffers are destroyed before verified shutdown. Pending native CUDA work is not interrupted;
+> `try_shutdown()` is retryable (`Busy` while drain is pending,
+> `DeviceUnavailable` after fail-closed failed-retained/restart-required,
+> `CleanupIncomplete` for remaining blocks/sequences/budget). See
+> `docs/research/FC_TRANSFER_LIFECYCLE_CONSUMER_INTEGRATION_2026-12-31/README.md`.
 > NemoChonk/DeepSeek/large-model, performance/soak and hardware fault-injection
 > validation remains **Deferred / Not tested**; no production/performance claim
 > is made.
@@ -416,10 +428,24 @@ intended behavior only until executed under future authorized validation.
 ## 8. Compatibility, ownership and limitations
 
 - **Ownership:** RAMforge owns session orchestration, budgets, admission,
-  association, lifecycle policy and this local protocol. forgeCORE/native own
-  native allocations, generations, leases, retention, synchronization,
-  completion, copy/fork/COW and quarantine. No forgeCORE/native change is made
+  association, drain scheduling/cancellation policy, lifecycle policy and this
+  local protocol. forgeCORE/native own native allocations, generations, leases,
+  retention, synchronization, completion, copy/fork/COW, owner-thread
+  retirement/quarantine and shutdown gating. No forgeCORE/native change is made
   by this protocol; Studio remains a client of RAMforge only.
+- **CUDA paged-KV retirement diagnostics (additive):** status exposes
+  `cuda_paged_kv_retirement` and paged-KV diagnostics expose `retirement`
+  (`CudaPagedKvRetirementSnapshot`) with contract versions, owner-queue
+  pending/terminal counts, optional `pending_copy` (source/destination block
+  ids, owner-queue pending, failed-retained, operation state/safety and
+  `base_owner_buffers_retained`), `owner_thread_drain_pending`,
+  `session_shutdown_blocked`, `shutdown_gate`, `process_restart_required` and
+  `fully_released_terminal`. Context-created copies are caller-owned and
+  unassociated with the provider streaming-session tracker; RAMforge retains
+  base owner `GpuBuffer` lifetimes and budget until terminal drain. New typed
+  errors `CopyPendingRetirement` and `CleanupIncomplete` map to service
+  execution errors; `Busy`/`FailedRetained` retain their truthful retry/restart
+  meaning.
 - **Existing clients:** Direct mode and all pre-N4.1 commands are preserved
   when no session is active. N4.0 additive fields and `generate_bounded` remain
   available. While a session is active, direct mutating commands fail closed
