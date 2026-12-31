@@ -42,7 +42,7 @@ pub const R12_4_NATIVE_SERIES_MANIFEST_SHA256: &str =
 /// Benchmark report fields emit this current pin; historical campaign evidence
 /// records the pin that each campaign actually executed (for example earlier
 /// R12.4 M1 evidence at `c7d80731e0aabf830e402f87699c1d6dacb0509f`).
-pub const R12_4_FORGECORE_REV: &str = "5e805850d0e1eed7a5d6023e69f474b028791665";
+pub const R12_4_FORGECORE_REV: &str = "10ed781afb45f712b7628a8b024ed6c9d2a79a70";
 
 /// Required native procedure symbols for R12.2, R12.3 and R12.4.
 pub const R12_NATIVE_REQUIRED_PROCS: &[&str] = &[
