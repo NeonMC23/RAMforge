@@ -34,6 +34,7 @@ Last N3.1-BOUNDED-GENERATION-RUNTIME-STABILITY-AND-GENERALIZED-CAPABILITIES upda
 Last N3.2-SUSTAINED-EXECUTION-RUNTIME-RESILIENCE-AND-GENERALIZED-MODEL-EXECUTION update: 2026-12-23
 Last N3.3-PRACTICAL-INFERENCE-PERFORMANCE-AND-RUNTIME-OPTIMIZATION update: 2026-12-23
 Last N3.4-EXECUTION-GUARD-OPTIMIZATION-HYBRID-GPU-PERFORMANCE-AND-ADAPTIVE-RUNTIME-POLICY update: 2026-12-23
+Last N6.0-SESSION-CHECKPOINTS-AND-CONTEXT-BRANCH update: 2026-12-31
 Last FC-PAGED-KV-COMPILE-RECOVERY-AND-N5-INTEGRATION update: 2026-12-31
 Last N5.0-BOUNDED-REQUEST-SCHEDULER update: 2026-12-28
 Last FC-PAGED-KV-NATIVE-TRANSACTION-ADOPTION update: 2026-12-28
@@ -55,6 +56,8 @@ This document is the single source of truth for RAMforge's current state,
 development sequence, validated capabilities, remaining work, dependencies and
 long-term engineering intent. It must remain usable by a new contributor
 without access to historical conversations.
+
+> **N6.0 session checkpoints, restore and context branching (2026-12-31 — implementation published; validation NOT EXECUTED):** RAMforge-only extension of N4.1 `ExecutionSession` + existing bounded `NativeKvStateCache`: optional `checkpoint_cache` policy (`NativeKvStateConfig`; requires `context_reuse=allow_prefix_reuse` and prefix-reuse-capable service/model) with separate host `SharedMemoryBudget`; explicit `session_checkpoint_create/list/restore/release` commands (section 3.7 of `docs/SERVICE_PROTOCOL.md`); exact resident token tracking from completed reusable requests; exact `NativeKvContextKey` compatibility; restore in `ready` or after fresh context reconstruction in `needs_context_reset`; restored token prefix installed as active reusable prefix for sequential branching; native import/clear fail-closed transitions; provider-owned CUDA paged-KV rejection; checkpoint cache shutdown + cleanup verification in unload/session close. Existing sessions without `checkpoint_cache` and N4/N5 behavior unchanged; checkpoints are process-local host RAM, not durable files or multi-context concurrency. **Validation NOT EXECUTED**: per mission restriction no compilation/build/tests/Clippy/benchmarks/model/GPU runs; only static rustfmt and `git diff --check`; added unit/protocol tests and future JSON-lines validation plan unexecuted. Report `docs/research/N6_0_SESSION_CHECKPOINTS_AND_CONTEXT_BRANCH_2026-12-31/README.md`; issue #62, Project #6 item `PVTI_lAHOBCifs84BwXpczhW6TRM` Status Review; contract `docs/SERVICE_PROTOCOL.md`.
 
 > **FC-PAGED-KV compile recovery and N5.0 integration recovery (2026-12-31):** forgeCORE issue #25's five B2 mirror-integrity compile errors were corrected at public `ba4c740` with follow-up all-target test fixes at `954bbb6` and executed CPU validation evidence at `10ed781afb45f712b7628a8b024ed6c9d2a79a70` (forgeCORE workspace 576/0/90 across 61 test binaries; Clippy 0 errors). RAMforge adopted that exact public pin in `3c8a75c` (Cargo.toml/lock, revision contract, verifier comment; no local patch or native change). Real public-dependency integrated validation on the separated 16-patch CPU native tree passed: check/all-targets exit 0; Clippy 0 errors/190 warning lines; workspace **1,419/0/160**; dense-fixture bounded 3/session 8/prefix 1/cancel 1; N5.0 JSON-lines **100/100** and N4.0/N4.1 **124/124**; dependency contract 3/0; 16-patch CPU native verifier exit 0. N5.0 is unblocked; canonical old 14-patch native tree untouched and CUDA/GPU/hardware validation remains deferred. Report `docs/research/FC_PAGED_KV_COMPILE_RECOVERY_2026-12-31/README.md`; external logs `fc25-recovery-evidence/`.
 
@@ -6586,6 +6589,7 @@ falsely assigning it to R9/R10.
 - FC-ASYNC-04 generic bounded CPU capability & first standard-path target inference: `docs/research/FC_ASYNC_04_MOE_RUNTIME_READINESS_AND_FIRST_REAL_INFERENCE_2026-12-23/`
 - N3.1 NemoChonk bounded generation, runtime stability and generalized capabilities: `docs/research/N3_1_BOUNDED_GENERATION_RUNTIME_STABILITY_AND_GENERALIZED_CAPABILITIES_2026-12-23/`
 - N3.2 sustained execution, runtime resilience and generalized model execution: `docs/research/N3_2_SUSTAINED_EXECUTION_RUNTIME_RESILIENCE_AND_GENERALIZED_MODEL_EXECUTION_2026-12-23/`
+- N6.0 bounded session checkpoints, restore and context branching: `docs/research/N6_0_SESSION_CHECKPOINTS_AND_CONTEXT_BRANCH_2026-12-31/`; contract `docs/SERVICE_PROTOCOL.md` section 3.7
 - FC-PAGED-KV compile recovery and N5.0 integration recovery: `docs/research/FC_PAGED_KV_COMPILE_RECOVERY_2026-12-31/`
 - N5.0 bounded request scheduler: `docs/research/N5_0_BOUNDED_REQUEST_SCHEDULER_2026-12-28/`; contract `docs/SERVICE_PROTOCOL.md`; forgeCORE compile handoff `docs/handoff/FORGECORE_5E80585_COMPILE_FIX_HANDOFF_2026-12-28.md`
 - N4.0 + N4.1 validation campaign: `docs/research/N4_0_N4_1_VALIDATION_CAMPAIGN_2026-12-28/`

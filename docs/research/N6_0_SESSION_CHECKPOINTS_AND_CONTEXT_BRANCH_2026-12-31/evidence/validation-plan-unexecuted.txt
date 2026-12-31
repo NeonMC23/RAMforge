@@ -1,0 +1,33 @@
+N6.0 validation plan (UNEXECUTED; 2026-12-31)
+
+Validation boundary: no compilation/build/tests/Clippy/benchmarks/native replay/ABI probes/verification scripts/model loads/inference/GPU workloads were run for this milestone. Only rustfmt and git diff --check were run.
+
+Prerequisites:
+- Clean 16-patch CPU native tree (e.g. /var/tmp/ramforge-native-n50-cpu16), not canonical old 14-patch tree.
+- Dense CPU fixture via FORGE_TEST_MODEL (pythia-70m Q8_0) for model tests, or committed tiny fixtures for unit tests.
+- No GPU hardware/real models required.
+
+Commands to execute later (sequential; offline/locked):
+  cargo check --workspace --all-targets --offline --locked
+  cargo clippy --workspace --all-targets --offline --locked
+  cargo test -p ramforge-runtime --lib native_kv_state::tests --offline --locked
+  cargo test -p ramforge-runtime --lib execution_session::tests --offline --locked
+  cargo test -p ramforge-runtime --lib service_server::tests --offline --locked
+  cargo test -p ramforge-runtime --lib request_scheduler::tests --offline --locked
+  env -u FORGE_TEST_MODEL bash scripts/test.sh --workspace --offline --locked
+  cargo test -p ramforge-runtime --test inference_service_real bounded_generation_fixture --offline --locked -- --ignored
+  cargo test -p ramforge-runtime --test inference_service_real execution_session_fixture --offline --locked -- --ignored
+  cargo test -p ramforge-runtime --test inference_service_real prefix_reuse_matches_fresh_generation --offline --locked -- --ignored
+  cargo test -p ramforge-runtime --test forgecore_dependency_contract --offline --locked
+  bash scripts/verify-native-r124.sh --root /var/tmp/ramforge-native-n50-cpu16 --skip-cuda
+
+Expected JSON-lines validation (future harness; exchanges in future-checkpoint-exchanges.jsonl):
+1. Open session with context_reuse allow_prefix_reuse + checkpoint_cache; create request; create checkpoint; list checkpoints; assert checkpoint_id, tokens == prompt + decoded continuation tokens (excluding final undecoded token), bytes > 0, budget used_bytes == bytes, accounting ok.
+2. Reset context; restore checkpoint; assert success, context_reset_performed true, restored_tokens matches, active_kv_tokens; submit branch request with prompt = checkpoint.tokens + suffix A, then restore same checkpoint again and submit same checkpoint.tokens + suffix B. Assert prefix_reused_tokens == checkpoint.tokens.len(), outputs match fresh no-checkpoint branch baselines, and result request records show same restored prefix.
+3. Session request with full_kv_reset after restore explicitly clears prefix (documented behavior); default service_default/prefix_reuse continues from restored prefix.
+4. Release checkpoint while live context exists; assert success and host budget release; subsequent restore returns checkpoint_not_found.
+5. Cleanup: session_complete/session_cancel includes checkpoint_cleanup success true, entries/bytes released, cleanup_ok true; cache budget used 0; service returns terminated direct mode.
+6. Negative paths: checkpoint_cache absent -> checkpoint_unsupported; policy checkpoint_cache with full_kv_reset -> invalid_session_policy/open failed; changed model/context geometry -> checkpoint_incompatible; checkpoint while scheduler busy -> scheduler_busy; provider-owned CUDA paged-KV -> checkpoint_unsupported (CPU static/config test only; no GPU workload).
+7. Regression: N4.0/N4.1 JSON-lines 124/124 and N5.0 scheduler 100/100 still pass; legacy direct/session behavior unchanged when checkpoint_cache absent.
+
+Report/evidence updates after execution: replace source-only status with executed counts, archive logs externally under n6-0-checkpoint-evidence/verification/, update issue #62/Project item from Review to Done only if all checks pass; otherwise keep open with exact failures.

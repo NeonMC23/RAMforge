@@ -2,11 +2,12 @@
 
 Status: current reference for `ramforge serve --stdio` (N4.0 additive request
 contract + N4.1 bounded ExecutionSession protocol + N5.0 bounded request
-scheduler).
+scheduler + N6.0 opt-in bounded session checkpoints).
 Scope: RAMforge-owned local-process transport only. No network daemon,
 authentication, persistent sessions or concurrent request execution. One model
 and one native context are owned by the process; N5.0 queues logical requests
-but executes at most one at a time.
+but executes at most one at a time. N6.0 checkpoints are bounded, session-owned
+host-RAM snapshots of contiguous native KV state within the same process.
 
 > **Validation status (updated 2026-12-31):** N4.0/N4.1 were validated on the
 > dense CPU fixture, JSON-lines protocol checks and full workspace regression
@@ -22,6 +23,9 @@ but executes at most one at a time.
 > **124/124** and the 16-patch native CPU verifier on a separated tree. See
 > `docs/research/FC_PAGED_KV_COMPILE_RECOVERY_2026-12-31/README.md` and
 > `docs/research/N5_0_BOUNDED_REQUEST_SCHEDULER_2026-12-28/README.md`.
+> **N6.0 session checkpoints are implemented in source only; validation is
+> NOT EXECUTED** (no compile/build/tests/Clippy/model/hardware run). See
+> `docs/research/N6_0_SESSION_CHECKPOINTS_AND_CONTEXT_BRANCH_2026-12-31/README.md`.
 > GPU/CUDA/NemoChonk/DeepSeek hardware validation remains **Deferred / Not
 > tested**; no hardware readiness, performance or production-readiness claim is
 > made.
@@ -70,8 +74,8 @@ id, command, prompt, prompt_tokens, max_tokens, max_generated_tokens,
 max_prompt_tokens, temperature, top_k, top_p, seed, stop_tokens,
 timeout_ms, resource_limits, context_reuse, observation_profile,
 session_id, session_policy, layers, budget_bytes, auto, safety_margin_bytes,
-request_id, fairness_key, max_queue_wait_ms, scheduler_policy, max_queue,
-max_history
+request_id, checkpoint_id, fairness_key, max_queue_wait_ms, scheduler_policy,
+max_queue, max_history
 ```
 
 - `prompt` and `prompt_tokens` are mutually exclusive; bounded/session request
@@ -91,8 +95,11 @@ max_history
   `max_session_duration_ms > 0`, optional `resource_limits` guard thresholds
   (`min_host_available_bytes`, `max_anonymous_bytes`,
   `max_anonymous_growth_bytes`, `max_file_backed_resident_bytes`,
-  `max_file_backed_growth_bytes`), and `context_reuse`
-  (`full_kv_reset_per_request` default or `allow_prefix_reuse`). Omitted
+  `max_file_backed_growth_bytes`), `context_reuse`
+  (`full_kv_reset_per_request` default or `allow_prefix_reuse`), and optional
+  `checkpoint_cache` (`NativeKvStateConfig` bounds; requires
+  `context_reuse = allow_prefix_reuse` and prefix-reuse-capable service/model;
+  disabled by default). Omitted
   `session_policy` uses `ExecutionSessionPolicy::default()` (64 requests, full
   KV reset per request, no token/duration/resource caps beyond request guards).
 
@@ -214,14 +221,79 @@ further `session_*` command is rejected (`no_active_session`, or
 commands operate on the returned terminated service (reload with `load` or
 open a new session).
 
+### 3.7 Session checkpoints, restore and context branching (N6.0)
+
+Opt-in bounded host-RAM contiguous-KV checkpoints. Requires
+`session_policy.checkpoint_cache` (`NativeKvStateConfig`:
+`max_bytes`, `max_entries`, `max_snapshot_bytes`, `min_prefix_tokens`,
+`eviction_policy`) and `context_reuse = allow_prefix_reuse` with a service
+started using prefix reuse (`--prefix-reuse`). Checkpoints capture
+forgeCORE serialized native KV sequence state for the exact resident token
+sequence; they are not provider paged-KV snapshots, are not durable across
+process restart, and are freed on session unload/cancel/complete (or explicit
+release/eviction). Provider-owned CUDA paged-KV is rejected fail-closed with
+`checkpoint_unsupported`.
+
+- `session_checkpoint_create` (`session_id`): requires `ready` session/service
+  state and an active reusable KV sequence from a completed bounded/session
+  request. Exports exact contiguous KV state into the bounded checkpoint cache
+  and returns `event: "result"` with `report` (`SessionCheckpointCreateReport`:
+  `checkpoint_id`, full `tokens`, `token_count`, `bytes`, `context_key`,
+  `state_after`, `health_after`, `cache_stats`, `budget`, `error:null`),
+  plus session snapshot and budget. The returned `tokens` are the exact
+  resident sequence (`prompt_tokens + token_ids[..continuation_tokens_decoded]`;
+  the final sampled-but-undecoded token is excluded) for constructing branch
+  prompts. Snapshot bytes are charged to the checkpoint cache budget, not
+  session request/token budgets.
+- `session_checkpoint_list` (`session_id`): read-only, allowed in any active
+  session state; returns `report` (`SessionCheckpointListReport` with
+  `active_kv_tokens`, bounded cache `snapshot` including entries/metadata/
+  stats/budget, and `accounting`) plus session snapshot/budget.
+- `session_checkpoint_restore` (`session_id`, `checkpoint_id`): allowed in
+  `ready` or `needs_context_reset`. In `needs_context_reset` (or non-ready
+  service) a fresh context is reconstructed first via session reset/recovery
+  (report `context_reset_performed:true`), then compatibility is rechecked.
+  Exact `NativeKvContextKey` equality is required; mismatch fails
+  `checkpoint_incompatible` without mutating live KV. Success clears/replaces
+  sequence-0 KV with the checkpoint snapshot, installs the checkpoint token
+  sequence as the active reusable prefix, and returns `report`
+  (`restored_tokens`, `imported_bytes`, `context_key`,
+  `context_reset_performed`, `active_kv_tokens`, cache stats/budget) plus
+  session snapshot/budget. Restore does not consume session request/token/
+  duration budgets. A subsequent `session_request` whose prompt tokens begin
+  with the checkpoint sequence plus a suffix reuses that prefix and decodes
+  only the suffix, enabling repeated branches from one checkpoint; a request
+  with `context_reuse=full_kv_reset` deliberately clears it. Native
+  import/clear failure clears KV when possible and transitions to
+  `needs_context_reset`/`failed` fail-closed (`checkpoint_native_state_error`).
+- `session_checkpoint_release` (`session_id`, `checkpoint_id`): frees one
+  retained host snapshot from the session cache without changing live context
+  KV; returns `report` (`bytes_released`, cache stats/budget) or typed error
+  (`checkpoint_not_found`, `checkpoint_pinned`). Releasing an active restored
+  checkpoint affects only the host snapshot, not the current context KV.
+- Session unload/cancel/complete shuts down the checkpoint cache and records
+  `SessionCheckpointCleanupReport` in the session snapshot/close response
+  (`checkpoint_cleanup`); `cleanup_ok` requires checkpoint cleanup success when
+  configured.
+- Checkpoint errors use `kind` values: `checkpoint_unsupported`,
+  `checkpoint_not_ready`, `checkpoint_no_active_kv_state`,
+  `checkpoint_not_found`, `checkpoint_incompatible`,
+  `checkpoint_prefix_too_short`, `checkpoint_empty_snapshot`,
+  `checkpoint_snapshot_too_large`, `checkpoint_capacity_exceeded`,
+  `checkpoint_budget_exceeded`, `checkpoint_pinned`,
+  `checkpoint_native_state_error`, `invalid_session_transition`, and
+  `invalid_request` (missing `checkpoint_id`); responses include `report`,
+  `session`, `budget` where applicable. While the N5.0 scheduler is active or
+  queued, these non-scheduler commands are rejected with `scheduler_busy`.
+
 ## 4. Lifecycle semantics
 
 | Session state | Meaning / allowed session operations |
 |---|---|
 | `unloaded` | Initial before open; `session_open` transitions to `ready` or `failed`. |
-| `ready` | Healthy; `session_request`, `session_reset_context`, `session_release_mapping_pages`, `session_status`, `session_complete`, `session_cancel`. `session_request` runs transiently as `busy` internally. |
+| `ready` | Healthy; `session_request`, `session_reset_context`, `session_release_mapping_pages`, `session_status`, `session_checkpoint_create/list/restore/release`, `session_complete`, `session_cancel`. `session_request` runs transiently as `busy` internally. |
 | `busy` | In-flight request; synchronous transport does not accept another request until it completes. |
-| `needs_context_reset` | Request/admission state requires `session_reset_context` (may recover a failed service context); requests are rejected with `needs_context_reset`, reset/release/close still governed by rules above. |
+| `needs_context_reset` | Request/admission state requires `session_reset_context` (may recover a failed service context); requests are rejected with `needs_context_reset`, reset/release/close still governed by rules above. `session_checkpoint_restore` reconstructs a fresh context then restores; `session_checkpoint_list/release` remain available. |
 | `failed` | Open or provider failure; requests/ resets rejected; `session_complete`/`session_cancel` cleanup required. |
 | `exhausted` | A session budget is exhausted (request/token/time/resource); requests are rejected with `exhausted`; `session_reset_context`/`release` rejected; only status/complete/cancel. Exhaustion is never cleared in place. |
 | `terminated` | Unload/cleanup state observed in close responses; protocol returns service to direct mode. |
@@ -297,6 +369,15 @@ Session request outcomes (`completed`, `cancelled`, `timed_out`,
 | `session_rejected` | `ExecutionSession` rejected a request (includes typed `rejection`). |
 | `session_operation_failed` | Reset or mapping release failed (includes operation report/snapshot/budget). |
 | `session_cleanup_failed` | Completion/cancellation unload verification failed; includes report/detail. |
+| `checkpoint_unsupported` | Checkpoint cache not configured, service prefix reuse disabled, or provider-owned CUDA paged-KV active. |
+| `checkpoint_not_ready` | Checkpoint creation/restore requires ready context (or reset before restore failed). |
+| `checkpoint_no_active_kv_state` | Checkpoint creation attempted without a completed reusable KV token sequence. |
+| `checkpoint_not_found` | Unknown or evicted checkpoint ID. |
+| `checkpoint_incompatible` | Checkpoint context key does not match current/rebuilt context. |
+| `checkpoint_prefix_too_short` / `checkpoint_empty_snapshot` / `checkpoint_snapshot_too_large` | Native KV snapshot rejected by configured `min_prefix_tokens` / zero size / `max_snapshot_bytes`. |
+| `checkpoint_capacity_exceeded` / `checkpoint_budget_exceeded` | Checkpoint cache entry/byte capacity or explicit `SharedMemoryBudget` exhausted. |
+| `checkpoint_pinned` | Release/operation refused while a checkpoint lease/pin is active. |
+| `checkpoint_native_state_error` | Native export/import/clear/accounting failure; session may transition to `needs_context_reset`/`failed`. |
 | `internal_state` | Invariant failure (service owner/session unavailable or ID space exhausted). |
 | `invalid_scheduler_config` | `scheduler_configure` bounds or policy invalid (`max_queue`/`max_history` outside 1..=4096). |
 | `scheduler_busy` | Config/direct/session command rejected while scheduler has active or queued work (or `scheduler_configure` while not idle). |
@@ -335,14 +416,17 @@ intended behavior only until executed under future authorized validation.
   when no session is active. N4.0 additive fields and `generate_bounded` remain
   available. While a session is active, direct mutating commands fail closed
   with `session_active`; read-only inspection remains available.
-- **Single-context bounded scheduling:** one active session/context, at most
-  one executing request at a time. N5.0 adds an opt-in bounded queue and
-  deterministic `fifo`/`fair_share` selection (section 9); there is no
-  preemption, parallel execution, multi-context/multi-model scheduling,
-  aging, priority classes, concurrent daemon/network/auth, persistent or
-  resumable sessions across process restart, or session fork/branch.
-  `session_cancel` is processed at the command boundary after any in-flight
-  request returns; use the compatible `{"command":"cancel"}` line or
+- **Single-context bounded scheduling and checkpoints:** one active
+  session/context, at most one executing request at a time. N5.0 adds an opt-in
+  bounded queue and deterministic `fifo`/`fair_share` selection (section 9);
+  N6.0 adds opt-in bounded host-RAM session KV checkpoints/restore/branching
+  (section 3.7). There is no preemption, parallel execution, multi-context/
+  multi-model scheduling, aging, priority classes, concurrent daemon/network/
+  auth, persistent or resumable sessions across process restart, durable
+  checkpoint files, or concurrent context/session branching; N6.0 branching is
+  sequential KV restore + subsequent request reuse within the single active
+  context. `session_cancel` is processed at the command boundary after any
+  in-flight request returns; use the compatible `{"command":"cancel"}` line or
   `scheduler_cancel` to cooperatively cancel an in-flight request between
   token decodes. `scheduler_cancel` of a queued request is immediate.
 - **Model/context lifetime:** `session_complete` and `session_cancel` unload

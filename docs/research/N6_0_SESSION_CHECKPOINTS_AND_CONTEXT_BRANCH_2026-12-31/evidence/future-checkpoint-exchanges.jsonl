@@ -1,0 +1,14 @@
+{"id":1,"command":"session_open","session_policy":{"max_requests":32,"context_reuse":"allow_prefix_reuse","checkpoint_cache":{"max_bytes":33554432,"max_entries":4,"max_snapshot_bytes":16777216,"min_prefix_tokens":1,"eviction_policy":"evict_unreferenced_lru"}}}
+{"id":2,"command":"session_request","session_id":1,"prompt_tokens":[1,2,3],"max_generated_tokens":4,"temperature":0,"timeout_ms":60000}
+{"id":3,"command":"session_checkpoint_create","session_id":1}
+{"id":4,"command":"session_checkpoint_list","session_id":1}
+{"id":5,"command":"session_reset_context","session_id":1}
+{"id":6,"command":"session_checkpoint_restore","session_id":1,"checkpoint_id":1}
+{"id":7,"command":"session_checkpoint_restore","session_id":1,"checkpoint_id":1}
+{"id":8,"command":"session_checkpoint_release","session_id":1,"checkpoint_id":1}
+{"id":9,"command":"session_checkpoint_restore","session_id":1,"checkpoint_id":1}
+{"id":10,"command":"session_checkpoint_create","session_id":1}
+{"id":11,"command":"scheduler_submit","session_id":1,"prompt_tokens":[1],"max_generated_tokens":1,"timeout_ms":60000}
+{"id":12,"command":"session_checkpoint_create","session_id":1}
+{"id":13,"command":"scheduler_status"}
+{"id":14,"command":"session_complete","session_id":1}
