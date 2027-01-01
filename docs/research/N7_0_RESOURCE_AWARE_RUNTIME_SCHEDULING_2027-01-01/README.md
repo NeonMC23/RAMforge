@@ -1,12 +1,11 @@
 # N7.0 — Resource-Aware Runtime Scheduling
 
 **Date:** 2027-01-01  
-**Status:** **Implemented (source-only), validation NOT EXECUTED.** Per the
-N7.0 mission restriction, no build, `cargo check`, Clippy, unit test,
-integration test, fixture, JSON-lines harness, benchmark, model, GPU or
-hardware validation command was run. This report describes the implemented
-source and added unexecuted regression tests; it does not claim compilation,
-validation, hardware readiness or performance results.
+**Status:** **PARTIALLY VALIDATED — CPU/build/static, CPU workspace and
+dense-fixture N5/N4/N6 protocol regressions PASS; CUDA-linked workspace PASS;
+focused RTX validation partially observed then INCONCLUSIVE/BLOCKED by
+unrelated GPU occupancy; not fully RTX/hardware validated.** No performance
+claim is made and this is not a hardware-ready declaration.
 
 **Starting public state (verified before changes):** the expected public HEAD
 `341734782378278c8f476b5b3f6e7af53e4084e2` was an ancestor of the actual
@@ -20,13 +19,16 @@ upstream `b13531` / 16-patch / 30-file manifest and CUDA artifact are
 unchanged. No forgeCORE source, native patch, canonical native tree, Studio or
 replay patch was modified.
 
-**Implementation commit:** `bd13ef91ca4e4531fb990243dfded7ec9a542ec7`
-(`feat(runtime): add resource-aware request scheduling`). Documentation and
-report commit is the commit introducing this file.
+**Implementation commits:** `bd13ef91ca4e4531fb990243dfded7ec9a542ec7`
+(`feat(runtime): add resource-aware request scheduling`), validation cleanup
+`3f60bf4f7cfb22592cfad16b191d627cacbe6642`
+(`test(runtime): clear N7.0 clippy findings and extend resource regressions`).
+Original documentation commit `a1acdb226f7bf4e8e01943be9de5fcd4a087f2e1`; the
+validation report update is a subsequent docs commit.
 
 **Tracking:** RAMforge issue [#66](https://github.com/NeonMC23/RAMforge/issues/66)
 (open, Project #6 item `PVTI_lAHOBCifs84BwXpczhXET6E`, Status **Review** because
-validation is not executed); no new forgeCORE issue/handoff is required for
+RTX validation remains incomplete/inconclusive); no new forgeCORE issue/handoff is required for
 this milestone: N7.0 consumes existing RAMforge resource observations and
 forgeCORE-owned native facts without asking forgeCORE for a new capability.
 
@@ -209,7 +211,8 @@ Tracked implementation files:
 - `crates/ramforge-runtime/src/lib.rs` — public re-exports of the additive
   resource types/constants.
 
-Focused tests **added but NOT EXECUTED** in this milestone:
+Focused tests added by the implementation and executed in the validation
+campaign:
 
 - `request_scheduler::tests::resource_aware_admission_reserves_against_outstanding_availability`
   — atomic reservation vs outstanding usage, deferred queueing, release on
@@ -233,32 +236,84 @@ Focused tests **added but NOT EXECUTED** in this milestone:
 - `request_scheduler::tests::resource_policy_validation_rejects_zero_observation_age`.
 - `service_server::tests::scheduler_protocol_error_codes_are_stable` extended
   for the five additive resource error kinds.
+- Added in validation cleanup `3f60bf4`:
+  `resource_malformed_observation_fails_closed` (bad schema/domain and
+  available>capacity) and
+  `resource_device_drop_cancel_and_shutdown_release_device_reservations`
+  (device availability drop below outstanding, cancel/shutdown release).
 
-No test, build, Clippy, dependency-contract, native-verifier, fixture,
-JSON-lines, model, GPU or hardware command was run. Existing and new tests
-must be treated as compiled/unvalidated until a separately authorized
-validation campaign executes them.
+## 4. Validation results (authorized campaign, 2027-01-01)
 
-## 4. Validation status and readiness distinction
+**Evidence root:** `/home/neon/Documents/CODE LOCAL/forge/n7-validation-evidence/`
+(`logs/`, `verification/`, `tools/`). Validation ran on baseline
+`6d9c668d3cfad51d0024571f27877ef61f727934` plus the validation cleanup commit
+`3f60bf4f7cfb22592cfad16b191d627cacbe6642` (runtime behavior unchanged by the
+cleanup; tests enhanced).
 
-**Validation campaign status: NOT EXECUTED (authorized separately).**
-
-- No compilation or test result is claimed. The implementation is
-  **implementation-complete for review**, not compiled-verified and not
-  validated. It must not be described as validated, hardware-ready or
-  performance-improved.
-- Static checks performed during implementation: repository state inspection,
-  source review, and `git diff --check` (clean). These are not compile/test
-  validation.
-- Future separately authorized validation should cover at minimum:
-  `cargo check --workspace --all-targets --offline --locked`; focused
-  `request_scheduler`/`service_server` tests; Clippy; dependency contract;
-  CPU workspace and dense-fixture N5/N4 JSON-lines regression; new resource-
-  constrained scheduler protocol checks (admission, stale observation,
-  deferred retry, cancellation/release, session limits); then optional
-  GPU/CUDA-linked and bounded hardware checks only if separately authorized.
-  Existing N5/N4/N6 validation evidence remains historical baseline evidence,
-  not N7.0 validation.
+- **Repository/native state:** local/remote HEAD `6d9c668` before fixes; clean
+  worktree; forgeCORE `2be18b38...`, native `b13531` 16-patch/30-file unchanged;
+  `verify-native-r124.sh --root /var/tmp/ramforge-native-n50-cpu16
+  --expected-sha256 f5d3ea18...` **exit 0** (CPU libs, additive symbols, CUDA
+  artifact digest, 7 required symbols).
+- **Formatting:** full-repo `cargo fmt --all -- --check` remains **pre-existing
+  drift** across 67 files (including unrelated CLI/runtime files); not
+  attributed to N7.0. N7.0-touched `request_scheduler.rs` and
+  `service_server.rs` pass `rustfmt --check`; N7.0 lines in
+  `inference_service.rs` were formatted without reformatting unrelated drift.
+  Formatting applied in `3f60bf4`.
+- **Build/check:** `cargo check --workspace --all-targets --offline --locked`
+  **exit 0**; only pre-existing warnings (one `unused_mut` in
+  `execution_intel/preflight.rs`; two unused optional dependencies in
+  `ramforge-core`). CLI build (`cargo build -p ramforge-cli --bin ramforge`)
+  **exit 0**.
+- **Clippy:** `cargo clippy --workspace --all-targets --offline --locked`
+  **exit 0, 189 warning lines**; warning signature matches prior baseline
+  (no added N7.0 warning classes after `3f60bf4`). Initial campaign Clippy
+  showed 6 new N7.0 warnings (derivable `Default`, large enum variant,
+  argument count, large error results, service handler argument count);
+  resolved/annotated consistently in `3f60bf4`.
+- **Focused N7.0 tests:** `request_scheduler::tests` **20 passed / 0 failed**
+  (includes atomic outstanding reservation, stale/unavailable/over-capacity,
+  malformed observation, deferred recovery, release on cancel/expire/failure/
+  shutdown, device demand fail-closed, device availability drop/cancel/shutdown
+  release, effective caps/unknown absolute cap, selection revalidation, policy
+  validation); `service_server::tests` **13 passed / 0 failed** (resource error
+  labels and existing protocol tests); dependency contract **4 passed / 0
+  failed**.
+- **CPU workspace:** `scripts/test.sh --workspace --offline --locked` **1,445
+  passed / 0 failed / 169 ignored across 49 suites** (CPU native).
+- **N5/N4/N6 protocol regressions (dense CPU fixture, current binary):** N5
+  **100/100**, N4.0/N4.1 **124/124**, N6 **105/105** assertions passed; focused
+  related modules: `execution_session` 4/0/1 ignored, `bounded_generation`
+  14/0, `session_campaign` 2/0, `native_kv_state` 9/0, `bounded_cpu` 11/0,
+  `shared_budget` 3/0, `device_budget` 5/0.
+- **CUDA-linked workspace:** `scripts/test.sh --workspace --offline --locked`
+  with `FORGE_LLAMA_BUILD_DIR=build-cuda` and CUDA loader path **1,445 passed /
+  0 failed / 169 ignored across 49 suites**.
+- **RTX 3050 bounded validation:** first N7 GPU scheduler script run (free GPU
+  ~195 MiB used / ~3596 MiB free) passed **17 checks** covering GPU policy
+  service ready, GPU execution admission/admission-free observation, scheduler
+  resource policy/observation, device domain/capacity/known availability and
+  derived-device limitation, first constrained reservation, second request
+  `waiting_for_resources`, and cancellation request; it then hit a
+  **harness-only** `AttributeError` (`gpu_client.Client` lacks `wait_terminal`).
+  The harness was fixed externally; the rerun could not start because an
+  unrelated NemoChonk run (`/var/tmp/ramforge-moe-residency-evidence/candidate3_ramforge`)
+  occupied ~3.46–3.50 GiB of the 4 GiB RTX 3050 (~288–330 MiB free). Per the
+  no-interruption/no-VRAM-pressure rule, **no attempt to free VRAM or
+  interrupt the unrelated process was made**. Remaining RTX checks (including
+  existing GPU admission/lifecycle/unload Rust suites and full
+  device-observation/reservation script) are **INCONCLUSIVE / BLOCKED by
+  external GPU pressure**, not a product defect and not a pass.
+- **Defects fixed:** no functional defect was found in the N7.0 implementation
+  by CPU/protocol/CUDA-linked validation. Validation commit `3f60bf4` cleared
+  the 6 N7.0-introduced Clippy findings, formatted N7.0-touched sections, and
+  added the malformed-observation and device-drop/cancel/shutdown regression
+  tests. Full formatting drift and pre-existing warnings were preserved and
+  clearly distinguished.
+- **No performance or hardware-readiness claim.** CUDA-linked build/test
+  success is not RTX hardware validation; the partial RTX run and external
+  GPU blocker are recorded above.
 
 ## 5. Limitations and deferred work
 
@@ -283,19 +338,19 @@ validation campaign executes them.
 - **Host floor reuse:** the service host floor reuses the existing bounded-CPU
   stop threshold when that policy is attached (otherwise 0 plus any
   request-declared minimum). No new global headroom policy/tuning was added.
-- **No validation or hardware claim:** compilation, regression tests,
-  protocol harnesses, performance, GPU/CUDA and NemoChonk/DeepSeek behavior
-  remain unverified in this milestone. No forgeCORE handoff was needed; if a
-  future workflow requires live per-device external availability or native
-  per-request reservation facts, that should be scoped separately rather than
-  inferred across the ownership boundary.
+- **Partial validation only:** CPU/build/static, CPU workspace, dense-fixture
+  N5/N4/N6 protocol and CUDA-linked workspace validation passed; RTX hardware
+  validation is partial/inconclusive due unrelated GPU occupancy, so full RTX
+  hardware readiness and performance remain unverified. No forgeCORE handoff
+  was needed; if a future workflow requires live per-device external
+  availability or native per-request reservation facts, that should be scoped
+  separately rather than inferred across the ownership boundary.
 
 ## 6. Recommended next milestone
 
-Authorize a focused N7.0 validation campaign on the published tree: compile,
-Clippy, focused scheduler/service tests, CPU/dense-fixture N5+N4 JSON-lines
-regressions including resource-constrained admission/selection/cleanup, and
-only then GPU/CUDA-linked/hardware checks if separately authorized. After
-validation, consider additive aging/priority/weighted-fairness only with a
-concrete constrained-workload requirement; do not add model-specific
-scheduling estimates or multi-GPU/multi-model semantics speculatively.
+Complete the bounded RTX validation when the RTX 3050 is free of unrelated
+workloads: finish the device-observation/reservation scheduler script and run
+existing GPU admission/lifecycle/unload regressions. Keep the issue open until
+that RTX remainder is resolved or explicitly waived. Do not add model-specific
+scheduling estimates, immersive/multi-GPU/multi-model semantics or
+performance claims speculatively.

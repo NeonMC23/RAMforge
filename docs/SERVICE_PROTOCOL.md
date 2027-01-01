@@ -10,12 +10,19 @@ and one native context are owned by the process; N5.0 queues logical requests
 but executes at most one at a time. N6.0 checkpoints are bounded, session-owned
 host-RAM snapshots of contiguous native KV state within the same process.
 
-> **N7.0 validation status:** N7.0 resource-aware scheduler implementation is
-> **SOURCE-ONLY; VALIDATION NOT EXECUTED** per mission restriction (no build,
-> check, Clippy, test, fixture, JSON-lines, model, GPU or hardware command).
-> Added unit/protocol tests are unexecuted; no N7.0 validation claim.
-> Implementation commit `bd13ef91ca4e4531fb990243dfded7ec9a542ec7`; report
-> `docs/research/N7_0_RESOURCE_AWARE_RUNTIME_SCHEDULING_2027-01-01/README.md`.
+> **N7.0 validation status (2027-01-01 campaign):** **partially validated.**
+> CPU check/build/Clippy (exit 0; 189 warning lines), focused scheduler 20/20
+> and service_server 13/13, dependency contract 4/4, CPU workspace
+> **1,445/0/169 across 49 suites**, CUDA-linked workspace **1,445/0/169 across
+> 49 suites**, N5/N4/N6 dense-CPU protocol **100/124/105**, and native verifier
+> exit 0 all passed. RTX hardware validation is **partial/inconclusive**: first
+> bounded GPU script passed 17 checks before a harness-only error; harness-fixed
+> rerun was blocked by an unrelated NemoChonk process occupying ~3.46–3.50 GiB
+> of the 4 GiB RTX 3050 (~288–330 MiB free) and was not interrupted. Remaining
+> RTX checks are not a pass and no hardware-ready/performance claim is made.
+> Validation cleanup commit `3f60bf4`; implementation `bd13ef9`; report
+> `docs/research/N7_0_RESOURCE_AWARE_RUNTIME_SCHEDULING_2027-01-01/README.md`;
+> evidence `/home/neon/Documents/CODE LOCAL/forge/n7-validation-evidence/`.
 >
 > **Validation status (updated 2026-12-31):** N4.0/N4.1 were validated on the
 > dense CPU fixture, JSON-lines protocol checks and full workspace regression
@@ -693,8 +700,9 @@ States: `queued`, `running`, `cancelling`, terminal `completed`, `cancelled`,
   bypass protection and idle direct/session behavior are unchanged where
   resource constraints do not require a different decision. Still one active
   request at a time; no preemption, aging, priority classes, multi-GPU,
-  multi-model, multi-context or cross-process scheduling. N7.0 was not compiled
-  or validated in its implementation milestone.
+  multi-model, multi-context or cross-process scheduling. N7.0 CPU/CUDA-linked
+  and protocol validation passed; full RTX hardware validation remains
+  partial/inconclusive due external GPU occupancy.
 
 ### 9.7 Representative scheduler exchange (semantics validated on dense CPU fixture)
 
