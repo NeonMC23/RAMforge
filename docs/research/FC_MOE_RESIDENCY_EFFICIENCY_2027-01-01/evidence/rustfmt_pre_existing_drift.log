@@ -1,0 +1,215 @@
+Diff in /var/tmp/ramforge-moe-residency/crates/ramforge-runtime/src/inference_service.rs:42:
+ use crate::cuda_paged_kv::{
+     layout_for_model, validate_model_metadata_binding, validate_model_preflight,
+     CudaPagedKvAttachment, CudaPagedKvBlockObservationSnapshot, CudaPagedKvCleanupReport,
+-    CudaPagedKvRetirementSnapshot,
+     CudaPagedKvConfig, CudaPagedKvConsistencyCheck, CudaPagedKvCopyReport,
+     CudaPagedKvCowCapability, CudaPagedKvCowReport, CudaPagedKvError, CudaPagedKvEvictionReport,
+     CudaPagedKvManager, CudaPagedKvMirrorIntegritySnapshot, CudaPagedKvMutationIntegritySnapshot,
+Diff in /var/tmp/ramforge-moe-residency/crates/ramforge-runtime/src/inference_service.rs:49:
+     CudaPagedKvPendingReleaseReport, CudaPagedKvPoolCounters, CudaPagedKvPoolCounts,
+-    CudaPagedKvSequenceReleaseReport, CudaPagedKvSequenceSnapshot, CudaPagedKvSnapshot,
+-    LogitProbeReport, LogitProbeStep,
++    CudaPagedKvRetirementSnapshot, CudaPagedKvSequenceReleaseReport, CudaPagedKvSequenceSnapshot,
++    CudaPagedKvSnapshot, LogitProbeReport, LogitProbeStep,
+ };
+ use crate::device_budget::DeviceMemoryBudget;
+ use crate::dynamic_expert::{
+Diff in /var/tmp/ramforge-moe-residency/crates/ramforge-runtime/src/inference_service.rs:1505:
+             "provider safety requires context recovery/process restart: {}",
+             safety.summary()
+         );
+-        let _ = operational.mark_failed(
+-            "provider_safety_retained",
+-            format!("{original}; {detail}"),
+-        );
++        let _ =
++            operational.mark_failed("provider_safety_retained", format!("{original}; {detail}"));
+         return (append_error_context(original, detail), None);
+     }
+     match attachment.manager.cleanup(session) {
+Diff in /var/tmp/ramforge-moe-residency/crates/ramforge-runtime/src/inference_service.rs:1991:
+ /// quarantine/recovery requirements, the service transitions to `Failed` and
+ /// leaves the unsafe context for explicit recovery/unload; otherwise the KV
+ /// cache is cleared and the context remains reusable.
+-fn clear_kv_checked(
+-    session: &mut ForgeCoreSession,
+-    context: &str,
+-) -> Result<(), ServiceError> {
++fn clear_kv_checked(session: &mut ForgeCoreSession, context: &str) -> Result<(), ServiceError> {
+     session
+         .try_clear_kv()
+         .map_err(|error| ServiceError::Execution(format!("{context}: KV clear failed: {error}")))
+Diff in /var/tmp/ramforge-moe-residency/crates/ramforge-runtime/src/inference_service.rs:3986:
+             return Err(mapped);
+         }
+         let decode_positions = (committed..total_tokens).collect::<Vec<_>>();
+-        let cow_result =
+-            attachment
+-                .manager
+-                .prepare_cow_write(session, sequence, &decode_positions);
++        let cow_result = attachment
++            .manager
++            .prepare_cow_write(session, sequence, &decode_positions);
+         if let Err(error) = cow_result {
+             let safety = session.provider_safety_observation();
+             let mapped = map_cuda_paged_kv_operation_error(
+Diff in /var/tmp/ramforge-moe-residency/crates/ramforge-runtime/src/inference_service.rs:4085:
+                 .allocate_sequence_slot(session)
+                 .map_err(cuda_paged_kv_service_error)?,
+         };
+-        let fork_result =
+-            attachment
+-                .manager
+-                .fork_sequence(session, source_sequence, destination);
++        let fork_result = attachment
++            .manager
++            .fork_sequence(session, source_sequence, destination);
+         match fork_result {
+             Ok(snapshot) => Ok(snapshot),
+             Err(error) => {
+Diff in /var/tmp/ramforge-moe-residency/crates/ramforge-runtime/src/inference_service.rs:4134:
+                 expected: "CUDA paged-KV attachment".to_string(),
+                 actual: self.state,
+             })?;
+-        let cow_result =
+-            attachment
+-                .manager
+-                .prepare_cow_write(session, sequence, positions);
++        let cow_result = attachment
++            .manager
++            .prepare_cow_write(session, sequence, positions);
+         match cow_result {
+             Ok(report) => Ok(report),
+             Err(error) => {
+Diff in /var/tmp/ramforge-moe-residency/crates/ramforge-runtime/src/inference_service.rs:4615:
+     /// Read-only provider mutation-integrity policy for the live session,
+     /// including rejected generic-mutation attempts. Normal paged-KV flows keep
+     /// rejected attempts at zero by using provider APIs only.
+-    pub fn cuda_paged_kv_mutation_integrity(
+-        &self,
+-    ) -> Option<CudaPagedKvMutationIntegritySnapshot> {
++    pub fn cuda_paged_kv_mutation_integrity(&self) -> Option<CudaPagedKvMutationIntegritySnapshot> {
+         self.session
+             .as_ref()
+             .map(|session| session.memory_mutation_integrity().into())
+Diff in /var/tmp/ramforge-moe-residency/crates/ramforge-runtime/src/inference_service.rs:4760:
+                 expected: "CUDA paged-KV attachment".to_string(),
+                 actual: self.state,
+             })?;
+-        let result =
+-            attachment
+-                .manager
+-                .copy_block(session, source_block_id, destination_block_id);
++        let result = attachment
++            .manager
++            .copy_block(session, source_block_id, destination_block_id);
+         match result {
+             Ok(report) => Ok(report),
+             Err(error) => {
+Diff in /var/tmp/ramforge-moe-residency/crates/ramforge-runtime/src/inference_service.rs:5409:
+             )));
+         }
+         self.prefix_cache = None;
+-        session
+-            .try_clear_kv()
+-            .map_err(|error| ServiceError::Execution(format!("sequence probe KV reset failed: {error}")))?;
++        session.try_clear_kv().map_err(|error| {
++            ServiceError::Execution(format!("sequence probe KV reset failed: {error}"))
++        })?;
+         let mut outputs = Vec::with_capacity(tokenized.len());
+         if batched {
+             let sequences = tokenized
+Diff in /var/tmp/ramforge-moe-residency/crates/ramforge-runtime/src/inference_service.rs:5521:
+             )));
+         }
+         self.prefix_cache = None;
+-        session
+-            .try_clear_kv()
+-            .map_err(|error| ServiceError::Execution(format!("sequence generation KV reset failed: {error}")))?;
++        session.try_clear_kv().map_err(|error| {
++            ServiceError::Execution(format!("sequence generation KV reset failed: {error}"))
++        })?;
+         let mut generated = vec![Vec::<u32>::new(); tokenized.len()];
+         let mut prefill_ns = 0u64;
+         let mut generation_ns = 0u64;
+Diff in /var/tmp/ramforge-moe-residency/crates/ramforge-runtime/src/inference_service.rs:5724:
+         let effective_batch = session.effective_batch_tokens();
+         let batch_limit = usize::try_from(effective_batch).unwrap_or(1).max(1);
+         let start = Instant::now();
+-        session
+-            .try_clear_kv()
+-            .map_err(|error| ServiceError::Execution(format!("batched generation KV reset failed: {error}")))?;
++        session.try_clear_kv().map_err(|error| {
++            ServiceError::Execution(format!("batched generation KV reset failed: {error}"))
++        })?;
+         let total_prompt_tokens = tokenized.iter().map(Vec::len).sum::<usize>();
+         let mut logits = Vec::with_capacity(tokenized.len());
+         let mut prefill_ns = 0u64;
+Diff in /var/tmp/ramforge-moe-residency/crates/ramforge-runtime/src/inference_service.rs:11396:
+                 let detail = abort.detail();
+                 let clear_failure = session.try_clear_kv().err();
+                 let detail = match clear_failure.as_ref() {
+-                    Some(clear_error) => format!(
+-                        "{detail}; KV clear after abort also failed: {clear_error}"
+-                    ),
++                    Some(clear_error) => {
++                        format!("{detail}; KV clear after abort also failed: {clear_error}")
++                    }
+                     None => detail,
+                 };
+                 self.prefix_cache = None;
+Diff in /var/tmp/ramforge-moe-residency/crates/ramforge-runtime/src/inference_service.rs:13732:
+         drop(decoder);
+         self.prefix_cache = None;
+         let provider_safety = session.provider_safety_observation();
+-        self.state = if provider_safety.requires_recovery()
+-            || provider_safety.requires_process_restart()
+-        {
+-            ServiceState::Failed
+-        } else {
+-            ServiceState::Ready
+-        };
++        self.state =
++            if provider_safety.requires_recovery() || provider_safety.requires_process_restart() {
++                ServiceState::Failed
++            } else {
++                ServiceState::Ready
++            };
+         if stop_reason == "cancelled" {
+             return Err(ServiceError::Cancelled);
+         }
+Diff in /var/tmp/ramforge-moe-residency/crates/ramforge-runtime/src/inference_service.rs:16128:
+         let cleanup = cuda_paged_kv_service_error(CudaPagedKvError::CleanupIncomplete(
+             "retry drain".to_string(),
+         ));
+-        assert!(matches!(cleanup, ServiceError::Execution(message) if message.contains("retry drain")));
++        assert!(
++            matches!(cleanup, ServiceError::Execution(message) if message.contains("retry drain"))
++        );
+         let busy = cuda_paged_kv_service_error(CudaPagedKvError::Busy("drain".to_string()));
+         assert!(matches!(busy, ServiceError::Execution(message) if message.contains("drain")));
+         let retained = cuda_paged_kv_service_error(CudaPagedKvError::FailedRetained(
+Diff in /var/tmp/ramforge-moe-residency/crates/ramforge-runtime/src/inference_service.rs:16135:
+             "process restart required".to_string(),
+         ));
+-        assert!(matches!(retained, ServiceError::Execution(message) if message.contains("process restart required")));
+-        let unsupported = cuda_paged_kv_service_error(CudaPagedKvError::Unsupported(
+-            "no cuda".to_string(),
+-        ));
++        assert!(
++            matches!(retained, ServiceError::Execution(message) if message.contains("process restart required"))
++        );
++        let unsupported =
++            cuda_paged_kv_service_error(CudaPagedKvError::Unsupported("no cuda".to_string()));
+         assert!(matches!(unsupported, ServiceError::UnsupportedExecution(_)));
+         let config = cuda_paged_kv_service_error(CudaPagedKvError::InvalidConfiguration(
+             "bad layout".to_string(),
+Diff in /var/tmp/ramforge-moe-residency/crates/ramforge-runtime/src/inference_service.rs:16144:
+         ));
+         assert!(matches!(config, ServiceError::Configuration(_)));
+     }
+-
+ }
+ 
+ struct ForgeCoreContinuousEngine<'a> {
