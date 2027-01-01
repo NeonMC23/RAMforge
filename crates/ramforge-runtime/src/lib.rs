@@ -261,12 +261,15 @@ pub use crate::dynamic_expert::{
     DYNAMIC_EXPERT_SCHEMA_VERSION,
 };
 pub use crate::cuda_dynamic_expert::{
-    verify_cuda_dynamic_bridge_model, CudaDynamicNativeStateSnapshot,
-    CudaDynamicExpertBridge, CudaDynamicExpertBridgeSnapshot, CudaDynamicExpertError,
-    CudaDynamicExpertEvidenceSnapshot, CudaDynamicExpertResourceReport, CudaDynamicExpertStats,
-    CudaDynamicExpertWindowReport, CudaExpertFallbackObservationSnapshot,
-    CudaExpertFallbackTensorSnapshot, CUDA_DYNAMIC_EXPERT_SCHEMA_VERSION,
-    CudaDynamicExpertResidualState, ProviderExpertTransferPolicy,
+    verify_cuda_dynamic_bridge_model, CudaDynamicExpertBridge, CudaDynamicExpertBridgeSnapshot,
+    CudaDynamicExpertCallbackUploadDrainReport, CudaDynamicExpertCallbackUploadReport,
+    CudaDynamicExpertCallbackUploadStage, CudaDynamicExpertError,
+    CudaDynamicExpertEvidenceSnapshot, CudaDynamicExpertResidualState,
+    CudaDynamicExpertResourceReport, CudaDynamicExpertStats,
+    CudaDynamicExpertUploadCancellation, CudaDynamicExpertWindowReport,
+    CudaDynamicNativeStateSnapshot, CudaExpertFallbackObservationSnapshot,
+    CudaExpertFallbackTensorSnapshot, ProviderExpertTransferPolicy,
+    CUDA_DYNAMIC_EXPERT_SCHEMA_VERSION,
 };
 pub use crate::cuda_external_experts::{
     CudaAsyncExpertAbandonmentReport, CudaAsyncExpertCancellationReport,

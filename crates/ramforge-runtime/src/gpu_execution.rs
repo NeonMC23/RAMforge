@@ -727,6 +727,8 @@ pub struct GpuExecutionResidencyReport {
     #[serde(default)]
     pub moe_only_host_tensors_verified: Option<bool>,
     pub dynamic_expert_stats: Option<serde_json::Value>,
+    #[serde(default)]
+    pub dynamic_expert_callback_uploads: Option<serde_json::Value>,
     pub detail: Vec<String>,
     pub sampled_at_unix_ms: Option<u64>,
 }

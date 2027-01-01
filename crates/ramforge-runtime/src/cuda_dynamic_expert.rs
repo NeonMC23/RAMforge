@@ -18,14 +18,17 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::thread::{self, ThreadId};
+use std::time::Duration;
 
 use forge_core::{
     DType, ExpertDemandRequest, ExpertFallbackObservation, ExpertReleaseRequest,
-    ExpertWindowOutcome, GpuBuffer, GpuExpertBufferDescriptor, GpuExpertDemandExecution,
-    GpuExpertDemandHandler, GpuExpertDemandTransferReport, GpuExpertPendingUpload,
-    GpuExpertTransferState, GpuExpertUploadReport, GpuMemoryAccess, NativeStreamingPlacement,
+    ExpertWindowOutcome, GpuBuffer, GpuCancellableSubmission, GpuCancellationOutcome,
+    GpuCancellationRequest, GpuExpertBufferDescriptor, GpuExpertDemandExecution,
+    GpuExpertDemandHandler, GpuExpertTransferJob, GpuExpertTransferJobId, GpuExpertTransferState,
+    GpuExpertUploadReport, GpuMemoryAccess, GpuRuntime, NativeStreamingPlacement,
     NativeStreamingReleaseCompletion, NativeStreamingResourceRef,
     CUDA_EXPERT_DEMAND_STREAMING_CONTRACT_VERSION,
 };
@@ -34,6 +37,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::async_streaming::{AsyncStreamingConfig, AsyncStreamingStats};
+use crate::cuda_external_experts::CudaCancellationOutcome;
 use crate::device_budget::{DeviceBudgetError, DeviceBudgetSnapshot, DeviceMemoryBudget};
 use crate::expert_cache::{
     expert_model_id, DemandProvenance, ExpertCacheCloseReport, ExpertCacheConfig, ExpertCacheError,
@@ -54,6 +58,7 @@ use crate::shared_budget::{SharedBudgetError, SharedBudgetSnapshot, SharedMemory
 
 pub const CUDA_DYNAMIC_EXPERT_SCHEMA_VERSION: u32 = 1;
 const MAX_CUDA_DYNAMIC_WINDOW_REPORTS: usize = 128;
+const MAX_CALLBACK_UPLOAD_REPORTS: usize = 128;
 static NEXT_CUDA_DEMAND_RESOURCE_ID: AtomicU64 = AtomicU64::new(3_000_000);
 static NEXT_CPU_FALLBACK_WINDOW_ID: AtomicU64 = AtomicU64::new(1 << 62);
 
@@ -77,8 +82,153 @@ pub enum CudaDynamicExpertError {
     Unsupported(String),
     #[error("invalid CUDA dynamic expert state: {0}")]
     InvalidState(String),
+    #[error("CUDA dynamic expert work is still pending: {0}")]
+    Busy(String),
+    #[error("CUDA dynamic expert device unavailable (process restart required): {0}")]
+    DeviceUnavailable(String),
     #[error("CUDA dynamic expert state lock poisoned")]
     StatePoisoned,
+}
+
+/// Cloneable pre-submission/pending cancellation control for callback-scoped
+/// provider expert uploads. It is safe to share across threads; the provider
+/// job itself remains a provider-scheduled `Send` handle and is never moved
+/// from the RAMforge owner-thread lifecycle path except through the provider's
+/// explicit abandonment contract.
+#[derive(Debug, Clone)]
+pub struct CudaDynamicExpertUploadCancellation {
+    requested: Arc<AtomicBool>,
+}
+
+impl Default for CudaDynamicExpertUploadCancellation {
+    fn default() -> Self {
+        Self {
+            requested: Arc::new(AtomicBool::new(false)),
+        }
+    }
+}
+
+impl CudaDynamicExpertUploadCancellation {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Request cancellation for provider expert uploads. Before provider
+    /// submission commitment this cancels without a provider job; once a job is
+    /// committed it yields an honest non-interruptible pending outcome and
+    /// preserves all retained ownership until completion/abandonment drain.
+    pub fn request_cancel(&self) {
+        self.requested.store(true, Ordering::Release);
+    }
+
+    /// Clear a prior request; callers control the cancellation policy window.
+    pub fn clear(&self) {
+        self.requested.store(false, Ordering::Release);
+    }
+
+    pub fn is_requested(&self) -> bool {
+        self.requested.load(Ordering::Acquire)
+    }
+}
+
+/// Lifecycle stage of one callback-scoped provider expert upload.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CudaDynamicExpertCallbackUploadStage {
+    CallbackActive,
+    SubmissionNotStarted,
+    UploadSubmitted,
+    CancellationRequested,
+    NonInterruptibleUploadPending,
+    CallbackReturnedWhilePending,
+    AbandonedRetained,
+    OwnerThreadRetirementPending,
+    CompletionObserved,
+    ShutdownBlocked,
+    FailedRetainedRestartRequired,
+    FullyReleasedTerminal,
+}
+
+impl CudaDynamicExpertCallbackUploadStage {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::CallbackActive => "callback_active",
+            Self::SubmissionNotStarted => "submission_not_started",
+            Self::UploadSubmitted => "upload_submitted",
+            Self::CancellationRequested => "cancellation_requested",
+            Self::NonInterruptibleUploadPending => "non_interruptible_upload_pending",
+            Self::CallbackReturnedWhilePending => "callback_returned_while_pending",
+            Self::AbandonedRetained => "abandoned_retained",
+            Self::OwnerThreadRetirementPending => "owner_thread_retirement_pending",
+            Self::CompletionObserved => "completion_observed",
+            Self::ShutdownBlocked => "shutdown_blocked",
+            Self::FailedRetainedRestartRequired => "failed_retained_restart_required",
+            Self::FullyReleasedTerminal => "fully_released_terminal",
+        }
+    }
+}
+
+/// Observable lifecycle report for one callback-scoped provider expert upload.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CudaDynamicExpertCallbackUploadReport {
+    pub schema_version: u32,
+    pub upload_id: u64,
+    pub window_id: u64,
+    pub layer: u32,
+    pub tensor_name: String,
+    pub expert: u32,
+    pub byte_size: u64,
+    pub stage: CudaDynamicExpertCallbackUploadStage,
+    #[serde(default)]
+    pub callback_active: bool,
+    #[serde(default)]
+    pub submission_not_started: bool,
+    #[serde(default)]
+    pub upload_submitted: bool,
+    #[serde(default)]
+    pub cancellation_requested: bool,
+    #[serde(default)]
+    pub non_interruptible_pending: bool,
+    #[serde(default)]
+    pub callback_returned_pending: bool,
+    #[serde(default)]
+    pub abandoned: bool,
+    #[serde(default)]
+    pub abandoned_retained: bool,
+    #[serde(default)]
+    pub owner_thread_retirement_pending: bool,
+    #[serde(default)]
+    pub completion_observed: bool,
+    #[serde(default)]
+    pub shutdown_blocked: bool,
+    #[serde(default)]
+    pub failed_retained_restart_required: bool,
+    #[serde(default)]
+    pub fully_released_terminal: bool,
+    #[serde(default)]
+    pub cancellation_outcome: Option<CudaCancellationOutcome>,
+    #[serde(default)]
+    pub provider_runtime_epoch: Option<u64>,
+    #[serde(default)]
+    pub provider_job_id: Option<u64>,
+    #[serde(default)]
+    pub provider_job_generation: Option<u64>,
+    #[serde(default)]
+    pub terminal_error: Option<String>,
+}
+
+/// Bounded result of one owner-thread drain of abandoned callback-scoped
+/// provider uploads.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct CudaDynamicExpertCallbackUploadDrainReport {
+    pub schema_version: u32,
+    pub pending_before: u32,
+    pub pending_after: u32,
+    pub released_now: u32,
+    pub failed_retained: u32,
+    pub errors: Vec<String>,
+    pub shutdown_blocked: bool,
+    pub process_restart_required: bool,
 }
 
 /// Per-routed-tensor metadata derived from the file-backed GGUF descriptors.
@@ -289,6 +439,41 @@ pub struct CudaDynamicExpertStats {
     pub provider_async_adaptive_shrink_steps: u64,
     #[serde(default)]
     pub provider_async_adaptive_last_decision: Option<String>,
+    /// Callback-scoped provider upload lifecycle diagnostics (additive).
+    #[serde(default)]
+    pub callback_active: bool,
+    #[serde(default)]
+    pub callback_upload_submission_not_started_total: u64,
+    #[serde(default)]
+    pub callback_upload_submitted_total: u64,
+    #[serde(default)]
+    pub callback_upload_cancellation_requested_total: u64,
+    #[serde(default)]
+    pub callback_upload_cancelled_before_submission_total: u64,
+    #[serde(default)]
+    pub callback_upload_non_interruptible_pending_total: u64,
+    #[serde(default)]
+    pub callback_upload_completed_before_cancellation_total: u64,
+    #[serde(default)]
+    pub callback_upload_returned_pending_total: u64,
+    #[serde(default)]
+    pub callback_upload_pending_uploads: u32,
+    #[serde(default)]
+    pub callback_upload_abandoned_retained_jobs: u32,
+    #[serde(default)]
+    pub callback_upload_owner_thread_retirement_pending_jobs: u32,
+    #[serde(default)]
+    pub callback_upload_completion_observed_jobs: u64,
+    #[serde(default)]
+    pub callback_upload_shutdown_blocked: bool,
+    #[serde(default)]
+    pub callback_upload_failed_retained_jobs: u32,
+    #[serde(default)]
+    pub callback_upload_process_restart_required: bool,
+    #[serde(default)]
+    pub callback_upload_fully_released_terminal_jobs: u64,
+    #[serde(default)]
+    pub callback_upload_abandoned_completed_released_total: u64,
 }
 
 /// Residual provider/bridge state that must be drained before a context can be
@@ -305,6 +490,20 @@ pub struct CudaDynamicExpertResidualState {
     pub provider_async_pending_jobs: u64,
     pub provider_async_failed_jobs: u64,
     pub provider_async_publication_failures: u64,
+    #[serde(default)]
+    pub callback_active: bool,
+    #[serde(default)]
+    pub callback_upload_pending_uploads: u64,
+    #[serde(default)]
+    pub callback_upload_abandoned_retained_jobs: u64,
+    #[serde(default)]
+    pub callback_upload_owner_thread_retirement_pending_jobs: u64,
+    #[serde(default)]
+    pub callback_upload_failed_retained_jobs: u64,
+    #[serde(default)]
+    pub callback_upload_process_restart_required: bool,
+    #[serde(default)]
+    pub callback_upload_shutdown_blocked: bool,
     pub last_error: Option<String>,
 }
 
@@ -326,6 +525,17 @@ impl CudaDynamicExpertResidualState {
                 .saturating_sub(completed),
             provider_async_failed_jobs: stats.provider_async_failed_jobs,
             provider_async_publication_failures: stats.provider_async_publication_failures,
+            callback_active: stats.callback_active,
+            callback_upload_pending_uploads: stats.callback_upload_pending_uploads as u64,
+            callback_upload_abandoned_retained_jobs: stats.callback_upload_abandoned_retained_jobs
+                as u64,
+            callback_upload_owner_thread_retirement_pending_jobs: stats
+                .callback_upload_owner_thread_retirement_pending_jobs
+                as u64,
+            callback_upload_failed_retained_jobs: stats.callback_upload_failed_retained_jobs as u64,
+            callback_upload_process_restart_required: stats
+                .callback_upload_process_restart_required,
+            callback_upload_shutdown_blocked: stats.callback_upload_shutdown_blocked,
             last_error: stats.last_error.clone(),
         }
     }
@@ -337,11 +547,18 @@ impl CudaDynamicExpertResidualState {
             && self.host_staging_bytes_outstanding == 0
             && self.provider_async_staging_bytes_outstanding == 0
             && self.provider_async_pending_jobs == 0
+            && !self.callback_active
+            && self.callback_upload_pending_uploads == 0
+            && self.callback_upload_abandoned_retained_jobs == 0
+            && self.callback_upload_owner_thread_retirement_pending_jobs == 0
+            && self.callback_upload_failed_retained_jobs == 0
+            && !self.callback_upload_process_restart_required
+            && !self.callback_upload_shutdown_blocked
     }
 
     pub fn summary(&self) -> String {
         format!(
-            "active_windows={} pending_releases={} dropped_active_windows={} device_bytes_outstanding={} host_staging_bytes_outstanding={} provider_async_staging_bytes_outstanding={} provider_async_pending_jobs={} provider_async_failed_jobs={} publication_failures={}{}",
+            "active_windows={} pending_releases={} dropped_active_windows={} device_bytes_outstanding={} host_staging_bytes_outstanding={} provider_async_staging_bytes_outstanding={} provider_async_pending_jobs={} provider_async_failed_jobs={} publication_failures={} callback_active={} pending_callback_uploads={} abandoned_retained_jobs={} owner_thread_retirement_pending_jobs={} failed_retained_jobs={} process_restart_required={} shutdown_blocked={}{}",
             self.active_windows,
             self.pending_releases,
             self.dropped_active_windows,
@@ -351,6 +568,13 @@ impl CudaDynamicExpertResidualState {
             self.provider_async_pending_jobs,
             self.provider_async_failed_jobs,
             self.provider_async_publication_failures,
+            self.callback_active,
+            self.callback_upload_pending_uploads,
+            self.callback_upload_abandoned_retained_jobs,
+            self.callback_upload_owner_thread_retirement_pending_jobs,
+            self.callback_upload_failed_retained_jobs,
+            self.callback_upload_process_restart_required,
+            self.callback_upload_shutdown_blocked,
             self.last_error
                 .as_ref()
                 .map(|error| format!(" last_error={error}"))
@@ -437,6 +661,8 @@ pub struct CudaDynamicExpertBridgeSnapshot {
     pub host_budget: SharedBudgetSnapshot,
     pub device_budget: DeviceBudgetSnapshot,
     pub last_fallback: Option<CudaExpertFallbackObservationSnapshot>,
+    #[serde(default)]
+    pub callback_uploads: Vec<CudaDynamicExpertCallbackUploadReport>,
 }
 
 /// Bounded live evidence combining RAMforge bridge state and native context
@@ -484,7 +710,42 @@ impl From<forge_core::NativeStreamingState> for CudaDynamicNativeStateSnapshot {
     }
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug)]
+struct PendingCallbackUpload {
+    upload_id: u64,
+    provider_identity: Option<GpuExpertTransferJobId>,
+    device: forge_core::GpuDeviceId,
+    offset: u64,
+    byte_length: u64,
+    staging_buffer: Option<GpuBuffer>,
+    target_owner: Option<GpuBuffer>,
+    staging_name: String,
+    reservation_id: u64,
+    device_reservation_outstanding: bool,
+    host_staging_outstanding: bool,
+    failed_retained: bool,
+    failed_counted: bool,
+    completion_counted: bool,
+    abandoned: bool,
+    error: Option<String>,
+}
+
+impl Drop for PendingCallbackUpload {
+    fn drop(&mut self) {
+        // Never run destructors on buffers that may still be referenced by a
+        // provider upload whose terminal disposition was not proven. Normal
+        // drain paths take both options out after verified release; only a
+        // fail-closed bridge teardown reaches Drop with live handles.
+        if let Some(staging) = self.staging_buffer.take() {
+            std::mem::forget(staging);
+        }
+        if let Some(owner) = self.target_owner.take() {
+            std::mem::forget(owner);
+        }
+    }
+}
+
+#[derive(Debug, Default)]
 struct CudaDynamicExpertShared {
     stats: CudaDynamicExpertStats,
     windows: VecDeque<CudaDynamicExpertWindowReport>,
@@ -499,6 +760,11 @@ struct CudaDynamicExpertShared {
     adaptive_prev_failed_jobs: u64,
     adaptive_prev_publication_failures: u64,
     adaptive_prev_reaped_completed_jobs: u64,
+    callback_active: bool,
+    next_callback_upload_id: u64,
+    callback_upload_reports: VecDeque<CudaDynamicExpertCallbackUploadReport>,
+    pending_callback_uploads: Vec<PendingCallbackUpload>,
+    owner_thread: Option<ThreadId>,
 }
 
 fn lock_shared(
@@ -507,6 +773,451 @@ fn lock_shared(
     shared
         .lock()
         .map_err(|_| "CUDA dynamic expert state lock poisoned".to_string())
+}
+
+fn refresh_callback_upload_stats(state: &mut CudaDynamicExpertShared) {
+    let pending = state.pending_callback_uploads.len() as u32;
+    let failed_retained = state
+        .pending_callback_uploads
+        .iter()
+        .filter(|entry| entry.failed_retained)
+        .count() as u32;
+    let abandoned_retained = pending.saturating_sub(failed_retained);
+    let process_restart_required =
+        forge_core::process_safety_observation().restart_required || failed_retained > 0;
+    state.stats.callback_active = state.callback_active;
+    state.stats.callback_upload_pending_uploads = pending;
+    state.stats.callback_upload_abandoned_retained_jobs = abandoned_retained;
+    state
+        .stats
+        .callback_upload_owner_thread_retirement_pending_jobs = pending;
+    state.stats.callback_upload_failed_retained_jobs = failed_retained;
+    state.stats.callback_upload_process_restart_required = process_restart_required;
+    state.stats.callback_upload_shutdown_blocked =
+        pending > 0 || failed_retained > 0 || process_restart_required;
+}
+
+fn evict_callback_upload_reports(state: &mut CudaDynamicExpertShared) {
+    while state.callback_upload_reports.len() >= MAX_CALLBACK_UPLOAD_REPORTS {
+        let Some(index) = state
+            .callback_upload_reports
+            .iter()
+            .position(|report| report.fully_released_terminal)
+        else {
+            break;
+        };
+        state.callback_upload_reports.remove(index);
+    }
+}
+
+fn begin_callback_upload_report(
+    shared: &Arc<Mutex<CudaDynamicExpertShared>>,
+    window_id: u64,
+    layer: u32,
+    tensor_name: &str,
+    expert: u32,
+    byte_size: u64,
+) -> Result<u64, String> {
+    let mut state = lock_shared(shared)?;
+    evict_callback_upload_reports(&mut state);
+    let upload_id = state.next_callback_upload_id.max(1);
+    state.next_callback_upload_id = upload_id.saturating_add(1);
+    let report = CudaDynamicExpertCallbackUploadReport {
+        schema_version: CUDA_DYNAMIC_EXPERT_SCHEMA_VERSION,
+        upload_id,
+        window_id,
+        layer,
+        tensor_name: tensor_name.to_string(),
+        expert,
+        byte_size,
+        stage: CudaDynamicExpertCallbackUploadStage::CallbackActive,
+        callback_active: state.callback_active,
+        submission_not_started: true,
+        upload_submitted: false,
+        cancellation_requested: false,
+        non_interruptible_pending: false,
+        callback_returned_pending: false,
+        abandoned: false,
+        abandoned_retained: false,
+        owner_thread_retirement_pending: false,
+        completion_observed: false,
+        shutdown_blocked: false,
+        failed_retained_restart_required: false,
+        fully_released_terminal: false,
+        cancellation_outcome: None,
+        provider_runtime_epoch: None,
+        provider_job_id: None,
+        provider_job_generation: None,
+        terminal_error: None,
+    };
+    state.callback_upload_reports.push_back(report);
+    state.stats.callback_upload_submission_not_started_total = state
+        .stats
+        .callback_upload_submission_not_started_total
+        .saturating_add(1);
+    refresh_callback_upload_stats(&mut state);
+    Ok(upload_id)
+}
+
+fn update_callback_upload_report(
+    shared: &Arc<Mutex<CudaDynamicExpertShared>>,
+    upload_id: u64,
+    update: impl FnOnce(&mut CudaDynamicExpertCallbackUploadReport, &mut CudaDynamicExpertStats),
+) -> Result<(), String> {
+    let mut state = lock_shared(shared)?;
+    if let Some(index) = state
+        .callback_upload_reports
+        .iter()
+        .position(|report| report.upload_id == upload_id)
+    {
+        let CudaDynamicExpertShared {
+            callback_upload_reports,
+            stats,
+            ..
+        } = &mut *state;
+        let report = &mut callback_upload_reports[index];
+        update(report, stats);
+    }
+    refresh_callback_upload_stats(&mut state);
+    Ok(())
+}
+
+fn mark_callback_upload_terminal(
+    shared: &Arc<Mutex<CudaDynamicExpertShared>>,
+    upload_id: u64,
+    error: Option<String>,
+    outcome: Option<CudaCancellationOutcome>,
+) -> Result<(), String> {
+    update_callback_upload_report(shared, upload_id, |report, stats| {
+        if !report.fully_released_terminal {
+            report.fully_released_terminal = true;
+            stats.callback_upload_fully_released_terminal_jobs = stats
+                .callback_upload_fully_released_terminal_jobs
+                .saturating_add(1);
+        }
+        report.stage = CudaDynamicExpertCallbackUploadStage::FullyReleasedTerminal;
+        report.callback_active = false;
+        report.submission_not_started = false;
+        report.abandoned_retained = false;
+        report.callback_returned_pending = false;
+        report.owner_thread_retirement_pending = false;
+        report.non_interruptible_pending = false;
+        report.shutdown_blocked = false;
+        report.failed_retained_restart_required = false;
+        if let Some(outcome) = outcome {
+            report.cancellation_outcome = Some(outcome);
+        }
+        if let Some(error) = error {
+            report.terminal_error = Some(error);
+        }
+    })
+}
+
+fn mark_callback_upload_failed_retained(
+    shared: &Arc<Mutex<CudaDynamicExpertShared>>,
+    upload_id: u64,
+    error: Option<String>,
+) -> Result<(), String> {
+    update_callback_upload_report(shared, upload_id, |report, _stats| {
+        report.failed_retained_restart_required = true;
+        report.stage = CudaDynamicExpertCallbackUploadStage::FailedRetainedRestartRequired;
+        report.shutdown_blocked = true;
+        report.owner_thread_retirement_pending = true;
+        report.fully_released_terminal = false;
+        if let Some(error) = error {
+            report.terminal_error = Some(error);
+        }
+    })
+}
+
+fn finish_callback_activity(shared: &Arc<Mutex<CudaDynamicExpertShared>>) {
+    let Ok(mut state) = shared.lock() else {
+        return;
+    };
+    state.callback_active = false;
+    state.stats.callback_active = false;
+    {
+        let CudaDynamicExpertShared {
+            callback_upload_reports,
+            stats,
+            ..
+        } = &mut *state;
+        for report in callback_upload_reports.iter_mut() {
+            if !report.callback_active {
+                continue;
+            }
+            report.callback_active = false;
+            if !report.fully_released_terminal
+                && (report.abandoned_retained || report.failed_retained_restart_required)
+            {
+                if !report.callback_returned_pending {
+                    report.callback_returned_pending = true;
+                    stats.callback_upload_returned_pending_total = stats
+                        .callback_upload_returned_pending_total
+                        .saturating_add(1);
+                }
+                report.owner_thread_retirement_pending = true;
+                report.shutdown_blocked = true;
+                if !report.failed_retained_restart_required {
+                    report.stage =
+                        CudaDynamicExpertCallbackUploadStage::CallbackReturnedWhilePending;
+                }
+            }
+        }
+    }
+    refresh_callback_upload_stats(&mut state);
+}
+
+struct CallbackActiveGuard {
+    shared: Arc<Mutex<CudaDynamicExpertShared>>,
+}
+
+impl CallbackActiveGuard {
+    fn enter(shared: &Arc<Mutex<CudaDynamicExpertShared>>) -> Self {
+        if let Ok(mut state) = shared.lock() {
+            state.callback_active = true;
+            state.stats.callback_active = true;
+            refresh_callback_upload_stats(&mut state);
+        }
+        Self {
+            shared: Arc::clone(shared),
+        }
+    }
+}
+
+impl Drop for CallbackActiveGuard {
+    fn drop(&mut self) {
+        finish_callback_activity(&self.shared);
+    }
+}
+
+fn validate_completed_callback_upload_snapshot(
+    entry: &PendingCallbackUpload,
+    snapshot: &forge_core::GpuExpertTransferSnapshot,
+) -> Result<(), String> {
+    if snapshot.state != GpuExpertTransferState::Completed
+        || snapshot.contract_version != forge_core::GPU_EXPERT_TRANSFER_CONTRACT_VERSION
+        || snapshot.device != entry.device
+        || snapshot.byte_length != entry.byte_length
+        || snapshot.destination_offset != entry.offset
+        || snapshot.completed_bytes != entry.byte_length
+        || snapshot.failed_bytes != 0
+        || snapshot.unknown_bytes != 0
+        || snapshot.inflight_bytes != 0
+        || snapshot.source_retained
+        || snapshot.destination_retained
+        || !snapshot.retentions_released
+    {
+        return Err(format!(
+            "provider callback upload {} completion invariants failed: state={:?} device={:?} bytes={}/{} completed={} failed={} unknown={} inflight={} source_retained={} destination_retained={} retentions_released={}",
+            entry.upload_id,
+            snapshot.state,
+            snapshot.device,
+            snapshot.byte_length,
+            entry.byte_length,
+            snapshot.completed_bytes,
+            snapshot.failed_bytes,
+            snapshot.unknown_bytes,
+            snapshot.inflight_bytes,
+            snapshot.source_retained,
+            snapshot.destination_retained,
+            snapshot.retentions_released
+        ));
+    }
+    Ok(())
+}
+
+fn drain_pending_callback_uploads(
+    shared: &Arc<Mutex<CudaDynamicExpertShared>>,
+    runtime: &GpuRuntime,
+    host_budget: &SharedMemoryBudget,
+    device_budget: &DeviceMemoryBudget,
+) -> Result<CudaDynamicExpertCallbackUploadDrainReport, String> {
+    let pending_before;
+    {
+        let mut state = lock_shared(shared)?;
+        let current = thread::current().id();
+        match state.owner_thread {
+            Some(owner) if owner != current => {
+                return Err(
+                    "CUDA dynamic expert callback upload drain must run on the bridge owner thread"
+                        .to_string(),
+                )
+            }
+            None => state.owner_thread = Some(current),
+            _ => {}
+        }
+        pending_before = state.pending_callback_uploads.len() as u32;
+        refresh_callback_upload_stats(&mut state);
+    }
+    let pending = {
+        let mut state = lock_shared(shared)?;
+        std::mem::take(&mut state.pending_callback_uploads)
+    };
+    let mut keep = Vec::new();
+    let mut errors = Vec::new();
+    let mut released_now = 0u32;
+    for mut entry in pending {
+        if entry.failed_retained {
+            keep.push(entry);
+            continue;
+        }
+        let Some(identity) = entry.provider_identity else {
+            entry.failed_retained = true;
+            mark_callback_upload_failed_retained(
+                shared,
+                entry.upload_id,
+                entry.error.clone().or_else(|| {
+                    Some(
+                        "provider callback upload has no provider identity after fatal submission failure"
+                            .to_string(),
+                    )
+                }),
+            )?;
+            errors.push(format!(
+                "callback upload {} failed closed without provider identity",
+                entry.upload_id
+            ));
+            keep.push(entry);
+            continue;
+        };
+        let record = match runtime.expert_transfer_record(identity) {
+            Ok(record) => record,
+            Err(error) => {
+                errors.push(format!(
+                    "observe provider callback upload {} record: {error}",
+                    entry.upload_id
+                ));
+                keep.push(entry);
+                continue;
+            }
+        };
+        let Some(snapshot) = record else {
+            keep.push(entry);
+            continue;
+        };
+        match snapshot.state {
+            GpuExpertTransferState::Pending => {
+                keep.push(entry);
+            }
+            GpuExpertTransferState::FailedRetained => {
+                let message = snapshot
+                    .failure
+                    .as_ref()
+                    .map(|failure| failure.message.clone())
+                    .unwrap_or_else(|| "provider callback upload failed-retained".to_string());
+                entry.failed_retained = true;
+                if !entry.failed_counted {
+                    let mut state = lock_shared(shared)?;
+                    state.stats.provider_async_failed_jobs =
+                        state.stats.provider_async_failed_jobs.saturating_add(1);
+                    state.stats.provider_async_publication_failures = state
+                        .stats
+                        .provider_async_publication_failures
+                        .saturating_add(1);
+                    refresh_callback_upload_stats(&mut state);
+                    entry.failed_counted = true;
+                }
+                let _ = update_callback_upload_report(shared, entry.upload_id, |report, _| {
+                    report.completion_observed = true;
+                    report.abandoned_retained = report.abandoned;
+                });
+                mark_callback_upload_failed_retained(
+                    shared,
+                    entry.upload_id,
+                    Some(message.clone()),
+                )?;
+                errors.push(message);
+                keep.push(entry);
+            }
+            GpuExpertTransferState::Completed => {
+                if let Err(error) = validate_completed_callback_upload_snapshot(&entry, &snapshot) {
+                    entry.failed_retained = true;
+                    if !entry.failed_counted {
+                        let mut state = lock_shared(shared)?;
+                        state.stats.provider_async_failed_jobs =
+                            state.stats.provider_async_failed_jobs.saturating_add(1);
+                        state.stats.provider_async_publication_failures = state
+                            .stats
+                            .provider_async_publication_failures
+                            .saturating_add(1);
+                        refresh_callback_upload_stats(&mut state);
+                        entry.failed_counted = true;
+                    }
+                    mark_callback_upload_failed_retained(
+                        shared,
+                        entry.upload_id,
+                        Some(error.clone()),
+                    )?;
+                    errors.push(error);
+                    keep.push(entry);
+                    continue;
+                }
+                if !entry.completion_counted {
+                    let mut state = lock_shared(shared)?;
+                    state.stats.provider_async_completed_jobs =
+                        state.stats.provider_async_completed_jobs.saturating_add(1);
+                    state.stats.provider_async_completed_bytes = state
+                        .stats
+                        .provider_async_completed_bytes
+                        .saturating_add(entry.byte_length);
+                    state.stats.callback_upload_completion_observed_jobs = state
+                        .stats
+                        .callback_upload_completion_observed_jobs
+                        .saturating_add(1);
+                    refresh_callback_upload_stats(&mut state);
+                    entry.completion_counted = true;
+                }
+                update_callback_upload_report(shared, entry.upload_id, |report, _| {
+                    report.completion_observed = true;
+                    report.stage = CudaDynamicExpertCallbackUploadStage::CompletionObserved;
+                })?;
+                if let Err(error) = release_callback_upload_resources(
+                    shared,
+                    host_budget,
+                    device_budget,
+                    entry.upload_id,
+                    entry.byte_length,
+                    &entry.staging_name,
+                    entry.reservation_id,
+                    &mut entry.staging_buffer,
+                    &mut entry.target_owner,
+                    &mut entry.host_staging_outstanding,
+                    &mut entry.device_reservation_outstanding,
+                ) {
+                    errors.push(error);
+                    keep.push(entry);
+                    continue;
+                }
+                if entry.abandoned {
+                    let mut state = lock_shared(shared)?;
+                    state
+                        .stats
+                        .callback_upload_abandoned_completed_released_total = state
+                        .stats
+                        .callback_upload_abandoned_completed_released_total
+                        .saturating_add(1);
+                    refresh_callback_upload_stats(&mut state);
+                }
+                mark_callback_upload_terminal(shared, entry.upload_id, None, None)?;
+                released_now = released_now.saturating_add(1);
+            }
+        }
+    }
+    let mut state = lock_shared(shared)?;
+    state.pending_callback_uploads = keep;
+    refresh_callback_upload_stats(&mut state);
+    let pending_after = state.pending_callback_uploads.len() as u32;
+    Ok(CudaDynamicExpertCallbackUploadDrainReport {
+        schema_version: CUDA_DYNAMIC_EXPERT_SCHEMA_VERSION,
+        pending_before,
+        pending_after,
+        released_now,
+        failed_retained: state.stats.callback_upload_failed_retained_jobs,
+        errors,
+        shutdown_blocked: state.stats.callback_upload_shutdown_blocked,
+        process_restart_required: state.stats.callback_upload_process_restart_required,
+    })
 }
 
 fn record_demand_failure(shared: &Arc<Mutex<CudaDynamicExpertShared>>, message: String) {
@@ -667,6 +1378,7 @@ struct ActiveCudaResource {
     host_staging_bytes: u64,
     transfer_path: String,
     provider_job_id: Option<u64>,
+    callback_upload_id: Option<u64>,
 }
 
 struct PendingCudaRelease {
@@ -676,6 +1388,7 @@ struct PendingCudaRelease {
     committed: bool,
     owner: GpuBuffer,
     completion: NativeStreamingReleaseCompletion,
+    callback_upload_id: Option<u64>,
 }
 
 struct ActiveCudaWindow {
@@ -711,6 +1424,9 @@ struct CudaDynamicExpertHandler {
     gpu_layers: Option<Arc<BTreeSet<u32>>>,
     provider_transfer_policy: Option<ProviderExpertTransferPolicy>,
     adaptive_residency_policy: Option<AdaptiveResidencyPolicy>,
+    runtime: Arc<GpuRuntime>,
+    device: forge_core::GpuDeviceId,
+    provider_upload_cancellation: CudaDynamicExpertUploadCancellation,
     active: HashMap<u64, ActiveCudaWindow>,
     skipped_cpu_windows: HashMap<u64, u32>,
     binding_generation: u64,
@@ -831,6 +1547,9 @@ impl CudaDynamicExpertHandler {
                 state.stats.resources_released_total =
                     state.stats.resources_released_total.saturating_add(1);
             }
+            if let Some(upload_id) = resource.callback_upload_id {
+                mark_callback_upload_terminal(&self.shared, upload_id, None, None)?;
+            }
             return Ok(());
         }
         if resource.bound {
@@ -884,7 +1603,16 @@ impl CudaDynamicExpertHandler {
                 committed: resource.committed,
                 owner,
                 completion,
+                callback_upload_id: resource.callback_upload_id,
             });
+            if let Some(upload_id) = resource.callback_upload_id {
+                let _ = update_callback_upload_report(&self.shared, upload_id, |report, _| {
+                    report.owner_thread_retirement_pending = true;
+                    report.stage =
+                        CudaDynamicExpertCallbackUploadStage::OwnerThreadRetirementPending;
+                    report.shutdown_blocked = true;
+                });
+            }
             resource.released = true;
             if let Ok(mut state) = lock_shared(&self.shared) {
                 state.stats.releases_deferred = state.stats.releases_deferred.saturating_add(1);
@@ -938,11 +1666,7 @@ impl CudaDynamicExpertHandler {
                     )
                 })
                 .collect();
-            match execution.unbind_expert_group(
-                &tensor_name,
-                &refs,
-                self.binding_generation,
-            ) {
+            match execution.unbind_expert_group(&tensor_name, &refs, self.binding_generation) {
                 Ok(outcome) => {
                     self.binding_generation = outcome.binding_generation;
                     for index in &indices {
@@ -1043,6 +1767,9 @@ fn finalize_pending_release(
             entry.slice_bytes,
         )?;
     }
+    if let Some(upload_id) = entry.callback_upload_id {
+        mark_callback_upload_terminal(shared, upload_id, None, None)?;
+    }
     Ok(())
 }
 
@@ -1124,6 +1851,9 @@ fn finalize_destroyed_resource(
             resource.reservation_id,
             resource.slice_bytes,
         )?;
+    }
+    if let Some(upload_id) = resource.callback_upload_id {
+        mark_callback_upload_terminal(shared, upload_id, None, None)?;
     }
     Ok(())
 }
@@ -1502,6 +2232,17 @@ impl CudaDynamicExpertHandler {
                     } else {
                         &segment.data
                     };
+                    let upload_id = begin_callback_upload_report(
+                        &self.shared,
+                        token.window_id,
+                        meta.layer,
+                        &meta.name,
+                        expert_id.expert,
+                        slice_bytes,
+                    )?;
+                    update_callback_upload_report(&self.shared, upload_id, |report, _| {
+                        report.stage = CudaDynamicExpertCallbackUploadStage::SubmissionNotStarted;
+                    })?;
                     let upload_result = execution.upload_host_bytes(&owner, 0, upload_bytes);
                     let staging_release_result =
                         release_host_staging(&self.shared, &self.host_budget, &staging_name);
@@ -1520,10 +2261,17 @@ impl CudaDynamicExpertHandler {
                                 state.stats.upload_validation_failures =
                                     state.stats.upload_validation_failures.saturating_add(1);
                             }
-                            return Err(format!(
+                            let message = format!(
                                 "callback upload host bytes for {} expert {}: {error}",
                                 segment.tensor_name, expert_id.expert
-                            ));
+                            );
+                            mark_callback_upload_terminal(
+                                &self.shared,
+                                upload_id,
+                                Some(message.clone()),
+                                None,
+                            )?;
+                            return Err(message);
                         }
                     };
                     if let Err(error) = staging_release_result {
@@ -1534,6 +2282,12 @@ impl CudaDynamicExpertHandler {
                             reservation_id,
                             slice_bytes,
                         );
+                        mark_callback_upload_terminal(
+                            &self.shared,
+                            upload_id,
+                            Some(error.clone()),
+                            None,
+                        )?;
                         return Err(error);
                     }
                     if upload.contract_version != CUDA_EXPERT_DEMAND_STREAMING_CONTRACT_VERSION
@@ -1553,11 +2307,29 @@ impl CudaDynamicExpertHandler {
                             state.stats.upload_validation_failures =
                                 state.stats.upload_validation_failures.saturating_add(1);
                         }
-                        return Err(format!(
+                        let message = format!(
                             "callback upload report mismatch for {} expert {}: {:?}",
                             segment.tensor_name, expert_id.expert, upload
-                        ));
+                        );
+                        mark_callback_upload_terminal(
+                            &self.shared,
+                            upload_id,
+                            Some(message.clone()),
+                            None,
+                        )?;
+                        return Err(message);
                     }
+                    update_callback_upload_report(&self.shared, upload_id, |report, stats| {
+                        report.submission_not_started = false;
+                        report.upload_submitted = true;
+                        report.completion_observed = true;
+                        report.stage = CudaDynamicExpertCallbackUploadStage::CompletionObserved;
+                        stats.callback_upload_submitted_total =
+                            stats.callback_upload_submitted_total.saturating_add(1);
+                        stats.callback_upload_completion_observed_jobs = stats
+                            .callback_upload_completion_observed_jobs
+                            .saturating_add(1);
+                    })?;
                     upload_reports.push(upload);
                     let view = match owner.device_view(0, slice_bytes, GpuMemoryAccess::ReadOnly) {
                         Ok(view) => view,
@@ -1569,10 +2341,17 @@ impl CudaDynamicExpertHandler {
                                 reservation_id,
                                 slice_bytes,
                             );
-                            return Err(format!(
+                            let message = format!(
                                 "callback device view for {} expert {}: {error}",
                                 segment.tensor_name, expert_id.expert
-                            ));
+                            );
+                            mark_callback_upload_terminal(
+                                &self.shared,
+                                upload_id,
+                                Some(message.clone()),
+                                None,
+                            )?;
+                            return Err(message);
                         }
                     };
                     let descriptor = GpuExpertBufferDescriptor::new(
@@ -1595,10 +2374,17 @@ impl CudaDynamicExpertHandler {
                                 reservation_id,
                                 slice_bytes,
                             );
-                            return Err(format!(
+                            let message = format!(
                                 "callback register external CUDA expert {} expert {}: {error}",
                                 segment.tensor_name, expert_id.expert
-                            ));
+                            );
+                            mark_callback_upload_terminal(
+                                &self.shared,
+                                upload_id,
+                                Some(message.clone()),
+                                None,
+                            )?;
+                            return Err(message);
                         }
                     };
                     let pending = ActiveCudaResource {
@@ -1619,6 +2405,7 @@ impl CudaDynamicExpertHandler {
                         host_staging_bytes: upload.host_staging_bytes,
                         transfer_path: "synchronous_forge_demand_upload".to_string(),
                         provider_job_id: None,
+                        callback_upload_id: Some(upload_id),
                     };
                     let observation_error = if observation.kind
                         != forge_core::StreamingResourceKind::Expert
@@ -1788,89 +2575,610 @@ struct ProviderWindowTotals {
 }
 
 #[allow(clippy::too_many_arguments)]
-impl CudaDynamicExpertHandler {
-    fn complete_provider_upload(
-        &self,
-        execution: &mut GpuExpertDemandExecution<'_>,
-        resource: &mut ActiveCudaResource,
-        upload: GpuExpertPendingUpload,
-        staging_name: Option<String>,
-        staging_outstanding: &mut u64,
-    ) -> Result<(), String> {
-        let slice_bytes = resource.slice_bytes;
-        let wait_result = upload.wait();
-        if let Some(staging_name) = staging_name {
-            let released = release_host_staging(&self.shared, &self.host_budget, &staging_name);
-            if let Ok(bytes) = released {
-                *staging_outstanding = staging_outstanding.saturating_sub(bytes);
-            } else if let Err(error) = released {
-                if wait_result.is_ok() {
-                    return Err(error);
-                }
-            }
-            if let Ok(mut state) = lock_shared(&self.shared) {
-                state.stats.provider_async_staging_bytes_outstanding = *staging_outstanding;
-            }
-        }
-        let report: GpuExpertDemandTransferReport = match wait_result {
-            Ok(report) => report,
-            Err(error) => {
-                if let Ok(mut state) = lock_shared(&self.shared) {
-                    state.stats.provider_async_failed_jobs =
-                        state.stats.provider_async_failed_jobs.saturating_add(1);
-                    state.stats.provider_async_publication_failures = state
-                        .stats
-                        .provider_async_publication_failures
-                        .saturating_add(1);
-                    state.stats.last_error = Some(format!(
-                        "provider async H2D upload failed for {} expert {} layer {}: {error}",
-                        resource.tensor_name, resource.expert, resource.layer
-                    ));
-                }
-                return Err(format!(
-                    "provider async H2D upload failed for {} expert {} layer {}: {error}",
-                    resource.tensor_name, resource.expert, resource.layer
-                ));
-            }
-        };
-        if report.contract_version != forge_core::GPU_EXPERT_TRANSFER_CONTRACT_VERSION
-            || report.device != execution.device()
-            || report.offset != 0
-            || report.byte_length != slice_bytes
-            || report.host_staging_bytes != slice_bytes
-            || report.job_id.job_id == 0
-            || report.source_retained
-            || report.destination_retained
-            || !report.retentions_released
-        {
-            if let Ok(mut state) = lock_shared(&self.shared) {
-                state.stats.provider_async_failed_jobs =
-                    state.stats.provider_async_failed_jobs.saturating_add(1);
-                state.stats.provider_async_publication_failures = state
-                    .stats
-                    .provider_async_publication_failures
-                    .saturating_add(1);
-                state.stats.last_error = Some(format!(
-                    "provider async H2D upload report mismatch for {} expert {} layer {}",
-                    resource.tensor_name, resource.expert, resource.layer
-                ));
-            }
+fn release_callback_upload_resources(
+    shared: &Arc<Mutex<CudaDynamicExpertShared>>,
+    host_budget: &SharedMemoryBudget,
+    device_budget: &DeviceMemoryBudget,
+    upload_id: u64,
+    byte_length: u64,
+    staging_name: &str,
+    reservation_id: u64,
+    staging_buffer: &mut Option<GpuBuffer>,
+    target_owner: &mut Option<GpuBuffer>,
+    host_staging_outstanding: &mut bool,
+    device_reservation_outstanding: &mut bool,
+) -> Result<(), String> {
+    if let Some(mut staging) = staging_buffer.take() {
+        if let Err(error) = staging.release() {
+            *staging_buffer = Some(staging);
             return Err(format!(
-                "provider async H2D upload report mismatch for {} expert {} layer {}",
-                resource.tensor_name, resource.expert, resource.layer
+                "release callback upload {upload_id} staging buffer: {error}"
             ));
         }
-        resource.upload_stream_wait_ns = report.wait_ns;
-        resource.host_staging_bytes = report.host_staging_bytes;
-        resource.provider_job_id = Some(report.job_id.job_id);
-        if let Ok(mut state) = lock_shared(&self.shared) {
-            let stats = &mut state.stats;
-            stats.provider_async_completed_jobs =
-                stats.provider_async_completed_jobs.saturating_add(1);
-            stats.provider_async_completed_bytes = stats
-                .provider_async_completed_bytes
-                .saturating_add(report.byte_length);
+    }
+    if *host_staging_outstanding {
+        let released = release_host_staging(shared, host_budget, staging_name)?;
+        *host_staging_outstanding = false;
+        let mut state = lock_shared(shared)?;
+        state.stats.provider_async_staging_bytes_outstanding = state
+            .stats
+            .provider_async_staging_bytes_outstanding
+            .saturating_sub(released);
+        refresh_callback_upload_stats(&mut state);
+    }
+    if let Some(mut owner) = target_owner.take() {
+        let release_result = match owner.info() {
+            Ok(info) if info.view_count == 0 => owner.release().map_err(|error| {
+                format!("release callback upload {upload_id} destination owner: {error}")
+            }),
+            Ok(info) => Err(format!(
+                "callback upload {upload_id} destination owner still has {} view(s)",
+                info.view_count
+            )),
+            Err(error) => Err(format!(
+                "observe callback upload {upload_id} destination owner: {error}"
+            )),
+        };
+        if let Err(error) = release_result {
+            *target_owner = Some(owner);
+            return Err(error);
         }
+    }
+    if *device_reservation_outstanding {
+        match cancel_device_reservation(shared, device_budget, reservation_id, byte_length) {
+            Ok(()) => *device_reservation_outstanding = false,
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
+}
+
+struct PreparedSegment {
+    meta: RoutedTensorMeta,
+    expert: u32,
+    data: Vec<u8>,
+}
+
+struct RawPendingProviderUpload {
+    upload_id: u64,
+    identity: GpuExpertTransferJobId,
+    job: Option<GpuExpertTransferJob>,
+    staging: Option<GpuBuffer>,
+    staging_name: String,
+    device: forge_core::GpuDeviceId,
+    offset: u64,
+    byte_length: u64,
+}
+
+impl RawPendingProviderUpload {
+    fn query(&mut self) -> Result<GpuExpertTransferState, forge_core::GpuError> {
+        self.job
+            .as_mut()
+            .ok_or_else(|| {
+                forge_core::GpuError::InvalidState(
+                    "pending callback provider upload has no live job".to_string(),
+                )
+            })?
+            .query()
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+impl CudaDynamicExpertHandler {
+    fn retain_failed_provider_upload(
+        &mut self,
+        resource: &mut ActiveCudaResource,
+        upload: &mut RawPendingProviderUpload,
+        staging_outstanding: &mut u64,
+        message: String,
+    ) -> Result<(), String> {
+        let _ = upload.job.take();
+        let identity = upload.identity;
+        let upload_id = upload.upload_id;
+        let entry = PendingCallbackUpload {
+            upload_id,
+            provider_identity: Some(identity),
+            device: upload.device,
+            offset: upload.offset,
+            byte_length: upload.byte_length,
+            staging_buffer: upload.staging.take(),
+            target_owner: resource.owner.take(),
+            staging_name: upload.staging_name.clone(),
+            reservation_id: resource.reservation_id,
+            device_reservation_outstanding: true,
+            host_staging_outstanding: true,
+            failed_retained: true,
+            failed_counted: true,
+            completion_counted: false,
+            abandoned: false,
+            error: Some(message.clone()),
+        };
+        {
+            let mut state = lock_shared(&self.shared)?;
+            state.pending_callback_uploads.push(entry);
+            state.stats.provider_async_failed_jobs =
+                state.stats.provider_async_failed_jobs.saturating_add(1);
+            state.stats.provider_async_publication_failures = state
+                .stats
+                .provider_async_publication_failures
+                .saturating_add(1);
+            refresh_callback_upload_stats(&mut state);
+        }
+        *staging_outstanding = staging_outstanding.saturating_sub(resource.slice_bytes);
+        resource.released = true;
+        mark_callback_upload_failed_retained(&self.shared, upload_id, Some(message.clone()))?;
+        Err(message)
+    }
+
+    fn retain_failed_submission_upload(
+        &mut self,
+        resource_id: u64,
+        upload_id: u64,
+        item: &PreparedSegment,
+        staging: GpuBuffer,
+        owner: GpuBuffer,
+        staging_name: String,
+        reservation_id: u64,
+        message: String,
+    ) -> Result<(), String> {
+        let _ = resource_id;
+        let entry = PendingCallbackUpload {
+            upload_id,
+            provider_identity: None,
+            device: self.device,
+            offset: 0,
+            byte_length: item.meta.slice_bytes,
+            staging_buffer: Some(staging),
+            target_owner: Some(owner),
+            staging_name,
+            reservation_id,
+            device_reservation_outstanding: true,
+            host_staging_outstanding: true,
+            failed_retained: true,
+            failed_counted: true,
+            completion_counted: false,
+            abandoned: false,
+            error: Some(message.clone()),
+        };
+        {
+            let mut state = lock_shared(&self.shared)?;
+            state.pending_callback_uploads.push(entry);
+            state.stats.provider_async_failed_jobs =
+                state.stats.provider_async_failed_jobs.saturating_add(1);
+            state.stats.provider_async_publication_failures = state
+                .stats
+                .provider_async_publication_failures
+                .saturating_add(1);
+            refresh_callback_upload_stats(&mut state);
+        }
+        mark_callback_upload_failed_retained(&self.shared, upload_id, Some(message.clone()))?;
+        Err(message)
+    }
+
+    fn abandon_pending_provider_upload(
+        &mut self,
+        resource: &mut ActiveCudaResource,
+        mut upload: RawPendingProviderUpload,
+        staging_outstanding: &mut u64,
+        cancellation_outcome: Option<CudaCancellationOutcome>,
+        message: String,
+    ) -> Result<(), String> {
+        let upload_id = upload.upload_id;
+        let identity = upload.identity;
+        let Some(job) = upload.job.take() else {
+            return self.retain_failed_provider_upload(
+                resource,
+                &mut upload,
+                staging_outstanding,
+                message,
+            );
+        };
+        let outcome = match job.abandon() {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                let failed = format!(
+                    "abandon pending provider callback upload {upload_id} failed: {error}; {message}"
+                );
+                return self.retain_failed_provider_upload(
+                    resource,
+                    &mut upload,
+                    staging_outstanding,
+                    failed,
+                );
+            }
+        };
+        match outcome {
+            GpuCancellationOutcome::AbandonedPendingCompletion => {
+                let entry = PendingCallbackUpload {
+                    upload_id,
+                    provider_identity: Some(identity),
+                    device: upload.device,
+                    offset: upload.offset,
+                    byte_length: upload.byte_length,
+                    staging_buffer: upload.staging.take(),
+                    target_owner: resource.owner.take(),
+                    staging_name: upload.staging_name.clone(),
+                    reservation_id: resource.reservation_id,
+                    device_reservation_outstanding: true,
+                    host_staging_outstanding: true,
+                    failed_retained: false,
+                    failed_counted: false,
+                    completion_counted: false,
+                    abandoned: true,
+                    error: None,
+                };
+                {
+                    let mut state = lock_shared(&self.shared)?;
+                    state.pending_callback_uploads.push(entry);
+                    refresh_callback_upload_stats(&mut state);
+                }
+                *staging_outstanding = staging_outstanding.saturating_sub(upload.byte_length);
+                resource.released = true;
+                update_callback_upload_report(&self.shared, upload_id, |report, stats| {
+                    report.abandoned = true;
+                    report.abandoned_retained = true;
+                    report.owner_thread_retirement_pending = true;
+                    report.shutdown_blocked = true;
+                    report.stage = CudaDynamicExpertCallbackUploadStage::AbandonedRetained;
+                    if let Some(outcome) = cancellation_outcome {
+                        report.cancellation_outcome = Some(outcome);
+                    }
+                    stats.callback_upload_abandoned_retained_jobs =
+                        stats.callback_upload_abandoned_retained_jobs.max(1);
+                })?;
+                Err(message)
+            }
+            GpuCancellationOutcome::CompletedBeforeCancellation => {
+                let mut staging = upload.staging.take();
+                let mut target_owner = resource.owner.take();
+                let mut host_staging_outstanding = true;
+                let mut device_reservation_outstanding = true;
+                let release = release_callback_upload_resources(
+                    &self.shared,
+                    &self.host_budget,
+                    &self.device_budget,
+                    upload_id,
+                    upload.byte_length,
+                    &upload.staging_name,
+                    resource.reservation_id,
+                    &mut staging,
+                    &mut target_owner,
+                    &mut host_staging_outstanding,
+                    &mut device_reservation_outstanding,
+                );
+                if let Err(error) = release {
+                    let entry = PendingCallbackUpload {
+                        upload_id,
+                        provider_identity: Some(identity),
+                        device: upload.device,
+                        offset: upload.offset,
+                        byte_length: upload.byte_length,
+                        staging_buffer: staging,
+                        target_owner,
+                        staging_name: upload.staging_name.clone(),
+                        reservation_id: resource.reservation_id,
+                        device_reservation_outstanding,
+                        host_staging_outstanding,
+                        failed_retained: false,
+                        failed_counted: false,
+                        completion_counted: false,
+                        abandoned: true,
+                        error: Some(error.clone()),
+                    };
+                    {
+                        let mut state = lock_shared(&self.shared)?;
+                        state.pending_callback_uploads.push(entry);
+                        refresh_callback_upload_stats(&mut state);
+                    }
+                    *staging_outstanding = staging_outstanding.saturating_sub(upload.byte_length);
+                    resource.released = true;
+                    update_callback_upload_report(&self.shared, upload_id, |report, _| {
+                        report.abandoned = true;
+                        report.abandoned_retained = true;
+                        report.owner_thread_retirement_pending = true;
+                        report.shutdown_blocked = true;
+                        report.terminal_error = Some(error.clone());
+                        report.stage =
+                            CudaDynamicExpertCallbackUploadStage::OwnerThreadRetirementPending;
+                    })?;
+                    return Err(format!("{message}; cleanup pending: {error}"));
+                }
+                *staging_outstanding = staging_outstanding.saturating_sub(upload.byte_length);
+                resource.released = true;
+                {
+                    let mut state = lock_shared(&self.shared)?;
+                    state.stats.provider_async_completed_jobs =
+                        state.stats.provider_async_completed_jobs.saturating_add(1);
+                    state.stats.provider_async_completed_bytes = state
+                        .stats
+                        .provider_async_completed_bytes
+                        .saturating_add(upload.byte_length);
+                    state.stats.callback_upload_completion_observed_jobs = state
+                        .stats
+                        .callback_upload_completion_observed_jobs
+                        .saturating_add(1);
+                    state
+                        .stats
+                        .callback_upload_completed_before_cancellation_total = state
+                        .stats
+                        .callback_upload_completed_before_cancellation_total
+                        .saturating_add(1);
+                    refresh_callback_upload_stats(&mut state);
+                }
+                let completion_outcome = Some(CudaCancellationOutcome::CompletedBeforeCancellation);
+                update_callback_upload_report(&self.shared, upload_id, |report, _| {
+                    report.completion_observed = true;
+                    report.cancellation_outcome = completion_outcome;
+                })?;
+                mark_callback_upload_terminal(
+                    &self.shared,
+                    upload_id,
+                    Some(message.clone()),
+                    completion_outcome,
+                )?;
+                Err(message)
+            }
+            GpuCancellationOutcome::FailedRetained => {
+                let failed = format!("{message}; provider callback upload failed-retained");
+                mark_callback_upload_failed_retained(
+                    &self.shared,
+                    upload_id,
+                    Some(failed.clone()),
+                )?;
+                self.retain_failed_provider_upload(
+                    resource,
+                    &mut upload,
+                    staging_outstanding,
+                    failed,
+                )
+            }
+            other => {
+                let failed = format!(
+                    "{message}; unexpected provider abandonment outcome {}",
+                    CudaCancellationOutcome::from(other).label()
+                );
+                self.retain_failed_provider_upload(
+                    resource,
+                    &mut upload,
+                    staging_outstanding,
+                    failed,
+                )
+            }
+        }
+    }
+
+    fn complete_provider_upload(
+        &mut self,
+        execution: &mut GpuExpertDemandExecution<'_>,
+        resource: &mut ActiveCudaResource,
+        mut upload: RawPendingProviderUpload,
+        staging_outstanding: &mut u64,
+    ) -> Result<(), String> {
+        let upload_id = upload.upload_id;
+        if execution.device() != upload.device || upload.device != self.device {
+            let message = format!(
+                "provider callback upload {upload_id} device changed: execution={:?} upload={:?} bridge={:?}",
+                execution.device(),
+                upload.device,
+                self.device
+            );
+            return self.retain_failed_provider_upload(
+                resource,
+                &mut upload,
+                staging_outstanding,
+                message,
+            );
+        }
+        let mut cancel_recorded = false;
+        loop {
+            if !cancel_recorded && self.provider_upload_cancellation.is_requested() {
+                let job = upload.job.as_mut().expect("pending upload job");
+                let raw_outcome = match job.request_cancel() {
+                    Ok(outcome) => outcome,
+                    Err(error) => {
+                        let message = format!(
+                            "provider callback upload {upload_id} cancellation poll failed: {error}"
+                        );
+                        return self.retain_failed_provider_upload(
+                            resource,
+                            &mut upload,
+                            staging_outstanding,
+                            message,
+                        );
+                    }
+                };
+                let mirror = CudaCancellationOutcome::from(raw_outcome);
+                if !cancel_recorded {
+                    cancel_recorded = true;
+                    update_callback_upload_report(&self.shared, upload_id, |report, stats| {
+                        report.cancellation_requested = true;
+                        report.cancellation_outcome = Some(mirror);
+                        report.stage = CudaDynamicExpertCallbackUploadStage::CancellationRequested;
+                        stats.callback_upload_cancellation_requested_total = stats
+                            .callback_upload_cancellation_requested_total
+                            .saturating_add(1);
+                    })?;
+                }
+                match raw_outcome {
+                    GpuCancellationOutcome::CancellationRequestedNotInterruptible => {
+                        update_callback_upload_report(&self.shared, upload_id, |report, stats| {
+                            report.non_interruptible_pending = true;
+                            report.stage =
+                                CudaDynamicExpertCallbackUploadStage::NonInterruptibleUploadPending;
+                            stats.callback_upload_non_interruptible_pending_total = stats
+                                .callback_upload_non_interruptible_pending_total
+                                .saturating_add(1);
+                        })?;
+                        return self.abandon_pending_provider_upload(
+                            resource,
+                            upload,
+                            staging_outstanding,
+                            Some(mirror),
+                            format!(
+                                "provider callback upload {upload_id} cancellation requested while pending; native copy is non-interruptible, abandoned callback waiting and retained staging/destination/budget for owner-thread drain"
+                            ),
+                        );
+                    }
+                    GpuCancellationOutcome::CompletedBeforeCancellation => {
+                        update_callback_upload_report(&self.shared, upload_id, |_, stats| {
+                            stats.callback_upload_completed_before_cancellation_total = stats
+                                .callback_upload_completed_before_cancellation_total
+                                .saturating_add(1);
+                        })?;
+                    }
+                    GpuCancellationOutcome::FailedRetained => {
+                        let message = format!(
+                            "provider callback upload {upload_id} failed-retained before cancellation could complete"
+                        );
+                        return self.retain_failed_provider_upload(
+                            resource,
+                            &mut upload,
+                            staging_outstanding,
+                            message,
+                        );
+                    }
+                    other => {
+                        let message = format!(
+                            "provider callback upload {upload_id} returned unexpected cancellation outcome {}",
+                            CudaCancellationOutcome::from(other).label()
+                        );
+                        return self.retain_failed_provider_upload(
+                            resource,
+                            &mut upload,
+                            staging_outstanding,
+                            message,
+                        );
+                    }
+                }
+            }
+            let job = upload.job.as_mut().expect("pending upload job");
+            match job.wait_timeout(Duration::from_millis(1)) {
+                Ok(GpuExpertTransferState::Completed) => break,
+                Ok(GpuExpertTransferState::Pending) => continue,
+                Ok(GpuExpertTransferState::FailedRetained) => {
+                    let message = format!(
+                        "provider callback upload {upload_id} wait returned failed-retained"
+                    );
+                    return self.retain_failed_provider_upload(
+                        resource,
+                        &mut upload,
+                        staging_outstanding,
+                        message,
+                    );
+                }
+                Err(forge_core::GpuError::NotReady(_)) => continue,
+                Err(error) => {
+                    let message =
+                        format!("provider callback upload {upload_id} wait failed: {error}");
+                    return self.retain_failed_provider_upload(
+                        resource,
+                        &mut upload,
+                        staging_outstanding,
+                        message,
+                    );
+                }
+            }
+        }
+        let snapshot = {
+            let job = upload.job.as_mut().expect("pending upload job");
+            if let Err(error) = job.wait() {
+                let message = format!(
+                    "provider callback upload {upload_id} completion proof failed: {error}"
+                );
+                return self.retain_failed_provider_upload(
+                    resource,
+                    &mut upload,
+                    staging_outstanding,
+                    message,
+                );
+            }
+            job.snapshot().clone()
+        };
+        if snapshot.state != GpuExpertTransferState::Completed
+            || snapshot.contract_version != forge_core::GPU_EXPERT_TRANSFER_CONTRACT_VERSION
+            || snapshot.job_id != upload.identity
+            || snapshot.device != upload.device
+            || snapshot.destination_offset != upload.offset
+            || snapshot.byte_length != upload.byte_length
+            || snapshot.completed_bytes != upload.byte_length
+            || snapshot.failed_bytes != 0
+            || snapshot.unknown_bytes != 0
+            || snapshot.inflight_bytes != 0
+            || snapshot.source_retained
+            || snapshot.destination_retained
+            || !snapshot.retentions_released
+        {
+            let message = format!(
+                "provider callback upload {upload_id} completion invariants failed: state={:?} bytes={}/{} completed={} failed={} unknown={} inflight={} source_retained={} destination_retained={} retentions_released={}",
+                snapshot.state,
+                snapshot.byte_length,
+                upload.byte_length,
+                snapshot.completed_bytes,
+                snapshot.failed_bytes,
+                snapshot.unknown_bytes,
+                snapshot.inflight_bytes,
+                snapshot.source_retained,
+                snapshot.destination_retained,
+                snapshot.retentions_released
+            );
+            return self.retain_failed_provider_upload(
+                resource,
+                &mut upload,
+                staging_outstanding,
+                message,
+            );
+        }
+        if let Some(mut staging) = upload.staging.take() {
+            if let Err(error) = staging.release() {
+                upload.staging = Some(staging);
+                let message =
+                    format!("release callback upload {upload_id} staging buffer: {error}");
+                return self.retain_failed_provider_upload(
+                    resource,
+                    &mut upload,
+                    staging_outstanding,
+                    message,
+                );
+            }
+        }
+        if let Err(error) =
+            release_host_staging(&self.shared, &self.host_budget, &upload.staging_name)
+        {
+            return self.retain_failed_provider_upload(
+                resource,
+                &mut upload,
+                staging_outstanding,
+                error,
+            );
+        }
+        *staging_outstanding = staging_outstanding.saturating_sub(upload.byte_length);
+        {
+            let mut state = lock_shared(&self.shared)?;
+            state.stats.provider_async_completed_jobs =
+                state.stats.provider_async_completed_jobs.saturating_add(1);
+            state.stats.provider_async_completed_bytes = state
+                .stats
+                .provider_async_completed_bytes
+                .saturating_add(upload.byte_length);
+            state.stats.callback_upload_completion_observed_jobs = state
+                .stats
+                .callback_upload_completion_observed_jobs
+                .saturating_add(1);
+            state.stats.provider_async_staging_bytes_outstanding = state
+                .stats
+                .provider_async_staging_bytes_outstanding
+                .saturating_sub(upload.byte_length);
+            refresh_callback_upload_stats(&mut state);
+        }
+        update_callback_upload_report(&self.shared, upload_id, |report, _| {
+            report.completion_observed = true;
+            report.stage = CudaDynamicExpertCallbackUploadStage::CompletionObserved;
+        })?;
+        resource.upload_stream_wait_ns = snapshot.wait_ns;
+        resource.host_staging_bytes = snapshot.byte_length;
+        resource.provider_job_id = Some(upload.identity.job_id);
+        resource.callback_upload_id = Some(upload_id);
+        upload.job.take();
         Ok(())
     }
 
@@ -1956,11 +3264,6 @@ impl CudaDynamicExpertHandler {
         })?;
         let cache_window = token.report.clone();
 
-        struct PreparedSegment {
-            meta: RoutedTensorMeta,
-            expert: u32,
-            data: Vec<u8>,
-        }
         let mut prepared = Vec::new();
         for expert_id in token.experts.iter() {
             if !bound_set.contains(&expert_id.expert) {
@@ -2069,11 +3372,9 @@ impl CudaDynamicExpertHandler {
 
         let device_index = execution.device().index();
         let mut resources: Vec<ActiveCudaResource> = Vec::new();
-        let mut pending: Vec<Option<GpuExpertPendingUpload>> = Vec::new();
-        let mut staging_names: Vec<Option<String>> = Vec::new();
+        let mut pending: Vec<Option<RawPendingProviderUpload>> = Vec::new();
         let mut totals = ProviderWindowTotals::default();
         let mut staging_outstanding = 0u64;
-        // Disjoint borrow helper: pending/staging/resources are indexed together.
         let mut publication_ready = false;
 
         let prepare_result: Result<(), String> = (|| {
@@ -2096,12 +3397,6 @@ impl CudaDynamicExpertHandler {
                             Some("draining oldest provider async upload before next expert slice"),
                         );
                     }
-                    // Progress-aware bounded drain: poll pending provider jobs
-                    // for terminal completion proof before blocking. Any job
-                    // reported Completed is still retired through `wait()` so
-                    // provider completion invariants and source release are
-                    // proven; if none completed, block on the oldest pending
-                    // upload (deterministic FIFO fallback).
                     let mut polled = 0u64;
                     let mut completed_index = None;
                     for (index, slot) in pending.iter_mut().enumerate() {
@@ -2135,32 +3430,49 @@ impl CudaDynamicExpertHandler {
                         }
                     }
                     let upload = pending[index].take().expect("pending upload");
-                    let staging_name = staging_names[index].take();
                     let resource = resources.get_mut(index).expect("resource index");
                     self.complete_provider_upload(
                         execution,
                         resource,
                         upload,
-                        staging_name,
                         &mut staging_outstanding,
                     )?;
-                    if let Ok(mut state) = lock_shared(&self.shared) {
-                        state.stats.provider_async_staging_bytes_outstanding = staging_outstanding;
-                    }
                 }
                 let slice_bytes = item.meta.slice_bytes;
                 let resource_id = NEXT_CUDA_DEMAND_RESOURCE_ID.fetch_add(1, Ordering::Relaxed);
                 let resource_generation = 1u64;
+                let upload_id = begin_callback_upload_report(
+                    &self.shared,
+                    token.window_id,
+                    item.meta.layer,
+                    &item.meta.name,
+                    item.expert,
+                    slice_bytes,
+                )?;
+                update_callback_upload_report(&self.shared, upload_id, |report, _| {
+                    report.stage = CudaDynamicExpertCallbackUploadStage::SubmissionNotStarted;
+                })?;
                 let budget_name = format!(
                     "cuda_demand_provider:gpu:{device_index}:resource:{resource_id}:{}:{}",
                     item.meta.name, item.expert
                 );
-                let reservation_id = reserve_device_budget(
+                let reservation_id = match reserve_device_budget(
                     &self.shared,
                     &self.device_budget,
                     &budget_name,
                     slice_bytes,
-                )?;
+                ) {
+                    Ok(id) => id,
+                    Err(error) => {
+                        mark_callback_upload_terminal(
+                            &self.shared,
+                            upload_id,
+                            Some(error.clone()),
+                            None,
+                        )?;
+                        return Err(error);
+                    }
+                };
                 let staging_name = format!("cuda_demand_provider:staging:resource:{resource_id}");
                 if let Err(error) = reserve_host_staging(
                     &self.shared,
@@ -2174,6 +3486,12 @@ impl CudaDynamicExpertHandler {
                         reservation_id,
                         slice_bytes,
                     );
+                    mark_callback_upload_terminal(
+                        &self.shared,
+                        upload_id,
+                        Some(error.clone()),
+                        None,
+                    )?;
                     return Err(error);
                 }
                 let mut owner = match execution.allocate_device_buffer(slice_bytes) {
@@ -2187,16 +3505,223 @@ impl CudaDynamicExpertHandler {
                             reservation_id,
                             slice_bytes,
                         );
-                        return Err(format!(
+                        let message = format!(
                             "provider allocate device buffer for {} expert {}: {error}",
                             item.meta.name, item.expert
-                        ));
+                        );
+                        mark_callback_upload_terminal(
+                            &self.shared,
+                            upload_id,
+                            Some(message.clone()),
+                            None,
+                        )?;
+                        return Err(message);
                     }
                 };
-                let upload_result = execution.submit_provider_expert_upload(&owner, 0, &item.data);
-                let upload = match upload_result {
-                    Ok(upload) => upload,
+                let mut staging = match self.runtime.allocate_host_pinned(self.device, slice_bytes)
+                {
+                    Ok(staging) => staging,
                     Err(error) => {
+                        let _ = owner.release();
+                        let _ =
+                            release_host_staging(&self.shared, &self.host_budget, &staging_name);
+                        let _ = cancel_device_reservation(
+                            &self.shared,
+                            &self.device_budget,
+                            reservation_id,
+                            slice_bytes,
+                        );
+                        let message = format!(
+                            "provider allocate pinned staging for {} expert {}: {error}",
+                            item.meta.name, item.expert
+                        );
+                        mark_callback_upload_terminal(
+                            &self.shared,
+                            upload_id,
+                            Some(message.clone()),
+                            None,
+                        )?;
+                        return Err(message);
+                    }
+                };
+                if let Err(error) = staging.write_host(0, &item.data) {
+                    let _ = staging.release();
+                    let _ = owner.release();
+                    let _ = release_host_staging(&self.shared, &self.host_budget, &staging_name);
+                    let _ = cancel_device_reservation(
+                        &self.shared,
+                        &self.device_budget,
+                        reservation_id,
+                        slice_bytes,
+                    );
+                    let message = format!(
+                        "provider stage host bytes for {} expert {}: {error}",
+                        item.meta.name, item.expert
+                    );
+                    mark_callback_upload_terminal(
+                        &self.shared,
+                        upload_id,
+                        Some(message.clone()),
+                        None,
+                    )?;
+                    return Err(message);
+                }
+                let cancellation = GpuCancellationRequest::new();
+                let mut pre_cancel_recorded = false;
+                if self.provider_upload_cancellation.is_requested() {
+                    let _ = cancellation.request_cancel();
+                    pre_cancel_recorded = true;
+                    update_callback_upload_report(&self.shared, upload_id, |report, stats| {
+                        report.cancellation_requested = true;
+                        report.stage = CudaDynamicExpertCallbackUploadStage::CancellationRequested;
+                        stats.callback_upload_cancellation_requested_total = stats
+                            .callback_upload_cancellation_requested_total
+                            .saturating_add(1);
+                    })?;
+                }
+                let submission = self.runtime.submit_expert_transfer_cancellable(
+                    &staging,
+                    0,
+                    &owner,
+                    0,
+                    slice_bytes,
+                    &cancellation,
+                );
+                match submission {
+                    Ok(GpuCancellableSubmission::Cancelled(provider_outcome)) => {
+                        let mirror = CudaCancellationOutcome::from(provider_outcome);
+                        let _ = staging.release();
+                        let _ = owner.release();
+                        let _ =
+                            release_host_staging(&self.shared, &self.host_budget, &staging_name);
+                        let _ = cancel_device_reservation(
+                            &self.shared,
+                            &self.device_budget,
+                            reservation_id,
+                            slice_bytes,
+                        );
+                        {
+                            let mut state = lock_shared(&self.shared)?;
+                            if !pre_cancel_recorded {
+                                state.stats.callback_upload_cancellation_requested_total = state
+                                    .stats
+                                    .callback_upload_cancellation_requested_total
+                                    .saturating_add(1);
+                            }
+                            state
+                                .stats
+                                .callback_upload_cancelled_before_submission_total = state
+                                .stats
+                                .callback_upload_cancelled_before_submission_total
+                                .saturating_add(1);
+                            refresh_callback_upload_stats(&mut state);
+                        }
+                        update_callback_upload_report(&self.shared, upload_id, |report, _| {
+                            report.cancellation_requested = true;
+                            report.cancellation_outcome = Some(mirror);
+                        })?;
+                        let message = format!(
+                            "provider callback upload {upload_id} for {} expert {} cancelled before provider submission; temporary budget/staging/target released without a provider job",
+                            item.meta.name, item.expert
+                        );
+                        mark_callback_upload_terminal(
+                            &self.shared,
+                            upload_id,
+                            Some(message.clone()),
+                            Some(mirror),
+                        )?;
+                        return Err(message);
+                    }
+                    Ok(GpuCancellableSubmission::Submitted(job)) => {
+                        let identity = job.job_id();
+                        totals.jobs_submitted = totals.jobs_submitted.saturating_add(1);
+                        staging_outstanding = staging_outstanding.saturating_add(slice_bytes);
+                        resources.push(ActiveCudaResource {
+                            resource_id,
+                            resource_generation,
+                            binding_generation: 0,
+                            tensor_name: item.meta.name.clone(),
+                            layer: item.meta.layer,
+                            expert: item.expert,
+                            slice_bytes,
+                            reservation_id,
+                            committed: false,
+                            bound: false,
+                            released: false,
+                            registered: false,
+                            owner: Some(owner),
+                            upload_stream_wait_ns: 0,
+                            host_staging_bytes: 0,
+                            transfer_path: "provider_async_h2d_job".to_string(),
+                            provider_job_id: None,
+                            callback_upload_id: Some(upload_id),
+                        });
+                        pending.push(Some(RawPendingProviderUpload {
+                            upload_id,
+                            identity,
+                            job: Some(job),
+                            staging: Some(staging),
+                            staging_name,
+                            device: self.device,
+                            offset: 0,
+                            byte_length: slice_bytes,
+                        }));
+                        update_callback_upload_report(&self.shared, upload_id, |report, _| {
+                            report.submission_not_started = false;
+                            report.upload_submitted = true;
+                            report.stage = CudaDynamicExpertCallbackUploadStage::UploadSubmitted;
+                            report.provider_runtime_epoch = Some(identity.runtime_epoch);
+                            report.provider_job_id = Some(identity.job_id);
+                            report.provider_job_generation = Some(identity.job_generation);
+                        })?;
+                        if let Ok(mut state) = lock_shared(&self.shared) {
+                            let pending_count =
+                                pending.iter().filter(|slot| slot.is_some()).count() as u64;
+                            let stats = &mut state.stats;
+                            stats.provider_async_transfers_enabled = true;
+                            stats.provider_async_submitted_jobs =
+                                stats.provider_async_submitted_jobs.saturating_add(1);
+                            stats.callback_upload_submitted_total =
+                                stats.callback_upload_submitted_total.saturating_add(1);
+                            stats.provider_async_submitted_bytes = stats
+                                .provider_async_submitted_bytes
+                                .saturating_add(slice_bytes);
+                            stats.provider_async_staging_bytes_outstanding = stats
+                                .provider_async_staging_bytes_outstanding
+                                .saturating_add(slice_bytes);
+                            stats.provider_async_staging_bytes_peak = stats
+                                .provider_async_staging_bytes_peak
+                                .max(stats.provider_async_staging_bytes_outstanding);
+                            stats.provider_async_max_pending_observed =
+                                stats.provider_async_max_pending_observed.max(pending_count);
+                            refresh_callback_upload_stats(&mut state);
+                        }
+                    }
+                    Err(error) => {
+                        let fatal = matches!(
+                            error,
+                            forge_core::GpuError::Cuda(_)
+                                | forge_core::GpuError::DeviceUnavailable(_)
+                                | forge_core::GpuError::DeviceNotInitialized(_)
+                                | forge_core::GpuError::Internal(_)
+                        ) || forge_core::process_safety_observation().restart_required;
+                        let message = format!(
+                            "provider submit async H2D upload for {} expert {}: {error}",
+                            item.meta.name, item.expert
+                        );
+                        if fatal {
+                            return self.retain_failed_submission_upload(
+                                resource_id,
+                                upload_id,
+                                &item,
+                                staging,
+                                owner,
+                                staging_name,
+                                reservation_id,
+                                message,
+                            );
+                        }
+                        let _ = staging.release();
                         let _ = owner.release();
                         let _ =
                             release_host_staging(&self.shared, &self.host_budget, &staging_name);
@@ -2213,73 +3738,30 @@ impl CudaDynamicExpertHandler {
                                 .stats
                                 .provider_async_publication_failures
                                 .saturating_add(1);
+                            refresh_callback_upload_stats(&mut state);
                         }
-                        return Err(format!(
-                            "provider submit async H2D upload for {} expert {}: {error}",
-                            item.meta.name, item.expert
-                        ));
+                        mark_callback_upload_terminal(
+                            &self.shared,
+                            upload_id,
+                            Some(message.clone()),
+                            None,
+                        )?;
+                        return Err(message);
                     }
-                };
-                totals.jobs_submitted = totals.jobs_submitted.saturating_add(1);
-                staging_outstanding = staging_outstanding.saturating_add(slice_bytes);
-                resources.push(ActiveCudaResource {
-                    resource_id,
-                    resource_generation,
-                    binding_generation: 0,
-                    tensor_name: item.meta.name.clone(),
-                    layer: item.meta.layer,
-                    expert: item.expert,
-                    slice_bytes,
-                    reservation_id,
-                    committed: false,
-                    bound: false,
-                    released: false,
-                    registered: false,
-                    owner: Some(owner),
-                    upload_stream_wait_ns: 0,
-                    host_staging_bytes: 0,
-                    transfer_path: "provider_async_h2d_job".to_string(),
-                    provider_job_id: None,
-                });
-                pending.push(Some(upload));
-                staging_names.push(Some(staging_name));
-                if let Ok(mut state) = lock_shared(&self.shared) {
-                    let stats = &mut state.stats;
-                    stats.provider_async_transfers_enabled = true;
-                    stats.provider_async_submitted_jobs =
-                        stats.provider_async_submitted_jobs.saturating_add(1);
-                    stats.provider_async_submitted_bytes = stats
-                        .provider_async_submitted_bytes
-                        .saturating_add(slice_bytes);
-                    stats.provider_async_staging_bytes_outstanding = staging_outstanding;
-                    stats.provider_async_staging_bytes_peak = stats
-                        .provider_async_staging_bytes_peak
-                        .max(staging_outstanding);
-                    stats.provider_async_max_pending_observed = stats
-                        .provider_async_max_pending_observed
-                        .max(pending.iter().filter(|slot| slot.is_some()).count() as u64);
                 }
             }
-            // Explicit completion boundary: every provider job must complete
-            // before any resource may be registered or published.
             while let Some(index) = pending.iter().position(|slot| slot.is_some()) {
                 let upload = pending[index].take().expect("pending upload");
-                let staging_name = staging_names[index].take();
                 let resource = resources.get_mut(index).expect("resource index");
                 self.complete_provider_upload(
                     execution,
                     resource,
                     upload,
-                    staging_name,
                     &mut staging_outstanding,
                 )?;
             }
-            if let Ok(mut state) = lock_shared(&self.shared) {
-                state.stats.provider_async_staging_bytes_outstanding = staging_outstanding;
-            }
             publication_ready = true;
 
-            // Registration/publication: only after all transfers completed.
             for index in 0..resources.len() {
                 let (meta_name, expert, layer, n_expert, dtype, shape, slice_bytes) = {
                     let resource = &resources[index];
@@ -2366,7 +3848,6 @@ impl CudaDynamicExpertHandler {
                 resources[index].committed = true;
             }
 
-            // Bind tensor groups only after registration succeeded.
             for (tensor_index, meta) in tensors.iter().enumerate() {
                 let refs: Vec<NativeStreamingResourceRef> = resources
                     .iter()
@@ -2432,22 +3913,19 @@ impl CudaDynamicExpertHandler {
 
         if let Err(error) = prepare_result {
             let mut errors = vec![error];
-            // Drain or drop outstanding provider jobs fail-closed before owner
-            // cleanup; no partial window may be published.
             for index in 0..pending.len() {
                 if let Some(upload) = pending[index].take() {
-                    if let Err(wait_error) = upload.wait() {
+                    let resource = resources.get_mut(index).expect("resource index");
+                    if let Err(wait_error) = self.complete_provider_upload(
+                        execution,
+                        resource,
+                        upload,
+                        &mut staging_outstanding,
+                    ) {
                         errors.push(format!(
                             "provider cleanup wait failed for resource {}: {wait_error}",
-                            resources.get(index).map(|r| r.resource_id).unwrap_or(0)
+                            resource.resource_id
                         ));
-                    }
-                }
-                if let Some(staging_name) = staging_names[index].take() {
-                    if let Err(release_error) =
-                        release_host_staging(&self.shared, &self.host_budget, &staging_name)
-                    {
-                        errors.push(release_error);
                     }
                 }
             }
@@ -2460,8 +3938,8 @@ impl CudaDynamicExpertHandler {
                     .stats
                     .provider_async_publication_failures
                     .saturating_add(1);
-                state.stats.provider_async_staging_bytes_outstanding = 0;
                 state.stats.last_error = Some(errors.join("; "));
+                refresh_callback_upload_stats(&mut state);
             }
             return Err(errors.join("; "));
         }
@@ -2485,6 +3963,7 @@ impl CudaDynamicExpertHandler {
                 .provider_async_publication_groups_completed
                 .saturating_add(1);
             state.stats.last_error = None;
+            refresh_callback_upload_stats(&mut state);
         }
         let summary = BuildSummary {
             upload_reports: Vec::new(),
@@ -2509,6 +3988,24 @@ impl GpuExpertDemandHandler for CudaDynamicExpertHandler {
         execution: &mut GpuExpertDemandExecution<'_>,
         request: &ExpertDemandRequest,
     ) -> Result<u64, String> {
+        let _callback_guard = CallbackActiveGuard::enter(&self.shared);
+        let _ = drain_pending_callback_uploads(
+            &self.shared,
+            &self.runtime,
+            &self.host_budget,
+            &self.device_budget,
+        );
+        {
+            let state = lock_shared(&self.shared)?;
+            if state.stats.callback_upload_failed_retained_jobs > 0
+                || state.stats.callback_upload_process_restart_required
+            {
+                let message = "CUDA dynamic expert provider upload failed-retained; process restart required before further callback demand".to_string();
+                drop(state);
+                record_demand_failure(&self.shared, message.clone());
+                return Err(message);
+            }
+        }
         self.drain_pending_releases();
         self.retry_pending_cleanup(execution);
         let (injected_failure, injected_after_bind, injected_stale_binding, corrupt, max_bound) = {
@@ -2695,6 +4192,13 @@ impl GpuExpertDemandHandler for CudaDynamicExpertHandler {
         execution: &mut GpuExpertDemandExecution<'_>,
         request: &ExpertReleaseRequest,
     ) -> Result<(), String> {
+        let _callback_guard = CallbackActiveGuard::enter(&self.shared);
+        let _ = drain_pending_callback_uploads(
+            &self.shared,
+            &self.runtime,
+            &self.host_budget,
+            &self.device_budget,
+        );
         self.drain_pending_releases();
         self.retry_pending_cleanup(execution);
         if let Some(layer) = self.skipped_cpu_windows.remove(&request.window_id) {
@@ -3014,6 +4518,13 @@ impl GpuExpertDemandHandler for CudaDynamicExpertHandler {
 
 impl Drop for CudaDynamicExpertHandler {
     fn drop(&mut self) {
+        finish_callback_activity(&self.shared);
+        let _ = drain_pending_callback_uploads(
+            &self.shared,
+            &self.runtime,
+            &self.host_budget,
+            &self.device_budget,
+        );
         // Drain any deferred releases whose native destruction completed.
         self.drain_pending_releases();
         let active = std::mem::take(&mut self.active);
@@ -3091,6 +4602,7 @@ pub struct CudaDynamicExpertBridge {
     shared: Arc<Mutex<CudaDynamicExpertShared>>,
     provider_transfer_policy: Option<ProviderExpertTransferPolicy>,
     adaptive_residency_policy: Option<AdaptiveResidencyPolicy>,
+    provider_upload_cancellation: CudaDynamicExpertUploadCancellation,
     pipeline: Mutex<Option<Arc<HybridPipelineCoordinator>>>,
 }
 
@@ -3155,9 +4667,13 @@ impl CudaDynamicExpertBridge {
             device: runtime.device_id(),
             model_id: expected,
             tensors_by_layer: Arc::new(tensors_by_layer),
-            shared: Arc::new(Mutex::new(CudaDynamicExpertShared::default())),
+            shared: Arc::new(Mutex::new(CudaDynamicExpertShared {
+                owner_thread: Some(thread::current().id()),
+                ..CudaDynamicExpertShared::default()
+            })),
             provider_transfer_policy: None,
             adaptive_residency_policy: None,
+            provider_upload_cancellation: CudaDynamicExpertUploadCancellation::new(),
             pipeline: Mutex::new(None),
         })
     }
@@ -3216,7 +4732,10 @@ impl CudaDynamicExpertBridge {
     pub fn stats(&self) -> CudaDynamicExpertStats {
         self.shared
             .lock()
-            .map(|state| state.stats.clone())
+            .map(|mut state| {
+                refresh_callback_upload_stats(&mut state);
+                state.stats.clone()
+            })
             .unwrap_or_default()
     }
 
@@ -3371,6 +4890,39 @@ impl CudaDynamicExpertBridge {
         self.provider_transfer_policy.is_some()
     }
 
+    /// Cloneable cancellation control for callback-scoped provider expert
+    /// uploads. Callers can request cancellation before decode (pre-submission)
+    /// or concurrently while an upload is pending; pending native copies are
+    /// reported non-interruptible and retained until completion/drain.
+    pub fn provider_upload_cancellation(&self) -> CudaDynamicExpertUploadCancellation {
+        self.provider_upload_cancellation.clone()
+    }
+
+    /// Request cancellation for callback-scoped provider expert uploads.
+    pub fn request_provider_upload_cancel(&self) {
+        self.provider_upload_cancellation.request_cancel();
+    }
+
+    pub fn clear_provider_upload_cancel(&self) {
+        self.provider_upload_cancellation.clear();
+    }
+
+    /// Owner-thread, non-blocking drain of abandoned callback-scoped provider
+    /// uploads. Terminal provider records are required before RAMforge releases
+    /// retained staging/destination owners or device/host budget; failed-retained
+    /// work remains retained fail-closed. Retryable.
+    pub fn drain_pending_provider_uploads(
+        &self,
+    ) -> Result<CudaDynamicExpertCallbackUploadDrainReport, CudaDynamicExpertError> {
+        drain_pending_callback_uploads(
+            &self.shared,
+            &self.runtime,
+            &self.host_budget,
+            &self.device_budget,
+        )
+        .map_err(CudaDynamicExpertError::InvalidState)
+    }
+
     pub fn handler(&self) -> Box<dyn GpuExpertDemandHandler> {
         self.handler_with_gpu_layers(None)
     }
@@ -3389,6 +4941,9 @@ impl CudaDynamicExpertBridge {
             gpu_layers: gpu_layers.map(Arc::new),
             provider_transfer_policy: self.provider_transfer_policy,
             adaptive_residency_policy: self.adaptive_residency_policy,
+            runtime: Arc::clone(&self.runtime),
+            device: self.device,
+            provider_upload_cancellation: self.provider_upload_cancellation.clone(),
             active: HashMap::new(),
             skipped_cpu_windows: HashMap::new(),
             binding_generation: 0,
@@ -3427,15 +4982,17 @@ impl CudaDynamicExpertBridge {
     }
 
     pub fn snapshot(&self) -> Result<CudaDynamicExpertBridgeSnapshot, CudaDynamicExpertError> {
-        let (stats, windows, last_fallback) = {
-            let state = self
+        let (stats, windows, last_fallback, callback_uploads) = {
+            let mut state = self
                 .shared
                 .lock()
                 .map_err(|_| CudaDynamicExpertError::StatePoisoned)?;
+            refresh_callback_upload_stats(&mut state);
             (
                 state.stats.clone(),
                 state.windows.iter().cloned().collect(),
                 state.last_fallback.clone(),
+                state.callback_upload_reports.iter().cloned().collect(),
             )
         };
         Ok(CudaDynamicExpertBridgeSnapshot {
@@ -3445,6 +5002,7 @@ impl CudaDynamicExpertBridge {
             host_budget: self.host_budget.snapshot()?,
             device_budget: self.device_budget.snapshot()?,
             last_fallback,
+            callback_uploads,
         })
     }
 
@@ -3480,7 +5038,10 @@ impl CudaDynamicExpertBridge {
     /// the bridge dirty; outstanding windows, releases, bytes or jobs do.
     pub fn residual_state(&self) -> CudaDynamicExpertResidualState {
         match self.shared.lock() {
-            Ok(state) => CudaDynamicExpertResidualState::from_stats(&state.stats),
+            Ok(mut state) => {
+                refresh_callback_upload_stats(&mut state);
+                CudaDynamicExpertResidualState::from_stats(&state.stats)
+            }
             Err(_) => CudaDynamicExpertResidualState {
                 last_error: Some("CUDA dynamic expert state lock poisoned".to_string()),
                 ..CudaDynamicExpertResidualState::default()
@@ -3488,6 +5049,7 @@ impl CudaDynamicExpertBridge {
         }
     }
 
+    #[allow(clippy::result_large_err)]
     pub fn is_clean_for_new_context(&self) -> Result<(), CudaDynamicExpertResidualState> {
         let residual = self.residual_state();
         if residual.is_clean() {
@@ -3497,39 +5059,58 @@ impl CudaDynamicExpertBridge {
         }
     }
 
-    pub fn close(&self) -> Result<ExpertCacheCloseReport, CudaDynamicExpertError> {
+    /// Retryable shutdown gate for the dynamic-expert bridge. Drains terminal
+    /// abandoned callback-scoped provider uploads on the owner thread, returns
+    /// `Busy` while owner-thread drain/resources remain pending and
+    /// `DeviceUnavailable` after fail-closed failed-retained work requiring
+    /// process restart; closing the cache manager only succeeds when clean.
+    pub fn try_shutdown(&self) -> Result<ExpertCacheCloseReport, CudaDynamicExpertError> {
+        let drain = self.drain_pending_provider_uploads()?;
+        let stats = self.stats();
+        let provider_async_completed = stats
+            .provider_async_completed_jobs
+            .saturating_add(stats.provider_async_failed_jobs);
+        let provider_async_pending = stats
+            .provider_async_submitted_jobs
+            .saturating_sub(provider_async_completed);
+        if stats.callback_upload_process_restart_required
+            || stats.callback_upload_failed_retained_jobs > 0
+            || drain.process_restart_required
+            || drain.failed_retained > 0
         {
-            let state = self
-                .shared
-                .lock()
-                .map_err(|_| CudaDynamicExpertError::StatePoisoned)?;
-            let provider_async_completed = state
-                .stats
-                .provider_async_completed_jobs
-                .saturating_add(state.stats.provider_async_failed_jobs);
-            let provider_async_pending = state
-                .stats
-                .provider_async_submitted_jobs
-                .saturating_sub(provider_async_completed);
-            if state.stats.active_windows != 0
-                || state.stats.device_bytes_outstanding != 0
-                || state.stats.host_staging_bytes_outstanding != 0
-                || state.stats.pending_releases != 0
-                || state.stats.provider_async_staging_bytes_outstanding != 0
-                || provider_async_pending != 0
-            {
-                return Err(CudaDynamicExpertError::InvalidState(format!(
-                    "cannot close CUDA dynamic expert bridge with active_windows={} device_outstanding={} host_staging_outstanding={} pending_releases={} provider_async_staging_outstanding={} provider_async_pending_jobs={}",
-                    state.stats.active_windows,
-                    state.stats.device_bytes_outstanding,
-                    state.stats.host_staging_bytes_outstanding,
-                    state.stats.pending_releases,
-                    state.stats.provider_async_staging_bytes_outstanding,
-                    provider_async_pending
-                )));
-            }
+            return Err(CudaDynamicExpertError::DeviceUnavailable(format!(
+                "cannot shutdown CUDA dynamic expert bridge: failed-retained callback upload work (failed_retained_jobs={}) requires process restart",
+                stats.callback_upload_failed_retained_jobs
+            )));
+        }
+        if drain.pending_after > 0
+            || stats.callback_upload_shutdown_blocked
+            || stats.callback_active
+            || stats.active_windows != 0
+            || stats.device_bytes_outstanding != 0
+            || stats.host_staging_bytes_outstanding != 0
+            || stats.pending_releases != 0
+            || stats.provider_async_staging_bytes_outstanding != 0
+            || provider_async_pending != 0
+        {
+            return Err(CudaDynamicExpertError::Busy(format!(
+                "cannot shutdown CUDA dynamic expert bridge with active_windows={} callback_active={} pending_callback_uploads={} device_outstanding={} host_staging_outstanding={} pending_releases={} provider_async_staging_outstanding={} provider_async_pending_jobs={} drain_errors={:?}",
+                stats.active_windows,
+                stats.callback_active,
+                drain.pending_after,
+                stats.device_bytes_outstanding,
+                stats.host_staging_bytes_outstanding,
+                stats.pending_releases,
+                stats.provider_async_staging_bytes_outstanding,
+                provider_async_pending,
+                drain.errors
+            )));
         }
         Ok(self.manager.close(&self.host_budget)?)
+    }
+
+    pub fn close(&self) -> Result<ExpertCacheCloseReport, CudaDynamicExpertError> {
+        self.try_shutdown()
     }
 }
 
@@ -3937,5 +5518,202 @@ mod adaptive_transfer_tests {
         assert_eq!(limit, static_policy.max_pending_jobs);
         assert_eq!(reported, None);
         assert!(decision.is_none());
+    }
+}
+
+#[cfg(test)]
+mod callback_upload_lifecycle_tests {
+    use super::*;
+
+    #[test]
+    fn callback_upload_stage_labels_cover_required_lifecycle_states() {
+        let cases = [
+            (
+                CudaDynamicExpertCallbackUploadStage::CallbackActive,
+                "callback_active",
+            ),
+            (
+                CudaDynamicExpertCallbackUploadStage::SubmissionNotStarted,
+                "submission_not_started",
+            ),
+            (
+                CudaDynamicExpertCallbackUploadStage::UploadSubmitted,
+                "upload_submitted",
+            ),
+            (
+                CudaDynamicExpertCallbackUploadStage::CancellationRequested,
+                "cancellation_requested",
+            ),
+            (
+                CudaDynamicExpertCallbackUploadStage::NonInterruptibleUploadPending,
+                "non_interruptible_upload_pending",
+            ),
+            (
+                CudaDynamicExpertCallbackUploadStage::CallbackReturnedWhilePending,
+                "callback_returned_while_pending",
+            ),
+            (
+                CudaDynamicExpertCallbackUploadStage::AbandonedRetained,
+                "abandoned_retained",
+            ),
+            (
+                CudaDynamicExpertCallbackUploadStage::OwnerThreadRetirementPending,
+                "owner_thread_retirement_pending",
+            ),
+            (
+                CudaDynamicExpertCallbackUploadStage::CompletionObserved,
+                "completion_observed",
+            ),
+            (
+                CudaDynamicExpertCallbackUploadStage::ShutdownBlocked,
+                "shutdown_blocked",
+            ),
+            (
+                CudaDynamicExpertCallbackUploadStage::FailedRetainedRestartRequired,
+                "failed_retained_restart_required",
+            ),
+            (
+                CudaDynamicExpertCallbackUploadStage::FullyReleasedTerminal,
+                "fully_released_terminal",
+            ),
+        ];
+        for (stage, label) in cases {
+            assert_eq!(stage.label(), label);
+            assert_eq!(
+                serde_json::to_value(stage).expect("serialize stage"),
+                serde_json::Value::String(label.to_string())
+            );
+        }
+    }
+
+    #[test]
+    fn callback_upload_report_and_drain_report_serde_preserve_truthful_flags() {
+        let report = CudaDynamicExpertCallbackUploadReport {
+            schema_version: CUDA_DYNAMIC_EXPERT_SCHEMA_VERSION,
+            upload_id: 7,
+            window_id: 3,
+            layer: 1,
+            tensor_name: "blk.1.ffn_gate_exps.weight".to_string(),
+            expert: 2,
+            byte_size: 64,
+            stage: CudaDynamicExpertCallbackUploadStage::CallbackReturnedWhilePending,
+            callback_active: false,
+            submission_not_started: false,
+            upload_submitted: true,
+            cancellation_requested: true,
+            non_interruptible_pending: true,
+            callback_returned_pending: true,
+            abandoned: true,
+            abandoned_retained: true,
+            owner_thread_retirement_pending: true,
+            completion_observed: false,
+            shutdown_blocked: true,
+            failed_retained_restart_required: false,
+            fully_released_terminal: false,
+            cancellation_outcome: Some(
+                CudaCancellationOutcome::CancellationRequestedNotInterruptible,
+            ),
+            provider_runtime_epoch: Some(5),
+            provider_job_id: Some(9),
+            provider_job_generation: Some(1),
+            terminal_error: None,
+        };
+        let value = serde_json::to_value(&report).expect("serialize upload report");
+        assert_eq!(value["stage"], "callback_returned_while_pending");
+        assert_eq!(value["callback_returned_pending"], true);
+        assert_eq!(value["abandoned_retained"], true);
+        assert_eq!(value["owner_thread_retirement_pending"], true);
+        assert_eq!(value["shutdown_blocked"], true);
+        assert_eq!(value["fully_released_terminal"], false);
+        assert_eq!(
+            value["cancellation_outcome"],
+            "cancellation_requested_not_interruptible"
+        );
+        let decoded: CudaDynamicExpertCallbackUploadReport =
+            serde_json::from_value(value).expect("deserialize upload report");
+        assert_eq!(decoded, report);
+
+        let drain = CudaDynamicExpertCallbackUploadDrainReport {
+            schema_version: CUDA_DYNAMIC_EXPERT_SCHEMA_VERSION,
+            pending_before: 2,
+            pending_after: 1,
+            released_now: 1,
+            failed_retained: 0,
+            errors: vec!["owner-thread drain retry".to_string()],
+            shutdown_blocked: true,
+            process_restart_required: false,
+        };
+        let value = serde_json::to_value(&drain).expect("serialize drain");
+        assert_eq!(value["pending_before"], 2);
+        assert_eq!(value["released_now"], 1);
+        assert_eq!(value["shutdown_blocked"], true);
+        assert_eq!(
+            serde_json::from_value::<CudaDynamicExpertCallbackUploadDrainReport>(value)
+                .expect("deserialize drain"),
+            drain
+        );
+        let busy = CudaDynamicExpertError::Busy("pending".to_string()).to_string();
+        assert!(busy.contains("pending"));
+        let unavailable =
+            CudaDynamicExpertError::DeviceUnavailable("restart".to_string()).to_string();
+        assert!(unavailable.contains("restart"));
+    }
+
+    #[test]
+    fn callback_upload_cancellation_handle_is_cloneable_and_independent_per_bridge() {
+        let first = CudaDynamicExpertUploadCancellation::new();
+        let clone = first.clone();
+        let second = CudaDynamicExpertUploadCancellation::new();
+        assert!(!first.is_requested());
+        assert!(!second.is_requested());
+        clone.request_cancel();
+        assert!(first.is_requested());
+        assert!(clone.is_requested());
+        assert!(!second.is_requested());
+        first.clear();
+        assert!(!first.is_requested());
+        assert!(!clone.is_requested());
+    }
+
+    #[test]
+    fn residual_state_includes_callback_upload_lifecycle_and_shutdown_gate() {
+        let clean = CudaDynamicExpertStats::default();
+        let residual = CudaDynamicExpertResidualState::from_stats(&clean);
+        assert!(residual.is_clean(), "{}", residual.summary());
+
+        let mut dirty = clean.clone();
+        dirty.callback_active = true;
+        dirty.callback_upload_pending_uploads = 2;
+        dirty.callback_upload_abandoned_retained_jobs = 1;
+        dirty.callback_upload_owner_thread_retirement_pending_jobs = 2;
+        dirty.callback_upload_failed_retained_jobs = 1;
+        dirty.callback_upload_process_restart_required = true;
+        dirty.callback_upload_shutdown_blocked = true;
+        dirty.provider_async_submitted_jobs = 2;
+        let residual = CudaDynamicExpertResidualState::from_stats(&dirty);
+        assert!(!residual.is_clean());
+        assert!(residual.callback_active);
+        assert_eq!(residual.callback_upload_pending_uploads, 2);
+        assert_eq!(residual.callback_upload_abandoned_retained_jobs, 1);
+        assert_eq!(
+            residual.callback_upload_owner_thread_retirement_pending_jobs,
+            2
+        );
+        assert_eq!(residual.callback_upload_failed_retained_jobs, 1);
+        assert!(residual.callback_upload_process_restart_required);
+        assert!(residual.callback_upload_shutdown_blocked);
+        assert_eq!(residual.provider_async_pending_jobs, 2);
+        let summary = residual.summary();
+        assert!(summary.contains("pending_callback_uploads=2"));
+        assert!(summary.contains("callback_active=true"));
+        assert!(summary.contains("process_restart_required=true"));
+
+        let mut finished = clean;
+        finished.provider_async_submitted_jobs = 3;
+        finished.provider_async_completed_jobs = 3;
+        finished.provider_async_failed_jobs = 1;
+        finished.callback_upload_fully_released_terminal_jobs = 3;
+        let residual = CudaDynamicExpertResidualState::from_stats(&finished);
+        assert!(residual.is_clean(), "{}", residual.summary());
     }
 }

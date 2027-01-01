@@ -35,8 +35,9 @@ use crate::budget_coordination::{
 use crate::context_config::{FlashAttentionMode, KvCacheType};
 use crate::cuda_dynamic_expert::CudaDynamicExpertResidualState;
 use crate::cuda_dynamic_expert::{
-    verify_cuda_dynamic_bridge_model, CudaDynamicExpertBridge, CudaDynamicExpertEvidenceSnapshot,
-    CudaDynamicExpertStats, ProviderExpertTransferPolicy, CUDA_DYNAMIC_EXPERT_SCHEMA_VERSION,
+    verify_cuda_dynamic_bridge_model, CudaDynamicExpertBridge, CudaDynamicExpertError,
+    CudaDynamicExpertEvidenceSnapshot, CudaDynamicExpertStats, ProviderExpertTransferPolicy,
+    CUDA_DYNAMIC_EXPERT_SCHEMA_VERSION,
 };
 use crate::cuda_paged_kv::{
     layout_for_model, validate_model_metadata_binding, validate_model_preflight,
@@ -3026,6 +3027,10 @@ impl InferenceService {
         let mut report = self.gpu_execution_residency.clone()?;
         if let Some(bridge) = self.cuda_dynamic_expert_boundary.as_ref() {
             report.dynamic_expert_stats = serde_json::to_value(bridge.stats()).ok();
+            report.dynamic_expert_callback_uploads = bridge
+                .snapshot()
+                .ok()
+                .and_then(|snapshot| serde_json::to_value(snapshot.callback_uploads).ok());
         }
         Some(report)
     }
@@ -8149,6 +8154,7 @@ impl InferenceService {
                     moe_only_host_tensor_bytes,
                     moe_only_host_tensors_verified,
                     dynamic_expert_stats: None,
+                    dynamic_expert_callback_uploads: None,
                     detail: vec![
                         "post-load native buffer observation; context/compute buffers and host-pinned allowances are verified again after context creation"
                             .to_string(),
@@ -8861,6 +8867,7 @@ impl InferenceService {
                         moe_only_host_tensor_bytes: 0,
                         moe_only_host_tensors_verified: None,
                         dynamic_expert_stats: None,
+                        dynamic_expert_callback_uploads: None,
                         detail: Vec::new(),
                         sampled_at_unix_ms: None,
                     }
@@ -13943,7 +13950,17 @@ impl InferenceService {
                     residual.summary()
                 ));
             }
-            if let Err(error) = bridge.close() {
+            let close_deadline = Instant::now() + Duration::from_secs(2);
+            let close_result = loop {
+                match bridge.try_shutdown() {
+                    Ok(report) => break Ok(report),
+                    Err(CudaDynamicExpertError::Busy(_)) if Instant::now() < close_deadline => {
+                        std::thread::sleep(Duration::from_millis(2));
+                    }
+                    Err(error) => break Err(error),
+                }
+            };
+            if let Err(error) = close_result {
                 self.errors.push(format!(
                     "close GPU dynamic expert bridge during unload: {error}"
                 ));

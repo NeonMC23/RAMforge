@@ -8,16 +8,17 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use ramforge_runtime::{
     collect_machine_profile, model_requirements, AdaptiveResidencyPolicy, AsyncStreamingConfig,
-    CudaDynamicExpertBridge, CustomRuntimeRequest, DeviceKind, DeviceMemoryBudget, DeviceRegistry,
-    DeviceSelection, ExecutionConfig, ExpertCacheConfig, FlashAttentionMode,
-    ForgeCoreContextOptions, ForgeCoreModel, ForgeCoreModelOptions, ForgeCoreSession,
-    GenerationOptions, HybridPipelineCoordinator, HybridPipelineStage, InferenceService,
-    MachineProfileConfig, ModelRequirementConfig, PipelineResidencyBackend, PrefetchConfig,
-    ProviderExpertTransferPolicy, R12GpuRuntime, RuntimePlan, RuntimeProfileKind,
-    SharedMemoryBudget, WeightStreamingConfig,
+    CudaDynamicExpertBridge, CudaDynamicExpertCallbackUploadStage, CudaDynamicExpertError,
+    CustomRuntimeRequest, DeviceKind, DeviceMemoryBudget, DeviceRegistry, DeviceSelection,
+    ExecutionConfig, ExpertCacheConfig, FlashAttentionMode, ForgeCoreContextOptions,
+    ForgeCoreModel, ForgeCoreModelOptions, ForgeCoreSession, GenerationOptions,
+    HybridPipelineCoordinator, HybridPipelineStage, InferenceService, MachineProfileConfig,
+    ModelRequirementConfig, PipelineResidencyBackend, PrefetchConfig, ProviderExpertTransferPolicy,
+    R12GpuRuntime, RuntimePlan, RuntimeProfileKind, SharedMemoryBudget, WeightStreamingConfig,
 };
 use serde::Serialize;
 
@@ -1149,6 +1150,625 @@ fn cuda_dynamic_expert_tiny_qwen2moe_adaptive_provider_async_drain() {
             "effective_pending_limit_min": stats.provider_async_effective_pending_limit_min,
             "effective_pending_limit_max": stats.provider_async_effective_pending_limit_max,
             "last_decision": stats.provider_async_adaptive_last_decision,
+        })
+    );
+}
+
+fn new_large_bridge(
+    path: &Path,
+    runtime: &R12GpuRuntime,
+    host_budget: Arc<SharedMemoryBudget>,
+    device_budget: Arc<DeviceMemoryBudget>,
+) -> CudaDynamicExpertBridge {
+    CudaDynamicExpertBridge::new_async_with_budgets(
+        path,
+        ExpertCacheConfig {
+            weight: WeightStreamingConfig {
+                resident_capacity_bytes: 768 * 1024 * 1024,
+                staging_bytes: 256 * 1024 * 1024,
+            },
+            prefetch: PrefetchConfig::demand_only(),
+        },
+        AsyncStreamingConfig {
+            worker_count: 2,
+            queue_capacity: 32,
+        },
+        host_budget,
+        device_budget,
+        runtime,
+    )
+    .expect("build large CUDA dynamic expert bridge")
+}
+
+#[test]
+#[ignore = "requires FORGE_TINY_QWEN2MOE=<tiny-qwen2moe GGUF>, CUDA build and RTX 3050"]
+fn cuda_dynamic_expert_provider_upload_normal_completion_diagnostics_and_shutdown() {
+    let Some(path) = std::env::var_os("FORGE_TINY_QWEN2MOE").map(PathBuf::from) else {
+        eprintln!("SKIP: FORGE_TINY_QWEN2MOE not set");
+        return;
+    };
+    if !path.is_file() {
+        eprintln!("SKIP: FORGE_TINY_QWEN2MOE fixture missing");
+        return;
+    }
+    forge_core::model::set_log_quiet(true);
+    let runtime = R12GpuRuntime::open(Some("cuda:0")).expect("R12 GPU runtime");
+    let gpu_model = load_gpu_model(&path, &runtime);
+    let host_budget = Arc::new(SharedMemoryBudget::new(64 * 1024 * 1024).expect("host budget"));
+    let device_budget = Arc::new(
+        DeviceMemoryBudget::new(
+            format!(
+                "cuda:{} {}",
+                runtime.device().ordinal,
+                runtime.device().name
+            ),
+            64 * 1024 * 1024,
+            0,
+        )
+        .expect("device budget"),
+    );
+    let bridge = new_bridge(
+        &path,
+        &runtime,
+        Arc::clone(&host_budget),
+        Arc::clone(&device_budget),
+    )
+    .with_provider_async_transfers(ProviderExpertTransferPolicy {
+        max_pending_jobs: 2,
+        max_staging_bytes: 64 * 1024 * 1024,
+    })
+    .expect("enable provider async expert transfers");
+    let mut session = new_session(&gpu_model, &bridge);
+    let prompt = decode_at(&mut session, &PROMPT_TOKENS, 0);
+    let next = decode_at(&mut session, &[3], 2);
+    assert!(!prompt.is_empty() && !next.is_empty());
+    assert_zero_native_and_budget_residue(&session, &bridge, "provider lifecycle normal");
+    let snapshot = bridge.snapshot().expect("snapshot");
+    assert!(snapshot.stats.provider_async_submitted_jobs > 0);
+    assert_eq!(
+        snapshot.stats.provider_async_completed_jobs,
+        snapshot.stats.provider_async_submitted_jobs
+    );
+    assert_eq!(
+        snapshot.stats.callback_upload_submitted_total,
+        snapshot.stats.provider_async_submitted_jobs
+    );
+    assert!(snapshot.stats.callback_upload_submission_not_started_total > 0);
+    assert!(snapshot.stats.callback_upload_completion_observed_jobs > 0);
+    assert!(snapshot.stats.callback_upload_fully_released_terminal_jobs > 0);
+    assert!(!snapshot.stats.callback_active);
+    assert_eq!(snapshot.stats.callback_upload_pending_uploads, 0);
+    assert_eq!(snapshot.stats.callback_upload_abandoned_retained_jobs, 0);
+    assert_eq!(
+        snapshot
+            .stats
+            .callback_upload_owner_thread_retirement_pending_jobs,
+        0
+    );
+    assert_eq!(snapshot.stats.callback_upload_failed_retained_jobs, 0);
+    assert!(!snapshot.stats.callback_upload_shutdown_blocked);
+    assert!(!snapshot.callback_uploads.is_empty());
+    for report in &snapshot.callback_uploads {
+        assert!(
+            report.fully_released_terminal,
+            "upload report not terminal: {report:?}"
+        );
+        assert_eq!(
+            report.stage,
+            CudaDynamicExpertCallbackUploadStage::FullyReleasedTerminal
+        );
+        assert!(!report.callback_active);
+        assert!(!report.submission_not_started);
+        assert!(report.upload_submitted);
+        assert!(report.completion_observed);
+        assert!(!report.abandoned_retained);
+        assert!(!report.owner_thread_retirement_pending);
+        assert!(!report.shutdown_blocked);
+        assert!(report.provider_job_id.is_some());
+    }
+    drop(session);
+    let shutdown = bridge.try_shutdown().expect("retryable shutdown clean");
+    assert_eq!(shutdown.active_windows_cancelled, 0);
+    assert_eq!(host_budget.snapshot().expect("host").used_bytes, 0);
+    assert_eq!(device_budget.snapshot().expect("device").used_bytes, 0);
+    drop(bridge);
+    drop(gpu_model);
+    let runtime_stats = runtime.runtime().stats().expect("runtime stats");
+    assert_eq!(runtime_stats.current_owned_bytes, 0);
+    assert_eq!(runtime_stats.current_registered_bytes, 0);
+    assert_eq!(runtime_stats.inflight_operations, 0);
+    runtime.shutdown().expect("runtime shutdown");
+}
+
+#[test]
+#[ignore = "requires FORGE_TINY_QWEN2MOE=<tiny-qwen2moe GGUF>, CUDA build and RTX 3050"]
+fn cuda_dynamic_expert_provider_upload_cancelled_before_submission_repeats_cleanly() {
+    let Some(path) = std::env::var_os("FORGE_TINY_QWEN2MOE").map(PathBuf::from) else {
+        eprintln!("SKIP: FORGE_TINY_QWEN2MOE not set");
+        return;
+    };
+    if !path.is_file() {
+        eprintln!("SKIP: FORGE_TINY_QWEN2MOE fixture missing");
+        return;
+    }
+    forge_core::model::set_log_quiet(true);
+    let runtime = R12GpuRuntime::open(Some("cuda:0")).expect("R12 GPU runtime");
+    let gpu_model = load_gpu_model(&path, &runtime);
+    let host_budget = Arc::new(SharedMemoryBudget::new(64 * 1024 * 1024).expect("host budget"));
+    let device_budget = Arc::new(
+        DeviceMemoryBudget::new(
+            format!(
+                "cuda:{} {}",
+                runtime.device().ordinal,
+                runtime.device().name
+            ),
+            64 * 1024 * 1024,
+            0,
+        )
+        .expect("device budget"),
+    );
+    let bridge = new_bridge(
+        &path,
+        &runtime,
+        Arc::clone(&host_budget),
+        Arc::clone(&device_budget),
+    )
+    .with_provider_async_transfers(ProviderExpertTransferPolicy {
+        max_pending_jobs: 2,
+        max_staging_bytes: 64 * 1024 * 1024,
+    })
+    .expect("enable provider async expert transfers");
+    let cancellation = bridge.provider_upload_cancellation();
+    for cycle in 0..2u64 {
+        cancellation.request_cancel();
+        let mut session = new_session(&gpu_model, &bridge);
+        let error = session
+            .decode_tokens(&PROMPT_TOKENS, 0)
+            .expect_err("pre-submission cancelled provider upload must abort decode");
+        let message = error.to_string();
+        assert!(
+            message.contains("cancelled before provider submission"),
+            "cycle {cycle}: unexpected cancellation error: {message}"
+        );
+        cancellation.clear();
+        let snapshot = bridge.snapshot().expect("snapshot");
+        assert_eq!(snapshot.stats.active_windows, 0);
+        assert_eq!(snapshot.stats.callback_upload_pending_uploads, 0);
+        assert_eq!(snapshot.stats.callback_upload_abandoned_retained_jobs, 0);
+        assert_eq!(snapshot.stats.callback_upload_failed_retained_jobs, 0);
+        assert!(!snapshot.stats.callback_upload_shutdown_blocked);
+        assert_eq!(
+            snapshot
+                .stats
+                .callback_upload_cancelled_before_submission_total,
+            cycle + 1
+        );
+        assert_eq!(snapshot.stats.provider_async_submitted_jobs, 0);
+        assert!(snapshot.stats.callback_upload_cancellation_requested_total > cycle);
+        assert_eq!(snapshot.stats.host_staging_bytes_outstanding, 0);
+        assert_eq!(device_budget.snapshot().expect("device").used_bytes, 0);
+        assert!(snapshot.callback_uploads.iter().any(|report| {
+            report.cancellation_outcome
+                == Some(ramforge_runtime::CudaCancellationOutcome::CancelledResourcesReleased)
+                && report.fully_released_terminal
+                && report.stage == CudaDynamicExpertCallbackUploadStage::FullyReleasedTerminal
+        }));
+        drop(session);
+        assert!(
+            bridge
+                .snapshot()
+                .expect("snapshot after drop")
+                .stats
+                .callback_upload_pending_uploads
+                == 0
+        );
+    }
+    let shutdown = bridge
+        .try_shutdown()
+        .expect("shutdown after repeated pre-cancel");
+    assert_eq!(shutdown.active_windows_cancelled, 0);
+    let stats = bridge.stats();
+    assert_eq!(stats.provider_async_submitted_jobs, 0);
+    assert!(stats.callback_upload_cancelled_before_submission_total >= 2);
+    assert!(stats.callback_upload_fully_released_terminal_jobs >= 2);
+    assert_eq!(host_budget.snapshot().expect("host").used_bytes, 0);
+    assert_eq!(device_budget.snapshot().expect("device").used_bytes, 0);
+    drop(bridge);
+    drop(gpu_model);
+    runtime.shutdown().expect("runtime shutdown");
+}
+
+#[test]
+#[ignore = "requires FORGE_DYNAMIC_EXPERT_LARGE_QWEN2MOE=<large-slice qwen2moe fixture>, CUDA build and RTX 3050"]
+fn cuda_dynamic_expert_provider_upload_pending_cancel_abandon_drain_and_resources_retained() {
+    let Some(path) = std::env::var_os("FORGE_DYNAMIC_EXPERT_LARGE_QWEN2MOE").map(PathBuf::from)
+    else {
+        eprintln!("SKIP: FORGE_DYNAMIC_EXPERT_LARGE_QWEN2MOE not set");
+        return;
+    };
+    if !path.is_file() {
+        eprintln!("SKIP: FORGE_DYNAMIC_EXPERT_LARGE_QWEN2MOE fixture missing");
+        return;
+    }
+    forge_core::model::set_log_quiet(true);
+    let runtime = R12GpuRuntime::open(Some("cuda:0")).expect("R12 GPU runtime");
+    let gpu_model = load_gpu_model(&path, &runtime);
+    let host_budget = Arc::new(SharedMemoryBudget::new(3072 * 1024 * 1024).expect("host budget"));
+    let device_budget = Arc::new(
+        DeviceMemoryBudget::new(
+            format!(
+                "cuda:{} {}",
+                runtime.device().ordinal,
+                runtime.device().name
+            ),
+            64 * 1024 * 1024,
+            0,
+        )
+        .expect("device budget"),
+    );
+    let bridge = new_large_bridge(
+        &path,
+        &runtime,
+        Arc::clone(&host_budget),
+        Arc::clone(&device_budget),
+    )
+    .with_provider_async_transfers(ProviderExpertTransferPolicy {
+        max_pending_jobs: 1,
+        max_staging_bytes: 256 * 1024 * 1024,
+    })
+    .expect("enable provider async expert transfers");
+    let cancellation = bridge.provider_upload_cancellation();
+    let cancel_thread = {
+        let cancellation = cancellation.clone();
+        let runtime_arc = runtime.runtime_arc();
+        std::thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while Instant::now() < deadline {
+                if runtime_arc
+                    .expert_transfer_stats()
+                    .map(|stats| stats.submitted_jobs > 0)
+                    .unwrap_or(false)
+                {
+                    break;
+                }
+                std::thread::sleep(Duration::from_micros(200));
+            }
+            cancellation.request_cancel();
+        })
+    };
+    let mut session = new_session(&gpu_model, &bridge);
+    let error = session
+        .decode_tokens(&PROMPT_TOKENS, 0)
+        .expect_err("cancelled pending provider upload must abort callback/decode");
+    cancel_thread.join().expect("cancel thread");
+    cancellation.clear();
+    assert!(!error.to_string().is_empty());
+    let provider_pending_observed = runtime
+        .runtime()
+        .expert_transfer_stats()
+        .map(|stats| stats.inflight_jobs > 0)
+        .unwrap_or(false);
+    let mut saw_busy = false;
+    if provider_pending_observed {
+        match bridge.try_shutdown() {
+            Err(CudaDynamicExpertError::Busy(message)) => {
+                saw_busy = true;
+                assert!(
+                    message.contains("pending_callback_uploads"),
+                    "unexpected busy detail: {message}"
+                );
+            }
+            other => panic!(
+                "expected Busy while callback upload is pending owner-thread drain: {other:?}"
+            ),
+        }
+    }
+
+    let pending_snapshot = bridge.snapshot().expect("pending snapshot");
+    let pending_stats = pending_snapshot.stats.clone();
+    assert!(!pending_stats.callback_active);
+    assert!(pending_stats.callback_upload_cancellation_requested_total >= 1);
+    assert!(pending_stats.callback_upload_non_interruptible_pending_total >= 1);
+    assert!(pending_stats.callback_upload_abandoned_retained_jobs >= 1);
+    assert!(pending_stats.callback_upload_owner_thread_retirement_pending_jobs >= 1);
+    assert!(pending_stats.callback_upload_returned_pending_total >= 1);
+    assert!(pending_stats.callback_upload_shutdown_blocked);
+    assert!(pending_stats.callback_upload_pending_uploads >= 1);
+    assert_eq!(pending_stats.callback_upload_failed_retained_jobs, 0);
+    assert!(!pending_stats.callback_upload_process_restart_required);
+    assert!(pending_stats.device_bytes_outstanding > 0);
+    assert!(pending_stats.host_staging_bytes_outstanding > 0);
+    assert!(pending_stats.provider_async_staging_bytes_outstanding > 0);
+    let abandoned_reports: Vec<_> = pending_snapshot
+        .callback_uploads
+        .iter()
+        .filter(|report| report.abandoned_retained)
+        .cloned()
+        .collect();
+    assert!(!abandoned_reports.is_empty());
+    for report in &abandoned_reports {
+        assert!(report.callback_returned_pending);
+        assert!(report.owner_thread_retirement_pending);
+        assert!(report.shutdown_blocked);
+        assert!(!report.failed_retained_restart_required);
+        assert!(!report.fully_released_terminal);
+        assert_eq!(
+            report.stage,
+            CudaDynamicExpertCallbackUploadStage::CallbackReturnedWhilePending
+        );
+        assert!(report.provider_job_id.is_some());
+    }
+    // While the abandoned callback upload's destination owner/staging/device
+    // budget remain pending owner-thread drain, memory cannot be reused and the
+    // bridge is not clean.
+    assert_eq!(
+        device_budget.snapshot().expect("device").used_bytes,
+        pending_stats.device_bytes_outstanding
+    );
+    assert!(device_budget
+        .reserve("reuse-while-callback-upload-pending", 1)
+        .is_err());
+    assert!(bridge.is_clean_for_new_context().is_err());
+    drop(session);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut shutdown_clean = false;
+    while Instant::now() < deadline {
+        match bridge.try_shutdown() {
+            Ok(_) => {
+                shutdown_clean = true;
+                break;
+            }
+            Err(CudaDynamicExpertError::Busy(_)) => {
+                saw_busy = true;
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            Err(error) => panic!("unexpected shutdown error after abandon drain: {error}"),
+        }
+    }
+    assert!(
+        shutdown_clean,
+        "pending callback uploads did not drain in time"
+    );
+    let final_snapshot = bridge.snapshot().expect("terminal snapshot");
+    let final_stats = final_snapshot.stats.clone();
+    assert!(!final_stats.callback_active);
+    assert_eq!(final_stats.callback_upload_pending_uploads, 0);
+    assert_eq!(final_stats.callback_upload_abandoned_retained_jobs, 0);
+    assert_eq!(
+        final_stats.callback_upload_owner_thread_retirement_pending_jobs,
+        0
+    );
+    assert_eq!(final_stats.callback_upload_failed_retained_jobs, 0);
+    assert!(!final_stats.callback_upload_shutdown_blocked);
+    assert_eq!(final_stats.device_bytes_outstanding, 0);
+    assert_eq!(final_stats.host_staging_bytes_outstanding, 0);
+    assert_eq!(final_stats.provider_async_staging_bytes_outstanding, 0);
+    assert_eq!(
+        final_stats.provider_async_completed_jobs,
+        final_stats.provider_async_submitted_jobs
+    );
+    assert!(final_stats.callback_upload_abandoned_completed_released_total >= 1);
+    assert!(
+        final_stats.callback_upload_fully_released_terminal_jobs >= abandoned_reports.len() as u64
+    );
+    assert!(saw_busy || !provider_pending_observed);
+    for report in final_snapshot
+        .callback_uploads
+        .iter()
+        .filter(|report| report.abandoned)
+    {
+        assert!(report.fully_released_terminal, "{report:?}");
+        assert_eq!(
+            report.stage,
+            CudaDynamicExpertCallbackUploadStage::FullyReleasedTerminal
+        );
+        assert!(!report.abandoned_retained);
+        assert!(!report.owner_thread_retirement_pending);
+        assert!(!report.callback_returned_pending);
+        assert!(!report.shutdown_blocked);
+        assert!(report.completion_observed);
+    }
+    assert_eq!(host_budget.snapshot().expect("host").used_bytes, 0);
+    assert_eq!(device_budget.snapshot().expect("device").used_bytes, 0);
+    let reuse_reservation = device_budget
+        .reserve("reuse-after-callback-upload-drain", 1)
+        .expect("device budget reusable only after terminal drain");
+    device_budget
+        .cancel_reservation(reuse_reservation)
+        .expect("cancel reuse probe");
+    assert!(bridge.is_clean_for_new_context().is_ok());
+    drop(bridge);
+    drop(gpu_model);
+    let runtime_stats = runtime.runtime().stats().expect("runtime stats");
+    assert_eq!(runtime_stats.inflight_operations, 0);
+    assert_eq!(runtime_stats.current_registered_bytes, 0);
+    runtime.shutdown().expect("runtime shutdown");
+    eprintln!(
+        "{}",
+        serde_json::json!({
+            "label": "dynamic-expert-pending-cancel-abandon-drain",
+            "abandoned_reports": abandoned_reports.len(),
+            "provider_pending_observed": provider_pending_observed,
+            "saw_busy": saw_busy,
+            "submitted_jobs": final_stats.provider_async_submitted_jobs,
+            "completed_jobs": final_stats.provider_async_completed_jobs,
+            "non_interruptible_pending_total": final_stats.callback_upload_non_interruptible_pending_total,
+            "abandoned_completed_released_total": final_stats.callback_upload_abandoned_completed_released_total,
+            "fully_released_terminal_jobs": final_stats.callback_upload_fully_released_terminal_jobs,
+        })
+    );
+}
+
+#[test]
+#[ignore = "requires FORGE_TINY_QWEN2MOE=<tiny-qwen2moe GGUF>, CUDA build and RTX 3050"]
+fn cuda_dynamic_expert_provider_upload_cancellation_race_reports_honest_outcomes() {
+    let Some(path) = std::env::var_os("FORGE_TINY_QWEN2MOE").map(PathBuf::from) else {
+        eprintln!("SKIP: FORGE_TINY_QWEN2MOE not set");
+        return;
+    };
+    if !path.is_file() {
+        eprintln!("SKIP: FORGE_TINY_QWEN2MOE fixture missing");
+        return;
+    }
+    forge_core::model::set_log_quiet(true);
+    let runtime = R12GpuRuntime::open(Some("cuda:0")).expect("R12 GPU runtime");
+    let gpu_model = load_gpu_model(&path, &runtime);
+    let host_budget = Arc::new(SharedMemoryBudget::new(64 * 1024 * 1024).expect("host budget"));
+    let device_budget = Arc::new(
+        DeviceMemoryBudget::new(
+            format!(
+                "cuda:{} {}",
+                runtime.device().ordinal,
+                runtime.device().name
+            ),
+            64 * 1024 * 1024,
+            0,
+        )
+        .expect("device budget"),
+    );
+    let bridge = new_bridge(
+        &path,
+        &runtime,
+        Arc::clone(&host_budget),
+        Arc::clone(&device_budget),
+    )
+    .with_provider_async_transfers(ProviderExpertTransferPolicy {
+        max_pending_jobs: 2,
+        max_staging_bytes: 64 * 1024 * 1024,
+    })
+    .expect("enable provider async expert transfers");
+    let cancellation = bridge.provider_upload_cancellation();
+    let baseline = bridge.stats();
+    let baseline_outcomes = baseline.callback_upload_cancellation_requested_total
+        + baseline.callback_upload_cancelled_before_submission_total
+        + baseline.callback_upload_completed_before_cancellation_total
+        + baseline.callback_upload_non_interruptible_pending_total;
+    let mut observed_race_outcome = false;
+    'attempts: for attempt in 0..24u32 {
+        cancellation.clear();
+        let baseline_submitted = runtime
+            .runtime()
+            .expert_transfer_stats()
+            .expect("provider stats")
+            .submitted_jobs;
+        let cancel_thread = {
+            let cancellation = cancellation.clone();
+            let runtime_arc = runtime.runtime_arc();
+            std::thread::spawn(move || {
+                let deadline = Instant::now() + Duration::from_secs(2);
+                while Instant::now() < deadline {
+                    if runtime_arc
+                        .expert_transfer_stats()
+                        .map(|stats| stats.submitted_jobs > baseline_submitted)
+                        .unwrap_or(false)
+                    {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_micros(50));
+                }
+                if attempt > 0 {
+                    std::thread::sleep(Duration::from_micros(u64::from(attempt % 4) * 50));
+                }
+                cancellation.request_cancel();
+            })
+        };
+        let mut session = new_session(&gpu_model, &bridge);
+        let result = session.decode_tokens(&PROMPT_TOKENS, 0);
+        cancel_thread.join().expect("cancel thread");
+        cancellation.clear();
+        if result.is_ok() {
+            assert_zero_native_and_budget_residue(&session, &bridge, "completed race outcome");
+        }
+        drop(session);
+        let drain_deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let drain = bridge
+                .drain_pending_provider_uploads()
+                .expect("drain pending callback uploads");
+            if drain.pending_after == 0 {
+                break;
+            }
+            assert!(
+                Instant::now() < drain_deadline,
+                "race attempt {attempt} pending callback upload did not drain"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let snapshot = bridge.snapshot().expect("race snapshot");
+        assert_eq!(snapshot.stats.callback_upload_pending_uploads, 0);
+        assert_eq!(snapshot.stats.callback_upload_abandoned_retained_jobs, 0);
+        assert_eq!(snapshot.stats.callback_upload_failed_retained_jobs, 0);
+        assert!(!snapshot.stats.callback_upload_process_restart_required);
+        assert!(!snapshot.stats.callback_upload_shutdown_blocked);
+        assert_eq!(snapshot.stats.device_bytes_outstanding, 0);
+        assert_eq!(snapshot.stats.host_staging_bytes_outstanding, 0);
+        assert_eq!(snapshot.stats.provider_async_staging_bytes_outstanding, 0);
+        assert_eq!(
+            snapshot.stats.provider_async_completed_jobs,
+            snapshot.stats.provider_async_submitted_jobs
+        );
+        assert_eq!(device_budget.snapshot().expect("device").used_bytes, 0);
+        let total_outcomes = snapshot.stats.callback_upload_cancellation_requested_total
+            + snapshot
+                .stats
+                .callback_upload_cancelled_before_submission_total
+            + snapshot
+                .stats
+                .callback_upload_completed_before_cancellation_total
+            + snapshot
+                .stats
+                .callback_upload_non_interruptible_pending_total;
+        if total_outcomes > baseline_outcomes {
+            observed_race_outcome = true;
+        }
+        for report in snapshot
+            .callback_uploads
+            .iter()
+            .filter(|report| report.cancellation_requested || report.cancellation_outcome.is_some())
+        {
+            let outcome = report.cancellation_outcome.expect("cancellation outcome");
+            assert!(
+                matches!(
+                    outcome,
+                    ramforge_runtime::CudaCancellationOutcome::CancelledBeforeSubmission
+                        | ramforge_runtime::CudaCancellationOutcome::CancelledResourcesReleased
+                        | ramforge_runtime::CudaCancellationOutcome::CancellationRequestedNotInterruptible
+                        | ramforge_runtime::CudaCancellationOutcome::CompletedBeforeCancellation
+                ),
+                "unexpected callback cancellation outcome: {outcome:?}"
+            );
+            assert!(report.fully_released_terminal, "{report:?}");
+        }
+        if observed_race_outcome && attempt >= 3 {
+            break 'attempts;
+        }
+    }
+    assert!(
+        observed_race_outcome,
+        "concurrent cancellation never produced an honest observed race outcome"
+    );
+    let final_stats = bridge.stats();
+    assert_eq!(final_stats.callback_upload_failed_retained_jobs, 0);
+    assert!(!final_stats.callback_upload_process_restart_required);
+    let shutdown = bridge
+        .try_shutdown()
+        .expect("shutdown after cancellation races");
+    assert_eq!(shutdown.active_windows_cancelled, 0);
+    assert_eq!(host_budget.snapshot().expect("host").used_bytes, 0);
+    assert_eq!(device_budget.snapshot().expect("device").used_bytes, 0);
+    drop(bridge);
+    drop(gpu_model);
+    runtime.shutdown().expect("runtime shutdown");
+    eprintln!(
+        "{}",
+        serde_json::json!({
+            "label": "dynamic-expert-provider-upload-cancellation-race",
+            "cancellation_requested_total": final_stats.callback_upload_cancellation_requested_total,
+            "cancelled_before_submission_total": final_stats.callback_upload_cancelled_before_submission_total,
+            "completed_before_cancellation_total": final_stats.callback_upload_completed_before_cancellation_total,
+            "non_interruptible_pending_total": final_stats.callback_upload_non_interruptible_pending_total,
+            "submitted_jobs": final_stats.provider_async_submitted_jobs,
+            "completed_jobs": final_stats.provider_async_completed_jobs,
         })
     );
 }
