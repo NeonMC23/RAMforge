@@ -110,6 +110,9 @@ use crate::performance::{
     ExecutionConfigurationSummary, ObservationProfile, PERFORMANCE_SCHEMA_VERSION,
 };
 use crate::profiling::model_profile;
+use crate::request_scheduler::{
+    SchedulerResourceContext, SchedulerResourceDeviceContext,
+};
 use crate::residency_engine::process_faults;
 use crate::runtime_intel::continuous::{
     ContinuousConfig, ContinuousEngine, ContinuousRequest, ContinuousRunInput,
@@ -3033,6 +3036,94 @@ impl InferenceService {
                 .and_then(|snapshot| serde_json::to_value(snapshot.callback_uploads).ok());
         }
         Some(report)
+    }
+
+    /// Resource facts copied from existing RAMforge policies and observations
+    /// for resource-aware request scheduling. This does not create a budget or
+    /// allocate memory; it lets the scheduler observe host availability and
+    /// derive request bounds without borrowing the service during execution.
+    pub fn scheduler_resource_context(&self) -> SchedulerResourceContext {
+        let bounded_cpu_min_host_available_bytes = self
+            .bounded_cpu_policy
+            .as_ref()
+            .map(|_| crate::n3_experiment::N3_AVAILABLE_MEMORY_STOP_BYTES);
+        let bounded_cpu_anonymous_cap_bytes = self
+            .bounded_cpu_admission
+            .as_ref()
+            .and_then(|decision| decision.host_anonymous_required_bytes)
+            .map(|bytes| bytes.saturating_mul(9) / 10);
+        let host_floor_bytes = bounded_cpu_min_host_available_bytes.unwrap_or(0);
+        let device = self.scheduler_device_resource_context();
+        let mut source_notes = vec![
+            "host availability is sampled from the existing generation resource snapshot".to_string(),
+            "scheduler reservations are logical claims derived from request guards; they do not own native memory".to_string(),
+        ];
+        if device.is_none()
+            && self.plan.effective.execution_mode != crate::runtime_plan::ExecutionMode::Cpu
+        {
+            source_notes.push(
+                "no device admission/budget observation is available; requests declaring device bytes fail closed"
+                    .to_string(),
+            );
+        }
+        SchedulerResourceContext {
+            host_floor_bytes,
+            bounded_cpu_anonymous_cap_bytes,
+            bounded_cpu_min_host_available_bytes,
+            device,
+            source_notes,
+        }
+    }
+
+    fn scheduler_device_resource_context(&self) -> Option<SchedulerResourceDeviceContext> {
+        if self.plan.effective.execution_mode == crate::runtime_plan::ExecutionMode::Cpu {
+            return None;
+        }
+        let admission = self.gpu_execution_admission.as_ref()?;
+        let capacity_bytes = admission.device_total_bytes;
+        let observed_native_bytes = self
+            .current_gpu_execution_residency()
+            .map(|residency| residency.observed_gpu_total_bytes)
+            .unwrap_or(0);
+        let mut budget_bytes = 0u64;
+        let mut budgets_known = true;
+        if let Some(attachment) = self.cuda_paged_kv.as_ref() {
+            match attachment.manager.budget().snapshot() {
+                Ok(snapshot) => {
+                    budget_bytes = budget_bytes.saturating_add(snapshot.used_bytes);
+                }
+                Err(_) => budgets_known = false,
+            }
+        }
+        if let Some(bridge) = self.cuda_dynamic_expert_boundary.as_ref() {
+            match bridge.device_budget().snapshot() {
+                Ok(snapshot) => {
+                    budget_bytes = budget_bytes.saturating_add(snapshot.used_bytes);
+                }
+                Err(_) => budgets_known = false,
+            }
+        }
+        let available_bytes = if budgets_known {
+            admission.device_free_bytes.map(|free| {
+                free.saturating_sub(observed_native_bytes.saturating_add(budget_bytes))
+            })
+        } else {
+            None
+        };
+        Some(SchedulerResourceDeviceContext {
+            domain: MemoryDomain::Device(admission.device_id.clone()),
+            capacity_bytes,
+            available_bytes,
+            floor_bytes: 0,
+            source: "GPU execution admission free bytes at load minus post-load observed native buffers and RAMforge DeviceMemoryBudget usage"
+                .to_string(),
+            notes: vec![
+                "device availability is derived from existing admission/residency/budget state, not a live external-process probe"
+                    .to_string(),
+                "native model/context/compute allocation remains forgeCORE-owned and is reported separately"
+                    .to_string(),
+            ],
+        })
     }
 
     pub fn last_unload_report(&self) -> Option<&ServiceUnloadReport> {

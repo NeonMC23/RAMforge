@@ -8,9 +8,9 @@
 use std::io::{BufRead, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, TryRecvError};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError};
 use std::sync::{mpsc, Arc};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 
@@ -36,7 +36,8 @@ use crate::performance::ObservationProfile;
 use crate::request_scheduler::{
     bounded_execution_work_units, RequestScheduler, RequestSchedulerConfig, RequestSchedulerPolicy,
     ScheduledExecutionResult, ScheduledRequestRecord, ScheduledRequestState, SchedulerCancelError,
-    SchedulerCancelOutcome, SchedulerConfigureError, SchedulerSubmitError,
+    SchedulerCancelOutcome, SchedulerConfigureError, SchedulerResourceContext,
+    SchedulerSelectionOutcome, SchedulerSubmitError,
 };
 use crate::staging_plan::{StagingRequest, DEFAULT_STAGING_SAFETY_MARGIN_BYTES};
 
@@ -375,6 +376,7 @@ fn session_unload_cleanup_ok(
 
 const MAX_BUSY_CONTROL_LINES_BEFORE_JOB: usize = 64;
 const MAX_BUSY_CONTROL_LINES_PER_POLL: usize = 64;
+const SCHEDULER_RESOURCE_DEFERRED_RETRY_MS: u64 = 100;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SchedulerProtocolErrorCode {
@@ -383,6 +385,11 @@ enum SchedulerProtocolErrorCode {
     QueueFull,
     RequestNotFound,
     RequestAlreadyTerminal,
+    ResourceObservationStale,
+    InvalidResourceObservation,
+    ResourceUnavailable,
+    ResourceCapacityExceeded,
+    ResourceInsufficient,
     InternalState,
 }
 
@@ -394,6 +401,11 @@ impl SchedulerProtocolErrorCode {
             Self::QueueFull => "queue_full",
             Self::RequestNotFound => "request_not_found",
             Self::RequestAlreadyTerminal => "request_already_terminal",
+            Self::ResourceObservationStale => "resource_observation_stale",
+            Self::InvalidResourceObservation => "invalid_resource_observation",
+            Self::ResourceUnavailable => "resource_unavailable",
+            Self::ResourceCapacityExceeded => "resource_capacity_exceeded",
+            Self::ResourceInsufficient => "resource_insufficient",
             Self::InternalState => "internal_state",
         }
     }
@@ -487,6 +499,7 @@ fn handle_scheduler_control_line<W: Write>(
     active_session_id: Option<u64>,
     cancel: &AtomicBool,
     epoch: Instant,
+    resource_context: &SchedulerResourceContext,
 ) -> Result<bool, ServiceServerError> {
     let now_ms = scheduler_now_ms(epoch);
     match request.command.as_str() {
@@ -504,6 +517,10 @@ fn handle_scheduler_control_line<W: Write>(
         }
         "scheduler_status" => {
             emit_expired_scheduler_requests(output, scheduler, now_ms)?;
+            let _ = scheduler.refresh_resources(
+                now_ms,
+                resource_context.observe(now_ms),
+            );
             write_event(
                 output,
                 serde_json::json!({
@@ -644,12 +661,16 @@ fn handle_scheduler_control_line<W: Write>(
                     return Ok(true);
                 }
             };
-            match scheduler.submit_at(
+            let observation = resource_context.observe(now_ms);
+            let demand = resource_context.demand_for(&bounded, &observation);
+            match scheduler.submit_at_with_resources(
                 now_ms,
                 active_session_id,
                 request.fairness_key.clone(),
                 bounded,
                 request.max_queue_wait_ms,
+                observation,
+                demand,
             ) {
                 Ok(record) => {
                     let request_id = record.request_id;
@@ -665,6 +686,7 @@ fn handle_scheduler_control_line<W: Write>(
                             "max_queue": scheduler.config().max_queue,
                             "policy": scheduler.config().policy,
                             "request": record,
+                            "resource": scheduler.resource_summary(),
                         }),
                     )?;
                 }
@@ -697,6 +719,56 @@ fn handle_scheduler_control_line<W: Write>(
                             "kind": "invalid_request",
                             "error": error,
                         }),
+                    )?;
+                }
+                Err(SchedulerSubmitError::ResourceObservationStale {
+                    age_ms,
+                    max_age_ms,
+                }) => {
+                    write_event(
+                        output,
+                        serde_json::json!({
+                            "id": id,
+                            "event": "error",
+                            "kind": SchedulerProtocolErrorCode::ResourceObservationStale.label(),
+                            "error": format!(
+                                "scheduler resource observation is stale: age {age_ms} ms exceeds maximum {max_age_ms} ms"
+                            ),
+                            "age_ms": age_ms,
+                            "max_age_ms": max_age_ms,
+                        }),
+                    )?;
+                }
+                Err(SchedulerSubmitError::InvalidResourceObservation { detail }) => {
+                    write_scheduler_protocol_error(
+                        output,
+                        id,
+                        SchedulerProtocolErrorCode::InvalidResourceObservation,
+                        detail,
+                    )?;
+                }
+                Err(SchedulerSubmitError::ResourceUnavailable { detail }) => {
+                    write_scheduler_protocol_error(
+                        output,
+                        id,
+                        SchedulerProtocolErrorCode::ResourceUnavailable,
+                        detail,
+                    )?;
+                }
+                Err(SchedulerSubmitError::ResourceCapacityExceeded { detail }) => {
+                    write_scheduler_protocol_error(
+                        output,
+                        id,
+                        SchedulerProtocolErrorCode::ResourceCapacityExceeded,
+                        detail,
+                    )?;
+                }
+                Err(SchedulerSubmitError::ResourceInsufficient { detail }) => {
+                    write_scheduler_protocol_error(
+                        output,
+                        id,
+                        SchedulerProtocolErrorCode::ResourceInsufficient,
+                        detail,
                     )?;
                 }
                 Err(SchedulerSubmitError::RequestIdExhausted) => {
@@ -827,6 +899,7 @@ fn process_scheduler_control_lines<W: Write>(
     cancel: &AtomicBool,
     epoch: Instant,
     input_closed: &mut bool,
+    resource_context: &SchedulerResourceContext,
 ) -> Result<(), ServiceServerError> {
     emit_expired_scheduler_requests(output, scheduler, scheduler_now_ms(epoch))?;
     for _ in 0..MAX_BUSY_CONTROL_LINES_PER_POLL {
@@ -859,6 +932,7 @@ fn process_scheduler_control_lines<W: Write>(
                     active_session_id,
                     cancel,
                     epoch,
+                    resource_context,
                 )? {
                     continue;
                 }
@@ -1010,10 +1084,16 @@ fn execute_next_scheduler_request<W: Write>(
     epoch: Instant,
     input_closed: &mut bool,
 ) -> Result<bool, ServiceServerError> {
-    emit_expired_scheduler_requests(output, scheduler, scheduler_now_ms(epoch))?;
-    let Some((scheduled, bounded_request)) = scheduler.select_next(scheduler_now_ms(epoch)) else {
-        return Ok(false);
-    };
+    let now_ms = scheduler_now_ms(epoch);
+    emit_expired_scheduler_requests(output, scheduler, now_ms)?;
+    let resource_context = owner_service(owner).scheduler_resource_context();
+    let observation = resource_context.observe(now_ms);
+    let (scheduled, bounded_request) =
+        match scheduler.select_next_with_resources(now_ms, observation) {
+            SchedulerSelectionOutcome::Idle
+            | SchedulerSelectionOutcome::ResourceDeferred(_) => return Ok(false),
+            SchedulerSelectionOutcome::Selected { record, request } => (record, request),
+        };
     let request_id = scheduled.request_id;
     let session_id = scheduled.session_id;
     cancel.store(false, Ordering::Relaxed);
@@ -1045,6 +1125,7 @@ fn execute_next_scheduler_request<W: Write>(
                 cancel_flag,
                 epoch,
                 &mut closed_now,
+                &resource_context,
             ) {
                 sink_io_error = Some(error);
                 return Err("transport closed".to_string());
@@ -1081,6 +1162,21 @@ fn execute_next_scheduler_request<W: Write>(
         drop(sink);
     }
     if let Some(error) = sink_io_error {
+        let detail = error.to_string();
+        let _ = scheduler.finish_active(
+            request_id,
+            scheduler_now_ms(epoch),
+            ScheduledExecutionResult {
+                state: ScheduledRequestState::Failed,
+                terminal_reason: Some("transport_error".to_string()),
+                stop_reason: None,
+                error: Some(detail),
+                rejection: None,
+                session_record: None,
+                bounded: None,
+                work_units: 1,
+            },
+        );
         return Err(error);
     }
     if closed_flag.load(Ordering::Relaxed) {
@@ -1166,7 +1262,17 @@ pub fn serve_stdio(service: InferenceService) -> Result<(), ServiceServerError> 
             )? {
                 continue;
             }
-            receiver.recv().ok()
+            if scheduler.has_pending_work() {
+                match receiver.recv_timeout(Duration::from_millis(
+                    SCHEDULER_RESOURCE_DEFERRED_RETRY_MS,
+                )) {
+                    Ok(line) => Some(line),
+                    Err(RecvTimeoutError::Timeout) => continue,
+                    Err(RecvTimeoutError::Disconnected) => None,
+                }
+            } else {
+                receiver.recv().ok()
+            }
         } else {
             match receiver.try_recv() {
                 Ok(line) => {
@@ -1186,7 +1292,17 @@ pub fn serve_stdio(service: InferenceService) -> Result<(), ServiceServerError> 
                     )? {
                         continue;
                     }
-                    receiver.recv().ok()
+                    if scheduler.has_pending_work() {
+                        match receiver.recv_timeout(Duration::from_millis(
+                            SCHEDULER_RESOURCE_DEFERRED_RETRY_MS,
+                        )) {
+                            Ok(line) => Some(line),
+                            Err(RecvTimeoutError::Timeout) => continue,
+                            Err(RecvTimeoutError::Disconnected) => None,
+                        }
+                    } else {
+                        receiver.recv().ok()
+                    }
                 }
                 Err(TryRecvError::Disconnected) => None,
             }
@@ -1215,6 +1331,7 @@ pub fn serve_stdio(service: InferenceService) -> Result<(), ServiceServerError> 
         };
         let id = request.id.unwrap_or(0);
         let active_session_id = current_active_session_id(&owner);
+        let resource_context = owner_service(&owner).scheduler_resource_context();
         if handle_scheduler_control_line(
             &request,
             id,
@@ -1223,6 +1340,7 @@ pub fn serve_stdio(service: InferenceService) -> Result<(), ServiceServerError> 
             active_session_id,
             &cancel,
             scheduler_epoch,
+            &resource_context,
         )? {
             continue;
         }
@@ -2720,6 +2838,7 @@ mod tests {
             policy: configure.scheduler_policy.unwrap(),
             max_queue: configure.max_queue.unwrap(),
             max_history: configure.max_history.unwrap(),
+            ..RequestSchedulerConfig::default()
         };
         assert!(config.validate().is_ok());
     }
@@ -2742,6 +2861,26 @@ mod tests {
         assert_eq!(
             SchedulerProtocolErrorCode::RequestAlreadyTerminal.label(),
             "request_already_terminal"
+        );
+        assert_eq!(
+            SchedulerProtocolErrorCode::ResourceObservationStale.label(),
+            "resource_observation_stale"
+        );
+        assert_eq!(
+            SchedulerProtocolErrorCode::InvalidResourceObservation.label(),
+            "invalid_resource_observation"
+        );
+        assert_eq!(
+            SchedulerProtocolErrorCode::ResourceUnavailable.label(),
+            "resource_unavailable"
+        );
+        assert_eq!(
+            SchedulerProtocolErrorCode::ResourceCapacityExceeded.label(),
+            "resource_capacity_exceeded"
+        );
+        assert_eq!(
+            SchedulerProtocolErrorCode::ResourceInsufficient.label(),
+            "resource_insufficient"
         );
     }
 

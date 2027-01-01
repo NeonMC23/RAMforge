@@ -574,14 +574,20 @@ pub use inference_service::{
     TokenGenerationOptions, INFERENCE_SERVICE_API_VERSION,
 };
 pub use request_scheduler::{
-    bounded_execution_work_units, RequestScheduler, RequestSchedulerConfig,
-    RequestSchedulerCounters, RequestSchedulerPolicy, RequestSchedulerStatus,
-    ScheduledExecutionResult, ScheduledRequestRecord, ScheduledRequestState,
-    ScheduledRequestSummary, SchedulerCancelError, SchedulerCancelOutcome,
-    SchedulerConfigureError, SchedulerFairnessGroupSummary, SchedulerSubmitError,
-    DEFAULT_SCHEDULER_MAX_HISTORY, DEFAULT_SCHEDULER_MAX_QUEUE,
-    MAX_SCHEDULER_FAIRNESS_KEY_BYTES, MAX_SCHEDULER_MAX_HISTORY,
-    MAX_SCHEDULER_MAX_QUEUE, REQUEST_SCHEDULER_SCHEMA_VERSION,
+    bounded_execution_work_units, RequestResourceDemand, RequestScheduler,
+    RequestSchedulerConfig, RequestSchedulerCounters, RequestSchedulerPolicy,
+    RequestSchedulerResourcePolicy, RequestSchedulerStatus, ScheduledRequestRecord,
+    ScheduledRequestResource, ScheduledRequestState, ScheduledRequestSummary,
+    ScheduledExecutionResult, SchedulerCancelError, SchedulerCancelOutcome,
+    SchedulerConfigureError, SchedulerFairnessGroupSummary,
+    SchedulerResourceContext, SchedulerResourceCounters, SchedulerResourceDecision,
+    SchedulerResourceDecisionCode, SchedulerResourceDeviceContext,
+    SchedulerResourceDomainObservation, SchedulerResourceObservation,
+    SchedulerResourceReservationState, SchedulerResourceSummary, SchedulerSelectionOutcome,
+    SchedulerSubmitError, DEFAULT_SCHEDULER_MAX_HISTORY, DEFAULT_SCHEDULER_MAX_QUEUE,
+    DEFAULT_SCHEDULER_RESOURCE_OBSERVATION_MAX_AGE_MS, MAX_SCHEDULER_FAIRNESS_KEY_BYTES,
+    MAX_SCHEDULER_MAX_HISTORY, MAX_SCHEDULER_MAX_QUEUE, REQUEST_SCHEDULER_SCHEMA_VERSION,
+    SCHEDULER_RESOURCE_SCHEMA_VERSION,
 };
 pub use service_server::{serve_stdio, ServiceServerError};
 pub use host_staging::{
