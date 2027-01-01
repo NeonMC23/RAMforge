@@ -1506,7 +1506,7 @@ impl RequestScheduler {
                     })
                 }
             }
-            ResourceEvaluation::Unavailable(mut decision) => {
+            ResourceEvaluation::Unavailable(decision) => {
                 self.last_resource_decision = Some(decision.clone());
                 self.resource_counters.resource_admission_rejected = self
                     .resource_counters
@@ -1516,7 +1516,7 @@ impl RequestScheduler {
                     detail: decision.detail,
                 })
             }
-            ResourceEvaluation::Stale(mut decision) => {
+            ResourceEvaluation::Stale(decision) => {
                 self.last_resource_decision = Some(decision.clone());
                 self.resource_counters.observations_rejected_stale = self
                     .resource_counters
@@ -1531,7 +1531,7 @@ impl RequestScheduler {
                     max_age_ms,
                 })
             }
-            ResourceEvaluation::ExceedsCapacity(mut decision) => {
+            ResourceEvaluation::ExceedsCapacity(decision) => {
                 self.last_resource_decision = Some(decision.clone());
                 self.resource_counters.resource_admission_rejected = self
                     .resource_counters
@@ -1541,7 +1541,7 @@ impl RequestScheduler {
                     detail: decision.detail,
                 })
             }
-            ResourceEvaluation::InvalidObservation(mut decision) => {
+            ResourceEvaluation::InvalidObservation(decision) => {
                 self.last_resource_decision = Some(decision.clone());
                 self.resource_counters.resource_admission_rejected = self
                     .resource_counters
