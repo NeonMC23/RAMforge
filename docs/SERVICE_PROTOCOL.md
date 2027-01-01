@@ -46,9 +46,20 @@ host-RAM snapshots of contiguous native KV state within the same process.
 > `DeviceUnavailable` after fail-closed failed-retained/restart-required,
 > `CleanupIncomplete` for remaining blocks/sequences/budget). See
 > `docs/research/FC_TRANSFER_LIFECYCLE_CONSUMER_INTEGRATION_2026-12-31/README.md`.
-> NemoChonk/DeepSeek/large-model, performance/soak and hardware fault-injection
-> validation remains **Deferred / Not tested**; no production/performance claim
-> is made.
+> **Dynamic-expert callback upload lifecycle integration was validated on
+> 2027-01-01** (CPU/CUDA-linked workspace **1,434 passed / 0 failed / 169
+> ignored across 49 suites** each; RTX 3050 focused dynamic lifecycle/race +
+> existing regressions; bounded actual NemoChonk partial-GPU acceptance with
+> 200/200 provider H2D jobs, outputs matching the bounded CPU reference at
+> two-token scope and clean unload). The local `gpu_execution` command now
+> exposes `dynamic_expert_callback_uploads` in its residency snapshot alongside
+> `dynamic_expert_stats`; `unload_with_report` retries bridge `try_shutdown()`
+> within a bounded window and records residual state on failure. The callback
+> wrapper API gap is handed off as forgeCORE issue #37; no forgeCORE/native
+> change. See `docs/research/DYNAMIC_EXPERT_UPLOAD_LIFECYCLE_INTEGRATION_2027-01-01/README.md`.
+> NemoChonk/DeepSeek/large-model, long-context, performance/soak and hardware
+> fault-injection validation beyond the bounded acceptance remains **Deferred /
+> Not tested**; no production/performance claim is made.
 
 ## 1. Transport and modes
 
