@@ -10,7 +10,7 @@ warning: variable does not need to be mutable
     = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
 
 warning: `ramforge-runtime` (lib test) generated 1 warning (run `cargo fix --lib -p ramforge-runtime --tests` to apply 1 suggestion)
-    Finished `test` profile [unoptimized + debuginfo] target(s) in 1m 09s
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1m 06s
      Running unittests src/lib.rs (/var/tmp/ramforge-moe-residency-target/debug/build/ramforge-runtime/9c5628bcc38f7039/out/ramforge_runtime-9c5628bcc38f7039)
 
 running 2 tests
@@ -19,5 +19,5 @@ ggml_cuda_init: found 1 CUDA devices (Total VRAM: 3790 MiB):
   Device 0: NVIDIA GeForce RTX 3050 Laptop GPU, compute capability 8.6, VMM: yes, VRAM: 3790 MiB
 test inference_service::tests::adaptive_gpu_context_is_opt_in_reports_active_size_and_clears_on_unload ... ok
 
-test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 1129 filtered out; finished in 0.41s
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 1139 filtered out; finished in 0.44s
 

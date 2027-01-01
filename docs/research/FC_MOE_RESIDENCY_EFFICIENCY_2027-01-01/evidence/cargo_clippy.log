@@ -15,9 +15,9 @@ warning: the `Err`-variant returned from this function is very large
  335 | ) -> Result<BenchmarkReport, ServiceError> {
      |      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
      |
-    ::: crates/ramforge-runtime/src/inference_service.rs:1050:5
+    ::: crates/ramforge-runtime/src/inference_service.rs:1051:5
      |
-1050 |     AdmissionRejected(GpuAdmissionDecision),
+1051 |     AdmissionRejected(GpuAdmissionDecision),
      |     --------------------------------------- the largest variant contains at least 288 bytes
      |
      = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
@@ -98,9 +98,9 @@ warning: the `Err`-variant returned from this function is very large
  140 |     ) -> Result<(StagingBuffer, bool), ServiceError> {
      |          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
      |
-    ::: crates/ramforge-runtime/src/inference_service.rs:1050:5
+    ::: crates/ramforge-runtime/src/inference_service.rs:1051:5
      |
-1050 |     AdmissionRejected(GpuAdmissionDecision),
+1051 |     AdmissionRejected(GpuAdmissionDecision),
      |     --------------------------------------- the largest variant contains at least 288 bytes
      |
      = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
@@ -121,9 +121,9 @@ warning: the `Err`-variant returned from this function is very large
  595 | ) -> Result<(Vec<u64>, HostStagingReport), ServiceError> {
      |      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
      |
-    ::: crates/ramforge-runtime/src/inference_service.rs:1050:5
+    ::: crates/ramforge-runtime/src/inference_service.rs:1051:5
      |
-1050 |     AdmissionRejected(GpuAdmissionDecision),
+1051 |     AdmissionRejected(GpuAdmissionDecision),
      |     --------------------------------------- the largest variant contains at least 288 bytes
      |
      = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
@@ -201,628 +201,604 @@ warning: the `Err`-variant returned from this function is very large
      = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
 
 warning: the `Err`-variant returned from this function is very large
-    --> crates/ramforge-runtime/src/inference_service.rs:771:67
+    --> crates/ramforge-runtime/src/inference_service.rs:772:67
      |
- 771 | fn validate_generation_controls(controls: &GenerationControls) -> Result<(), ServiceError> {
+ 772 | fn validate_generation_controls(controls: &GenerationControls) -> Result<(), ServiceError> {
      |                                                                   ^^^^^^^^^^^^^^^^^^^^^^^^
 ...
-1050 |     AdmissionRejected(GpuAdmissionDecision),
+1051 |     AdmissionRejected(GpuAdmissionDecision),
      |     --------------------------------------- the largest variant contains at least 288 bytes
      |
      = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
      = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
 
 warning: large size difference between variants
-    --> crates/ramforge-runtime/src/inference_service.rs:1032:1
+    --> crates/ramforge-runtime/src/inference_service.rs:1033:1
      |
-1032 | / pub enum ServiceError {
-1033 | |     InvalidState {
-1034 | |         expected: String,
-1035 | |         actual: ServiceState,
+1033 | / pub enum ServiceError {
+1034 | |     InvalidState {
+1035 | |         expected: String,
+1036 | |         actual: ServiceState,
 ...    |
-1049 | |     Operational(GpuOperationalError),
+1050 | |     Operational(GpuOperationalError),
      | |     -------------------------------- the second-largest variant contains at least 80 bytes
-1050 | |     AdmissionRejected(GpuAdmissionDecision),
+1051 | |     AdmissionRejected(GpuAdmissionDecision),
      | |     --------------------------------------- the largest variant contains at least 288 bytes
-1051 | |     BoundedCpuAdmissionRejected(Box<BoundedCpuAdmissionDecision>),
-1052 | |     GpuExecutionAdmissionRejected(Box<GpuExecutionAdmissionDecision>),
-1053 | | }
+1052 | |     BoundedCpuAdmissionRejected(Box<BoundedCpuAdmissionDecision>),
+1053 | |     GpuExecutionAdmissionRejected(Box<GpuExecutionAdmissionDecision>),
+1054 | | }
      | |_^ the entire enum is at least 288 bytes
      |
      = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#large_enum_variant
      = note: `#[warn(clippy::large_enum_variant)]` on by default
 help: consider boxing the large fields or introducing indirection in some other way to reduce the total size of the enum
      |
-1050 -     AdmissionRejected(GpuAdmissionDecision),
-1050 +     AdmissionRejected(Box<GpuAdmissionDecision>),
+1051 -     AdmissionRejected(GpuAdmissionDecision),
+1051 +     AdmissionRejected(Box<GpuAdmissionDecision>),
      |
 
 warning: the `Err`-variant returned from this function is very large
-    --> crates/ramforge-runtime/src/inference_service.rs:1225:6
+    --> crates/ramforge-runtime/src/inference_service.rs:1226:6
      |
-1050 |     AdmissionRejected(GpuAdmissionDecision),
+1051 |     AdmissionRejected(GpuAdmissionDecision),
      |     --------------------------------------- the largest variant contains at least 288 bytes
 ...
-1225 | ) -> Result<CudaPagedKvSequenceReply, ServiceError> {
+1226 | ) -> Result<CudaPagedKvSequenceReply, ServiceError> {
      |      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
      |
      = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
      = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
 
 warning: the `Err`-variant returned from this function is very large
-    --> crates/ramforge-runtime/src/inference_service.rs:1697:66
+    --> crates/ramforge-runtime/src/inference_service.rs:1698:66
      |
-1050 |     AdmissionRejected(GpuAdmissionDecision),
+1051 |     AdmissionRejected(GpuAdmissionDecision),
      |     --------------------------------------- the largest variant contains at least 288 bytes
 ...
-1697 | fn sample_generation_token(sampler: &Sampler, logits: &[f32]) -> Result<u32, ServiceError> {
+1698 | fn sample_generation_token(sampler: &Sampler, logits: &[f32]) -> Result<u32, ServiceError> {
      |                                                                  ^^^^^^^^^^^^^^^^^^^^^^^^^
      |
      = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
      = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
 
 warning: the `Err`-variant returned from this function is very large
-    --> crates/ramforge-runtime/src/inference_service.rs:1707:6
+    --> crates/ramforge-runtime/src/inference_service.rs:1708:6
      |
-1050 |     AdmissionRejected(GpuAdmissionDecision),
+1051 |     AdmissionRejected(GpuAdmissionDecision),
      |     --------------------------------------- the largest variant contains at least 288 bytes
 ...
-1707 | ) -> Result<u32, ServiceError> {
+1708 | ) -> Result<u32, ServiceError> {
      |      ^^^^^^^^^^^^^^^^^^^^^^^^^
      |
      = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
      = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
 
 warning: the `Err`-variant returned from this function is very large
-    --> crates/ramforge-runtime/src/inference_service.rs:1716:68
+    --> crates/ramforge-runtime/src/inference_service.rs:1717:68
      |
-1050 |     AdmissionRejected(GpuAdmissionDecision),
+1051 |     AdmissionRejected(GpuAdmissionDecision),
      |     --------------------------------------- the largest variant contains at least 288 bytes
 ...
-1716 | fn validate_prompt_token_ids(tokens: &[u32], vocab_size: usize) -> Result<(), ServiceError> {
+1717 | fn validate_prompt_token_ids(tokens: &[u32], vocab_size: usize) -> Result<(), ServiceError> {
      |                                                                    ^^^^^^^^^^^^^^^^^^^^^^^^
      |
      = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
      = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
 
 warning: the `Err`-variant returned from this function is very large
-    --> crates/ramforge-runtime/src/inference_service.rs:1772:6
+    --> crates/ramforge-runtime/src/inference_service.rs:1773:6
      |
-1050 |     AdmissionRejected(GpuAdmissionDecision),
+1051 |     AdmissionRejected(GpuAdmissionDecision),
      |     --------------------------------------- the largest variant contains at least 288 bytes
 ...
-1772 | ) -> Result<String, ServiceError> {
+1773 | ) -> Result<String, ServiceError> {
      |      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
      |
      = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
      = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
 
 warning: this function has too many arguments (9/7)
-    --> crates/ramforge-runtime/src/inference_service.rs:1783:1
+    --> crates/ramforge-runtime/src/inference_service.rs:1784:1
      |
-1783 | / fn build_generation_decode_observation(
-1784 | |     session: &ForgeCoreSession,
-1785 | |     phase: &str,
-1786 | |     tokens_decoded: u32,
+1784 | / fn build_generation_decode_observation(
+1785 | |     session: &ForgeCoreSession,
+1786 | |     phase: &str,
+1787 | |     tokens_decoded: u32,
 ...    |
-1792 | |     observation_profile: ObservationProfile,
-1793 | | ) -> (GenerationDecodeObservation, Option<String>, u64) {
+1793 | |     observation_profile: ObservationProfile,
+1794 | | ) -> (GenerationDecodeObservation, Option<String>, u64) {
      | |_______________________________________________________^
      |
      = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#too_many_arguments
 
 warning: the `Err`-variant returned from this function is very large
-    --> crates/ramforge-runtime/src/inference_service.rs:1997:6
+    --> crates/ramforge-runtime/src/inference_service.rs:1998:6
      |
-1050 |     AdmissionRejected(GpuAdmissionDecision),
+1051 |     AdmissionRejected(GpuAdmissionDecision),
      |     --------------------------------------- the largest variant contains at least 288 bytes
 ...
-1997 | ) -> Result<(), ServiceError> {
+1998 | ) -> Result<(), ServiceError> {
      |      ^^^^^^^^^^^^^^^^^^^^^^^^
      |
      = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
      = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
 
 warning: the `Err`-variant returned from this function is very large
-    --> crates/ramforge-runtime/src/inference_service.rs:2044:6
+    --> crates/ramforge-runtime/src/inference_service.rs:2045:6
      |
-1050 |     AdmissionRejected(GpuAdmissionDecision),
+1051 |     AdmissionRejected(GpuAdmissionDecision),
      |     --------------------------------------- the largest variant contains at least 288 bytes
 ...
-2044 | ) -> Result<(), ServiceError> {
+2045 | ) -> Result<(), ServiceError> {
      |      ^^^^^^^^^^^^^^^^^^^^^^^^
      |
      = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
      = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
 
 warning: the `Err`-variant returned from this function is very large
-    --> crates/ramforge-runtime/src/inference_service.rs:2070:38
+    --> crates/ramforge-runtime/src/inference_service.rs:2071:38
      |
-1050 |     AdmissionRejected(GpuAdmissionDecision),
+1051 |     AdmissionRejected(GpuAdmissionDecision),
      |     --------------------------------------- the largest variant contains at least 288 bytes
 ...
-2070 |     pub fn new(plan: RuntimePlan) -> Result<Self, ServiceError> {
+2071 |     pub fn new(plan: RuntimePlan) -> Result<Self, ServiceError> {
      |                                      ^^^^^^^^^^^^^^^^^^^^^^^^^^
      |
      = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
      = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
 
 warning: the `Err`-variant returned from this function is very large
-    --> crates/ramforge-runtime/src/inference_service.rs:2205:10
+    --> crates/ramforge-runtime/src/inference_service.rs:2206:10
      |
-1050 |     AdmissionRejected(GpuAdmissionDecision),
+1051 |     AdmissionRejected(GpuAdmissionDecision),
      |     --------------------------------------- the largest variant contains at least 288 bytes
 ...
-2205 |     ) -> Result<(), ServiceError> {
+2206 |     ) -> Result<(), ServiceError> {
      |          ^^^^^^^^^^^^^^^^^^^^^^^^
      |
      = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
      = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
 
 warning: the `Err`-variant returned from this function is very large
-    --> crates/ramforge-runtime/src/inference_service.rs:2237:54
+    --> crates/ramforge-runtime/src/inference_service.rs:2238:54
      |
-1050 |     AdmissionRejected(GpuAdmissionDecision),
+1051 |     AdmissionRejected(GpuAdmissionDecision),
      |     --------------------------------------- the largest variant contains at least 288 bytes
 ...
-2237 |     pub fn encode_prompt_ids(&self, prompt: &str) -> Result<Vec<u32>, ServiceError> {
+2238 |     pub fn encode_prompt_ids(&self, prompt: &str) -> Result<Vec<u32>, ServiceError> {
      |                                                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
      |
      = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
      = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
 
 warning: the `Err`-variant returned from this function is very large
-    --> crates/ramforge-runtime/src/inference_service.rs:2245:10
+    --> crates/ramforge-runtime/src/inference_service.rs:2246:10
      |
-1050 |     AdmissionRejected(GpuAdmissionDecision),
+1051 |     AdmissionRejected(GpuAdmissionDecision),
      |     --------------------------------------- the largest variant contains at least 288 bytes
 ...
-2245 |     ) -> Result<String, ServiceError> {
+2246 |     ) -> Result<String, ServiceError> {
      |          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
      |
      = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
      = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
 
 warning: the `Err`-variant returned from this function is very large
-    --> crates/ramforge-runtime/src/inference_service.rs:2484:57
+    --> crates/ramforge-runtime/src/inference_service.rs:2485:57
      |
-1050 |     AdmissionRejected(GpuAdmissionDecision),
+1051 |     AdmissionRejected(GpuAdmissionDecision),
      |     --------------------------------------- the largest variant contains at least 288 bytes
 ...
-2484 |     pub fn release_resident_mapping_pages(&mut self) -> Result<(), ServiceError> {
+2485 |     pub fn release_resident_mapping_pages(&mut self) -> Result<(), ServiceError> {
      |                                                         ^^^^^^^^^^^^^^^^^^^^^^^^
      |
      = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
      = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
 
 warning: the `Err`-variant returned from this function is very large
-    --> crates/ramforge-runtime/src/inference_service.rs:2525:10
+    --> crates/ramforge-runtime/src/inference_service.rs:2526:10
      |
-1050 |     AdmissionRejected(GpuAdmissionDecision),
+1051 |     AdmissionRejected(GpuAdmissionDecision),
      |     --------------------------------------- the largest variant contains at least 288 bytes
 ...
-2525 |     ) -> Result<(), ServiceError> {
+2526 |     ) -> Result<(), ServiceError> {
      |          ^^^^^^^^^^^^^^^^^^^^^^^^
      |
      = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
      = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
 
 warning: the `Err`-variant returned from this function is very large
-    --> crates/ramforge-runtime/src/inference_service.rs:2539:10
+    --> crates/ramforge-runtime/src/inference_service.rs:2540:10
      |
-1050 |     AdmissionRejected(GpuAdmissionDecision),
+1051 |     AdmissionRejected(GpuAdmissionDecision),
      |     --------------------------------------- the largest variant contains at least 288 bytes
 ...
-2539 |     ) -> Result<(), ServiceError> {
+2540 |     ) -> Result<(), ServiceError> {
      |          ^^^^^^^^^^^^^^^^^^^^^^^^
      |
      = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
      = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
 
 warning: the `Err`-variant returned from this function is very large
-    --> crates/ramforge-runtime/src/inference_service.rs:2549:10
+    --> crates/ramforge-runtime/src/inference_service.rs:2550:10
      |
-1050 |     AdmissionRejected(GpuAdmissionDecision),
+1051 |     AdmissionRejected(GpuAdmissionDecision),
      |     --------------------------------------- the largest variant contains at least 288 bytes
 ...
-2549 |     ) -> Result<(), ServiceError> {
+2550 |     ) -> Result<(), ServiceError> {
      |          ^^^^^^^^^^^^^^^^^^^^^^^^
      |
      = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
      = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
 
 warning: the `Err`-variant returned from this function is very large
-    --> crates/ramforge-runtime/src/inference_service.rs:2673:10
+    --> crates/ramforge-runtime/src/inference_service.rs:2674:10
      |
-1050 |     AdmissionRejected(GpuAdmissionDecision),
+1051 |     AdmissionRejected(GpuAdmissionDecision),
      |     --------------------------------------- the largest variant contains at least 288 bytes
 ...
-2673 |     ) -> Result<(), ServiceError> {
+2674 |     ) -> Result<(), ServiceError> {
      |          ^^^^^^^^^^^^^^^^^^^^^^^^
      |
      = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
      = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
 
 warning: the `Err`-variant returned from this function is very large
-    --> crates/ramforge-runtime/src/inference_service.rs:2722:10
+    --> crates/ramforge-runtime/src/inference_service.rs:2723:10
      |
-1050 |     AdmissionRejected(GpuAdmissionDecision),
+1051 |     AdmissionRejected(GpuAdmissionDecision),
      |     --------------------------------------- the largest variant contains at least 288 bytes
 ...
-2722 |     ) -> Result<(), ServiceError> {
+2723 |     ) -> Result<(), ServiceError> {
      |          ^^^^^^^^^^^^^^^^^^^^^^^^
      |
      = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
      = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
 
 warning: the `Err`-variant returned from this function is very large
-    --> crates/ramforge-runtime/src/inference_service.rs:2762:55
+    --> crates/ramforge-runtime/src/inference_service.rs:2763:55
      |
-1050 |     AdmissionRejected(GpuAdmissionDecision),
+1051 |     AdmissionRejected(GpuAdmissionDecision),
      |     --------------------------------------- the largest variant contains at least 288 bytes
 ...
-2762 |     fn ensure_inference_execution_supported(&self) -> Result<(), ServiceError> {
+2763 |     fn ensure_inference_execution_supported(&self) -> Result<(), ServiceError> {
      |                                                       ^^^^^^^^^^^^^^^^^^^^^^^^
      |
      = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
      = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
 
 warning: the `Err`-variant returned from this function is very large
-    --> crates/ramforge-runtime/src/inference_service.rs:3161:10
+    --> crates/ramforge-runtime/src/inference_service.rs:3250:10
      |
-1050 |     AdmissionRejected(GpuAdmissionDecision),
+1051 |     AdmissionRejected(GpuAdmissionDecision),
      |     --------------------------------------- the largest variant contains at least 288 bytes
 ...
-3161 |     ) -> Result<StagingPlan, ServiceError> {
+3250 |     ) -> Result<StagingPlan, ServiceError> {
      |          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
      |
      = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
      = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
 
 warning: the `Err`-variant returned from this function is very large
-    --> crates/ramforge-runtime/src/inference_service.rs:3225:10
+    --> crates/ramforge-runtime/src/inference_service.rs:3314:10
      |
-1050 |     AdmissionRejected(GpuAdmissionDecision),
+1051 |     AdmissionRejected(GpuAdmissionDecision),
      |     --------------------------------------- the largest variant contains at least 288 bytes
 ...
-3225 |     ) -> Result<Self, ServiceError> {
+3314 |     ) -> Result<Self, ServiceError> {
      |          ^^^^^^^^^^^^^^^^^^^^^^^^^^
      |
      = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
      = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
 
 warning: the `Err`-variant returned from this function is very large
-    --> crates/ramforge-runtime/src/inference_service.rs:3243:68
+    --> crates/ramforge-runtime/src/inference_service.rs:3332:68
      |
-1050 |     AdmissionRejected(GpuAdmissionDecision),
+1051 |     AdmissionRejected(GpuAdmissionDecision),
      |     --------------------------------------- the largest variant contains at least 288 bytes
 ...
-3243 |     pub fn with_bounded_cpu(mut self, policy: BoundedCpuPolicy) -> Result<Self, ServiceError> {
+3332 |     pub fn with_bounded_cpu(mut self, policy: BoundedCpuPolicy) -> Result<Self, ServiceError> {
      |                                                                    ^^^^^^^^^^^^^^^^^^^^^^^^^^
      |
      = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
      = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
 
 warning: the `Err`-variant returned from this function is very large
-    --> crates/ramforge-runtime/src/inference_service.rs:3264:72
+    --> crates/ramforge-runtime/src/inference_service.rs:3353:72
      |
-1050 |     AdmissionRejected(GpuAdmissionDecision),
+1051 |     AdmissionRejected(GpuAdmissionDecision),
      |     --------------------------------------- the largest variant contains at least 288 bytes
 ...
-3264 |     pub fn with_gpu_execution(mut self, policy: GpuExecutionPolicy) -> Result<Self, ServiceError> {
+3353 |     pub fn with_gpu_execution(mut self, policy: GpuExecutionPolicy) -> Result<Self, ServiceError> {
      |                                                                        ^^^^^^^^^^^^^^^^^^^^^^^^^^
      |
      = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
      = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
 
 warning: the `Err`-variant returned from this function is very large
-    --> crates/ramforge-runtime/src/inference_service.rs:3455:71
+    --> crates/ramforge-runtime/src/inference_service.rs:3544:71
      |
-1050 |     AdmissionRejected(GpuAdmissionDecision),
+1051 |     AdmissionRejected(GpuAdmissionDecision),
      |     --------------------------------------- the largest variant contains at least 288 bytes
 ...
-3455 |     pub fn with_cuda_paged_kv(mut self, config: CudaPagedKvConfig) -> Result<Self, ServiceError> {
+3544 |     pub fn with_cuda_paged_kv(mut self, config: CudaPagedKvConfig) -> Result<Self, ServiceError> {
      |                                                                       ^^^^^^^^^^^^^^^^^^^^^^^^^^
      |
      = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
      = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
 
 warning: the `Err`-variant returned from this function is very large
-    --> crates/ramforge-runtime/src/inference_service.rs:3479:45
+    --> crates/ramforge-runtime/src/inference_service.rs:3568:45
      |
-1050 |     AdmissionRejected(GpuAdmissionDecision),
+1051 |     AdmissionRejected(GpuAdmissionDecision),
      |     --------------------------------------- the largest variant contains at least 288 bytes
 ...
-3479 |     pub fn cuda_paged_kv_snapshot(&self) -> Result<Option<CudaPagedKvSnapshot>, ServiceError> {
+3568 |     pub fn cuda_paged_kv_snapshot(&self) -> Result<Option<CudaPagedKvSnapshot>, ServiceError> {
      |                                             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
      |
      = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
      = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
 
 warning: the `Err`-variant returned from this function is very large
-    --> crates/ramforge-runtime/src/inference_service.rs:3491:10
+    --> crates/ramforge-runtime/src/inference_service.rs:3580:10
      |
-1050 |     AdmissionRejected(GpuAdmissionDecision),
+1051 |     AdmissionRejected(GpuAdmissionDecision),
      |     --------------------------------------- the largest variant contains at least 288 bytes
 ...
-3491 |     ) -> Result<Option<R12GpuRuntimeReport>, ServiceError> {
+3580 |     ) -> Result<Option<R12GpuRuntimeReport>, ServiceError> {
      |          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
      |
      = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
      = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
 
 warning: the `Err`-variant returned from this function is very large
-    --> crates/ramforge-runtime/src/inference_service.rs:3515:10
+    --> crates/ramforge-runtime/src/inference_service.rs:3604:10
      |
-1050 |     AdmissionRejected(GpuAdmissionDecision),
+1051 |     AdmissionRejected(GpuAdmissionDecision),
      |     --------------------------------------- the largest variant contains at least 288 bytes
 ...
-3515 |     ) -> Result<Option<CudaPagedKvCleanupReport>, ServiceError> {
+3604 |     ) -> Result<Option<CudaPagedKvCleanupReport>, ServiceError> {
      |          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
      |
      = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
      = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
 
 warning: the `Err`-variant returned from this function is very large
-    --> crates/ramforge-runtime/src/inference_service.rs:3539:63
+    --> crates/ramforge-runtime/src/inference_service.rs:3628:63
      |
-1050 |     AdmissionRejected(GpuAdmissionDecision),
+1051 |     AdmissionRejected(GpuAdmissionDecision),
      |     --------------------------------------- the largest variant contains at least 288 bytes
 ...
-3539 |     fn require_cuda_paged_kv_ready(&self, operation: &str) -> Result<(), ServiceError> {
+3628 |     fn require_cuda_paged_kv_ready(&self, operation: &str) -> Result<(), ServiceError> {
      |                                                               ^^^^^^^^^^^^^^^^^^^^^^^^
      |
      = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
      = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
 
 warning: the `Err`-variant returned from this function is very large
-    --> crates/ramforge-runtime/src/inference_service.rs:3583:71
+    --> crates/ramforge-runtime/src/inference_service.rs:3672:71
      |
-1050 |     AdmissionRejected(GpuAdmissionDecision),
+1051 |     AdmissionRejected(GpuAdmissionDecision),
      |     --------------------------------------- the largest variant contains at least 288 bytes
 ...
-3583 |     fn ensure_generic_kv_mutations_allowed(&self, operation: &str) -> Result<(), ServiceError> {
+3672 |     fn ensure_generic_kv_mutations_allowed(&self, operation: &str) -> Result<(), ServiceError> {
      |                                                                       ^^^^^^^^^^^^^^^^^^^^^^^^
      |
      = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
      = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
 
 warning: the `Err`-variant returned from this function is very large
-    --> crates/ramforge-runtime/src/inference_service.rs:3624:10
+    --> crates/ramforge-runtime/src/inference_service.rs:3713:10
      |
-1050 |     AdmissionRejected(GpuAdmissionDecision),
+1051 |     AdmissionRejected(GpuAdmissionDecision),
      |     --------------------------------------- the largest variant contains at least 288 bytes
 ...
-3624 |     ) -> Result<GpuAdmissionDecision, ServiceError> {
+3713 |     ) -> Result<GpuAdmissionDecision, ServiceError> {
      |          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
      |
      = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
      = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
 
 warning: the `Err`-variant returned from this function is very large
-    --> crates/ramforge-runtime/src/inference_service.rs:3648:48
+    --> crates/ramforge-runtime/src/inference_service.rs:3737:48
      |
-1050 |     AdmissionRejected(GpuAdmissionDecision),
+1051 |     AdmissionRejected(GpuAdmissionDecision),
      |     --------------------------------------- the largest variant contains at least 288 bytes
 ...
-3648 |     pub fn cuda_paged_kv_recover(&mut self) -> Result<CudaPagedKvRecoveryReport, ServiceError> {
+3737 |     pub fn cuda_paged_kv_recover(&mut self) -> Result<CudaPagedKvRecoveryReport, ServiceError> {
      |                                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
      |
      = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
      = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
 
 warning: the `Err`-variant returned from this function is very large
-    --> crates/ramforge-runtime/src/inference_service.rs:3745:10
+    --> crates/ramforge-runtime/src/inference_service.rs:3834:10
      |
-1050 |     AdmissionRejected(GpuAdmissionDecision),
+1051 |     AdmissionRejected(GpuAdmissionDecision),
      |     --------------------------------------- the largest variant contains at least 288 bytes
 ...
-3745 |     ) -> Result<CudaPagedKvSequenceReply, ServiceError> {
+3834 |     ) -> Result<CudaPagedKvSequenceReply, ServiceError> {
      |          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
      |
      = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
      = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
 
 warning: the `Err`-variant returned from this function is very large
-    --> crates/ramforge-runtime/src/inference_service.rs:3885:10
+    --> crates/ramforge-runtime/src/inference_service.rs:3974:10
      |
-1050 |     AdmissionRejected(GpuAdmissionDecision),
+1051 |     AdmissionRejected(GpuAdmissionDecision),
      |     --------------------------------------- the largest variant contains at least 288 bytes
 ...
-3885 |     ) -> Result<CudaPagedKvSequenceReply, ServiceError> {
+3974 |     ) -> Result<CudaPagedKvSequenceReply, ServiceError> {
      |          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
      |
      = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
      = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
 
 warning: the `Err`-variant returned from this function is very large
-    --> crates/ramforge-runtime/src/inference_service.rs:3908:10
+    --> crates/ramforge-runtime/src/inference_service.rs:3997:10
      |
-1050 |     AdmissionRejected(GpuAdmissionDecision),
+1051 |     AdmissionRejected(GpuAdmissionDecision),
      |     --------------------------------------- the largest variant contains at least 288 bytes
 ...
-3908 |     ) -> Result<CudaPagedKvSequenceReply, ServiceError> {
+3997 |     ) -> Result<CudaPagedKvSequenceReply, ServiceError> {
      |          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
      |
      = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
      = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
 
 warning: the `Err`-variant returned from this function is very large
-    --> crates/ramforge-runtime/src/inference_service.rs:4059:10
+    --> crates/ramforge-runtime/src/inference_service.rs:4148:10
      |
-1050 |     AdmissionRejected(GpuAdmissionDecision),
+1051 |     AdmissionRejected(GpuAdmissionDecision),
      |     --------------------------------------- the largest variant contains at least 288 bytes
 ...
-4059 |     ) -> Result<CudaPagedKvSequenceSnapshot, ServiceError> {
+4148 |     ) -> Result<CudaPagedKvSequenceSnapshot, ServiceError> {
      |          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
      |
      = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
      = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
 
 warning: the `Err`-variant returned from this function is very large
-    --> crates/ramforge-runtime/src/inference_service.rs:4115:10
+    --> crates/ramforge-runtime/src/inference_service.rs:4204:10
      |
-1050 |     AdmissionRejected(GpuAdmissionDecision),
+1051 |     AdmissionRejected(GpuAdmissionDecision),
      |     --------------------------------------- the largest variant contains at least 288 bytes
 ...
-4115 |     ) -> Result<CudaPagedKvCowReport, ServiceError> {
+4204 |     ) -> Result<CudaPagedKvCowReport, ServiceError> {
      |          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
      |
      = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
      = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
 
 warning: the `Err`-variant returned from this function is very large
-    --> crates/ramforge-runtime/src/inference_service.rs:4162:10
+    --> crates/ramforge-runtime/src/inference_service.rs:4251:10
      |
-1050 |     AdmissionRejected(GpuAdmissionDecision),
+1051 |     AdmissionRejected(GpuAdmissionDecision),
      |     --------------------------------------- the largest variant contains at least 288 bytes
 ...
-4162 |     ) -> Result<CudaPagedKvSequenceReleaseReport, ServiceError> {
+4251 |     ) -> Result<CudaPagedKvSequenceReleaseReport, ServiceError> {
      |          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
      |
      = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
      = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
 
 warning: the `Err`-variant returned from this function is very large
-    --> crates/ramforge-runtime/src/inference_service.rs:4220:10
+    --> crates/ramforge-runtime/src/inference_service.rs:4309:10
      |
-1050 |     AdmissionRejected(GpuAdmissionDecision),
+1051 |     AdmissionRejected(GpuAdmissionDecision),
      |     --------------------------------------- the largest variant contains at least 288 bytes
 ...
-4220 |     ) -> Result<CudaPagedKvSequenceReleaseReport, ServiceError> {
+4309 |     ) -> Result<CudaPagedKvSequenceReleaseReport, ServiceError> {
      |          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
      |
      = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
      = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
 
 warning: the `Err`-variant returned from this function is very large
-    --> crates/ramforge-runtime/src/inference_service.rs:4363:10
+    --> crates/ramforge-runtime/src/inference_service.rs:4452:10
      |
-1050 |     AdmissionRejected(GpuAdmissionDecision),
+1051 |     AdmissionRejected(GpuAdmissionDecision),
      |     --------------------------------------- the largest variant contains at least 288 bytes
 ...
-4363 |     ) -> Result<CudaPagedKvEvictionReport, ServiceError> {
+4452 |     ) -> Result<CudaPagedKvEvictionReport, ServiceError> {
      |          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
      |
      = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
      = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
 
 warning: the `Err`-variant returned from this function is very large
-    --> crates/ramforge-runtime/src/inference_service.rs:4424:63
+    --> crates/ramforge-runtime/src/inference_service.rs:4513:63
      |
-1050 |     AdmissionRejected(GpuAdmissionDecision),
+1051 |     AdmissionRejected(GpuAdmissionDecision),
      |     --------------------------------------- the largest variant contains at least 288 bytes
 ...
-4424 |     pub fn cuda_paged_kv_drain_pending_releases(&mut self) -> Result<u32, ServiceError> {
+4513 |     pub fn cuda_paged_kv_drain_pending_releases(&mut self) -> Result<u32, ServiceError> {
      |                                                               ^^^^^^^^^^^^^^^^^^^^^^^^^
      |
      = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
      = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
 
 warning: the `Err`-variant returned from this function is very large
-    --> crates/ramforge-runtime/src/inference_service.rs:4481:10
+    --> crates/ramforge-runtime/src/inference_service.rs:4570:10
      |
-1050 |     AdmissionRejected(GpuAdmissionDecision),
+1051 |     AdmissionRejected(GpuAdmissionDecision),
      |     --------------------------------------- the largest variant contains at least 288 bytes
 ...
-4481 |     ) -> Result<CudaPagedKvPendingReleaseReport, ServiceError> {
+4570 |     ) -> Result<CudaPagedKvPendingReleaseReport, ServiceError> {
      |          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
      |
      = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
      = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
 
 warning: the `Err`-variant returned from this function is very large
-    --> crates/ramforge-runtime/src/inference_service.rs:4522:10
+    --> crates/ramforge-runtime/src/inference_service.rs:4611:10
      |
-1050 |     AdmissionRejected(GpuAdmissionDecision),
+1051 |     AdmissionRejected(GpuAdmissionDecision),
      |     --------------------------------------- the largest variant contains at least 288 bytes
 ...
-4522 |     ) -> Result<Vec<CudaPagedKvBlockObservationSnapshot>, ServiceError> {
+4611 |     ) -> Result<Vec<CudaPagedKvBlockObservationSnapshot>, ServiceError> {
      |          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
      |
      = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
      = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
 
 warning: the `Err`-variant returned from this function is very large
-    --> crates/ramforge-runtime/src/inference_service.rs:4554:10
+    --> crates/ramforge-runtime/src/inference_service.rs:4643:10
      |
-1050 |     AdmissionRejected(GpuAdmissionDecision),
+1051 |     AdmissionRejected(GpuAdmissionDecision),
      |     --------------------------------------- the largest variant contains at least 288 bytes
 ...
-4554 |     ) -> Result<Option<CudaPagedKvMirrorIntegritySnapshot>, ServiceError> {
+4643 |     ) -> Result<Option<CudaPagedKvMirrorIntegritySnapshot>, ServiceError> {
      |          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
      |
      = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
      = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
 
 warning: the `Err`-variant returned from this function is very large
-    --> crates/ramforge-runtime/src/inference_service.rs:4577:10
+    --> crates/ramforge-runtime/src/inference_service.rs:4666:10
      |
-1050 |     AdmissionRejected(GpuAdmissionDecision),
+1051 |     AdmissionRejected(GpuAdmissionDecision),
      |     --------------------------------------- the largest variant contains at least 288 bytes
 ...
-4577 |     ) -> Result<Option<CudaPagedKvMirrorIntegritySnapshot>, ServiceError> {
+4666 |     ) -> Result<Option<CudaPagedKvMirrorIntegritySnapshot>, ServiceError> {
      |          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
      |
      = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
      = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
 
 warning: the `Err`-variant returned from this function is very large
-    --> crates/ramforge-runtime/src/inference_service.rs:4628:10
+    --> crates/ramforge-runtime/src/inference_service.rs:4717:10
      |
-1050 |     AdmissionRejected(GpuAdmissionDecision),
+1051 |     AdmissionRejected(GpuAdmissionDecision),
      |     --------------------------------------- the largest variant contains at least 288 bytes
 ...
-4628 |     ) -> Result<Option<CudaPagedKvPendingReleaseReport>, ServiceError> {
+4717 |     ) -> Result<Option<CudaPagedKvPendingReleaseReport>, ServiceError> {
      |          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
      |
      = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
      = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
 
 warning: the `Err`-variant returned from this function is very large
-    --> crates/ramforge-runtime/src/inference_service.rs:4637:10
+    --> crates/ramforge-runtime/src/inference_service.rs:4726:10
      |
-1050 |     AdmissionRejected(GpuAdmissionDecision),
+1051 |     AdmissionRejected(GpuAdmissionDecision),
      |     --------------------------------------- the largest variant contains at least 288 bytes
 ...
-4637 |     ) -> Result<Option<CudaPagedKvConsistencyCheck>, ServiceError> {
+4726 |     ) -> Result<Option<CudaPagedKvConsistencyCheck>, ServiceError> {
      |          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
      |
      = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
      = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
 
 warning: the `Err`-variant returned from this function is very large
-    --> crates/ramforge-runtime/src/inference_service.rs:4663:54
+    --> crates/ramforge-runtime/src/inference_service.rs:4752:54
      |
-1050 |     AdmissionRejected(GpuAdmissionDecision),
+1051 |     AdmissionRejected(GpuAdmissionDecision),
      |     --------------------------------------- the largest variant contains at least 288 bytes
 ...
-4663 |     pub fn cuda_paged_kv_reserve_block(&mut self) -> Result<u64, ServiceError> {
+4752 |     pub fn cuda_paged_kv_reserve_block(&mut self) -> Result<u64, ServiceError> {
      |                                                      ^^^^^^^^^^^^^^^^^^^^^^^^^
-     |
-     = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
-     = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
-
-warning: the `Err`-variant returned from this function is very large
-    --> crates/ramforge-runtime/src/inference_service.rs:4697:10
-     |
-1050 |     AdmissionRejected(GpuAdmissionDecision),
-     |     --------------------------------------- the largest variant contains at least 288 bytes
-...
-4697 |     ) -> Result<forge_core::NativeStreamingReleaseOutcome, ServiceError> {
-     |          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-     |
-     = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
-     = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
-
-warning: the `Err`-variant returned from this function is very large
-    --> crates/ramforge-runtime/src/inference_service.rs:4741:10
-     |
-1050 |     AdmissionRejected(GpuAdmissionDecision),
-     |     --------------------------------------- the largest variant contains at least 288 bytes
-...
-4741 |     ) -> Result<CudaPagedKvCopyReport, ServiceError> {
-     |          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
      |
      = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
      = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
@@ -830,89 +806,89 @@ warning: the `Err`-variant returned from this function is very large
 warning: the `Err`-variant returned from this function is very large
     --> crates/ramforge-runtime/src/inference_service.rs:4786:10
      |
-1050 |     AdmissionRejected(GpuAdmissionDecision),
+1051 |     AdmissionRejected(GpuAdmissionDecision),
      |     --------------------------------------- the largest variant contains at least 288 bytes
 ...
-4786 |     ) -> Result<Option<HostDeviceBudgetSnapshot>, ServiceError> {
+4786 |     ) -> Result<forge_core::NativeStreamingReleaseOutcome, ServiceError> {
+     |          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+     |
+     = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
+     = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
+
+warning: the `Err`-variant returned from this function is very large
+    --> crates/ramforge-runtime/src/inference_service.rs:4830:10
+     |
+1051 |     AdmissionRejected(GpuAdmissionDecision),
+     |     --------------------------------------- the largest variant contains at least 288 bytes
+...
+4830 |     ) -> Result<CudaPagedKvCopyReport, ServiceError> {
+     |          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+     |
+     = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
+     = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
+
+warning: the `Err`-variant returned from this function is very large
+    --> crates/ramforge-runtime/src/inference_service.rs:4875:10
+     |
+1051 |     AdmissionRejected(GpuAdmissionDecision),
+     |     --------------------------------------- the largest variant contains at least 288 bytes
+...
+4875 |     ) -> Result<Option<HostDeviceBudgetSnapshot>, ServiceError> {
      |          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
      |
      = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
      = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
 
 warning: the `Err`-variant returned from this function is very large
-    --> crates/ramforge-runtime/src/inference_service.rs:4814:10
+    --> crates/ramforge-runtime/src/inference_service.rs:4903:10
      |
-1050 |     AdmissionRejected(GpuAdmissionDecision),
+1051 |     AdmissionRejected(GpuAdmissionDecision),
      |     --------------------------------------- the largest variant contains at least 288 bytes
 ...
-4814 |     ) -> Result<Option<CudaPagedKvDiagnosticsSnapshot>, ServiceError> {
+4903 |     ) -> Result<Option<CudaPagedKvDiagnosticsSnapshot>, ServiceError> {
      |          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
      |
      = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
      = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
 
 warning: the `Err`-variant returned from this function is very large
-    --> crates/ramforge-runtime/src/inference_service.rs:4884:10
+    --> crates/ramforge-runtime/src/inference_service.rs:4973:10
      |
-1050 |     AdmissionRejected(GpuAdmissionDecision),
+1051 |     AdmissionRejected(GpuAdmissionDecision),
      |     --------------------------------------- the largest variant contains at least 288 bytes
 ...
-4884 |     ) -> Result<Option<CudaPagedKvCleanupReport>, ServiceError> {
+4973 |     ) -> Result<Option<CudaPagedKvCleanupReport>, ServiceError> {
      |          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
      |
      = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
      = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
 
 warning: the `Err`-variant returned from this function is very large
-    --> crates/ramforge-runtime/src/inference_service.rs:4906:52
+    --> crates/ramforge-runtime/src/inference_service.rs:4995:52
      |
-1050 |     AdmissionRejected(GpuAdmissionDecision),
+1051 |     AdmissionRejected(GpuAdmissionDecision),
      |     --------------------------------------- the largest variant contains at least 288 bytes
 ...
-4906 |     fn open_cuda_paged_kv_attachment(&mut self) -> Result<(), ServiceError> {
+4995 |     fn open_cuda_paged_kv_attachment(&mut self) -> Result<(), ServiceError> {
      |                                                    ^^^^^^^^^^^^^^^^^^^^^^^^
      |
      = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
      = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
 
 warning: the `Err`-variant returned from this closure is very large
-    --> crates/ramforge-runtime/src/inference_service.rs:4946:13
+    --> crates/ramforge-runtime/src/inference_service.rs:5035:13
      |
-1050 |       AdmissionRejected(GpuAdmissionDecision),
+1051 |       AdmissionRejected(GpuAdmissionDecision),
      |       --------------------------------------- the largest variant contains at least 288 bytes
 ...
-4946 | /             (|| {
-4947 | |                 let device_snapshot = runtime.device_snapshot();
-4948 | |                 let probe = runtime.probe_cuda_paged_kv();
-4949 | |                 let runtime_report = runtime
+5035 | /             (|| {
+5036 | |                 let device_snapshot = runtime.device_snapshot();
+5037 | |                 let probe = runtime.probe_cuda_paged_kv();
+5038 | |                 let runtime_report = runtime
 ...    |
-5068 | |                 Ok((manager, final_assessment))
-5069 | |             })();
+5157 | |                 Ok((manager, final_assessment))
+5158 | |             })();
      | |______________^
-     |
-     = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
-     = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
-
-warning: the `Err`-variant returned from this function is very large
-    --> crates/ramforge-runtime/src/inference_service.rs:5151:10
-     |
-1050 |     AdmissionRejected(GpuAdmissionDecision),
-     |     --------------------------------------- the largest variant contains at least 288 bytes
-...
-5151 |     ) -> Result<Option<DynamicExpertEvidenceSnapshot>, ServiceError> {
-     |          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-     |
-     = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
-     = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
-
-warning: the `Err`-variant returned from this function is very large
-    --> crates/ramforge-runtime/src/inference_service.rs:5206:10
-     |
-1050 |     AdmissionRejected(GpuAdmissionDecision),
-     |     --------------------------------------- the largest variant contains at least 288 bytes
-...
-5206 |     ) -> Result<Option<CudaDynamicExpertEvidenceSnapshot>, ServiceError> {
-     |          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
      |
      = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
      = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
@@ -920,177 +896,201 @@ warning: the `Err`-variant returned from this function is very large
 warning: the `Err`-variant returned from this function is very large
     --> crates/ramforge-runtime/src/inference_service.rs:5240:10
      |
-1050 |     AdmissionRejected(GpuAdmissionDecision),
+1051 |     AdmissionRejected(GpuAdmissionDecision),
      |     --------------------------------------- the largest variant contains at least 288 bytes
 ...
-5240 |     ) -> Result<StaticExpertPlacementReport, ServiceError> {
+5240 |     ) -> Result<Option<DynamicExpertEvidenceSnapshot>, ServiceError> {
+     |          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+     |
+     = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
+     = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
+
+warning: the `Err`-variant returned from this function is very large
+    --> crates/ramforge-runtime/src/inference_service.rs:5295:10
+     |
+1051 |     AdmissionRejected(GpuAdmissionDecision),
+     |     --------------------------------------- the largest variant contains at least 288 bytes
+...
+5295 |     ) -> Result<Option<CudaDynamicExpertEvidenceSnapshot>, ServiceError> {
+     |          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+     |
+     = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
+     = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
+
+warning: the `Err`-variant returned from this function is very large
+    --> crates/ramforge-runtime/src/inference_service.rs:5329:10
+     |
+1051 |     AdmissionRejected(GpuAdmissionDecision),
+     |     --------------------------------------- the largest variant contains at least 288 bytes
+...
+5329 |     ) -> Result<StaticExpertPlacementReport, ServiceError> {
      |          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
      |
      = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
      = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
 
 warning: the `Err`-variant returned from this function is very large
-    --> crates/ramforge-runtime/src/inference_service.rs:5264:38
+    --> crates/ramforge-runtime/src/inference_service.rs:5353:38
      |
-1050 |     AdmissionRejected(GpuAdmissionDecision),
+1051 |     AdmissionRejected(GpuAdmissionDecision),
      |     --------------------------------------- the largest variant contains at least 288 bytes
 ...
-5264 |     pub fn expert_bindings(&self) -> Result<Vec<ExpertBindingInfo>, ServiceError> {
+5353 |     pub fn expert_bindings(&self) -> Result<Vec<ExpertBindingInfo>, ServiceError> {
      |                                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
      |
      = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
      = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
 
 warning: the `Err`-variant returned from this function is very large
-    --> crates/ramforge-runtime/src/inference_service.rs:5277:45
+    --> crates/ramforge-runtime/src/inference_service.rs:5366:45
      |
-1050 |     AdmissionRejected(GpuAdmissionDecision),
+1051 |     AdmissionRejected(GpuAdmissionDecision),
      |     --------------------------------------- the largest variant contains at least 288 bytes
 ...
-5277 |     pub fn expert_lifecycle_state(&self) -> Result<ExpertLifecycleState, ServiceError> {
+5366 |     pub fn expert_lifecycle_state(&self) -> Result<ExpertLifecycleState, ServiceError> {
      |                                             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
      |
      = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
      = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
 
 warning: the `Err`-variant returned from this function is very large
-    --> crates/ramforge-runtime/src/inference_service.rs:5364:10
+    --> crates/ramforge-runtime/src/inference_service.rs:5453:10
      |
-1050 |     AdmissionRejected(GpuAdmissionDecision),
+1051 |     AdmissionRejected(GpuAdmissionDecision),
      |     --------------------------------------- the largest variant contains at least 288 bytes
 ...
-5364 |     ) -> Result<SequenceProbeReport, ServiceError> {
+5453 |     ) -> Result<SequenceProbeReport, ServiceError> {
      |          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
      |
      = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
      = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
 
 warning: the `Err`-variant returned from this closure is very large
-    --> crates/ramforge-runtime/src/inference_service.rs:5380:18
+    --> crates/ramforge-runtime/src/inference_service.rs:5469:18
      |
-1050 |     AdmissionRejected(GpuAdmissionDecision),
+1051 |     AdmissionRejected(GpuAdmissionDecision),
      |     --------------------------------------- the largest variant contains at least 288 bytes
 ...
-5380 |             .map(|prompt| self.encode_prompt_text(prompt))
+5469 |             .map(|prompt| self.encode_prompt_text(prompt))
      |                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
      |
      = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
      = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
 
 warning: the `Err`-variant returned from this function is very large
-    --> crates/ramforge-runtime/src/inference_service.rs:5479:10
+    --> crates/ramforge-runtime/src/inference_service.rs:5568:10
      |
-1050 |     AdmissionRejected(GpuAdmissionDecision),
+1051 |     AdmissionRejected(GpuAdmissionDecision),
      |     --------------------------------------- the largest variant contains at least 288 bytes
 ...
-5479 |     ) -> Result<SequenceGenerationReport, ServiceError> {
+5568 |     ) -> Result<SequenceGenerationReport, ServiceError> {
      |          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
      |
      = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
      = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
 
 warning: the `Err`-variant returned from this closure is very large
-    --> crates/ramforge-runtime/src/inference_service.rs:5495:18
+    --> crates/ramforge-runtime/src/inference_service.rs:5584:18
      |
-1050 |     AdmissionRejected(GpuAdmissionDecision),
+1051 |     AdmissionRejected(GpuAdmissionDecision),
      |     --------------------------------------- the largest variant contains at least 288 bytes
 ...
-5495 |             .map(|prompt| self.encode_prompt_text(prompt))
+5584 |             .map(|prompt| self.encode_prompt_text(prompt))
      |                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
      |
      = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
      = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
 
 warning: the `Err`-variant returned from this closure is very large
-    --> crates/ramforge-runtime/src/inference_service.rs:5615:18
+    --> crates/ramforge-runtime/src/inference_service.rs:5704:18
      |
-1050 |       AdmissionRejected(GpuAdmissionDecision),
+1051 |       AdmissionRejected(GpuAdmissionDecision),
      |       --------------------------------------- the largest variant contains at least 288 bytes
 ...
-5615 |               .map(|(index, tokens)| {
+5704 |               .map(|(index, tokens)| {
      |  __________________^
-5616 | |                 let text = decode_token_text(Some(native_model), &tokens)?;
-5617 | |                 Ok(SequenceGenerationOutput {
-5618 | |                     sequence: u32::try_from(index).unwrap_or(u32::MAX),
+5705 | |                 let text = decode_token_text(Some(native_model), &tokens)?;
+5706 | |                 Ok(SequenceGenerationOutput {
+5707 | |                     sequence: u32::try_from(index).unwrap_or(u32::MAX),
 ...    |
-5628 | |                 })
-5629 | |             })
+5717 | |                 })
+5718 | |             })
      | |_____________^
      |
      = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
      = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
 
 warning: the `Err`-variant returned from this function is very large
-    --> crates/ramforge-runtime/src/inference_service.rs:5657:10
+    --> crates/ramforge-runtime/src/inference_service.rs:5746:10
      |
-1050 |     AdmissionRejected(GpuAdmissionDecision),
+1051 |     AdmissionRejected(GpuAdmissionDecision),
      |     --------------------------------------- the largest variant contains at least 288 bytes
 ...
-5657 |     ) -> Result<BatchedGenerationReport, ServiceError> {
+5746 |     ) -> Result<BatchedGenerationReport, ServiceError> {
      |          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
      |
      = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
      = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
 
 warning: the `Err`-variant returned from this closure is very large
-    --> crates/ramforge-runtime/src/inference_service.rs:5693:18
+    --> crates/ramforge-runtime/src/inference_service.rs:5782:18
      |
-1050 |     AdmissionRejected(GpuAdmissionDecision),
+1051 |     AdmissionRejected(GpuAdmissionDecision),
      |     --------------------------------------- the largest variant contains at least 288 bytes
 ...
-5693 |             .map(|request| self.encode_prompt_text(&request.prompt))
+5782 |             .map(|request| self.encode_prompt_text(&request.prompt))
      |                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
      |
      = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
      = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
 
 warning: the `Err`-variant returned from this closure is very large
-    --> crates/ramforge-runtime/src/inference_service.rs:5883:18
+    --> crates/ramforge-runtime/src/inference_service.rs:5972:18
      |
-1050 |       AdmissionRejected(GpuAdmissionDecision),
+1051 |       AdmissionRejected(GpuAdmissionDecision),
      |       --------------------------------------- the largest variant contains at least 288 bytes
 ...
-5883 |               .map(|(index, tokens)| {
+5972 |               .map(|(index, tokens)| {
      |  __________________^
-5884 | |                 let text = decode_token_text(Some(native_model), &tokens)?;
-5885 | |                 Ok(BatchedGenerationOutput {
-5886 | |                     request_index: index,
+5973 | |                 let text = decode_token_text(Some(native_model), &tokens)?;
+5974 | |                 Ok(BatchedGenerationOutput {
+5975 | |                     request_index: index,
 ...    |
-5894 | |                 })
-5895 | |             })
+5983 | |                 })
+5984 | |             })
      | |_____________^
      |
      = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
      = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
 
 warning: the `Err`-variant returned from this function is very large
-    --> crates/ramforge-runtime/src/inference_service.rs:5929:10
+    --> crates/ramforge-runtime/src/inference_service.rs:6018:10
      |
-1050 |     AdmissionRejected(GpuAdmissionDecision),
+1051 |     AdmissionRejected(GpuAdmissionDecision),
      |     --------------------------------------- the largest variant contains at least 288 bytes
 ...
-5929 |     ) -> Result<ContinuousSessionReport, ServiceError> {
+6018 |     ) -> Result<ContinuousSessionReport, ServiceError> {
      |          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
      |
      = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
      = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
 
 warning: the `Err`-variant returned from this closure is very large
-    --> crates/ramforge-runtime/src/inference_service.rs:5941:18
+    --> crates/ramforge-runtime/src/inference_service.rs:6030:18
      |
-1050 |     AdmissionRejected(GpuAdmissionDecision),
+1051 |     AdmissionRejected(GpuAdmissionDecision),
      |     --------------------------------------- the largest variant contains at least 288 bytes
 ...
-5941 |             .map(|request| self.encode_prompt_text(&request.prompt))
+6030 |             .map(|request| self.encode_prompt_text(&request.prompt))
      |                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
      |
      = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
      = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
 
 warning: explicit call to `.into_iter()` in function argument accepting `IntoIterator`
-    --> crates/ramforge-runtime/src/inference_service.rs:5983:18
+    --> crates/ramforge-runtime/src/inference_service.rs:6072:18
      |
-5983 |             .zip(prompt_tokens_list.into_iter())
+6072 |             .zip(prompt_tokens_list.into_iter())
      |                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
      |
 note: this parameter accepts any `IntoIterator`, so you don't need to call `.into_iter()`
@@ -1099,75 +1099,75 @@ note: this parameter accepts any `IntoIterator`, so you don't need to call `.int
      = note: `#[warn(clippy::useless_conversion)]` on by default
 help: consider removing the `.into_iter()`
      |
-5983 -             .zip(prompt_tokens_list.into_iter())
-5983 +             .zip(prompt_tokens_list)
+6072 -             .zip(prompt_tokens_list.into_iter())
+6072 +             .zip(prompt_tokens_list)
      |
 
 warning: the `Err`-variant returned from this function is very large
-    --> crates/ramforge-runtime/src/inference_service.rs:7362:10
+    --> crates/ramforge-runtime/src/inference_service.rs:7451:10
      |
-1050 |     AdmissionRejected(GpuAdmissionDecision),
+1051 |     AdmissionRejected(GpuAdmissionDecision),
      |     --------------------------------------- the largest variant contains at least 288 bytes
 ...
-7362 |     ) -> Result<crate::memory_intel::RuntimeMemoryObservation, ServiceError> {
+7451 |     ) -> Result<crate::memory_intel::RuntimeMemoryObservation, ServiceError> {
      |          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
      |
      = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
      = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
 
 warning: the `Err`-variant returned from this function is very large
-    --> crates/ramforge-runtime/src/inference_service.rs:7443:43
+    --> crates/ramforge-runtime/src/inference_service.rs:7532:43
      |
-1050 |     AdmissionRejected(GpuAdmissionDecision),
+1051 |     AdmissionRejected(GpuAdmissionDecision),
      |     --------------------------------------- the largest variant contains at least 288 bytes
 ...
-7443 |     pub fn memory_observability(&self) -> Result<GpuObservability, ServiceError> {
+7532 |     pub fn memory_observability(&self) -> Result<GpuObservability, ServiceError> {
      |                                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
      |
      = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
      = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
 
 warning: the `Err`-variant returned from this function is very large
-    --> crates/ramforge-runtime/src/inference_service.rs:7486:31
+    --> crates/ramforge-runtime/src/inference_service.rs:7575:31
      |
-1050 |     AdmissionRejected(GpuAdmissionDecision),
+1051 |     AdmissionRejected(GpuAdmissionDecision),
      |     --------------------------------------- the largest variant contains at least 288 bytes
 ...
-7486 |     pub fn load(&mut self) -> Result<(), ServiceError> {
+7575 |     pub fn load(&mut self) -> Result<(), ServiceError> {
      |                               ^^^^^^^^^^^^^^^^^^^^^^^^
      |
      = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
      = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
 
 warning: the `Err`-variant returned from this function is very large
-    --> crates/ramforge-runtime/src/inference_service.rs:7500:33
+    --> crates/ramforge-runtime/src/inference_service.rs:7589:33
      |
-1050 |     AdmissionRejected(GpuAdmissionDecision),
+1051 |     AdmissionRejected(GpuAdmissionDecision),
      |     --------------------------------------- the largest variant contains at least 288 bytes
 ...
-7500 |     fn load_inner(&mut self) -> Result<(), ServiceError> {
+7589 |     fn load_inner(&mut self) -> Result<(), ServiceError> {
      |                                 ^^^^^^^^^^^^^^^^^^^^^^^^
      |
      = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
      = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
 
 warning: very complex type used. Consider factoring parts into `type` definitions
-    --> crates/ramforge-runtime/src/inference_service.rs:7759:36
+    --> crates/ramforge-runtime/src/inference_service.rs:7848:36
      |
-7759 |                 let build = (|| -> Result<(Vec<String>, Vec<String>, Vec<String>), String> {
+7848 |                 let build = (|| -> Result<(Vec<String>, Vec<String>, Vec<String>), String> {
      |                                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
      |
      = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#type_complexity
      = note: `#[warn(clippy::type_complexity)]` on by default
 
 warning: clamp-like pattern without using clamp function
-    --> crates/ramforge-runtime/src/inference_service.rs:8342:48
+    --> crates/ramforge-runtime/src/inference_service.rs:8431:48
      |
-8342 |   ...                   staging_bytes: policy
+8431 |   ...                   staging_bytes: policy
      |  ______________________________________^
-8343 | | ...                       .expert_host_staging_bytes
-8344 | | ...                       .min(64 * 1024 * 1024)
-8345 | | ...                       .max(1),
+8432 | | ...                       .expert_host_staging_bytes
+8433 | | ...                       .min(64 * 1024 * 1024)
+8434 | | ...                       .max(1),
      | |_________________________________^
      |
      = note: clamp will panic if max < min
@@ -1175,413 +1175,413 @@ warning: clamp-like pattern without using clamp function
      = note: `#[warn(clippy::manual_clamp)]` on by default
 help: replace with clamp
      |
-8342 ~                                 staging_bytes: policy
-8343 ~                                     .expert_host_staging_bytes.clamp(1, 64 * 1024 * 1024),
+8431 ~                                 staging_bytes: policy
+8432 ~                                     .expert_host_staging_bytes.clamp(1, 64 * 1024 * 1024),
      |
 
 warning: the `Err`-variant returned from this function is very large
-    --> crates/ramforge-runtime/src/inference_service.rs:8561:51
+    --> crates/ramforge-runtime/src/inference_service.rs:8650:51
      |
-1050 |     AdmissionRejected(GpuAdmissionDecision),
+1051 |     AdmissionRejected(GpuAdmissionDecision),
      |     --------------------------------------- the largest variant contains at least 288 bytes
 ...
-8561 |     fn encode_prompt_text(&self, prompt: &str) -> Result<Vec<u32>, ServiceError> {
+8650 |     fn encode_prompt_text(&self, prompt: &str) -> Result<Vec<u32>, ServiceError> {
      |                                                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
      |
      = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
      = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
 
 warning: the `Err`-variant returned from this function is very large
-    --> crates/ramforge-runtime/src/inference_service.rs:8581:41
+    --> crates/ramforge-runtime/src/inference_service.rs:8670:41
      |
-1050 |     AdmissionRejected(GpuAdmissionDecision),
+1051 |     AdmissionRejected(GpuAdmissionDecision),
      |     --------------------------------------- the largest variant contains at least 288 bytes
 ...
-8581 |     pub fn ensure_session(&mut self) -> Result<(), ServiceError> {
+8670 |     pub fn ensure_session(&mut self) -> Result<(), ServiceError> {
      |                                         ^^^^^^^^^^^^^^^^^^^^^^^^
      |
      = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
      = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
 
 warning: the `Err`-variant returned from this function is very large
-    --> crates/ramforge-runtime/src/inference_service.rs:8638:10
+    --> crates/ramforge-runtime/src/inference_service.rs:8727:10
      |
-1050 |     AdmissionRejected(GpuAdmissionDecision),
+1051 |     AdmissionRejected(GpuAdmissionDecision),
      |     --------------------------------------- the largest variant contains at least 288 bytes
 ...
-8638 |     ) -> Result<(), ServiceError> {
+8727 |     ) -> Result<(), ServiceError> {
      |          ^^^^^^^^^^^^^^^^^^^^^^^^
      |
      = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
      = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
 
 warning: the `Err`-variant returned from this function is very large
-    --> crates/ramforge-runtime/src/inference_service.rs:8703:41
+    --> crates/ramforge-runtime/src/inference_service.rs:8792:41
      |
-1050 |     AdmissionRejected(GpuAdmissionDecision),
+1051 |     AdmissionRejected(GpuAdmissionDecision),
      |     --------------------------------------- the largest variant contains at least 288 bytes
 ...
-8703 |     pub fn create_session(&mut self) -> Result<(), ServiceError> {
+8792 |     pub fn create_session(&mut self) -> Result<(), ServiceError> {
      |                                         ^^^^^^^^^^^^^^^^^^^^^^^^
      |
      = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
      = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
 
 warning: the `Err`-variant returned from this function is very large
-    --> crates/ramforge-runtime/src/inference_service.rs:8806:43
+    --> crates/ramforge-runtime/src/inference_service.rs:8895:43
      |
-1050 |     AdmissionRejected(GpuAdmissionDecision),
+1051 |     AdmissionRejected(GpuAdmissionDecision),
      |     --------------------------------------- the largest variant contains at least 288 bytes
 ...
-8806 |     fn create_session_inner(&mut self) -> Result<(), ServiceError> {
+8895 |     fn create_session_inner(&mut self) -> Result<(), ServiceError> {
      |                                           ^^^^^^^^^^^^^^^^^^^^^^^^
      |
      = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
      = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
 
 warning: the `Err`-variant returned from this function is very large
-    --> crates/ramforge-runtime/src/inference_service.rs:9330:46
+    --> crates/ramforge-runtime/src/inference_service.rs:9419:46
      |
-1050 |     AdmissionRejected(GpuAdmissionDecision),
+1051 |     AdmissionRejected(GpuAdmissionDecision),
      |     --------------------------------------- the largest variant contains at least 288 bytes
 ...
-9330 |     fn stage_configured_layers(&mut self) -> Result<(), ServiceError> {
+9419 |     fn stage_configured_layers(&mut self) -> Result<(), ServiceError> {
      |                                              ^^^^^^^^^^^^^^^^^^^^^^^^
      |
      = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
      = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
 
 warning: the `Err`-variant returned from this function is very large
-    --> crates/ramforge-runtime/src/inference_service.rs:9407:49
+    --> crates/ramforge-runtime/src/inference_service.rs:9496:49
      |
-1050 |     AdmissionRejected(GpuAdmissionDecision),
+1051 |     AdmissionRejected(GpuAdmissionDecision),
      |     --------------------------------------- the largest variant contains at least 288 bytes
 ...
-9407 |     pub fn recover_failed_context(&mut self) -> Result<(), ServiceError> {
+9496 |     pub fn recover_failed_context(&mut self) -> Result<(), ServiceError> {
      |                                                 ^^^^^^^^^^^^^^^^^^^^^^^^
      |
      = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
      = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
 
 warning: the `Err`-variant returned from this function is very large
-    --> crates/ramforge-runtime/src/inference_service.rs:9419:51
+    --> crates/ramforge-runtime/src/inference_service.rs:9508:51
      |
-1050 |     AdmissionRejected(GpuAdmissionDecision),
+1051 |     AdmissionRejected(GpuAdmissionDecision),
      |     --------------------------------------- the largest variant contains at least 288 bytes
 ...
-9419 |     fn recover_failed_context_inner(&mut self) -> Result<(), ServiceError> {
+9508 |     fn recover_failed_context_inner(&mut self) -> Result<(), ServiceError> {
      |                                                   ^^^^^^^^^^^^^^^^^^^^^^^^
      |
      = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
      = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
 
 warning: the `Err`-variant returned from this function is very large
-    --> crates/ramforge-runtime/src/inference_service.rs:9481:10
+    --> crates/ramforge-runtime/src/inference_service.rs:9570:10
      |
-1050 |     AdmissionRejected(GpuAdmissionDecision),
+1051 |     AdmissionRejected(GpuAdmissionDecision),
      |     --------------------------------------- the largest variant contains at least 288 bytes
 ...
-9481 |     ) -> Result<StagingPlan, ServiceError> {
+9570 |     ) -> Result<StagingPlan, ServiceError> {
      |          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
      |
      = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
      = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
 
 warning: the `Err`-variant returned from this function is very large
-    --> crates/ramforge-runtime/src/inference_service.rs:9504:10
+    --> crates/ramforge-runtime/src/inference_service.rs:9593:10
      |
-1050 |     AdmissionRejected(GpuAdmissionDecision),
+1051 |     AdmissionRejected(GpuAdmissionDecision),
      |     --------------------------------------- the largest variant contains at least 288 bytes
 ...
-9504 |     ) -> Result<StagingPlan, ServiceError> {
+9593 |     ) -> Result<StagingPlan, ServiceError> {
      |          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
      |
      = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
      = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
 
 warning: the `Err`-variant returned from this function is very large
-    --> crates/ramforge-runtime/src/inference_service.rs:9909:49
+    --> crates/ramforge-runtime/src/inference_service.rs:9998:49
      |
-1050 |     AdmissionRejected(GpuAdmissionDecision),
+1051 |     AdmissionRejected(GpuAdmissionDecision),
      |     --------------------------------------- the largest variant contains at least 288 bytes
 ...
-9909 |     pub fn commit_staged_pipeline(&mut self) -> Result<PipelineCommitReport, ServiceError> {
+9998 |     pub fn commit_staged_pipeline(&mut self) -> Result<PipelineCommitReport, ServiceError> {
      |                                                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
      |
      = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
      = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
 
 warning: the `Err`-variant returned from this function is very large
-    --> crates/ramforge-runtime/src/inference_service.rs:9931:51
-     |
-1050 |     AdmissionRejected(GpuAdmissionDecision),
-     |     --------------------------------------- the largest variant contains at least 288 bytes
-...
-9931 |     fn commit_staged_pipeline_inner(&mut self) -> Result<PipelineCommitReport, ServiceError> {
-     |                                                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-     |
-     = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
-     = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
-
-warning: the `Err`-variant returned from this function is very large
-     --> crates/ramforge-runtime/src/inference_service.rs:10143:48
+     --> crates/ramforge-runtime/src/inference_service.rs:10020:51
       |
- 1050 |     AdmissionRejected(GpuAdmissionDecision),
+ 1051 |     AdmissionRejected(GpuAdmissionDecision),
       |     --------------------------------------- the largest variant contains at least 288 bytes
 ...
-10143 |     pub fn abort_staged_pipeline(&mut self) -> Result<(), ServiceError> {
+10020 |     fn commit_staged_pipeline_inner(&mut self) -> Result<PipelineCommitReport, ServiceError> {
+      |                                                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+      |
+      = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
+      = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
+
+warning: the `Err`-variant returned from this function is very large
+     --> crates/ramforge-runtime/src/inference_service.rs:10232:48
+      |
+ 1051 |     AdmissionRejected(GpuAdmissionDecision),
+      |     --------------------------------------- the largest variant contains at least 288 bytes
+...
+10232 |     pub fn abort_staged_pipeline(&mut self) -> Result<(), ServiceError> {
       |                                                ^^^^^^^^^^^^^^^^^^^^^^^^
       |
       = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
       = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
 
 warning: the `Err`-variant returned from this function is very large
-     --> crates/ramforge-runtime/src/inference_service.rs:10157:50
+     --> crates/ramforge-runtime/src/inference_service.rs:10246:50
       |
- 1050 |     AdmissionRejected(GpuAdmissionDecision),
+ 1051 |     AdmissionRejected(GpuAdmissionDecision),
       |     --------------------------------------- the largest variant contains at least 288 bytes
 ...
-10157 |     fn abort_staged_pipeline_inner(&mut self) -> Result<(), ServiceError> {
+10246 |     fn abort_staged_pipeline_inner(&mut self) -> Result<(), ServiceError> {
       |                                                  ^^^^^^^^^^^^^^^^^^^^^^^^
       |
       = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
       = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
 
 warning: the `Err`-variant returned from this function is very large
-     --> crates/ramforge-runtime/src/inference_service.rs:10230:10
+     --> crates/ramforge-runtime/src/inference_service.rs:10319:10
       |
- 1050 |     AdmissionRejected(GpuAdmissionDecision),
+ 1051 |     AdmissionRejected(GpuAdmissionDecision),
       |     --------------------------------------- the largest variant contains at least 288 bytes
 ...
-10230 |     ) -> Result<StagingPlan, ServiceError> {
+10319 |     ) -> Result<StagingPlan, ServiceError> {
       |          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
       |
       = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
       = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
 
 warning: the `Err`-variant returned from this function is very large
-     --> crates/ramforge-runtime/src/inference_service.rs:10465:45
+     --> crates/ramforge-runtime/src/inference_service.rs:10554:45
       |
- 1050 |     AdmissionRejected(GpuAdmissionDecision),
+ 1051 |     AdmissionRejected(GpuAdmissionDecision),
       |     --------------------------------------- the largest variant contains at least 288 bytes
 ...
-10465 |     fn ensure_tensor_mappings(&mut self) -> Result<(), ServiceError> {
+10554 |     fn ensure_tensor_mappings(&mut self) -> Result<(), ServiceError> {
       |                                             ^^^^^^^^^^^^^^^^^^^^^^^^
       |
       = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
       = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
 
 warning: the `Err`-variant returned from this function is very large
-     --> crates/ramforge-runtime/src/inference_service.rs:10492:10
+     --> crates/ramforge-runtime/src/inference_service.rs:10581:10
       |
- 1050 |     AdmissionRejected(GpuAdmissionDecision),
+ 1051 |     AdmissionRejected(GpuAdmissionDecision),
       |     --------------------------------------- the largest variant contains at least 288 bytes
 ...
-10492 |     ) -> Result<StagingPlan, ServiceError> {
+10581 |     ) -> Result<StagingPlan, ServiceError> {
       |          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
       |
       = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
       = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
 
 warning: the `Err`-variant returned from this function is very large
-     --> crates/ramforge-runtime/src/inference_service.rs:10501:10
+     --> crates/ramforge-runtime/src/inference_service.rs:10590:10
       |
- 1050 |     AdmissionRejected(GpuAdmissionDecision),
+ 1051 |     AdmissionRejected(GpuAdmissionDecision),
       |     --------------------------------------- the largest variant contains at least 288 bytes
 ...
-10501 |     ) -> Result<StagingPlan, ServiceError> {
+10590 |     ) -> Result<StagingPlan, ServiceError> {
       |          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
       |
       = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
       = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
 
 warning: the `Err`-variant returned from this function is very large
-     --> crates/ramforge-runtime/src/inference_service.rs:10850:56
+     --> crates/ramforge-runtime/src/inference_service.rs:10939:56
       |
- 1050 |     AdmissionRejected(GpuAdmissionDecision),
+ 1051 |     AdmissionRejected(GpuAdmissionDecision),
       |     --------------------------------------- the largest variant contains at least 288 bytes
 ...
-10850 |     pub fn warm_model_layers(&self, layers: &[u32]) -> Result<u64, ServiceError> {
+10939 |     pub fn warm_model_layers(&self, layers: &[u32]) -> Result<u64, ServiceError> {
       |                                                        ^^^^^^^^^^^^^^^^^^^^^^^^^
       |
       = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
       = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
 
 warning: the `Err`-variant returned from this function is very large
-     --> crates/ramforge-runtime/src/inference_service.rs:12044:10
+     --> crates/ramforge-runtime/src/inference_service.rs:12133:10
       |
- 1050 |     AdmissionRejected(GpuAdmissionDecision),
+ 1051 |     AdmissionRejected(GpuAdmissionDecision),
       |     --------------------------------------- the largest variant contains at least 288 bytes
 ...
-12044 |     ) -> Result<GenerationReport, ServiceError>
+12133 |     ) -> Result<GenerationReport, ServiceError>
       |          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
       |
       = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
       = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
 
 warning: the `Err`-variant returned from this function is very large
-     --> crates/ramforge-runtime/src/inference_service.rs:12060:10
+     --> crates/ramforge-runtime/src/inference_service.rs:12149:10
       |
- 1050 |     AdmissionRejected(GpuAdmissionDecision),
+ 1051 |     AdmissionRejected(GpuAdmissionDecision),
       |     --------------------------------------- the largest variant contains at least 288 bytes
 ...
-12060 |     ) -> Result<GenerationReport, ServiceError>
+12149 |     ) -> Result<GenerationReport, ServiceError>
       |          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
       |
       = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
       = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
 
 warning: the `Err`-variant returned from this function is very large
-     --> crates/ramforge-runtime/src/inference_service.rs:12078:10
+     --> crates/ramforge-runtime/src/inference_service.rs:12167:10
       |
- 1050 |     AdmissionRejected(GpuAdmissionDecision),
+ 1051 |     AdmissionRejected(GpuAdmissionDecision),
       |     --------------------------------------- the largest variant contains at least 288 bytes
 ...
-12078 |     ) -> Result<GenerationReport, ServiceError>
+12167 |     ) -> Result<GenerationReport, ServiceError>
       |          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
       |
       = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
       = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
 
 warning: the `Err`-variant returned from this function is very large
-     --> crates/ramforge-runtime/src/inference_service.rs:12122:10
+     --> crates/ramforge-runtime/src/inference_service.rs:12211:10
       |
- 1050 |     AdmissionRejected(GpuAdmissionDecision),
+ 1051 |     AdmissionRejected(GpuAdmissionDecision),
       |     --------------------------------------- the largest variant contains at least 288 bytes
 ...
-12122 |     ) -> Result<GenerationReport, ServiceError>
+12211 |     ) -> Result<GenerationReport, ServiceError>
       |          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
       |
       = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
       = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
 
 warning: the `Err`-variant returned from this function is very large
-     --> crates/ramforge-runtime/src/inference_service.rs:12142:10
+     --> crates/ramforge-runtime/src/inference_service.rs:12231:10
       |
- 1050 |     AdmissionRejected(GpuAdmissionDecision),
+ 1051 |     AdmissionRejected(GpuAdmissionDecision),
       |     --------------------------------------- the largest variant contains at least 288 bytes
 ...
-12142 |     ) -> Result<GenerationReport, ServiceError>
+12231 |     ) -> Result<GenerationReport, ServiceError>
       |          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
       |
       = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
       = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
 
 warning: the `Err`-variant returned from this function is very large
-     --> crates/ramforge-runtime/src/inference_service.rs:12160:10
+     --> crates/ramforge-runtime/src/inference_service.rs:12249:10
       |
- 1050 |     AdmissionRejected(GpuAdmissionDecision),
+ 1051 |     AdmissionRejected(GpuAdmissionDecision),
       |     --------------------------------------- the largest variant contains at least 288 bytes
 ...
-12160 |     ) -> Result<GenerationReport, ServiceError>
+12249 |     ) -> Result<GenerationReport, ServiceError>
       |          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
       |
       = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
       = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
 
 warning: the `Err`-variant returned from this function is very large
-     --> crates/ramforge-runtime/src/inference_service.rs:12230:10
+     --> crates/ramforge-runtime/src/inference_service.rs:12319:10
       |
- 1050 |     AdmissionRejected(GpuAdmissionDecision),
+ 1051 |     AdmissionRejected(GpuAdmissionDecision),
       |     --------------------------------------- the largest variant contains at least 288 bytes
 ...
-12230 |     ) -> Result<GenerationReport, ServiceError>
+12319 |     ) -> Result<GenerationReport, ServiceError>
       |          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
       |
       = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
       = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
 
 warning: the `Err`-variant returned from this function is very large
-     --> crates/ramforge-runtime/src/inference_service.rs:12668:10
+     --> crates/ramforge-runtime/src/inference_service.rs:12757:10
       |
- 1050 |     AdmissionRejected(GpuAdmissionDecision),
+ 1051 |     AdmissionRejected(GpuAdmissionDecision),
       |     --------------------------------------- the largest variant contains at least 288 bytes
 ...
-12668 |     ) -> Result<LogitProbeReport, ServiceError> {
+12757 |     ) -> Result<LogitProbeReport, ServiceError> {
       |          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
       |
       = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
       = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
 
 warning: the `Err`-variant returned from this function is very large
-     --> crates/ramforge-runtime/src/inference_service.rs:12806:10
+     --> crates/ramforge-runtime/src/inference_service.rs:12895:10
       |
- 1050 |     AdmissionRejected(GpuAdmissionDecision),
+ 1051 |     AdmissionRejected(GpuAdmissionDecision),
       |     --------------------------------------- the largest variant contains at least 288 bytes
 ...
-12806 |     ) -> Result<LogitProbeReport, ServiceError> {
+12895 |     ) -> Result<LogitProbeReport, ServiceError> {
       |          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
       |
       = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
       = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
 
 warning: the `Err`-variant returned from this function is very large
-     --> crates/ramforge-runtime/src/inference_service.rs:13065:10
+     --> crates/ramforge-runtime/src/inference_service.rs:13154:10
       |
- 1050 |     AdmissionRejected(GpuAdmissionDecision),
+ 1051 |     AdmissionRejected(GpuAdmissionDecision),
       |     --------------------------------------- the largest variant contains at least 288 bytes
 ...
-13065 |     ) -> Result<GenerationReport, ServiceError>
+13154 |     ) -> Result<GenerationReport, ServiceError>
       |          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
       |
       = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
       = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
 
 warning: the `Err`-variant returned from this function is very large
-     --> crates/ramforge-runtime/src/inference_service.rs:13754:10
+     --> crates/ramforge-runtime/src/inference_service.rs:13843:10
       |
- 1050 |     AdmissionRejected(GpuAdmissionDecision),
+ 1051 |     AdmissionRejected(GpuAdmissionDecision),
       |     --------------------------------------- the largest variant contains at least 288 bytes
 ...
-13754 |     ) -> Result<GenerationReport, ServiceError>
+13843 |     ) -> Result<GenerationReport, ServiceError>
       |          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
       |
       = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
       = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
 
 warning: the `Err`-variant returned from this function is very large
-     --> crates/ramforge-runtime/src/inference_service.rs:13771:10
+     --> crates/ramforge-runtime/src/inference_service.rs:13860:10
       |
- 1050 |     AdmissionRejected(GpuAdmissionDecision),
+ 1051 |     AdmissionRejected(GpuAdmissionDecision),
       |     --------------------------------------- the largest variant contains at least 288 bytes
 ...
-13771 |     ) -> Result<GenerationReport, ServiceError>
+13860 |     ) -> Result<GenerationReport, ServiceError>
       |          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
       |
       = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
       = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
 
 warning: the `Err`-variant returned from this function is very large
-     --> crates/ramforge-runtime/src/inference_service.rs:14383:64
+     --> crates/ramforge-runtime/src/inference_service.rs:14472:64
       |
- 1050 |     AdmissionRejected(GpuAdmissionDecision),
+ 1051 |     AdmissionRejected(GpuAdmissionDecision),
       |     --------------------------------------- the largest variant contains at least 288 bytes
 ...
-14383 | fn current_staged_layers(session: &crate::ForgeCoreSession) -> Result<Vec<u32>, ServiceError> {
+14472 | fn current_staged_layers(session: &crate::ForgeCoreSession) -> Result<Vec<u32>, ServiceError> {
       |                                                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
       |
       = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
       = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
 
 warning: the `Err`-variant returned from this function is very large
-     --> crates/ramforge-runtime/src/inference_service.rs:14437:6
+     --> crates/ramforge-runtime/src/inference_service.rs:14526:6
       |
- 1050 |     AdmissionRejected(GpuAdmissionDecision),
+ 1051 |     AdmissionRejected(GpuAdmissionDecision),
       |     --------------------------------------- the largest variant contains at least 288 bytes
 ...
-14437 | ) -> Result<(StagedLayerStatus, HostStagingReport), ServiceError> {
+14526 | ) -> Result<(StagedLayerStatus, HostStagingReport), ServiceError> {
       |      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
       |
       = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
       = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
 
 warning: the `Err`-variant returned from this closure is very large
-     --> crates/ramforge-runtime/src/inference_service.rs:14461:25
+     --> crates/ramforge-runtime/src/inference_service.rs:14550:25
       |
- 1050 |     AdmissionRejected(GpuAdmissionDecision),
+ 1051 |     AdmissionRejected(GpuAdmissionDecision),
       |     --------------------------------------- the largest variant contains at least 288 bytes
 ...
-14461 |     let staged = (|| -> Result<(StagedLayerStatus, HostStagingReport), ServiceError> {
+14550 |     let staged = (|| -> Result<(StagedLayerStatus, HostStagingReport), ServiceError> {
       |                         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
       |
       = help: try reducing the size of `inference_service::ServiceError`, for example by boxing large elements or replacing it with `Box<inference_service::ServiceError>`
@@ -1846,42 +1846,42 @@ warning: derefed type is same as origin
      = note: `#[warn(clippy::needless_option_as_deref)]` on by default
 
 warning: large size difference between variants
-   --> crates/ramforge-runtime/src/service_server.rs:124:1
+   --> crates/ramforge-runtime/src/service_server.rs:125:1
     |
-124 | / pub enum ServiceServerError {
-125 | |     Io(String),
+125 | / pub enum ServiceServerError {
+126 | |     Io(String),
     | |     ---------- the second-largest variant contains at least 24 bytes
-126 | |     Service(ServiceError),
+127 | |     Service(ServiceError),
     | |     --------------------- the largest variant contains at least 288 bytes
-127 | | }
+128 | | }
     | |_^ the entire enum is at least 288 bytes
     |
     = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#large_enum_variant
 help: consider boxing the large fields or introducing indirection in some other way to reduce the total size of the enum
     |
-126 -     Service(ServiceError),
-126 +     Service(Box<ServiceError>),
+127 -     Service(ServiceError),
+127 +     Service(Box<ServiceError>),
     |
 
 warning: the `Err`-variant returned from this function is very large
-    --> crates/ramforge-runtime/src/service_server.rs:2576:6
+    --> crates/ramforge-runtime/src/service_server.rs:2689:6
      |
- 126 |     Service(ServiceError),
+ 127 |     Service(ServiceError),
      |     --------------------- the largest variant contains at least 288 bytes
 ...
-2576 | ) -> Result<(), ServiceServerError> {
+2689 | ) -> Result<(), ServiceServerError> {
      |      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
      |
      = help: try reducing the size of `service_server::ServiceServerError`, for example by boxing large elements or replacing it with `Box<service_server::ServiceServerError>`
      = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#result_large_err
 
 warning: the `Err`-variant returned from this function is very large
-    --> crates/ramforge-runtime/src/service_server.rs:2602:6
+    --> crates/ramforge-runtime/src/service_server.rs:2715:6
      |
- 126 |     Service(ServiceError),
+ 127 |     Service(ServiceError),
      |     --------------------- the largest variant contains at least 288 bytes
 ...
-2602 | ) -> Result<(), ServiceServerError> {
+2715 | ) -> Result<(), ServiceServerError> {
      |      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
      |
      = help: try reducing the size of `service_server::ServiceServerError`, for example by boxing large elements or replacing it with `Box<service_server::ServiceServerError>`
@@ -2119,15 +2119,15 @@ help: replace it with `assert!(..)`
      |
 
 warning: items after a test module
-     --> crates/ramforge-runtime/src/inference_service.rs:14594:1
+     --> crates/ramforge-runtime/src/inference_service.rs:14683:1
       |
-14594 | mod tests {
+14683 | mod tests {
       | ^^^^^^^^^
 ...
-16150 | struct ForgeCoreContinuousEngine<'a> {
+16239 | struct ForgeCoreContinuousEngine<'a> {
       | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 ...
-16156 | impl ContinuousEngine for ForgeCoreContinuousEngine<'_> {
+16245 | impl ContinuousEngine for ForgeCoreContinuousEngine<'_> {
       | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
       |
       = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#items_after_test_module
@@ -2332,4 +2332,4 @@ warning: unused dependency `serde_json`
    |
 help: consider removing the dependency on `serde_json`
 warning: `ramforge-core` (manifest) generated 2 warnings
-    Finished `dev` profile [unoptimized + debuginfo] target(s) in 55.19s
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 55.31s

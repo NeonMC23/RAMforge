@@ -27,4 +27,4 @@ warning: unused dependency `serde_json`
    |
 help: consider removing the dependency on `serde_json`
 warning: `ramforge-core` (manifest) generated 2 warnings
-    Finished `dev` profile [unoptimized + debuginfo] target(s) in 49.35s
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 51.41s
