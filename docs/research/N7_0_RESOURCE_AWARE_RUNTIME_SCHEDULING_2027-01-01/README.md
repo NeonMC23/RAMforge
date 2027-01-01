@@ -4,8 +4,9 @@
 **Status:** **PARTIALLY VALIDATED — CPU/build/static, CPU workspace and
 dense-fixture N5/N4/N6 protocol regressions PASS; CUDA-linked workspace PASS;
 focused RTX validation partially observed then INCONCLUSIVE/BLOCKED by
-unrelated GPU occupancy; not fully RTX/hardware validated.** No performance
-claim is made and this is not a hardware-ready declaration.
+unrelated GPU occupancy; N7.0-R retry also BLOCKED by the same unrelated GPU
+workload; not fully RTX/hardware validated.** No performance claim is made
+and this is not a hardware-ready declaration.
 
 **Starting public state (verified before changes):** the expected public HEAD
 `341734782378278c8f476b5b3f6e7af53e4084e2` was an ancestor of the actual
@@ -241,6 +242,35 @@ campaign:
   available>capacity) and
   `resource_device_drop_cancel_and_shutdown_release_device_reservations`
   (device availability drop below outstanding, cancel/shutdown release).
+
+### N7.0-R continuation attempt (2027-01-01)
+
+On baseline public/local `36ae0cdc12cbb271da43c15fcf6b20b6c598c9d3` (clean
+worktree, remote equal), the RTX 3050 was still occupied by an unrelated
+NemoChonk campaign process
+(`/var/tmp/ramforge-moe-residency-evidence/... baseline_ramforge` /
+`candidate3_ramforge`). Before launching any test, GPU inspection showed
+**~3,485–3,497 MiB used / ~294–306 MiB free of 4,096 MiB**; `nvidia-smi`
+reported the unrelated process using ~3,360 MiB. Per hardware-safety rules no
+test server was launched and no unrelated process was touched.
+
+- External harness corrections recorded under
+  `/home/neon/Documents/CODE LOCAL/forge/n7-validation-evidence/tools/`:
+  added `Client.wait_terminal(request_id)` to `gpu_client.py` and switched
+  `validate_n7_gpu.py` to use it, so the previous missing-helper error cannot
+  recur; added a 1 GiB minimum-free-VRAM preflight guard before both bounded
+  GPU scenarios. `python3 -m py_compile` passed on both harness files.
+- The guarded harness was invoked only for its preflight: it exited blocked
+  with `used=3497 MiB total=4096 MiB free=628097024 B` before spawning any
+  service (`logs/n7r_gpu_preflight_blocked.log`).
+- RTX checks remaining unexecuted from N7.0-R: full policy constrained
+  admission/deferred recovery script completion, unknown-device-observation
+  scenario, device availability drop/cancel/shutdown simulator coverage on
+  real GPU service, and existing RTX GPU admission/lifecycle/unload Rust
+  regression suites. These remain **BLOCKED/INCONCLUSIVE**, not failed and
+  not passed. The earlier 17-check partial RTX evidence remains preserved.
+- No RAMforge source functional changes were made in N7.0-R; no forgeCORE,
+  native, Studio or canonical patch changes.
 
 ## 4. Validation results (authorized campaign, 2027-01-01)
 
