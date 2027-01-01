@@ -1,0 +1,17 @@
+native-pin: 517de4be6d22b2a9d6612a384d8d4520ba519cd5
+patch-series: 30 changed files; 16-patch series; patches 0015/0016 checksums 27ac810b422c37d1708c5ad89d28e77d1478e54f7a92faf79d8be8c3b4521b8e / 3afbc3b6cab2111ae037cea6f136201231fa8dbead90ff8be0768deb7588abaa; manifest SHA-256 68576294bbcb33e2da7085b8c35b5c8440b12112c481d86a3a1c942dce398c01
+source-hash: ggml/include/ggml-cuda.h 1b6ba110a89def673e2f7053d5828e012ee544e49048116b079debb725392301
+source-hash: ggml/src/ggml-cuda/ggml-cuda.cu 364cb4f63945a7dbbd745fed4b6ba46510f7d1565ff893f60f3ab38c82778e82
+source-hash: include/llama.h 8056ea7c256c4ffb3a4e134064b4cec1cd2486e1740f1a9a386133549140651f
+source-hash: src/llama-context.cpp 30185c017ec9a49d0fa094a17b12dd5cb00c35f760cf5f7c16912f6843f4f30e
+source-hash: src/llama-context.h f1cc7cea0649d705bc8ade1a42e9532516f617e85fa6bdc9e98f0111e9fa2103
+source-hash: src/llama-kv-cache.cpp 8a2efa0d90268ee1ad7f7b926ff4ed7cee2be35a21e4c3c66e10a2244c9a8ebd
+source-hash: src/llama-kv-cache.h 4af784719a0b48bedc12c948a9c5cc144f5ef631ef0a7e3bc39c9febb1204408
+source-hash: src/llama-memory.h e5905fbfa5bb84808bd9cc6a5217c5ad6f386e98601c72cf1be9ec641a7946d1
+source-hash: src/llama-model.cpp 9af2d0dbbaf6841e415a443eb5628e169d76ece6a6ffe1a6ded2bec9887e35f1
+source-hash: src/llama-model.h b813e376d90ccdf0f84da6c684541c5a40c24ffc0593ce159703c549533fa692
+cpu-libraries: present
+llama-symbols: verified 3 additive 0015/0016 symbols
+cuda-artifact: /var/tmp/ramforge-native-n50-cpu16/build-cuda/bin/libggml-cuda.so.1.3.0 sha256=f5d3ea1852b517ace68e3581a32ffb11ca637f17c0981c1353277dd2b27084c4
+cuda-procs: verified 7 required symbols
+verify-native-r124: pinned 16-patch native artifact and patch state verified

@@ -1,0 +1,6 @@
+{"id": 1, "command": "capabilities"}
+{"id": 2, "command": "gpu_execution"}
+{"id": 3, "command": "generate", "prompt": "Memory bandwidth limits inference for large mixture-of-experts models on a laptop because", "max_tokens": 128, "temperature": 0.0}
+{"id": 4, "command": "memory"}
+{"id": 5, "command": "unload"}
+{"id": 6, "command": "status"}

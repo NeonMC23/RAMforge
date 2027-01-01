@@ -1,0 +1,10 @@
+
+running 5 tests
+test tests::adaptive_draft_length_policy_is_bounded_and_environment_aware ... ok
+test tests::endurance_event_plan_is_ordered_and_scales_with_target ... ok
+test tests::sampling_strategy_parser_is_explicit ... ok
+test tests::gpu_moe_default_batch_bounds_are_derived_without_overriding_explicit_values ... ok
+test tests::endurance_report_validation_requires_duration_drain_and_attribution ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.86s
+

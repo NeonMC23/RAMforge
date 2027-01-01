@@ -1,0 +1,2 @@
+baseline_ramforge (RAMforge public main 1ccd1c0) SHA-256: 41e61f8f60f8cb9c71a5ae580d69ee8d1b91d54ed68b487f10f113bab37f71f5
+published_ramforge (campaign commit d4430f3 on public main 3417347) SHA-256: 321ee39b5ae4299e4a1f6850fb50e273ec068af82c9f151118cc7ce7def709d7

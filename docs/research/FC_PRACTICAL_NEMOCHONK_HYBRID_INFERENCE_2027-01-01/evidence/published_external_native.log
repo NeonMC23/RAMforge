@@ -1,0 +1,3 @@
+GPU auto placement: selected gpu_layers=4 strategy=device-model-external-residency moe_cache_bytes=0 host_resident_routed_expert_bytes=0 (model_bytes=2962796800 model_bytes_before_host_residency=2962796800 projected_total_device_bytes=3572103424 free_device_bytes=3770023936 admitted=true)
+load_tensors: offloaded 4/41 layers to GPU
+sched_reserve: graph: nodes = 4901, splits = 419, input objects = 3, input tensors = 9

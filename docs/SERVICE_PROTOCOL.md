@@ -60,6 +60,17 @@ host-RAM snapshots of contiguous native KV state within the same process.
 > NemoChonk/DeepSeek/large-model, long-context, performance/soak and hardware
 > fault-injection validation beyond the bounded acceptance remains **Deferred /
 > Not tested**; no production/performance claim is made.
+> **Bounded RTX 3050 practical NemoChonk/DeepSeek validation was completed on
+> 2027-01-01** on unchanged forgeCORE/native pins: 16-token prompt + 128-token
+> real generation through the default GPU-MoE `serve` path (generic default
+> batching **16/16** host-resident auto cache, **1/1** external device-model
+> when `--batch`/`--ubatch` are unspecified; explicit values preserved),
+> mid-generation cancellation, sampling/recovery, context-256
+> termination/recovery, DeepSeek and external-strategy regressions all passed
+> with clean unloads. Full long-context/context-growth, soak, hardware
+> fault-injection, broad quality and manual validation remain **Deferred / Not
+> tested**; no production/performance/quota claim is made. See
+> `docs/research/FC_PRACTICAL_NEMOCHONK_HYBRID_INFERENCE_2027-01-01/README.md`.
 
 ## 1. Transport and modes
 

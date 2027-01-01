@@ -1,0 +1,162 @@
+=== /var/tmp/ramforge-nemochonk-target/debug/build/ramforge-cli/746d3f5e169b9960/out/operational_lifecycle-746d3f5e169b9960
+
+running 7 tests
+test supervisor_cli_reconcile_fault_after_restore_resumes_pending_adaptation_repair ... ok
+test supervisor_cli_reconcile_fault_resumes_idempotently_on_startup ... ok
+test supervisor_cli_shutdown_requeues_admitted_work_with_opt_out_and_validates_timeout ... ok
+test supervisor_cli_shutdown_running_workload_is_truthfully_unclean_and_does_not_lie ... ok
+test supervisor_shutdown_fault_before_drain_recovers_to_clean_on_retry ... ok
+test supervisor_startup_auto_repairs_config_and_status_reports_shutdown_truthfully ... ok
+test supervisor_startup_fails_closed_on_incomplete_operation_and_stays_idempotent ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 9.93s
+
+RC=0
+=== /var/tmp/ramforge-nemochonk-target/debug/build/ramforge-cli/74ab0da53e6cd0dc/out/staging_lifecycle-74ab0da53e6cd0dc
+
+running 12 tests
+test async_host_read_abort_and_commit_preserve_lifecycle ... ignored, requires FORGE_TEST_MODEL, a CUDA build, and a physical GPU
+test failed_partial_prepare_preserves_active_residency ... ignored, requires FORGE_TEST_MODEL, a CUDA build, and a physical GPU
+test failed_rollback_fails_closed_and_rejects_generation ... ignored, requires FORGE_TEST_MODEL, a CUDA build, and a physical GPU
+test hybrid_plan_combines_static_offload_with_cpu_layer_staging ... ignored, requires FORGE_TEST_MODEL, a CUDA build, and a physical GPU
+test partial_residency_stages_only_delta_and_preserves_shared_layers ... ignored, requires FORGE_TEST_MODEL, a CUDA build, and a physical GPU
+test pipeline_rejects_two_slots_over_budget_and_abort_preserves_active ... ignored, requires FORGE_TEST_MODEL, a CUDA build, and a physical GPU
+test pipeline_residency_reports_pending_standby_progress_without_overlap_claim ... ignored, requires FORGE_TEST_MODEL, a CUDA build, and a physical GPU
+test pipeline_reuses_pool_and_commits_pending_selection ... ignored, requires FORGE_TEST_MODEL, a CUDA build, and a physical GPU
+test post_stage_failure_evicts_partial_layer_and_rolls_back ... ignored, requires FORGE_TEST_MODEL, a CUDA build, and a physical GPU
+test rejected_replacement_preserves_old_selection_and_context ... ignored, requires FORGE_TEST_MODEL, a CUDA build, and a physical GPU
+test staged_failure_rolls_back_to_previous_selection ... ignored, requires FORGE_TEST_MODEL, a CUDA build, and a physical GPU
+test standby_cache_makes_alternating_transitions_zero_read ... ignored, requires FORGE_TEST_MODEL, a CUDA build, and a physical GPU
+
+test result: ok. 0 passed; 0 failed; 12 ignored; 0 measured; 0 filtered out; finished in 1.02s
+
+RC=0
+=== /var/tmp/ramforge-nemochonk-target/debug/build/ramforge-cli/76ccc6dd9e99e46b/out/kv_sequences_real-76ccc6dd9e99e46b
+
+running 1 test
+test batched_multi_sequence_matches_sequential_and_reverse_order ... ignored, requires FORGE_TEST_MODEL and native llama.cpp libraries
+
+test result: ok. 0 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 1.04s
+
+RC=0
+=== /var/tmp/ramforge-nemochonk-target/debug/build/ramforge-cli/8e7d13eea1d5ac6c/out/runtime_status-8e7d13eea1d5ac6c
+
+running 1 test
+test runtime_status_validates_active_draining_recovery_and_stopped_states ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.93s
+
+RC=0
+=== /var/tmp/ramforge-nemochonk-target/debug/build/ramforge-cli/9999dac430818f73/out/soak_verify-9999dac430818f73
+
+running 3 tests
+test genuine_duration_soak_with_clean_drain_passes_verification ... ok
+test missing_report_from_killed_child_fails_verification_explicitly ... ok
+test premature_finite_workload_fails_verification_with_diagnostics ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.14s
+
+RC=0
+=== /var/tmp/ramforge-nemochonk-target/debug/build/ramforge-cli/e90c463c83fe2d90/out/cuda_paged_status-e90c463c83fe2d90
+
+running 3 tests
+test cuda_paged_status_json_is_read_only_and_reports_uninitialized ... ignored, requires FORGE_TEST_MODEL=<local GGUF>, CUDA build and no GPU initialization
+test cuda_paged_status_rejects_invalid_kv_and_block_config_without_model_load ... ok
+test cuda_paged_status_rejects_missing_model_without_runtime_init ... ok
+
+test result: ok. 2 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 2.20s
+
+RC=0
+=== /var/tmp/ramforge-nemochonk-target/debug/build/ramforge-cli/f20d91c9734dbe97/out/runtime_real-f20d91c9734dbe97
+
+running 38 tests
+test adaptation_bundle_applies_rejects_rolls_back_and_snapshots_registry ... ignored, requires FORGE_TEST_MODEL and native llama.cpp libraries
+test batched_and_sequential_greedy_outputs_match ... ignored, requires FORGE_TEST_MODEL and native llama.cpp libraries
+test bounded_io_pipeline_reads_requested_bytes ... ignored, requires FORGE_TEST_MODEL and native llama.cpp libraries
+test combined_config_registry_reconciliation_recovers_consistently ... ignored, requires FORGE_TEST_MODEL and native llama.cpp libraries
+test combined_supervisor_session_adaptation_and_registry_recovery ... ignored, requires FORGE_TEST_MODEL and native llama.cpp libraries
+test configuration_write_without_operation_is_detected_and_repaired ... ignored, requires FORGE_TEST_MODEL and native llama.cpp libraries
+test continuous_drain_boundary_pauses_new_admissions ... ignored, requires FORGE_TEST_MODEL and native llama.cpp libraries
+test continuous_duration_mode_replenishes_drains_and_reports_target ... ignored, requires FORGE_TEST_MODEL and native llama.cpp libraries
+test continuous_session_admits_arrival_during_active_decode ... ignored, requires FORGE_TEST_MODEL and native llama.cpp libraries
+test continuous_session_cancellation_does_not_corrupt_siblings ... ignored, requires FORGE_TEST_MODEL and native llama.cpp libraries
+test continuous_session_requires_confirmation ... ignored, requires FORGE_TEST_MODEL and native llama.cpp libraries
+test early_stop_does_not_truncate_other_sequences ... ignored, requires FORGE_TEST_MODEL and native llama.cpp libraries
+test endurance_scenario_smoke_replenishes_adapts_recovers_and_verifies ... ignored, requires FORGE_TEST_MODEL and native llama.cpp libraries
+test interaction_experiment_evaluates_multiple_dimensions ... ignored, requires FORGE_TEST_MODEL and native llama.cpp libraries
+test legacy_out_of_core_run_writes_streaming_evidence ... ignored, requires FORGE_TEST_MODEL and native llama.cpp libraries
+test live_runtime_config_is_versioned_attributed_and_immutable_in_flight ... ignored, requires FORGE_TEST_MODEL and native llama.cpp libraries
+test optimization_cycle_predicts_compares_and_promotes_or_rejects ... ignored, requires FORGE_TEST_MODEL and native llama.cpp libraries
+test optimization_fault_phases_recover_without_unverified_promotion ... ignored, requires FORGE_TEST_MODEL and native llama.cpp libraries
+test orchestrate_execute_requires_confirmation ... ignored, requires FORGE_TEST_MODEL and native llama.cpp libraries
+test orchestrate_execute_runs_the_controlled_lifecycle ... ignored, requires FORGE_TEST_MODEL and native llama.cpp libraries
+test overlap_model_proves_real_compute_read_overlap ... ignored, requires FORGE_TEST_MODEL and native llama.cpp libraries
+test overlap_pipeline_reports_bounded_pipelined_buffers ... ignored, requires FORGE_TEST_MODEL and native llama.cpp libraries
+test promoted_configuration_does_not_leak_to_another_workload ... ignored, requires FORGE_TEST_MODEL and native llama.cpp libraries
+test registry_tail_replay_and_optimization_interrupted_after_apply ... ignored, requires FORGE_TEST_MODEL and native llama.cpp libraries
+test rollback_restores_and_verifies_the_parent_configuration ... ignored, requires FORGE_TEST_MODEL and native llama.cpp libraries
+test scheduler_runs_independent_requests_in_batches ... ignored, requires FORGE_TEST_MODEL and native llama.cpp libraries
+test shadow_plan_is_unexecuted_and_bounded ... ignored, requires FORGE_TEST_MODEL and native llama.cpp libraries
+test shadow_plan_persists_evidence_without_execution ... ignored, requires FORGE_TEST_MODEL and native llama.cpp libraries
+test streaming_plan_distinguishes_controlled_and_os_paths ... ignored, requires FORGE_TEST_MODEL and native llama.cpp libraries
+test supervisor_compaction_fault_windows_preserve_snapshot_state ... ignored, requires FORGE_TEST_MODEL and native llama.cpp libraries
+test supervisor_executes_supported_streaming_workload_under_lifecycle ... ignored, requires FORGE_TEST_MODEL and native llama.cpp libraries
+test supervisor_extended_fault_matrix_and_operation_registry ... ignored, requires FORGE_TEST_MODEL and native llama.cpp libraries
+test supervisor_persists_runs_and_recovers_interrupted_work ... ignored, requires FORGE_TEST_MODEL and native llama.cpp libraries
+test supervisor_process_kill_windows_recover_without_duplicate_output ... ignored, requires FORGE_TEST_MODEL and native llama.cpp libraries
+test supervisor_shutdown_drains_real_qwen_workload_with_bounded_latency ... ignored, requires FORGE_TEST_MODEL and native llama.cpp libraries
+test supervisor_shutdown_timeout_kills_reaps_real_child_and_reports_recovery_required ... ignored, requires FORGE_TEST_MODEL and native llama.cpp libraries
+test supervisor_snapshot_and_random_fault_windows_recover ... ignored, requires FORGE_TEST_MODEL and native llama.cpp libraries
+test supervisor_transition_drains_and_recovers_pause_crash ... ignored, requires FORGE_TEST_MODEL and native llama.cpp libraries
+
+test result: ok. 0 passed; 0 failed; 38 ignored; 0 measured; 0 filtered out; finished in 2.99s
+
+RC=0
+=== /var/tmp/ramforge-nemochonk-target/debug/build/ramforge-cli/ff5c4a3247d1aeb6/out/enforce_ram-ff5c4a3247d1aeb6
+
+running 41 tests
+test active_policy_applies_release_at_post_operation_boundary ... ignored, requires cgroup v2 delegation, a real model, and libggml
+test benchmark_reports_measured_generation_throughput ... ignored, requires FORGE_TEST_MODEL and a native build
+test bounded_prefetch_is_reported_separately_from_residency ... ignored, requires cgroup v2 delegation, a real model, and libggml
+test calibration_records_lifecycle_and_comparisons ... ignored, requires FORGE_TEST_MODEL and a native build
+test cuda_benchmark_reports_native_placement_and_memory ... ignored, requires FORGE_TEST_MODEL and a CUDA native build
+test enforced_oom_is_a_failure_not_a_success ... ignored, requires cgroup v2 delegation, a model larger than the limit, and libggml
+test enforced_real_model_run_reports_the_cgroup_peak ... ignored, requires cgroup v2 delegation, a real model, and libggml
+test enforced_timeout_kills_the_cgroup_and_returns_124 ... ignored, requires cgroup v2 delegation, a slow-loading real model, and libggml
+test gpu_request_fails_explicitly_when_backend_is_unavailable ... ignored, requires FORGE_TEST_MODEL and a CPU-only native build
+test graph_trace_is_rejected_for_the_legacy_backend ... ok
+test graph_trace_reports_manifest_without_claiming_eviction ... ignored, requires cgroup v2 delegation, a real model, and libggml
+test help_lists_memory_control_flags ... ok
+test json_report_is_versioned_and_keeps_measurements_distinct ... ignored, requires cgroup v2 delegation, a real model, and libggml
+test layer_residency_flags_are_rejected_for_the_legacy_backend ... ok
+test machine_profile_does_not_claim_a_small_budget_fits_resident_weights ... ignored, requires FORGE_TEST_MODEL and a native build
+test machine_profile_reports_resources_requirements_and_plans ... ignored, requires FORGE_TEST_MODEL and a native build
+test multi_layer_staging_respects_budget_and_auto_selection ... ignored, requires FORGE_TEST_MODEL and a CUDA native build
+test no_prefetch_is_rejected_for_the_legacy_backend ... ok
+test node_dispatch_observer_reports_diagnostic_events ... ignored, requires FORGE_TEST_MODEL and the native CPU observer build
+test observe_policy_reports_without_applying ... ignored, requires cgroup v2 delegation, a real model, and libggml
+test prediction_requires_profile_and_rejects_bad_bounds ... ok
+test prediction_staging_is_bounded_and_reports_feedback ... ignored, requires cgroup v2 delegation, a real model, and libggml
+test profile_command_inspects_versioned_profile ... ok
+test profile_save_then_validate_has_matching_model_identity ... ignored, requires cgroup v2 delegation, a real model, and libggml
+test r31_help_surfaces_user_controlled_validation ... ok
+test r4_memory_help_surfaces_inspection_and_capability_boundaries ... ok
+test r5_execution_help_surfaces_plan_and_apply_boundary ... ok
+test release_layer_reports_selected_tensor_ranges ... ignored, requires cgroup v2 delegation, a real model, and libggml
+test release_mapping_pages_is_rejected_for_the_legacy_backend ... ok
+test release_mapping_pages_reports_zero_after_advice ... ignored, requires cgroup v2 delegation, a real model, and libggml
+test residency_policy_is_rejected_for_the_legacy_backend ... ok
+test residency_reserve_cannot_exceed_target ... ok
+test residency_target_requires_policy_or_report ... ok
+test reuse_aware_reports_profile_without_intra_decode_claims ... ignored, requires cgroup v2 delegation, a real model, and libggml
+test root_help_lists_machine_command ... ok
+test root_help_lists_operational_commands ... ok
+test serve_streams_tokens_and_reports_status ... ignored, requires FORGE_TEST_MODEL and a native build
+test simulate_command_is_deterministic_and_budget_safe ... ok
+test staged_layer_inference_consumes_graph_substitutions ... ignored, requires FORGE_TEST_MODEL and a CUDA native build
+test storage_copy_is_verified_and_preserves_source ... ignored, requires FORGE_TEST_MODEL
+test zero_enforcement_timeout_is_rejected_before_any_model_access ... ok
+
+test result: ok. 17 passed; 0 failed; 24 ignored; 0 measured; 0 filtered out; finished in 9.93s
+
+RC=0

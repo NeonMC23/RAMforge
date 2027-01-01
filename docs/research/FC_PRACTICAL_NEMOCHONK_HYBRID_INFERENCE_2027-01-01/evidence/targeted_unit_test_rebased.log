@@ -1,0 +1,10 @@
+   Compiling ramforge-runtime v0.1.0 (/var/tmp/ramforge-nemochonk-hybrid/crates/ramforge-runtime)
+   Compiling ramforge-cli v0.1.0 (/var/tmp/ramforge-nemochonk-hybrid/crates/ramforge-cli)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 46.37s
+     Running unittests src/main.rs (/var/tmp/ramforge-nemochonk-target/debug/build/ramforge-cli/34838097d6afd9ed/out/ramforge-34838097d6afd9ed)
+
+running 1 test
+test tests::gpu_moe_default_batch_bounds_are_derived_without_overriding_explicit_values ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 0.00s
+

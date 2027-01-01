@@ -1,0 +1,51 @@
+
+running 46 tests
+test supervisor::tests::cgroup_error_message_names_the_flag ... ok
+test tui::app::tests::advanced_preferences_are_passed_to_user_profile_validation ... ok
+test tui::app::tests::calibration_failure_returns_to_a_structured_error_state ... ok
+test tui::app::tests::back_navigation_and_quit_are_consistent ... ok
+test tui::app::tests::calibration_selection_is_explicit ... ok
+test tui::app::tests::compatible_loaded_plan_requires_explicit_compilation ... ok
+test tui::app::tests::compiler_failure_stays_recoverable_on_plan_review ... ok
+test tui::app::tests::custom_max_tokens_accepts_digits_updates_value ... ok
+test tui::app::tests::custom_max_tokens_enter_confirms_empty_rejected ... ok
+test tui::app::tests::custom_max_tokens_backspace_and_escape_restore ... ok
+test tui::app::tests::custom_max_tokens_propagates_to_generate_action ... ok
+test tui::app::tests::custom_max_tokens_rejects_leading_zero ... ok
+test tui::app::tests::custom_max_tokens_requires_enter_to_edit ... ok
+test supervisor::tests::exit_code_maps_signals_and_timeouts ... ok
+test tui::app::tests::custom_max_tokens_zero_is_rejected_at_generation ... ok
+test tui::app::tests::generation_result_and_error_paths_are_recoverable ... ok
+test tui::app::tests::incompatible_loaded_plan_cannot_request_compilation ... ok
+test tui::app::tests::initial_state_is_welcome_and_does_not_request_generation ... ok
+test tui::app::tests::left_right_cycles_presets_without_auto_editing ... ok
+test tui::app::tests::load_plan_requests_exact_path_and_recovers_from_errors ... ok
+test tui::app::tests::loaded_plan_model_context_requests_compatibility_analysis ... ok
+test tui::app::tests::model_input_accepts_exact_path_and_rejects_empty_input ... ok
+test tui::app::tests::persistence_failure_stays_on_save_screen ... ok
+test tui::app::tests::planner_failure_returns_to_a_structured_error_state ... ok
+test tui::app::tests::preference_changes_use_existing_profile_contracts_without_clamping ... ok
+test tui::app::tests::preference_left_and_right_change_horizontal_options ... ok
+test tui::app::tests::preference_text_editing_requires_explicit_enter ... ok
+test tui::app::tests::prompt_submission_is_the_only_generation_action ... ok
+test tui::app::tests::recalibration_recommendation_never_starts_calibration_automatically ... ok
+test tui::app::tests::runtime_activation_is_an_explicit_post_validation_action ... ok
+test tui::app::tests::runtime_construction_errors_are_distinct_and_recoverable ... ok
+test tui::app::tests::successful_validation_does_not_generate_and_preserves_explicit_save ... ok
+test tui::app::tests::up_down_moves_during_edit_commit_on_valid_value ... ok
+test tui::app::tests::welcome_exposes_load_plan_and_back_navigation ... ok
+test tui::app::tests::welcome_uses_arrow_navigation_only ... ok
+test tui::render::tests::calibration_screen_never_fabricates_results ... ok
+test tui::render::tests::compatibility_screen_uses_only_existing_categories ... ok
+test tui::render::tests::generation_result_renders_only_the_actual_latest_result ... ok
+test tui::render::tests::welcome_render_contains_real_actions_and_navigation ... ok
+test tui::terminal::tests::csi_arrows_are_consumed_as_single_navigation_events ... ok
+test tui::terminal::tests::frame_clips_width_and_preserves_top_and_bottom_on_short_terminals ... ok
+test tui::terminal::tests::frame_removes_control_sequences_from_content ... ok
+test tui::terminal::tests::ss3_arrows_are_consumed_as_single_navigation_events ... ok
+test tui::terminal::tests::standalone_escape_and_printable_j_k_remain_distinct ... ok
+test tui::tests::missing_plan_file_preserves_persistence_error ... ok
+test tui::tests::save_plan_requires_an_execution_plan ... ok
+
+test result: ok. 46 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.96s
+

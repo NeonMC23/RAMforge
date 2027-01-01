@@ -1,0 +1,4 @@
+GPU auto placement: selected gpu_layers=28 strategy=host-resident-moe-cache moe_cache_bytes=984023040 host_resident_routed_expert_bytes=9527361536 (model_bytes=715122688 model_bytes_before_host_residency=10242484224 projected_total_device_bytes=2105468928 free_device_bytes=3770023936 admitted=true)
+load_tensors: offloaded 28/28 layers to GPU
+sched_reserve: graph (pp bs=16, tg bs=1): nodes = 1976 / 1950, splits = 28 / 28, input objects = 4 / 4, input tensors = 9 / 9
+llama_moe_cache: ubatch <= 8: hits = 338, misses = 910 (0 on the CPU), hit rate = 27.08%, uploaded = 4974.06 MiB

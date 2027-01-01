@@ -1,0 +1,11 @@
+{"id": 1, "command": "capabilities"}
+{"id": 2, "command": "generate", "prompt": "The capital of France is", "max_tokens": 16, "temperature": 0.0}
+{"id": 3, "command": "generate", "prompt": "The capital of France is", "max_tokens": 16, "temperature": 0.7, "top_k": 40, "top_p": 0.9}
+{"id": 4, "command": "generate", "prompt": "The capital of France is", "max_tokens": 16, "temperature": 0.7, "top_k": 40, "top_p": 0.9}
+{"id": 5, "command": "generate", "prompt": "The capital of France is", "max_tokens": 16, "temperature": 0.7, "top_k": 1}
+{"id": 6, "command": "generate", "prompt": "The capital of France is", "max_tokens": 16, "temperature": 0.7, "top_k": 1}
+{"id": 7, "command": "generate", "prompt": "The capital of France is", "max_tokens": 8, "temperature": -1.0}
+{"id": 8, "command": "generate", "prompt": "The capital of France is", "max_tokens": 8, "temperature": 0.7, "top_k": 0}
+{"id": 9, "command": "generate", "prompt": "The capital of France is", "max_tokens": 16, "temperature": 0.0}
+{"id": 10, "command": "unload"}
+{"id": 11, "command": "status"}

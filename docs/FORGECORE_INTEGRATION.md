@@ -83,8 +83,12 @@ forge-core = { git = "https://github.com/NeonMC23/forgeCORE.git", rev = "2be18b3
   tests, focused RTX 3050 lifecycle/retirement tests on the committed tiny
   fixtures, the dependency contract, and the unchanged 16-patch native
   verifier. No canonical native rebuild was required; the canonical sibling
-  native tree is still the old 14-patch build and no NemoChonk/large-model or
-  performance campaign was performed.
+  native tree is still the old 14-patch build. A subsequent bounded RTX 3050
+  NemoChonk practical inference campaign on these unchanged pins is recorded
+  in `docs/research/FC_PRACTICAL_NEMOCHONK_HYBRID_INFERENCE_2027-01-01/README.md`
+  (16+128 real generation, cancellation/sampling/context and DeepSeek/external
+  regressions; partial-GPU small-context only, with long-context/soak/manual
+  validation deferred).
 - The pin is guarded by
   `crates/ramforge-runtime/tests/forgecore_dependency_contract.rs`.
 
