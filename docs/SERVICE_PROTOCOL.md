@@ -86,6 +86,18 @@ host-RAM snapshots of contiguous native KV state within the same process.
 > fault-injection, broad quality and manual validation remain **Deferred / Not
 > tested**; no production/performance/quota claim is made. See
 > `docs/research/FC_PRACTICAL_NEMOCHONK_HYBRID_INFERENCE_2027-01-01/README.md`.
+> **GPU/MoE request-bounded adaptive context sizing was added on 2027-01-01**
+> for `serve` with host-resident automatic MoE cache and configured context
+> above the native 256-cell hybrid minimum. When the 256-cell admission
+> preserves the exact loaded placement, the active native context starts at
+> 256 and grows on demand in 256-token steps up to the configured maximum
+> before a request that needs more positions. `capabilities.max_context_tokens`
+> remains the configured maximum, `status.effective_context_tokens` reports the
+> active context, and an additive capabilities note appears only while the
+> active context is below the configured maximum. Growth recreates the context
+> (new KV epoch); incompatible placement or admission falls back to the
+> configured full context. See
+> `docs/research/FC_MOE_RESIDENCY_EFFICIENCY_2027-01-01/README.md`.
 
 ## 1. Transport and modes
 

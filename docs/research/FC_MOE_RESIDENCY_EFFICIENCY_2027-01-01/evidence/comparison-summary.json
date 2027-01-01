@@ -1,0 +1,649 @@
+{
+  "final_binary_three_pairs": {
+    "pairs": [
+      {
+        "baseline": "pub_base_1",
+        "candidate": "pub_cand_1"
+      },
+      {
+        "baseline": "pub_base_2",
+        "candidate": "pub_cand_2"
+      },
+      {
+        "baseline": "pub_base_3",
+        "candidate": "pub_cand_3"
+      }
+    ],
+    "baseline": [
+      {
+        "decode_s": 50.459,
+        "prompt_s": 3.865,
+        "decode_tps": 2.517,
+        "cpu_s": 76.06,
+        "direct_io_mib": 85941.38,
+        "peak_gpu_bytes": 3654287360,
+        "rss_anon_bytes": 878338048,
+        "ids_sha": "21e0e749d8eb94d0e7ed45acdd97e305eeb7da92bd848663e6e5246d4fe181f1",
+        "text": " the model weights must be read from RAM or storage for every token. This is a common bottleneck when running models like Mixtral 8x7B or Qwen2.5-72B on consumer hardware.\n\n## The Problem\n\nWhen you run a large MoE model on a laptop, the GPU or CPU must fetch the active expert weights from memory for each token. If the model is too large to fit in VRAM, the weights are read from system RAM or even disk, which is orders of magnitude slower. This causes inference to slow down dramatically, especially for long sequences or batch processing.\n\n## The Solution\n\nTo work"
+      },
+      {
+        "decode_s": 52.457,
+        "prompt_s": 3.952,
+        "decode_tps": 2.421,
+        "cpu_s": 80.73,
+        "direct_io_mib": 85941.38,
+        "peak_gpu_bytes": 3654287360,
+        "rss_anon_bytes": 878325760,
+        "ids_sha": "21e0e749d8eb94d0e7ed45acdd97e305eeb7da92bd848663e6e5246d4fe181f1",
+        "text": " the model weights must be read from RAM or storage for every token. This is a common bottleneck when running models like Mixtral 8x7B or Qwen2.5-72B on consumer hardware.\n\n## The Problem\n\nWhen you run a large MoE model on a laptop, the GPU or CPU must fetch the active expert weights from memory for each token. If the model is too large to fit in VRAM, the weights are read from system RAM or even disk, which is orders of magnitude slower. This causes inference to slow down dramatically, especially for long sequences or batch processing.\n\n## The Solution\n\nTo work"
+      },
+      {
+        "decode_s": 54.357,
+        "prompt_s": 3.858,
+        "decode_tps": 2.336,
+        "cpu_s": 84.06,
+        "direct_io_mib": 85941.38,
+        "peak_gpu_bytes": 3654287360,
+        "rss_anon_bytes": 878317568,
+        "ids_sha": "21e0e749d8eb94d0e7ed45acdd97e305eeb7da92bd848663e6e5246d4fe181f1",
+        "text": " the model weights must be read from RAM or storage for every token. This is a common bottleneck when running models like Mixtral 8x7B or Qwen2.5-72B on consumer hardware.\n\n## The Problem\n\nWhen you run a large MoE model on a laptop, the GPU or CPU must fetch the active expert weights from memory for each token. If the model is too large to fit in VRAM, the weights are read from system RAM or even disk, which is orders of magnitude slower. This causes inference to slow down dramatically, especially for long sequences or batch processing.\n\n## The Solution\n\nTo work"
+      }
+    ],
+    "candidate": [
+      {
+        "decode_s": 49.391,
+        "prompt_s": 3.63,
+        "decode_tps": 2.571,
+        "cpu_s": 74.76,
+        "direct_io_mib": 83716.5,
+        "peak_gpu_bytes": 3666870272,
+        "rss_anon_bytes": 878510080,
+        "ids_sha": "21e0e749d8eb94d0e7ed45acdd97e305eeb7da92bd848663e6e5246d4fe181f1",
+        "text": " the model weights must be read from RAM or storage for every token. This is a common bottleneck when running models like Mixtral 8x7B or Qwen2.5-72B on consumer hardware.\n\n## The Problem\n\nWhen you run a large MoE model on a laptop, the GPU or CPU must fetch the active expert weights from memory for each token. If the model is too large to fit in VRAM, the weights are read from system RAM or even disk, which is orders of magnitude slower. This causes inference to slow down dramatically, especially for long sequences or batch processing.\n\n## The Solution\n\nTo work"
+      },
+      {
+        "decode_s": 57.115,
+        "prompt_s": 4.191,
+        "decode_tps": 2.224,
+        "cpu_s": 90.03,
+        "direct_io_mib": 83716.5,
+        "peak_gpu_bytes": 3666870272,
+        "rss_anon_bytes": 879140864,
+        "ids_sha": "21e0e749d8eb94d0e7ed45acdd97e305eeb7da92bd848663e6e5246d4fe181f1",
+        "text": " the model weights must be read from RAM or storage for every token. This is a common bottleneck when running models like Mixtral 8x7B or Qwen2.5-72B on consumer hardware.\n\n## The Problem\n\nWhen you run a large MoE model on a laptop, the GPU or CPU must fetch the active expert weights from memory for each token. If the model is too large to fit in VRAM, the weights are read from system RAM or even disk, which is orders of magnitude slower. This causes inference to slow down dramatically, especially for long sequences or batch processing.\n\n## The Solution\n\nTo work"
+      },
+      {
+        "decode_s": 54.204,
+        "prompt_s": 4.043,
+        "decode_tps": 2.343,
+        "cpu_s": 84.47,
+        "direct_io_mib": 83716.5,
+        "peak_gpu_bytes": 3666870272,
+        "rss_anon_bytes": 877510656,
+        "ids_sha": "21e0e749d8eb94d0e7ed45acdd97e305eeb7da92bd848663e6e5246d4fe181f1",
+        "text": " the model weights must be read from RAM or storage for every token. This is a common bottleneck when running models like Mixtral 8x7B or Qwen2.5-72B on consumer hardware.\n\n## The Problem\n\nWhen you run a large MoE model on a laptop, the GPU or CPU must fetch the active expert weights from memory for each token. If the model is too large to fit in VRAM, the weights are read from system RAM or even disk, which is orders of magnitude slower. This causes inference to slow down dramatically, especially for long sequences or batch processing.\n\n## The Solution\n\nTo work"
+      }
+    ],
+    "mean": {
+      "prompt_s": {
+        "baseline": 3.892,
+        "candidate": 3.955,
+        "delta_pct": 1.62
+      },
+      "decode_s": {
+        "baseline": 52.424,
+        "candidate": 53.57,
+        "delta_pct": 2.19
+      },
+      "decode_tps": {
+        "baseline": 2.425,
+        "candidate": 2.379,
+        "delta_pct": -1.87
+      },
+      "cpu_s": {
+        "baseline": 80.283,
+        "candidate": 83.087,
+        "delta_pct": 3.49
+      },
+      "direct_io_mib": {
+        "baseline": 85941.38,
+        "candidate": 83716.5,
+        "delta_pct": -2.59
+      },
+      "peak_gpu_bytes": {
+        "baseline": 3654287360,
+        "candidate": 3666870272,
+        "delta_pct": 0.34
+      }
+    },
+    "median": {
+      "prompt_s": {
+        "baseline": 3.865,
+        "candidate": 4.043,
+        "delta_pct": 4.61
+      },
+      "decode_s": {
+        "baseline": 52.457,
+        "candidate": 54.204,
+        "delta_pct": 3.33
+      },
+      "decode_tps": {
+        "baseline": 2.421,
+        "candidate": 2.343,
+        "delta_pct": -3.22
+      },
+      "cpu_s": {
+        "baseline": 80.73,
+        "candidate": 84.47,
+        "delta_pct": 4.63
+      },
+      "direct_io_mib": {
+        "baseline": 85941.38,
+        "candidate": 83716.5,
+        "delta_pct": -2.59
+      },
+      "peak_gpu_bytes": {
+        "baseline": 3654287360,
+        "candidate": 3666870272,
+        "delta_pct": 0.34
+      }
+    },
+    "paired_delta_pct": {
+      "prompt_s": [
+        -6.08,
+        6.05,
+        4.8
+      ],
+      "decode_s": [
+        -2.12,
+        8.88,
+        -0.28
+      ],
+      "decode_tps": [
+        2.15,
+        -8.14,
+        0.3
+      ],
+      "cpu_s": [
+        -1.71,
+        11.52,
+        0.49
+      ],
+      "direct_io_mib": [
+        -2.59,
+        -2.59,
+        -2.59
+      ],
+      "peak_gpu_bytes": [
+        0.34,
+        0.34,
+        0.34
+      ]
+    },
+    "all_ids_equal": true
+  },
+  "earlier_adaptive_two_pairs": {
+    "pairs": [
+      {
+        "baseline": "paire_base_1",
+        "candidate": "paire_cand_1"
+      },
+      {
+        "baseline": "paire_base_2",
+        "candidate": "paire_cand_2"
+      }
+    ],
+    "baseline": [
+      {
+        "decode_s": 55.11,
+        "prompt_s": 3.714,
+        "decode_tps": 2.304,
+        "cpu_s": 85.74,
+        "direct_io_mib": 85941.38,
+        "peak_gpu_bytes": 3654287360,
+        "rss_anon_bytes": 877543424,
+        "ids_sha": "21e0e749d8eb94d0e7ed45acdd97e305eeb7da92bd848663e6e5246d4fe181f1",
+        "text": " the model weights must be read from RAM or storage for every token. This is a common bottleneck when running models like Mixtral 8x7B or Qwen2.5-72B on consumer hardware.\n\n## The Problem\n\nWhen you run a large MoE model on a laptop, the GPU or CPU must fetch the active expert weights from memory for each token. If the model is too large to fit in VRAM, the weights are read from system RAM or even disk, which is orders of magnitude slower. This causes inference to slow down dramatically, especially for long sequences or batch processing.\n\n## The Solution\n\nTo work"
+      },
+      {
+        "decode_s": 58.243,
+        "prompt_s": 4.291,
+        "decode_tps": 2.181,
+        "cpu_s": 93.13,
+        "direct_io_mib": 85941.38,
+        "peak_gpu_bytes": 3654287360,
+        "rss_anon_bytes": 878346240,
+        "ids_sha": "21e0e749d8eb94d0e7ed45acdd97e305eeb7da92bd848663e6e5246d4fe181f1",
+        "text": " the model weights must be read from RAM or storage for every token. This is a common bottleneck when running models like Mixtral 8x7B or Qwen2.5-72B on consumer hardware.\n\n## The Problem\n\nWhen you run a large MoE model on a laptop, the GPU or CPU must fetch the active expert weights from memory for each token. If the model is too large to fit in VRAM, the weights are read from system RAM or even disk, which is orders of magnitude slower. This causes inference to slow down dramatically, especially for long sequences or batch processing.\n\n## The Solution\n\nTo work"
+      }
+    ],
+    "candidate": [
+      {
+        "decode_s": 50.88,
+        "prompt_s": 3.843,
+        "decode_tps": 2.496,
+        "cpu_s": 79.21,
+        "direct_io_mib": 83716.5,
+        "peak_gpu_bytes": 3666870272,
+        "rss_anon_bytes": 877522944,
+        "ids_sha": "21e0e749d8eb94d0e7ed45acdd97e305eeb7da92bd848663e6e5246d4fe181f1",
+        "text": " the model weights must be read from RAM or storage for every token. This is a common bottleneck when running models like Mixtral 8x7B or Qwen2.5-72B on consumer hardware.\n\n## The Problem\n\nWhen you run a large MoE model on a laptop, the GPU or CPU must fetch the active expert weights from memory for each token. If the model is too large to fit in VRAM, the weights are read from system RAM or even disk, which is orders of magnitude slower. This causes inference to slow down dramatically, especially for long sequences or batch processing.\n\n## The Solution\n\nTo work"
+      },
+      {
+        "decode_s": 52.828,
+        "prompt_s": 3.697,
+        "decode_tps": 2.404,
+        "cpu_s": 81.47,
+        "direct_io_mib": 83716.5,
+        "peak_gpu_bytes": 3666870272,
+        "rss_anon_bytes": 877531136,
+        "ids_sha": "21e0e749d8eb94d0e7ed45acdd97e305eeb7da92bd848663e6e5246d4fe181f1",
+        "text": " the model weights must be read from RAM or storage for every token. This is a common bottleneck when running models like Mixtral 8x7B or Qwen2.5-72B on consumer hardware.\n\n## The Problem\n\nWhen you run a large MoE model on a laptop, the GPU or CPU must fetch the active expert weights from memory for each token. If the model is too large to fit in VRAM, the weights are read from system RAM or even disk, which is orders of magnitude slower. This causes inference to slow down dramatically, especially for long sequences or batch processing.\n\n## The Solution\n\nTo work"
+      }
+    ],
+    "mean": {
+      "prompt_s": {
+        "baseline": 4.003,
+        "candidate": 3.77,
+        "delta_pct": -5.81
+      },
+      "decode_s": {
+        "baseline": 56.677,
+        "candidate": 51.854,
+        "delta_pct": -8.51
+      },
+      "decode_tps": {
+        "baseline": 2.242,
+        "candidate": 2.45,
+        "delta_pct": 9.25
+      },
+      "cpu_s": {
+        "baseline": 89.435,
+        "candidate": 80.34,
+        "delta_pct": -10.17
+      },
+      "direct_io_mib": {
+        "baseline": 85941.38,
+        "candidate": 83716.5,
+        "delta_pct": -2.59
+      },
+      "peak_gpu_bytes": {
+        "baseline": 3654287360,
+        "candidate": 3666870272,
+        "delta_pct": 0.34
+      }
+    },
+    "median": {
+      "prompt_s": {
+        "baseline": 4.003,
+        "candidate": 3.77,
+        "delta_pct": -5.81
+      },
+      "decode_s": {
+        "baseline": 56.677,
+        "candidate": 51.854,
+        "delta_pct": -8.51
+      },
+      "decode_tps": {
+        "baseline": 2.242,
+        "candidate": 2.45,
+        "delta_pct": 9.25
+      },
+      "cpu_s": {
+        "baseline": 89.435,
+        "candidate": 80.34,
+        "delta_pct": -10.17
+      },
+      "direct_io_mib": {
+        "baseline": 85941.38,
+        "candidate": 83716.5,
+        "delta_pct": -2.59
+      },
+      "peak_gpu_bytes": {
+        "baseline": 3654287360.0,
+        "candidate": 3666870272.0,
+        "delta_pct": 0.34
+      }
+    },
+    "paired_delta_pct": {
+      "prompt_s": [
+        3.47,
+        -13.84
+      ],
+      "decode_s": [
+        -7.68,
+        -9.3
+      ],
+      "decode_tps": [
+        8.33,
+        10.22
+      ],
+      "cpu_s": [
+        -7.62,
+        -12.52
+      ],
+      "direct_io_mib": [
+        -2.59,
+        -2.59
+      ],
+      "peak_gpu_bytes": [
+        0.34,
+        0.34
+      ]
+    },
+    "all_ids_equal": true
+  },
+  "pooled_five_pairs": {
+    "pairs": [
+      {
+        "baseline": "pub_base_1",
+        "candidate": "pub_cand_1"
+      },
+      {
+        "baseline": "pub_base_2",
+        "candidate": "pub_cand_2"
+      },
+      {
+        "baseline": "pub_base_3",
+        "candidate": "pub_cand_3"
+      },
+      {
+        "baseline": "paire_base_1",
+        "candidate": "paire_cand_1"
+      },
+      {
+        "baseline": "paire_base_2",
+        "candidate": "paire_cand_2"
+      }
+    ],
+    "baseline": [
+      {
+        "decode_s": 50.459,
+        "prompt_s": 3.865,
+        "decode_tps": 2.517,
+        "cpu_s": 76.06,
+        "direct_io_mib": 85941.38,
+        "peak_gpu_bytes": 3654287360,
+        "rss_anon_bytes": 878338048,
+        "ids_sha": "21e0e749d8eb94d0e7ed45acdd97e305eeb7da92bd848663e6e5246d4fe181f1",
+        "text": " the model weights must be read from RAM or storage for every token. This is a common bottleneck when running models like Mixtral 8x7B or Qwen2.5-72B on consumer hardware.\n\n## The Problem\n\nWhen you run a large MoE model on a laptop, the GPU or CPU must fetch the active expert weights from memory for each token. If the model is too large to fit in VRAM, the weights are read from system RAM or even disk, which is orders of magnitude slower. This causes inference to slow down dramatically, especially for long sequences or batch processing.\n\n## The Solution\n\nTo work"
+      },
+      {
+        "decode_s": 52.457,
+        "prompt_s": 3.952,
+        "decode_tps": 2.421,
+        "cpu_s": 80.73,
+        "direct_io_mib": 85941.38,
+        "peak_gpu_bytes": 3654287360,
+        "rss_anon_bytes": 878325760,
+        "ids_sha": "21e0e749d8eb94d0e7ed45acdd97e305eeb7da92bd848663e6e5246d4fe181f1",
+        "text": " the model weights must be read from RAM or storage for every token. This is a common bottleneck when running models like Mixtral 8x7B or Qwen2.5-72B on consumer hardware.\n\n## The Problem\n\nWhen you run a large MoE model on a laptop, the GPU or CPU must fetch the active expert weights from memory for each token. If the model is too large to fit in VRAM, the weights are read from system RAM or even disk, which is orders of magnitude slower. This causes inference to slow down dramatically, especially for long sequences or batch processing.\n\n## The Solution\n\nTo work"
+      },
+      {
+        "decode_s": 54.357,
+        "prompt_s": 3.858,
+        "decode_tps": 2.336,
+        "cpu_s": 84.06,
+        "direct_io_mib": 85941.38,
+        "peak_gpu_bytes": 3654287360,
+        "rss_anon_bytes": 878317568,
+        "ids_sha": "21e0e749d8eb94d0e7ed45acdd97e305eeb7da92bd848663e6e5246d4fe181f1",
+        "text": " the model weights must be read from RAM or storage for every token. This is a common bottleneck when running models like Mixtral 8x7B or Qwen2.5-72B on consumer hardware.\n\n## The Problem\n\nWhen you run a large MoE model on a laptop, the GPU or CPU must fetch the active expert weights from memory for each token. If the model is too large to fit in VRAM, the weights are read from system RAM or even disk, which is orders of magnitude slower. This causes inference to slow down dramatically, especially for long sequences or batch processing.\n\n## The Solution\n\nTo work"
+      },
+      {
+        "decode_s": 55.11,
+        "prompt_s": 3.714,
+        "decode_tps": 2.304,
+        "cpu_s": 85.74,
+        "direct_io_mib": 85941.38,
+        "peak_gpu_bytes": 3654287360,
+        "rss_anon_bytes": 877543424,
+        "ids_sha": "21e0e749d8eb94d0e7ed45acdd97e305eeb7da92bd848663e6e5246d4fe181f1",
+        "text": " the model weights must be read from RAM or storage for every token. This is a common bottleneck when running models like Mixtral 8x7B or Qwen2.5-72B on consumer hardware.\n\n## The Problem\n\nWhen you run a large MoE model on a laptop, the GPU or CPU must fetch the active expert weights from memory for each token. If the model is too large to fit in VRAM, the weights are read from system RAM or even disk, which is orders of magnitude slower. This causes inference to slow down dramatically, especially for long sequences or batch processing.\n\n## The Solution\n\nTo work"
+      },
+      {
+        "decode_s": 58.243,
+        "prompt_s": 4.291,
+        "decode_tps": 2.181,
+        "cpu_s": 93.13,
+        "direct_io_mib": 85941.38,
+        "peak_gpu_bytes": 3654287360,
+        "rss_anon_bytes": 878346240,
+        "ids_sha": "21e0e749d8eb94d0e7ed45acdd97e305eeb7da92bd848663e6e5246d4fe181f1",
+        "text": " the model weights must be read from RAM or storage for every token. This is a common bottleneck when running models like Mixtral 8x7B or Qwen2.5-72B on consumer hardware.\n\n## The Problem\n\nWhen you run a large MoE model on a laptop, the GPU or CPU must fetch the active expert weights from memory for each token. If the model is too large to fit in VRAM, the weights are read from system RAM or even disk, which is orders of magnitude slower. This causes inference to slow down dramatically, especially for long sequences or batch processing.\n\n## The Solution\n\nTo work"
+      }
+    ],
+    "candidate": [
+      {
+        "decode_s": 49.391,
+        "prompt_s": 3.63,
+        "decode_tps": 2.571,
+        "cpu_s": 74.76,
+        "direct_io_mib": 83716.5,
+        "peak_gpu_bytes": 3666870272,
+        "rss_anon_bytes": 878510080,
+        "ids_sha": "21e0e749d8eb94d0e7ed45acdd97e305eeb7da92bd848663e6e5246d4fe181f1",
+        "text": " the model weights must be read from RAM or storage for every token. This is a common bottleneck when running models like Mixtral 8x7B or Qwen2.5-72B on consumer hardware.\n\n## The Problem\n\nWhen you run a large MoE model on a laptop, the GPU or CPU must fetch the active expert weights from memory for each token. If the model is too large to fit in VRAM, the weights are read from system RAM or even disk, which is orders of magnitude slower. This causes inference to slow down dramatically, especially for long sequences or batch processing.\n\n## The Solution\n\nTo work"
+      },
+      {
+        "decode_s": 57.115,
+        "prompt_s": 4.191,
+        "decode_tps": 2.224,
+        "cpu_s": 90.03,
+        "direct_io_mib": 83716.5,
+        "peak_gpu_bytes": 3666870272,
+        "rss_anon_bytes": 879140864,
+        "ids_sha": "21e0e749d8eb94d0e7ed45acdd97e305eeb7da92bd848663e6e5246d4fe181f1",
+        "text": " the model weights must be read from RAM or storage for every token. This is a common bottleneck when running models like Mixtral 8x7B or Qwen2.5-72B on consumer hardware.\n\n## The Problem\n\nWhen you run a large MoE model on a laptop, the GPU or CPU must fetch the active expert weights from memory for each token. If the model is too large to fit in VRAM, the weights are read from system RAM or even disk, which is orders of magnitude slower. This causes inference to slow down dramatically, especially for long sequences or batch processing.\n\n## The Solution\n\nTo work"
+      },
+      {
+        "decode_s": 54.204,
+        "prompt_s": 4.043,
+        "decode_tps": 2.343,
+        "cpu_s": 84.47,
+        "direct_io_mib": 83716.5,
+        "peak_gpu_bytes": 3666870272,
+        "rss_anon_bytes": 877510656,
+        "ids_sha": "21e0e749d8eb94d0e7ed45acdd97e305eeb7da92bd848663e6e5246d4fe181f1",
+        "text": " the model weights must be read from RAM or storage for every token. This is a common bottleneck when running models like Mixtral 8x7B or Qwen2.5-72B on consumer hardware.\n\n## The Problem\n\nWhen you run a large MoE model on a laptop, the GPU or CPU must fetch the active expert weights from memory for each token. If the model is too large to fit in VRAM, the weights are read from system RAM or even disk, which is orders of magnitude slower. This causes inference to slow down dramatically, especially for long sequences or batch processing.\n\n## The Solution\n\nTo work"
+      },
+      {
+        "decode_s": 50.88,
+        "prompt_s": 3.843,
+        "decode_tps": 2.496,
+        "cpu_s": 79.21,
+        "direct_io_mib": 83716.5,
+        "peak_gpu_bytes": 3666870272,
+        "rss_anon_bytes": 877522944,
+        "ids_sha": "21e0e749d8eb94d0e7ed45acdd97e305eeb7da92bd848663e6e5246d4fe181f1",
+        "text": " the model weights must be read from RAM or storage for every token. This is a common bottleneck when running models like Mixtral 8x7B or Qwen2.5-72B on consumer hardware.\n\n## The Problem\n\nWhen you run a large MoE model on a laptop, the GPU or CPU must fetch the active expert weights from memory for each token. If the model is too large to fit in VRAM, the weights are read from system RAM or even disk, which is orders of magnitude slower. This causes inference to slow down dramatically, especially for long sequences or batch processing.\n\n## The Solution\n\nTo work"
+      },
+      {
+        "decode_s": 52.828,
+        "prompt_s": 3.697,
+        "decode_tps": 2.404,
+        "cpu_s": 81.47,
+        "direct_io_mib": 83716.5,
+        "peak_gpu_bytes": 3666870272,
+        "rss_anon_bytes": 877531136,
+        "ids_sha": "21e0e749d8eb94d0e7ed45acdd97e305eeb7da92bd848663e6e5246d4fe181f1",
+        "text": " the model weights must be read from RAM or storage for every token. This is a common bottleneck when running models like Mixtral 8x7B or Qwen2.5-72B on consumer hardware.\n\n## The Problem\n\nWhen you run a large MoE model on a laptop, the GPU or CPU must fetch the active expert weights from memory for each token. If the model is too large to fit in VRAM, the weights are read from system RAM or even disk, which is orders of magnitude slower. This causes inference to slow down dramatically, especially for long sequences or batch processing.\n\n## The Solution\n\nTo work"
+      }
+    ],
+    "mean": {
+      "prompt_s": {
+        "baseline": 3.936,
+        "candidate": 3.881,
+        "delta_pct": -1.4
+      },
+      "decode_s": {
+        "baseline": 54.125,
+        "candidate": 52.884,
+        "delta_pct": -2.29
+      },
+      "decode_tps": {
+        "baseline": 2.352,
+        "candidate": 2.408,
+        "delta_pct": 2.37
+      },
+      "cpu_s": {
+        "baseline": 83.944,
+        "candidate": 81.988,
+        "delta_pct": -2.33
+      },
+      "direct_io_mib": {
+        "baseline": 85941.38,
+        "candidate": 83716.5,
+        "delta_pct": -2.59
+      },
+      "peak_gpu_bytes": {
+        "baseline": 3654287360,
+        "candidate": 3666870272,
+        "delta_pct": 0.34
+      }
+    },
+    "median": {
+      "prompt_s": {
+        "baseline": 3.865,
+        "candidate": 3.843,
+        "delta_pct": -0.57
+      },
+      "decode_s": {
+        "baseline": 54.357,
+        "candidate": 52.828,
+        "delta_pct": -2.81
+      },
+      "decode_tps": {
+        "baseline": 2.336,
+        "candidate": 2.404,
+        "delta_pct": 2.91
+      },
+      "cpu_s": {
+        "baseline": 84.06,
+        "candidate": 81.47,
+        "delta_pct": -3.08
+      },
+      "direct_io_mib": {
+        "baseline": 85941.38,
+        "candidate": 83716.5,
+        "delta_pct": -2.59
+      },
+      "peak_gpu_bytes": {
+        "baseline": 3654287360,
+        "candidate": 3666870272,
+        "delta_pct": 0.34
+      }
+    },
+    "paired_delta_pct": {
+      "prompt_s": [
+        -6.08,
+        6.05,
+        4.8,
+        3.47,
+        -13.84
+      ],
+      "decode_s": [
+        -2.12,
+        8.88,
+        -0.28,
+        -7.68,
+        -9.3
+      ],
+      "decode_tps": [
+        2.15,
+        -8.14,
+        0.3,
+        8.33,
+        10.22
+      ],
+      "cpu_s": [
+        -1.71,
+        11.52,
+        0.49,
+        -7.62,
+        -12.52
+      ],
+      "direct_io_mib": [
+        -2.59,
+        -2.59,
+        -2.59,
+        -2.59,
+        -2.59
+      ],
+      "peak_gpu_bytes": [
+        0.34,
+        0.34,
+        0.34,
+        0.34,
+        0.34
+      ]
+    },
+    "all_ids_equal": true
+  },
+  "p61_final_base": {
+    "decode_s": 2.845,
+    "prompt_s": 10.304,
+    "decode_tps": 2.461,
+    "cpu_s": 20.91,
+    "direct_io_mib": 25688.06,
+    "peak_gpu_bytes": 3685744640,
+    "rss_anon_bytes": 892764160,
+    "ids_sha": "6e380da51bc02377dc540b43779a75e9f91147093803c7d9036053892d9facc5",
+    "text": " The quick brown fox jumps over the lazy"
+  },
+  "p61_final_cand": {
+    "decode_s": 2.46,
+    "prompt_s": 10.034,
+    "decode_tps": 2.846,
+    "cpu_s": 18.79,
+    "direct_io_mib": 25672.12,
+    "peak_gpu_bytes": 3698327552,
+    "rss_anon_bytes": 891944960,
+    "ids_sha": "6e380da51bc02377dc540b43779a75e9f91147093803c7d9036053892d9facc5",
+    "text": " The quick brown fox jumps over the lazy"
+  },
+  "p132_final_base": {
+    "decode_s": 2.638,
+    "prompt_s": 19.673,
+    "decode_tps": 2.653,
+    "cpu_s": 28.04,
+    "direct_io_mib": 47445.94,
+    "peak_gpu_bytes": 3685744640,
+    "rss_anon_bytes": 892657664,
+    "ids_sha": "6e380da51bc02377dc540b43779a75e9f91147093803c7d9036053892d9facc5",
+    "text": " The quick brown fox jumps over the lazy"
+  },
+  "p132_final_cand": {
+    "decode_s": 2.381,
+    "prompt_s": 18.879,
+    "decode_tps": 2.94,
+    "cpu_s": 26.32,
+    "direct_io_mib": 47203.69,
+    "peak_gpu_bytes": 3698327552,
+    "rss_anon_bytes": 891834368,
+    "ids_sha": "6e380da51bc02377dc540b43779a75e9f91147093803c7d9036053892d9facc5",
+    "text": " The quick brown fox jumps over the lazy"
+  },
+  "pub_base_1": {
+    "decode_s": 50.459,
+    "prompt_s": 3.865,
+    "decode_tps": 2.517,
+    "cpu_s": 76.06,
+    "direct_io_mib": 85941.38,
+    "peak_gpu_bytes": 3654287360,
+    "rss_anon_bytes": 878338048,
+    "ids_sha": "21e0e749d8eb94d0e7ed45acdd97e305eeb7da92bd848663e6e5246d4fe181f1",
+    "text": " the model weights must be read from RAM or storage for every token. This is a common bottleneck when running models like Mixtral 8x7B or Qwen2.5-72B on consumer hardware.\n\n## The Problem\n\nWhen you run a large MoE model on a laptop, the GPU or CPU must fetch the active expert weights from memory for each token. If the model is too large to fit in VRAM, the weights are read from system RAM or even disk, which is orders of magnitude slower. This causes inference to slow down dramatically, especially for long sequences or batch processing.\n\n## The Solution\n\nTo work"
+  },
+  "pub_cand_1": {
+    "decode_s": 49.391,
+    "prompt_s": 3.63,
+    "decode_tps": 2.571,
+    "cpu_s": 74.76,
+    "direct_io_mib": 83716.5,
+    "peak_gpu_bytes": 3666870272,
+    "rss_anon_bytes": 878510080,
+    "ids_sha": "21e0e749d8eb94d0e7ed45acdd97e305eeb7da92bd848663e6e5246d4fe181f1",
+    "text": " the model weights must be read from RAM or storage for every token. This is a common bottleneck when running models like Mixtral 8x7B or Qwen2.5-72B on consumer hardware.\n\n## The Problem\n\nWhen you run a large MoE model on a laptop, the GPU or CPU must fetch the active expert weights from memory for each token. If the model is too large to fit in VRAM, the weights are read from system RAM or even disk, which is orders of magnitude slower. This causes inference to slow down dramatically, especially for long sequences or batch processing.\n\n## The Solution\n\nTo work"
+  }
+}

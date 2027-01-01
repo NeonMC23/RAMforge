@@ -1,0 +1,5 @@
+total unique layer-expert keys 6438 of 14336
+static top-k slots=253: occurrences=37769 hits=10799 misses=26970 hit_rate=28.59%
+static top-k slots=281: occurrences=37769 hits=11387 misses=26382 hit_rate=30.15%
+native ClassLRU slots=253 hits=10807 misses=26962 (from trace_summary/policy_sim2 exact)
+optimal frequency slot count distribution top20: [((30, 26), 120), ((13, 312), 112), ((33, 15), 106), ((36, 255), 106), ((29, 450), 104), ((15, 277), 103), ((12, 286), 101), ((22, 102), 99), ((34, 189), 99), ((22, 507), 98)]

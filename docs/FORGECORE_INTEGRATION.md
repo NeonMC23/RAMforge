@@ -97,7 +97,10 @@ forge-core = { git = "https://github.com/NeonMC23/forgeCORE.git", rev = "2be18b3
   in `docs/research/FC_PRACTICAL_NEMOCHONK_HYBRID_INFERENCE_2027-01-01/README.md`
   (16+128 real generation, cancellation/sampling/context and DeepSeek/external
   regressions; partial-GPU small-context only, with long-context/soak/manual
-  validation deferred).
+  validation deferred). A follow-up RAMforge-only campaign
+  `docs/research/FC_MOE_RESIDENCY_EFFICIENCY_2027-01-01/README.md` adds generic
+  request-bounded adaptive context sizing for host-resident automatic MoE-cache
+  serving; it changes no forgeCORE/native pin, contract or native code.
 - The pin is guarded by
   `crates/ramforge-runtime/tests/forgecore_dependency_contract.rs`.
 
