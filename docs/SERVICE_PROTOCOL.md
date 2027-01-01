@@ -2,13 +2,21 @@
 
 Status: current reference for `ramforge serve --stdio` (N4.0 additive request
 contract + N4.1 bounded ExecutionSession protocol + N5.0 bounded request
-scheduler + N6.0 opt-in bounded session checkpoints).
+scheduler + N6.0 opt-in bounded session checkpoints + N7.0 resource-aware
+scheduler admission/selection).
 Scope: RAMforge-owned local-process transport only. No network daemon,
 authentication, persistent sessions or concurrent request execution. One model
 and one native context are owned by the process; N5.0 queues logical requests
 but executes at most one at a time. N6.0 checkpoints are bounded, session-owned
 host-RAM snapshots of contiguous native KV state within the same process.
 
+> **N7.0 validation status:** N7.0 resource-aware scheduler implementation is
+> **SOURCE-ONLY; VALIDATION NOT EXECUTED** per mission restriction (no build,
+> check, Clippy, test, fixture, JSON-lines, model, GPU or hardware command).
+> Added unit/protocol tests are unexecuted; no N7.0 validation claim.
+> Implementation commit `bd13ef91ca4e4531fb990243dfded7ec9a542ec7`; report
+> `docs/research/N7_0_RESOURCE_AWARE_RUNTIME_SCHEDULING_2027-01-01/README.md`.
+>
 > **Validation status (updated 2026-12-31):** N4.0/N4.1 were validated on the
 > dense CPU fixture, JSON-lines protocol checks and full workspace regression
 > (`docs/research/N4_0_N4_1_VALIDATION_CAMPAIGN_2026-12-28/README.md`,
@@ -426,6 +434,11 @@ Session request outcomes (`completed`, `cancelled`, `timed_out`,
 | `queue_full` | `scheduler_submit` rejected because queued requests already equal `max_queue`; request not admitted and ID not consumed. |
 | `request_not_found` | `scheduler_request_status`/`scheduler_cancel` unknown request ID or evicted history record. |
 | `request_already_terminal` | `scheduler_cancel` on a terminal request; includes terminal `request` record. |
+| `resource_observation_stale` | Resource-aware `scheduler_submit` rejected because the observation age exceeds the configured maximum; includes `age_ms`/`max_age_ms`. |
+| `invalid_resource_observation` | Resource-aware submit rejected because observation schema/domains/bytes are invalid. |
+| `resource_unavailable` | Host availability or required device availability is unknown/missing; fail-closed, request not admitted/ID not consumed. |
+| `resource_capacity_exceeded` | Request envelope plus floor exceeds known total host/device capacity; rejected, ID not consumed. |
+| `resource_insufficient` | Current availability is insufficient and deferred admission is disabled; rejected, ID not consumed. |
 
 ## 7. Representative exchanges (not runtime-validated)
 
@@ -493,7 +506,7 @@ intended behavior only until executed under future authorized validation.
   to bound retained history; other configured limits retain existing runtime
   validation/semantics.
 
-## 9. Bounded request scheduler (N5.0)
+## 9. Bounded request scheduler (N5.0 + N7.0 resource-aware admission/selection)
 
 The scheduler is additive and opt-in. It queues bounded requests over the
 single direct service or active `ExecutionSession`; execution still runs
@@ -515,11 +528,20 @@ cleanup and provider ownership rules remain authoritative.
   ordered `queued` summaries, `fairness_groups` (`fairness_group`,
   `served_work_units`, `queued_requests`) and counters (`accepted`,
   `admission_rejected`, `completed`, `cancelled`, `expired`, `timed_out`,
-  `rejected`, `failed`, `history_evicted`).
+  `rejected`, `failed`, `history_evicted`) plus additive `resource` summary
+  (policy, last observation/decision, derived outstanding anonymous/
+  file-backed/device bytes, queued-reserved vs active bytes, waiting/reserved/
+  active counts, consistency flag, counters and notes).
 - Request IDs are process-local monotonic integers from 1, assigned only when
   admitted; IDs are never reused and rejected submissions do not consume one.
   Terminal history eviction is oldest-finished-first and increments
-  `history_evicted`.
+  `history_evicted`; terminal records with an unreleased reservation are not
+  evicted so accounting inconsistency remains visible.
+- Additive `RequestSchedulerConfig.resource` policy:
+  `enabled` (default true), `allow_deferred_admission` (default true) and
+  `max_observation_age_ms` (default 5000, validated >0). Legacy direct Rust
+  `submit_at`/`select_next` callers remain resource-unaware; the stdio service
+  uses resource-aware submit/select.
 
 ### 9.2 `scheduler_submit`
 
@@ -533,10 +555,12 @@ plus optional `fairness_key` (1..=64 bytes, no control characters),
   `session_active`; wrong ID returns `invalid_session_id`).
 
 Immediate success `result` contains `scheduled: true`, `request_id`,
-`queue_depth`, `active_request_id`, `max_queue`, `policy` and the full `queued`
-request record. Queue-full returns `error` `kind: "queue_full"` with
-`max_queue`/`queue_depth` and does not admit or consume an ID. Invalid request
-shape returns `invalid_request`.
+`queue_depth`, `active_request_id`, `max_queue`, `policy`, the full `queued`
+request record (including additive `resource` demand/state/decision fields) and
+additive `resource` summary. Queue-full returns `error` `kind: "queue_full"`
+with `max_queue`/`queue_depth` and does not admit or consume an ID. Invalid
+request shape returns `invalid_request`. Resource-aware failures return the
+`resource_*` error kinds in section 6 and also do not admit or consume an ID.
 
 ### 9.3 Ordering, fairness and limits
 
@@ -615,7 +639,64 @@ States: `queued`, `running`, `cancelling`, terminal `completed`, `cancelled`,
   the existing bounded outcome (`failed`/`illegal_state` with report) until
   `load` succeeds.
 
-### 9.6 Representative scheduler exchange (semantics validated on dense CPU fixture)
+### 9.6 N7.0 resource-aware admission, reservation, fairness and cleanup
+
+- **Demand and observation:** each request derives a logical reservation
+  envelope from existing `GenerationResourceLimits` (`max_anonymous_growth_bytes`,
+  absolute anonymous cap minus observed anonymous usage, file-backed
+  equivalents, `min_host_available_bytes`) plus effective bounded-CPU limits.
+  No hidden per-token estimate is invented; a request with no declared
+  byte envelope reserves zero bytes and is still subject to floors/guards.
+  Host availability is sampled from the existing generation resource snapshot;
+  device availability is derived from GPU admission/residency and existing
+  `DeviceMemoryBudget` state and is explicitly not a live external GPU probe.
+  Requests declaring device bytes require a device observation and fail closed
+  otherwise. Host and device domains are never merged or transferred.
+- **Atomic admission and stale prevention:** request validation, queue bound,
+  resource fit, reservation and queue insertion occur in one scheduler
+  transition. `scheduler_submit` passes an observation with
+  `observed_at_ms`; age above `max_observation_age_ms`, future timestamps,
+  malformed schema/domains/bytes, missing host availability, unknown required
+  device availability or values above known total capacity fail closed with
+  `resource_observation_stale` / `invalid_resource_observation` /
+  `resource_unavailable` / `resource_capacity_exceeded` and no ID/queue
+  consumption. If the envelope does not fit current availability after
+  outstanding reservations, the request is queued `waiting_for_resources`
+  (when deferred admission is enabled) or rejected with
+  `resource_insufficient`.
+- **Reservation states and cleanup:** request resource state is
+  `waiting_for_resources` (queued, no bytes held), `reserved` (queued, bytes
+  held), `active` (selected running/cancelling, bytes held), or `released`
+  (terminal; reason/timestamp recorded). Outstanding totals are derived from
+  records, not stored separately. Waiting requests are reconsidered in FIFO/
+  fair-share policy order on fresh observations/releases; only fitting
+  candidates are granted; smaller fitting candidates may run while a larger
+  ineligible one waits. Fresh selection revalidates outstanding reservations
+  and defers with `resource` decision
+  `selection_deferred_reservations_exceed_availability` if availability
+  dropped. Completion, timeout/resource/session failure, queued/active
+  cancellation, expiry, shutdown/EOF and transport failure all release the
+  reservation; active cancellation keeps it held until terminal completion.
+- **Diagnostics:** records include `resource.demand`,
+  `reservation_state`, acquisition/release timestamps, observation timestamp,
+  last `SchedulerResourceDecision` and deferred attempts; summaries include
+  outstanding/reserved/active bytes, waiting/reserved/active counts, consistency,
+  last observation/decision and counters. Decision codes distinguish admitted
+  reserved, queued waiting, candidate reserved, selection deferrals
+  (insufficient/unavailable/stale/outstanding-exceed), no reservable request
+  and released-on-terminal. `scheduler_status` refreshes observations and
+  exposes the additive `resource` summary. When queued work is resource-deferred
+  the service retries on a bounded 100 ms timeout while continuing to service
+  control lines/deadlines.
+- **Compatibility and limits:** existing FIFO/fair-share ordering, queue/history
+  bounds, IDs, deadlines, session budgets, cancellation, `scheduler_busy`
+  bypass protection and idle direct/session behavior are unchanged where
+  resource constraints do not require a different decision. Still one active
+  request at a time; no preemption, aging, priority classes, multi-GPU,
+  multi-model, multi-context or cross-process scheduling. N7.0 was not compiled
+  or validated in its implementation milestone.
+
+### 9.7 Representative scheduler exchange (semantics validated on dense CPU fixture)
 
 ```json
 {"id":1,"command":"scheduler_configure","scheduler_policy":"fair_share","max_queue":8,"max_history":32}
