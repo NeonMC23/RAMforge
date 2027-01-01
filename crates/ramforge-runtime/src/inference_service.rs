@@ -110,9 +110,7 @@ use crate::performance::{
     ExecutionConfigurationSummary, ObservationProfile, PERFORMANCE_SCHEMA_VERSION,
 };
 use crate::profiling::model_profile;
-use crate::request_scheduler::{
-    SchedulerResourceContext, SchedulerResourceDeviceContext,
-};
+use crate::request_scheduler::{SchedulerResourceContext, SchedulerResourceDeviceContext};
 use crate::residency_engine::process_faults;
 use crate::runtime_intel::continuous::{
     ContinuousConfig, ContinuousEngine, ContinuousRequest, ContinuousRunInput,
@@ -3104,9 +3102,9 @@ impl InferenceService {
             }
         }
         let available_bytes = if budgets_known {
-            admission.device_free_bytes.map(|free| {
-                free.saturating_sub(observed_native_bytes.saturating_add(budget_bytes))
-            })
+            admission
+                .device_free_bytes
+                .map(|free| free.saturating_sub(observed_native_bytes.saturating_add(budget_bytes)))
         } else {
             None
         };

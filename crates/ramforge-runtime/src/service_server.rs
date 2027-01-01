@@ -490,7 +490,7 @@ fn emit_expired_scheduler_requests<W: Write>(
     Ok(())
 }
 
-#[allow(clippy::result_large_err)]
+#[allow(clippy::result_large_err, clippy::too_many_arguments)]
 fn handle_scheduler_control_line<W: Write>(
     request: &LineRequest,
     id: u64,
@@ -517,10 +517,7 @@ fn handle_scheduler_control_line<W: Write>(
         }
         "scheduler_status" => {
             emit_expired_scheduler_requests(output, scheduler, now_ms)?;
-            let _ = scheduler.refresh_resources(
-                now_ms,
-                resource_context.observe(now_ms),
-            );
+            let _ = scheduler.refresh_resources(now_ms, resource_context.observe(now_ms));
             write_event(
                 output,
                 serde_json::json!({
@@ -721,10 +718,7 @@ fn handle_scheduler_control_line<W: Write>(
                         }),
                     )?;
                 }
-                Err(SchedulerSubmitError::ResourceObservationStale {
-                    age_ms,
-                    max_age_ms,
-                }) => {
+                Err(SchedulerSubmitError::ResourceObservationStale { age_ms, max_age_ms }) => {
                     write_event(
                         output,
                         serde_json::json!({
@@ -890,7 +884,7 @@ fn handle_scheduler_control_line<W: Write>(
     }
 }
 
-#[allow(clippy::result_large_err)]
+#[allow(clippy::result_large_err, clippy::too_many_arguments)]
 fn process_scheduler_control_lines<W: Write>(
     receiver: &Receiver<String>,
     output: &mut W,
@@ -1090,8 +1084,9 @@ fn execute_next_scheduler_request<W: Write>(
     let observation = resource_context.observe(now_ms);
     let (scheduled, bounded_request) =
         match scheduler.select_next_with_resources(now_ms, observation) {
-            SchedulerSelectionOutcome::Idle
-            | SchedulerSelectionOutcome::ResourceDeferred(_) => return Ok(false),
+            SchedulerSelectionOutcome::Idle | SchedulerSelectionOutcome::ResourceDeferred(_) => {
+                return Ok(false)
+            }
             SchedulerSelectionOutcome::Selected { record, request } => (record, request),
         };
     let request_id = scheduled.request_id;
@@ -1263,9 +1258,9 @@ pub fn serve_stdio(service: InferenceService) -> Result<(), ServiceServerError> 
                 continue;
             }
             if scheduler.has_pending_work() {
-                match receiver.recv_timeout(Duration::from_millis(
-                    SCHEDULER_RESOURCE_DEFERRED_RETRY_MS,
-                )) {
+                match receiver
+                    .recv_timeout(Duration::from_millis(SCHEDULER_RESOURCE_DEFERRED_RETRY_MS))
+                {
                     Ok(line) => Some(line),
                     Err(RecvTimeoutError::Timeout) => continue,
                     Err(RecvTimeoutError::Disconnected) => None,

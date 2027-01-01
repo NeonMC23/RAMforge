@@ -76,7 +76,9 @@ impl Default for RequestSchedulerResourcePolicy {
 impl RequestSchedulerResourcePolicy {
     pub fn validate(&self) -> Result<(), String> {
         if self.max_observation_age_ms == 0 {
-            return Err("scheduler resource max_observation_age_ms must be greater than zero".to_string());
+            return Err(
+                "scheduler resource max_observation_age_ms must be greater than zero".to_string(),
+            );
         }
         Ok(())
     }
@@ -205,7 +207,7 @@ impl SchedulerResourceObservation {
 /// Copied service-side facts used to observe resources and derive a request's
 /// declared reservation envelope without borrowing the service/context while a
 /// scheduled request is executing.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SchedulerResourceContext {
     pub host_floor_bytes: u64,
     pub bounded_cpu_anonymous_cap_bytes: Option<u64>,
@@ -223,18 +225,6 @@ pub struct SchedulerResourceDeviceContext {
     pub source: String,
     #[serde(default)]
     pub notes: Vec<String>,
-}
-
-impl Default for SchedulerResourceContext {
-    fn default() -> Self {
-        Self {
-            host_floor_bytes: 0,
-            bounded_cpu_anonymous_cap_bytes: None,
-            bounded_cpu_min_host_available_bytes: None,
-            device: None,
-            source_notes: Vec::new(),
-        }
-    }
 }
 
 impl SchedulerResourceContext {
@@ -263,18 +253,21 @@ impl SchedulerResourceContext {
                     .to_string(),
             ],
         };
-        let device = self.device.as_ref().map(|device| SchedulerResourceDomainObservation {
-            domain: device.domain.clone(),
-            capacity_bytes: device.capacity_bytes,
-            used_bytes: device
-                .capacity_bytes
-                .zip(device.available_bytes)
-                .map(|(capacity, available)| capacity.saturating_sub(available)),
-            available_bytes: device.available_bytes,
-            floor_bytes: device.floor_bytes,
-            source: device.source.clone(),
-            notes: device.notes.clone(),
-        });
+        let device = self
+            .device
+            .as_ref()
+            .map(|device| SchedulerResourceDomainObservation {
+                domain: device.domain.clone(),
+                capacity_bytes: device.capacity_bytes,
+                used_bytes: device
+                    .capacity_bytes
+                    .zip(device.available_bytes)
+                    .map(|(capacity, available)| capacity.saturating_sub(available)),
+                available_bytes: device.available_bytes,
+                floor_bytes: device.floor_bytes,
+                source: device.source.clone(),
+                notes: device.notes.clone(),
+            });
         SchedulerResourceObservation {
             schema_version: SCHEDULER_RESOURCE_SCHEMA_VERSION,
             observed_at_ms,
@@ -363,7 +356,8 @@ impl RequestResourceDemand {
         {
             "request GenerationResourceLimits upper-bound envelope".to_string()
         } else {
-            "no request byte-growth/absolute envelope declared; host guard floor still applies".to_string()
+            "no request byte-growth/absolute envelope declared; host guard floor still applies"
+                .to_string()
         };
         Self {
             host_anonymous_bytes,
@@ -385,9 +379,7 @@ impl RequestResourceDemand {
     }
 
     pub fn is_zero(&self) -> bool {
-        self.host_bytes() == 0
-            && self.device_bytes == 0
-            && self.min_host_available_bytes == 0
+        self.host_bytes() == 0 && self.device_bytes == 0 && self.min_host_available_bytes == 0
     }
 }
 
@@ -813,6 +805,7 @@ pub struct ScheduledExecutionResult {
     pub work_units: u64,
 }
 
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq)]
 pub enum SchedulerSelectionOutcome {
     Idle,
@@ -867,6 +860,7 @@ impl ResourceEvaluation {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn resource_decision(
     code: SchedulerResourceDecisionCode,
     at_ms: u64,
@@ -902,6 +896,7 @@ fn resource_decision(
     }
 }
 
+#[allow(clippy::result_large_err)]
 fn evaluate_observation_header(
     observation: &SchedulerResourceObservation,
     now_ms: u64,
@@ -960,9 +955,7 @@ fn evaluate_observation_header(
             device_required_bytes,
             Some(after_host),
             Some(after_device),
-            format!(
-                "resource observation age {age_ms} ms exceeds maximum {max_age_ms} ms"
-            ),
+            format!("resource observation age {age_ms} ms exceeds maximum {max_age_ms} ms"),
         )));
     }
     Ok(())
@@ -1382,13 +1375,7 @@ impl RequestScheduler {
         demand: RequestResourceDemand,
     ) -> Result<ScheduledRequestRecord, SchedulerSubmitError> {
         if !self.config.resource.enabled {
-            return self.submit_at(
-                now_ms,
-                session_id,
-                fairness_key,
-                request,
-                max_queue_wait_ms,
-            );
+            return self.submit_at(now_ms, session_id, fairness_key, request, max_queue_wait_ms);
         }
         self.validate_submission_inputs(&request, fairness_key.as_deref(), max_queue_wait_ms)?;
         if self.next_request_id.checked_add(1).is_none() {
@@ -1440,10 +1427,14 @@ impl RequestScheduler {
                 );
                 self.last_resource_observation = Some(observation);
                 self.last_resource_decision = Some(decision);
-                self.resource_counters.observations_accepted =
-                    self.resource_counters.observations_accepted.saturating_add(1);
-                self.resource_counters.reservations_granted =
-                    self.resource_counters.reservations_granted.saturating_add(1);
+                self.resource_counters.observations_accepted = self
+                    .resource_counters
+                    .observations_accepted
+                    .saturating_add(1);
+                self.resource_counters.reservations_granted = self
+                    .resource_counters
+                    .reservations_granted
+                    .saturating_add(1);
                 self.resource_counters.host_bytes_reserved_total = self
                     .resource_counters
                     .host_bytes_reserved_total
@@ -1487,16 +1478,20 @@ impl RequestScheduler {
                     );
                     self.last_resource_observation = Some(observation);
                     self.last_resource_decision = Some(decision);
-                    self.resource_counters.observations_accepted =
-                        self.resource_counters.observations_accepted.saturating_add(1);
+                    self.resource_counters.observations_accepted = self
+                        .resource_counters
+                        .observations_accepted
+                        .saturating_add(1);
                     self.resource_counters.deferred_admissions =
                         self.resource_counters.deferred_admissions.saturating_add(1);
                     Ok(self.commit_submission(record, request))
                 } else {
                     self.last_resource_observation = Some(observation);
                     self.last_resource_decision = Some(decision.clone());
-                    self.resource_counters.observations_accepted =
-                        self.resource_counters.observations_accepted.saturating_add(1);
+                    self.resource_counters.observations_accepted = self
+                        .resource_counters
+                        .observations_accepted
+                        .saturating_add(1);
                     self.resource_counters.resource_admission_rejected = self
                         .resource_counters
                         .resource_admission_rejected
@@ -1579,9 +1574,7 @@ impl RequestScheduler {
             totals.outstanding_device_bytes = totals
                 .outstanding_device_bytes
                 .saturating_add(demand.device_bytes);
-            totals.host_floor_bytes = totals
-                .host_floor_bytes
-                .max(demand.min_host_available_bytes);
+            totals.host_floor_bytes = totals.host_floor_bytes.max(demand.min_host_available_bytes);
             match reservation.reservation_state {
                 SchedulerResourceReservationState::Reserved => {
                     totals.queued_reserved_host_bytes = totals
@@ -1594,9 +1587,8 @@ impl RequestScheduler {
                         totals.reserved_queued_requests.saturating_add(1);
                 }
                 SchedulerResourceReservationState::Active => {
-                    totals.active_host_bytes = totals
-                        .active_host_bytes
-                        .saturating_add(demand.host_bytes());
+                    totals.active_host_bytes =
+                        totals.active_host_bytes.saturating_add(demand.host_bytes());
                     totals.active_device_bytes = totals
                         .active_device_bytes
                         .saturating_add(demand.device_bytes);
@@ -1635,10 +1627,7 @@ impl RequestScheduler {
                 ))
             }
         });
-        queued
-            .into_iter()
-            .map(|record| record.request_id)
-            .collect()
+        queued.into_iter().map(|record| record.request_id).collect()
     }
 
     fn release_reservation_for_id(
@@ -1675,15 +1664,16 @@ impl RequestScheduler {
                     demand.device_bytes
                 ),
             );
-            record.resource.reservation_state =
-                SchedulerResourceReservationState::Released;
+            record.resource.reservation_state = SchedulerResourceReservationState::Released;
             record.resource.reservation_released_at_ms = Some(now_ms);
             record.resource.release_reason = Some(reason.to_string());
             record.resource.last_decision = Some(decision.clone());
             (demand, decision)
         };
-        self.resource_counters.reservations_released =
-            self.resource_counters.reservations_released.saturating_add(1);
+        self.resource_counters.reservations_released = self
+            .resource_counters
+            .reservations_released
+            .saturating_add(1);
         self.resource_counters.terminal_reservations_released = self
             .resource_counters
             .terminal_reservations_released
@@ -1763,18 +1753,14 @@ impl RequestScheduler {
                             .resource_counters
                             .device_bytes_reserved_total
                             .saturating_add(demand.device_bytes);
-                        self.resource_counters.peak_outstanding_host_bytes = self
-                            .resource_counters
-                            .peak_outstanding_host_bytes
-                            .max(
+                        self.resource_counters.peak_outstanding_host_bytes =
+                            self.resource_counters.peak_outstanding_host_bytes.max(
                                 totals
                                     .outstanding_host_bytes()
                                     .saturating_add(demand.host_bytes()),
                             );
-                        self.resource_counters.peak_outstanding_device_bytes = self
-                            .resource_counters
-                            .peak_outstanding_device_bytes
-                            .max(
+                        self.resource_counters.peak_outstanding_device_bytes =
+                            self.resource_counters.peak_outstanding_device_bytes.max(
                                 totals
                                     .outstanding_device_bytes
                                     .saturating_add(demand.device_bytes),
@@ -1854,6 +1840,7 @@ impl RequestScheduler {
         self.last_resource_decision.clone()
     }
 
+    #[allow(clippy::result_large_err)]
     fn validate_outstanding_resources(
         &self,
         observation: &SchedulerResourceObservation,
@@ -2149,8 +2136,7 @@ impl RequestScheduler {
             .into_iter()
             .find(|request_id| {
                 self.records.get(request_id).is_some_and(|record| {
-                    record.resource.reservation_state
-                        == SchedulerResourceReservationState::Reserved
+                    record.resource.reservation_state == SchedulerResourceReservationState::Reserved
                 })
             });
         let Some(request_id) = request_id else {
@@ -2256,11 +2242,9 @@ impl RequestScheduler {
             self.counters.cancelled = self.counters.cancelled.saturating_add(1);
             self.release_reservation_for_id(request_id, now_ms, "cancelled_while_queued");
             self.reconcile_waiting_reservations(now_ms);
-            let updated = self
-                .records
-                .get(&request_id)
-                .cloned()
-                .unwrap_or_else(|| unreachable!("queued request record exists during cancellation"));
+            let updated = self.records.get(&request_id).cloned().unwrap_or_else(|| {
+                unreachable!("queued request record exists during cancellation")
+            });
             self.prune_history();
             Ok(SchedulerCancelOutcome::QueuedCancelled(updated))
         } else {
@@ -2356,11 +2340,10 @@ impl RequestScheduler {
         let served = self.fairness_served_work.entry(fairness_group).or_insert(0);
         *served = served.saturating_add(result.work_units.max(1));
         self.reconcile_waiting_reservations(now_ms);
-        let updated = self
-            .records
-            .get(&request_id)
-            .cloned()
-            .ok_or_else(|| format!("active request {request_id} record missing after release"))?;
+        let updated =
+            self.records.get(&request_id).cloned().ok_or_else(|| {
+                format!("active request {request_id} record missing after release")
+            })?;
         self.prune_history();
         Ok(updated)
     }
@@ -2883,7 +2866,9 @@ mod tests {
             host: SchedulerResourceDomainObservation {
                 domain: MemoryDomain::Host,
                 capacity_bytes,
-                used_bytes: capacity_bytes.zip(available_bytes).map(|(total, free)| total.saturating_sub(free)),
+                used_bytes: capacity_bytes
+                    .zip(available_bytes)
+                    .map(|(total, free)| total.saturating_sub(free)),
                 available_bytes,
                 floor_bytes,
                 source: "unit-test observation".to_string(),
@@ -3023,7 +3008,10 @@ mod tests {
                 resource_demand(10, 0),
             )
             .expect_err("unavailable host observation");
-        assert!(matches!(error, SchedulerSubmitError::ResourceUnavailable { .. }));
+        assert!(matches!(
+            error,
+            SchedulerSubmitError::ResourceUnavailable { .. }
+        ));
         assert_eq!(scheduler.queued_count(), 0);
         assert_eq!(scheduler.status().counters.accepted, 0);
 
@@ -3059,7 +3047,11 @@ mod tests {
             .expect("valid observation admits");
         assert_eq!(record.request_id, 1);
         assert_eq!(
-            scheduler.status().resource.last_decision.map(|decision| decision.code),
+            scheduler
+                .status()
+                .resource
+                .last_decision
+                .map(|decision| decision.code),
             Some(SchedulerResourceDecisionCode::AdmittedReserved)
         );
     }
@@ -3102,7 +3094,8 @@ mod tests {
             small.resource.reservation_state,
             SchedulerResourceReservationState::Reserved
         );
-        let selected = scheduler.select_next_with_resources(10, resource_observation(10, Some(40), Some(100), 0));
+        let selected = scheduler
+            .select_next_with_resources(10, resource_observation(10, Some(40), Some(100), 0));
         let SchedulerSelectionOutcome::Selected { record, .. } = selected else {
             panic!("small request should run while large request is resource-waiting");
         };
@@ -3112,7 +3105,11 @@ mod tests {
             .is_ok());
         assert_eq!(scheduler.queued_count(), 1);
         assert_eq!(
-            scheduler.record(large.request_id).unwrap().resource.reservation_state,
+            scheduler
+                .record(large.request_id)
+                .unwrap()
+                .resource
+                .reservation_state,
             SchedulerResourceReservationState::WaitingForResources
         );
 
@@ -3122,12 +3119,14 @@ mod tests {
             panic!("large request should reserve after availability recovers");
         };
         assert_eq!(record.request_id, large.request_id);
-        assert!(scheduler
-            .record(large.request_id)
-            .unwrap()
-            .resource
-            .deferred_attempts
-            >= 1);
+        assert!(
+            scheduler
+                .record(large.request_id)
+                .unwrap()
+                .resource
+                .deferred_attempts
+                >= 1
+        );
         assert!(scheduler
             .finish_active(large.request_id, 13, completed(1))
             .is_ok());
@@ -3178,10 +3177,8 @@ mod tests {
         );
         assert_eq!(scheduler.status().resource.outstanding_host_bytes, 60);
 
-        let selected = scheduler.select_next_with_resources(
-            2,
-            resource_observation(2, Some(100), Some(200), 0),
-        );
+        let selected = scheduler
+            .select_next_with_resources(2, resource_observation(2, Some(100), Some(200), 0));
         let SchedulerSelectionOutcome::Selected { record, .. } = selected else {
             panic!("expected reserved request selection");
         };
@@ -3229,7 +3226,10 @@ mod tests {
                 resource_demand(0, 10),
             )
             .expect_err("device demand without device observation");
-        assert!(matches!(error, SchedulerSubmitError::ResourceUnavailable { .. }));
+        assert!(matches!(
+            error,
+            SchedulerSubmitError::ResourceUnavailable { .. }
+        ));
         assert_eq!(scheduler.status().counters.accepted, 0);
 
         let mut with_device = host_only;
@@ -3348,6 +3348,144 @@ mod tests {
         scheduler.cancel(1, 12).expect("cancel releases");
         assert_eq!(scheduler.status().resource.outstanding_host_bytes, 0);
         assert!(scheduler.status().resource.accounting_consistent);
+    }
+
+    #[test]
+    fn resource_malformed_observation_fails_closed() {
+        let mut scheduler =
+            RequestScheduler::new(RequestSchedulerConfig::default()).expect("scheduler");
+        let mut wrong_schema = resource_observation(10, Some(100), Some(200), 0);
+        wrong_schema.schema_version = SCHEDULER_RESOURCE_SCHEMA_VERSION + 1;
+        let error = scheduler
+            .submit_at_with_resources(
+                10,
+                None,
+                None,
+                request(1),
+                None,
+                wrong_schema,
+                resource_demand(10, 0),
+            )
+            .expect_err("wrong schema");
+        assert!(matches!(
+            error,
+            SchedulerSubmitError::InvalidResourceObservation { .. }
+        ));
+
+        let mut wrong_domain = resource_observation(10, Some(100), Some(200), 0);
+        wrong_domain.host.domain = MemoryDomain::Device("cuda:0".to_string());
+        let error = scheduler
+            .submit_at_with_resources(
+                10,
+                None,
+                None,
+                request(1),
+                None,
+                wrong_domain,
+                resource_demand(10, 0),
+            )
+            .expect_err("wrong host domain");
+        assert!(matches!(
+            error,
+            SchedulerSubmitError::InvalidResourceObservation { .. }
+        ));
+
+        let mut over_capacity = resource_observation(10, Some(100), Some(200), 0);
+        over_capacity.host.available_bytes = Some(201);
+        let error = scheduler
+            .submit_at_with_resources(
+                10,
+                None,
+                None,
+                request(1),
+                None,
+                over_capacity,
+                resource_demand(10, 0),
+            )
+            .expect_err("available exceeds capacity");
+        assert!(matches!(
+            error,
+            SchedulerSubmitError::InvalidResourceObservation { .. }
+        ));
+        assert_eq!(scheduler.queued_count(), 0);
+        assert_eq!(scheduler.status().counters.accepted, 0);
+    }
+
+    #[test]
+    fn resource_device_drop_cancel_and_shutdown_release_device_reservations() {
+        let mut scheduler =
+            RequestScheduler::new(RequestSchedulerConfig::default()).expect("scheduler");
+        let mut observation = resource_observation(10, Some(100), Some(200), 0);
+        observation.device = Some(SchedulerResourceDomainObservation {
+            domain: MemoryDomain::Device("cuda:0".to_string()),
+            capacity_bytes: Some(100),
+            used_bytes: Some(20),
+            available_bytes: Some(80),
+            floor_bytes: 5,
+            source: "unit-test device observation".to_string(),
+            notes: Vec::new(),
+        });
+        let reserved = scheduler
+            .submit_at_with_resources(
+                10,
+                None,
+                None,
+                request(1),
+                None,
+                observation.clone(),
+                resource_demand(0, 40),
+            )
+            .expect("device reservation");
+        assert_eq!(
+            reserved.resource.reservation_state,
+            SchedulerResourceReservationState::Reserved
+        );
+        let mut dropped = observation;
+        let device = dropped.device.as_mut().expect("device observation");
+        device.used_bytes = Some(70);
+        device.available_bytes = Some(30);
+        let decision = scheduler
+            .refresh_resources(11, dropped.clone())
+            .expect("resource decision");
+        assert_eq!(
+            decision.code,
+            SchedulerResourceDecisionCode::SelectionDeferredReservationsExceedAvailability
+        );
+        match scheduler.select_next_with_resources(11, dropped.clone()) {
+            SchedulerSelectionOutcome::ResourceDeferred(decision) => assert_eq!(
+                decision.code,
+                SchedulerResourceDecisionCode::SelectionDeferredReservationsExceedAvailability
+            ),
+            other => panic!("expected device reservation deferral, got {other:?}"),
+        }
+        scheduler.cancel(1, 12).expect("cancel device reservation");
+        let summary = scheduler.status().resource;
+        assert_eq!(summary.outstanding_device_bytes, 0);
+        assert_eq!(summary.terminal_records_with_unreleased_reservation, 0);
+        assert!(summary.accounting_consistent);
+
+        let second = scheduler
+            .submit_at_with_resources(
+                12,
+                None,
+                None,
+                request(1),
+                None,
+                dropped.clone(),
+                resource_demand(0, 20),
+            )
+            .expect("second device reservation");
+        assert_eq!(second.request_id, 2);
+        let shutdown = scheduler.shutdown_pending(13, "service_shutdown");
+        assert_eq!(shutdown.len(), 1);
+        assert_eq!(
+            shutdown[0].resource.reservation_state,
+            SchedulerResourceReservationState::Released
+        );
+        let summary = scheduler.status().resource;
+        assert_eq!(summary.outstanding_device_bytes, 0);
+        assert_eq!(summary.terminal_records_with_unreleased_reservation, 0);
+        assert!(summary.accounting_consistent);
     }
 
     #[test]
