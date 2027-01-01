@@ -68,11 +68,14 @@ struct ContextArgs {
     #[arg(long, default_value_t = 0)]
     threads: u32,
 
-    /// Logical batch size (default: native, up to context)
+    /// Logical batch size (default: native up to context; GPU MoE automatic-cache
+    /// serving defaults to bounded 16/16, or 1/1 for external device-model residency)
     #[arg(long)]
     batch: Option<u32>,
 
-    /// Physical micro-batch size (default: native, up to batch)
+    /// Physical micro-batch size (default: native up to batch; GPU MoE
+    /// automatic-cache serving defaults to bounded 16/16, or 1/1 for external
+    /// device-model residency)
     #[arg(long)]
     ubatch: Option<u32>,
 
@@ -6923,6 +6926,40 @@ impl InferServiceBuilder {
     }
 }
 
+/// Apply geometry/budget-derived default batching for GPU MoE serving when the
+/// caller did not choose explicit `--batch`/`--ubatch` values. Native defaults
+/// (up to 2048/512) exceed the host-resident MoE cache admission bound, while
+/// the external device-model residency path is single-token by construction.
+/// Explicit caller values are always preserved.
+fn apply_gpu_moe_default_batch_bounds(
+    context_config: &mut ramforge_runtime::ContextConfig,
+    policy: Option<&ramforge_runtime::GpuExecutionPolicy>,
+) -> anyhow::Result<()> {
+    let Some(policy) = policy else {
+        return Ok(());
+    };
+    if context_config.batch_tokens.is_some() || context_config.ubatch_tokens.is_some() {
+        return Ok(());
+    }
+    match policy.expert_residency_strategy {
+        ramforge_runtime::GpuExpertResidencyStrategy::HostResidentMoeCache
+            if policy.moe_cache_bytes_auto =>
+        {
+            let tokens = ramforge_runtime::HOST_RESIDENT_MOE_CACHE_MAX_HOST_UBATCH_TOKENS;
+            context_config.batch_tokens = Some(tokens);
+            context_config.ubatch_tokens = Some(tokens);
+        }
+        ramforge_runtime::GpuExpertResidencyStrategy::DeviceModelExternalResidency => {
+            context_config.batch_tokens = Some(1);
+            context_config.ubatch_tokens = Some(1);
+        }
+        _ => {}
+    }
+    context_config
+        .validate()
+        .map_err(|error| anyhow::anyhow!(error))
+}
+
 fn run_service_stdio(
     model_path: PathBuf,
     profile: String,
@@ -6952,7 +6989,7 @@ fn run_service_stdio(
         .map(parse_memory_size)
         .transpose()
         .map_err(|error| anyhow::anyhow!("invalid --ram: {error}"))?;
-    let context_config = context_args.config()?;
+    let mut context_config = context_args.config()?;
     if bounded_cpu {
         if !device.eq_ignore_ascii_case("cpu") || gpu_layers != 0 {
             return Err(anyhow::anyhow!(
@@ -7060,6 +7097,7 @@ fn run_service_stdio(
     } else {
         None
     };
+    apply_gpu_moe_default_batch_bounds(&mut context_config, gpu_policy.as_ref())?;
     let mut resolved_gpu_layers = gpu_layers;
     if gpu_auto_layers {
         let policy = gpu_policy
@@ -33698,7 +33736,64 @@ fn run_profiles(
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_sampling_strategy, resolve_adaptive_draft_tokens, NodeSamplingStrategy};
+    use super::{
+        apply_gpu_moe_default_batch_bounds, parse_sampling_strategy, resolve_adaptive_draft_tokens,
+        NodeSamplingStrategy,
+    };
+    use ramforge_runtime::{
+        ContextConfig, GpuExecutionPolicy, GpuExpertResidencyStrategy,
+        HOST_RESIDENT_MOE_CACHE_MAX_HOST_UBATCH_TOKENS,
+    };
+
+    #[test]
+    fn gpu_moe_default_batch_bounds_are_derived_without_overriding_explicit_values() {
+        let auto = GpuExecutionPolicy {
+            moe_cache_bytes_auto: true,
+            ..GpuExecutionPolicy::default()
+        };
+        let mut config = ContextConfig::default();
+        apply_gpu_moe_default_batch_bounds(&mut config, Some(&auto)).unwrap();
+        assert_eq!(
+            config.batch_tokens,
+            Some(HOST_RESIDENT_MOE_CACHE_MAX_HOST_UBATCH_TOKENS)
+        );
+        assert_eq!(
+            config.ubatch_tokens,
+            Some(HOST_RESIDENT_MOE_CACHE_MAX_HOST_UBATCH_TOKENS)
+        );
+
+        let mut explicit = ContextConfig {
+            batch_tokens: Some(8),
+            ..ContextConfig::default()
+        };
+        apply_gpu_moe_default_batch_bounds(&mut explicit, Some(&auto)).unwrap();
+        assert_eq!(explicit.batch_tokens, Some(8));
+        assert_eq!(explicit.ubatch_tokens, None);
+
+        let external = GpuExecutionPolicy {
+            expert_residency_strategy: GpuExpertResidencyStrategy::DeviceModelExternalResidency,
+            ..GpuExecutionPolicy::default()
+        };
+        let mut external_config = ContextConfig::default();
+        apply_gpu_moe_default_batch_bounds(&mut external_config, Some(&external)).unwrap();
+        assert_eq!(external_config.batch_tokens, Some(1));
+        assert_eq!(external_config.ubatch_tokens, Some(1));
+
+        let explicit_cache = GpuExecutionPolicy {
+            moe_cache_bytes_auto: false,
+            ..GpuExecutionPolicy::default()
+        };
+        let mut explicit_cache_config = ContextConfig::default();
+        apply_gpu_moe_default_batch_bounds(&mut explicit_cache_config, Some(&explicit_cache))
+            .unwrap();
+        assert_eq!(explicit_cache_config.batch_tokens, None);
+        assert_eq!(explicit_cache_config.ubatch_tokens, None);
+
+        let mut cpu_config = ContextConfig::default();
+        apply_gpu_moe_default_batch_bounds(&mut cpu_config, None).unwrap();
+        assert_eq!(cpu_config.batch_tokens, None);
+        assert_eq!(cpu_config.ubatch_tokens, None);
+    }
 
     #[test]
     fn adaptive_draft_length_policy_is_bounded_and_environment_aware() {
