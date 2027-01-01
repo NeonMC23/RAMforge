@@ -133,6 +133,44 @@ use ramforge_core::{discover_model_set, Tokenizer};
 
 pub const INFERENCE_SERVICE_API_VERSION: u32 = 8;
 
+/// Minimum native context granularity used by request-bounded adaptive GPU
+/// host-resident MoE contexts. Native hybrid contexts are padded to 256 cells.
+const ADAPTIVE_GPU_CONTEXT_MIN_TOKENS: u32 = 256;
+const ADAPTIVE_GPU_CONTEXT_STEP_TOKENS: u32 = 256;
+
+fn adaptive_context_tokens_for_request(configured: u32, required_tokens: usize) -> u32 {
+    if configured <= ADAPTIVE_GPU_CONTEXT_MIN_TOKENS {
+        return configured;
+    }
+    let required = u32::try_from(required_tokens).unwrap_or(u32::MAX).max(1);
+    let rounded = required.saturating_add(ADAPTIVE_GPU_CONTEXT_STEP_TOKENS - 1)
+        / ADAPTIVE_GPU_CONTEXT_STEP_TOKENS
+        * ADAPTIVE_GPU_CONTEXT_STEP_TOKENS;
+    rounded.clamp(ADAPTIVE_GPU_CONTEXT_MIN_TOKENS, configured)
+}
+
+fn adaptive_gpu_placement_compatible(
+    loaded: &GpuExecutionAdmissionDecision,
+    candidate: &GpuExecutionAdmissionDecision,
+) -> bool {
+    candidate.is_admitted()
+        && candidate.expert_residency_strategy == loaded.expert_residency_strategy
+        && candidate.architecture == loaded.architecture
+        && candidate.device_id == loaded.device_id
+        && candidate.requested_gpu_layers == loaded.requested_gpu_layers
+        && candidate.offloaded_transformer_layers == loaded.offloaded_transformer_layers
+        && candidate.offloaded_layers == loaded.offloaded_layers
+        && candidate.output_layer_on_gpu == loaded.output_layer_on_gpu
+        && candidate.projected_model_bytes == loaded.projected_model_bytes
+        && candidate.projected_model_bytes_before_host_residency
+            == loaded.projected_model_bytes_before_host_residency
+        && candidate.host_resident_routed_expert_bytes == loaded.host_resident_routed_expert_bytes
+        && candidate.host_resident_routed_layer_count == loaded.host_resident_routed_layer_count
+        && candidate.moe_only_transformer_layers == loaded.moe_only_transformer_layers
+        && candidate.routed_layer_count == loaded.routed_layer_count
+        && candidate.max_layer_per_expert_bytes == loaded.max_layer_per_expert_bytes
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ServiceState {
@@ -1597,6 +1635,12 @@ pub struct InferenceService {
     gpu_execution_policy: Option<GpuExecutionPolicy>,
     gpu_execution_admission: Option<GpuExecutionAdmissionDecision>,
     gpu_execution_residency: Option<GpuExecutionResidencyReport>,
+    adaptive_gpu_context_enabled: bool,
+    adaptive_context_tokens: Option<u32>,
+    adaptive_loaded_decision: Option<GpuExecutionAdmissionDecision>,
+    adaptive_initial_decision: Option<(u32, GpuExecutionAdmissionDecision)>,
+    adaptive_device_memory: Option<GpuDeviceMemoryObservation>,
+    adaptive_host_available: Option<u64>,
     hybrid_pipeline: Arc<HybridPipelineCoordinator>,
 }
 
@@ -2097,6 +2141,12 @@ impl InferenceService {
             gpu_execution_policy: None,
             gpu_execution_admission: None,
             gpu_execution_residency: None,
+            adaptive_gpu_context_enabled: false,
+            adaptive_context_tokens: None,
+            adaptive_loaded_decision: None,
+            adaptive_initial_decision: None,
+            adaptive_device_memory: None,
+            adaptive_host_available: None,
             hybrid_pipeline: Arc::new(HybridPipelineCoordinator::new()),
         })
     }
@@ -2126,6 +2176,15 @@ impl InferenceService {
             );
         }
         capabilities.cuda_paged_kv_requested = self.cuda_paged_kv_config.is_some();
+        if self.adaptive_gpu_context_enabled
+            && self
+                .adaptive_context_tokens
+                .is_some_and(|active| active < self.plan.effective.context_tokens)
+        {
+            capabilities.notes.push(
+                "GPU host-resident automatic MoE cache serving uses request-bounded native context sizing up to max_context_tokens; effective_context_tokens reports the active context".to_string(),
+            );
+        }
         if let Some(assessment) = self.cuda_paged_kv_capability.as_ref() {
             capabilities.r12_cuda_paged_kv = assessment.native_paged_kv_capability;
             capabilities.r12_support_reason = assessment.native_paged_kv_reason.clone();
@@ -3295,6 +3354,17 @@ impl InferenceService {
         policy.validate().map_err(ServiceError::Configuration)?;
         self.gpu_execution_policy = Some(policy);
         Ok(self)
+    }
+
+    /// Enable request-bounded adaptive native context sizing for GPU
+    /// host-resident automatic MoE cache serving. When the planned context is
+    /// larger than the minimum native hybrid granularity, the active context is
+    /// sized to request needs (rounded up, bounded by the planned maximum) so
+    /// unused KV/state memory can fund the same-placement MoE working-set
+    /// cache; requests needing a larger context recreate it on demand.
+    pub fn with_adaptive_gpu_context(mut self) -> Self {
+        self.adaptive_gpu_context_enabled = true;
+        self
     }
 
     pub fn gpu_execution_policy(&self) -> Option<&GpuExecutionPolicy> {
@@ -5408,6 +5478,8 @@ impl InferenceService {
                 "sequence probe supports at most 256 sequences".to_string(),
             ));
         }
+        let max_prompt_tokens = tokenized.iter().map(Vec::len).max().unwrap_or(0);
+        self.ensure_adaptive_gpu_context_capacity(max_prompt_tokens)?;
         let session = self.session.as_mut().ok_or_else(|| {
             ServiceError::Configuration("sequence probe requires a created session".to_string())
         })?;
@@ -5507,11 +5579,6 @@ impl InferenceService {
         self.ensure_generic_kv_mutations_allowed("sequence generation probe")?;
         self.ensure_inference_execution_supported()?;
         self.ensure_session()?;
-        let native_model = self.model.as_ref().ok_or_else(|| {
-            ServiceError::Configuration(
-                "sequence generation probe requires a loaded model".to_string(),
-            )
-        })?;
         let tokenized = prompts
             .iter()
             .map(|prompt| self.encode_prompt_text(prompt))
@@ -5521,6 +5588,15 @@ impl InferenceService {
                 "sequence generation prompt tokenized to zero tokens".to_string(),
             ));
         }
+        let max_prompt_tokens = tokenized.iter().map(Vec::len).max().unwrap_or(0);
+        self.ensure_adaptive_gpu_context_capacity(
+            max_prompt_tokens.saturating_add(max_tokens as usize),
+        )?;
+        let native_model = self.model.as_ref().ok_or_else(|| {
+            ServiceError::Configuration(
+                "sequence generation probe requires a loaded model".to_string(),
+            )
+        })?;
         let session = self.session.as_mut().ok_or_else(|| {
             ServiceError::Configuration(
                 "sequence generation probe requires a created session".to_string(),
@@ -5700,9 +5776,6 @@ impl InferenceService {
         self.ensure_generic_kv_mutations_allowed("batched generation")?;
         self.ensure_inference_execution_supported()?;
         self.ensure_session()?;
-        let native_model = self.model.as_ref().ok_or_else(|| {
-            ServiceError::Configuration("batched generation requires a loaded model".to_string())
-        })?;
         let eos = self.eos_token_id();
         let tokenized = requests
             .iter()
@@ -5713,6 +5786,16 @@ impl InferenceService {
                 "batched generation prompt tokenized to zero tokens".to_string(),
             ));
         }
+        let max_required_tokens = tokenized
+            .iter()
+            .zip(requests.iter())
+            .map(|(tokens, request)| tokens.len().saturating_add(request.max_tokens as usize))
+            .max()
+            .unwrap_or(0);
+        self.ensure_adaptive_gpu_context_capacity(max_required_tokens)?;
+        let native_model = self.model.as_ref().ok_or_else(|| {
+            ServiceError::Configuration("batched generation requires a loaded model".to_string())
+        })?;
         let session = self.session.as_mut().ok_or_else(|| {
             ServiceError::Configuration("batched generation requires a created session".to_string())
         })?;
@@ -5941,15 +6024,22 @@ impl InferenceService {
         self.ensure_generic_kv_mutations_allowed("continuous generation")?;
         self.ensure_inference_execution_supported()?;
         self.ensure_session()?;
-        let native_model = self.model.as_ref().ok_or_else(|| {
-            ServiceError::Configuration("continuous generation requires a loaded model".to_string())
-        })?;
         let prompt_tokens_list = input
             .requests
             .iter()
             .map(|request| self.encode_prompt_text(&request.prompt))
             .collect::<Result<Vec<_>, _>>()?;
         let eos = self.eos_token_id();
+        let required_tokens = input
+            .requests
+            .iter()
+            .zip(prompt_tokens_list.iter())
+            .map(|(request, tokens)| tokens.len().saturating_add(request.max_tokens as usize))
+            .sum::<usize>();
+        self.ensure_adaptive_gpu_context_capacity(required_tokens)?;
+        let native_model = self.model.as_ref().ok_or_else(|| {
+            ServiceError::Configuration("continuous generation requires a loaded model".to_string())
+        })?;
         let session = self.session.as_mut().ok_or_else(|| {
             ServiceError::Configuration(
                 "continuous generation requires a created session".to_string(),
@@ -7513,6 +7603,11 @@ impl InferenceService {
         self.bounded_cpu_model_profile = None;
         self.gpu_execution_admission = None;
         self.gpu_execution_residency = None;
+        self.adaptive_context_tokens = None;
+        self.adaptive_loaded_decision = None;
+        self.adaptive_initial_decision = None;
+        self.adaptive_device_memory = None;
+        self.adaptive_host_available = None;
         let path = PathBuf::from(&self.plan.model_path);
         if self.bounded_cpu_policy.is_some() {
             let mut conflicts = Vec::new();
@@ -7718,6 +7813,33 @@ impl InferenceService {
                 return Err(ServiceError::GpuExecutionAdmissionRejected(Box::new(
                     decision,
                 )));
+            }
+            if self.adaptive_gpu_context_enabled
+                && decision.expert_residency_strategy
+                    == GpuExpertResidencyStrategy::HostResidentMoeCache
+                && decision.moe_cache_bytes_auto
+                && decision.host_resident_routed_layer_count > 0
+            {
+                self.adaptive_loaded_decision = Some(decision.clone());
+                self.adaptive_initial_decision = None;
+                let configured = self.plan.effective.context_tokens;
+                if configured > ADAPTIVE_GPU_CONTEXT_MIN_TOKENS {
+                    let mut initial_plan = self.plan.clone();
+                    initial_plan.effective.context_tokens = ADAPTIVE_GPU_CONTEXT_MIN_TOKENS;
+                    let initial = evaluate_gpu_execution_admission(
+                        &gguf,
+                        &initial_plan,
+                        &policy,
+                        device_memory.as_ref(),
+                        host_available,
+                    );
+                    if adaptive_gpu_placement_compatible(&decision, &initial) {
+                        self.adaptive_initial_decision =
+                            Some((ADAPTIVE_GPU_CONTEXT_MIN_TOKENS, initial));
+                    }
+                }
+                self.adaptive_device_memory = device_memory.clone();
+                self.adaptive_host_available = host_available;
             }
             if decision.expert_residency_strategy
                 == GpuExpertResidencyStrategy::HostResidentMoeCache
@@ -8699,6 +8821,77 @@ impl InferenceService {
         result
     }
 
+    fn evaluate_adaptive_gpu_context_decision(
+        &self,
+        context_tokens: u32,
+        loaded: &GpuExecutionAdmissionDecision,
+    ) -> Option<GpuExecutionAdmissionDecision> {
+        if let Some((initial_tokens, decision)) = self.adaptive_initial_decision.as_ref() {
+            if *initial_tokens == context_tokens {
+                return Some(decision.clone());
+            }
+        }
+        let policy = self.gpu_execution_policy.as_ref()?;
+        let device_memory = self.adaptive_device_memory.as_ref()?;
+        // Growth beyond the cached initial decision is rare: re-read model
+        // metadata transiently instead of retaining a full cloned GGUF model
+        // (whose tokenizer metadata adds tens of MiB of anonymous RSS).
+        let path = PathBuf::from(&self.plan.model_path);
+        let model_set = discover_model_set(&path).ok()?;
+        let gguf = model_set.merged_model();
+        let mut plan = self.plan.clone();
+        plan.effective.context_tokens = context_tokens;
+        let candidate = evaluate_gpu_execution_admission(
+            &gguf,
+            &plan,
+            policy,
+            Some(device_memory),
+            self.adaptive_host_available,
+        );
+        adaptive_gpu_placement_compatible(loaded, &candidate).then_some(candidate)
+    }
+
+    #[allow(clippy::result_large_err)]
+    fn ensure_adaptive_gpu_context_capacity(
+        &mut self,
+        required_tokens: usize,
+    ) -> Result<(), ServiceError> {
+        if self.adaptive_loaded_decision.is_none() {
+            return Ok(());
+        }
+        let configured = self.plan.effective.context_tokens;
+        if configured <= ADAPTIVE_GPU_CONTEXT_MIN_TOKENS {
+            return Ok(());
+        }
+        let target = adaptive_context_tokens_for_request(configured, required_tokens);
+        let current = self.adaptive_context_tokens.unwrap_or(configured);
+        if target <= current {
+            return Ok(());
+        }
+        let previous = self.adaptive_context_tokens;
+        self.adaptive_context_tokens = Some(target);
+        let Err(error) = self.create_session() else {
+            return Ok(());
+        };
+        // Context growth is fail-safe: if the replacement context cannot be
+        // opened or admitted, restore the previous context size when the
+        // provider/model still permits a fresh context, and surface the
+        // original growth error to the request.
+        self.adaptive_context_tokens = previous;
+        if self.session.is_none() && self.state != ServiceState::Failed {
+            if let Err(restore_error) = self.create_session() {
+                self.state = ServiceState::Failed;
+                return Err(append_error_context(
+                    error,
+                    format!(
+                        "failed to restore previous adaptive context after growth failure: {restore_error}"
+                    ),
+                ));
+            }
+        }
+        Err(error)
+    }
+
     fn create_session_inner(&mut self) -> Result<(), ServiceError> {
         if self.state != ServiceState::ModelLoaded && self.state != ServiceState::Ready {
             return Err(ServiceError::InvalidState {
@@ -8773,6 +8966,26 @@ impl InferenceService {
             .draft_model
             .as_ref()
             .map(|_| self.draft_tokens.saturating_add(1));
+        let mut active_context_tokens = self.plan.effective.context_tokens;
+        if let Some(loaded) = self.adaptive_loaded_decision.clone() {
+            let configured = self.plan.effective.context_tokens;
+            let desired = self
+                .adaptive_context_tokens
+                .unwrap_or(ADAPTIVE_GPU_CONTEXT_MIN_TOKENS.min(configured));
+            if desired < configured {
+                if let Some(active) = self.evaluate_adaptive_gpu_context_decision(desired, &loaded)
+                {
+                    active_context_tokens = desired;
+                    self.gpu_execution_admission = Some(active);
+                } else {
+                    active_context_tokens = configured;
+                    self.gpu_execution_admission = Some(loaded);
+                }
+            } else {
+                active_context_tokens = configured;
+                self.gpu_execution_admission = Some(loaded);
+            }
+        }
         let model = self
             .model
             .as_ref()
@@ -8801,7 +9014,7 @@ impl InferenceService {
             };
         let mut session = model
             .open_context(ForgeCoreContextOptions {
-                n_ctx: Some(self.plan.effective.context_tokens),
+                n_ctx: Some(active_context_tokens),
                 n_threads: self.plan.effective.threads as usize,
                 n_threads_batch: Some(self.plan.effective.threads_batch as usize),
                 n_batch: Some(self.plan.effective.batch_tokens),
@@ -9150,6 +9363,9 @@ impl InferenceService {
                 .expect("session assigned")
                 .set_staging_standby_limit(limit)
                 .map_err(|error| ServiceError::Execution(error.to_string()))?;
+        }
+        if self.adaptive_loaded_decision.is_some() {
+            self.adaptive_context_tokens = Some(active_context_tokens);
         }
         self.state = ServiceState::Ready;
         if let Err(error) = self.open_cuda_paged_kv_attachment() {
@@ -10992,6 +11208,13 @@ impl InferenceService {
         report.timing_breakdown.prompt_tokenization_ns =
             duration_ns(tokenization_started.elapsed());
         report.prompt_tokens = Some(prompt_tokens.clone());
+        if let Err(error) = self.ensure_adaptive_gpu_context_capacity(
+            prompt_tokens
+                .len()
+                .saturating_add(request.max_generated_tokens as usize),
+        ) {
+            fail_predecode!(bounded_stop_for_service_error(&error), error.to_string());
+        }
         let expected_vocab_len = self
             .model
             .as_ref()
@@ -12105,6 +12328,14 @@ impl InferenceService {
             });
         }
         self.generation_gate_static(n3_mode, Some(prompt_tokens.len()), options)?;
+        if cancel.load(Ordering::Relaxed) {
+            return Err(ServiceError::Cancelled);
+        }
+        self.ensure_adaptive_gpu_context_capacity(
+            prompt_tokens
+                .len()
+                .saturating_add(options.max_tokens as usize),
+        )?;
         if cancel.load(Ordering::Relaxed) {
             return Err(ServiceError::Cancelled);
         }
@@ -14065,6 +14296,11 @@ impl InferenceService {
         }
         self.gpu_execution_admission = None;
         self.gpu_execution_residency = None;
+        self.adaptive_context_tokens = None;
+        self.adaptive_loaded_decision = None;
+        self.adaptive_initial_decision = None;
+        self.adaptive_device_memory = None;
+        self.adaptive_host_available = None;
         self.state = ServiceState::Terminated;
 
         let mapping_after = if mapping_paths.is_empty() {
@@ -14449,6 +14685,68 @@ mod tests {
     use crate::machine_profile::{collect_machine_profile, MachineProfileConfig};
     use crate::model_requirements::RequirementBytes;
     use crate::runtime_plan::{CustomRuntimeRequest, RuntimeProfileKind};
+
+    #[test]
+    fn adaptive_gpu_context_rounds_to_native_steps_and_respects_configured_maximum() {
+        assert_eq!(adaptive_context_tokens_for_request(8192, 0), 256);
+        assert_eq!(adaptive_context_tokens_for_request(8192, 1), 256);
+        assert_eq!(adaptive_context_tokens_for_request(8192, 144), 256);
+        assert_eq!(adaptive_context_tokens_for_request(8192, 256), 256);
+        assert_eq!(adaptive_context_tokens_for_request(8192, 257), 512);
+        assert_eq!(adaptive_context_tokens_for_request(8192, 690), 768);
+        assert_eq!(adaptive_context_tokens_for_request(8192, 8192), 8192);
+        assert_eq!(adaptive_context_tokens_for_request(8192, 100_000), 8192);
+        assert_eq!(adaptive_context_tokens_for_request(1024, 1024), 1024);
+        assert_eq!(adaptive_context_tokens_for_request(256, 100), 256);
+        assert_eq!(adaptive_context_tokens_for_request(128, 50), 128);
+    }
+
+    #[test]
+    fn adaptive_gpu_context_is_opt_in_reports_active_size_and_clears_on_unload() {
+        let mut configured = plan();
+        configured.effective.context_tokens = 8192;
+        let service = InferenceService::new(configured.clone()).expect("service");
+        assert!(!service.adaptive_gpu_context_enabled);
+        assert!(!service
+            .capabilities()
+            .notes
+            .iter()
+            .any(|note| note.contains("request-bounded native context sizing")));
+
+        let mut adaptive = InferenceService::new(configured)
+            .expect("service")
+            .with_adaptive_gpu_context();
+        assert!(adaptive.adaptive_gpu_context_enabled);
+        // Without an admitted adaptive load decision no growth is attempted
+        // and the normally configured plan remains untouched.
+        adaptive
+            .ensure_adaptive_gpu_context_capacity(700)
+            .expect("disabled growth is a no-op");
+        assert_eq!(adaptive.adaptive_context_tokens, None);
+
+        // Once a session is active at a bounded size, capabilities report the
+        // configured maximum separately from the active effective context.
+        adaptive.adaptive_context_tokens = Some(256);
+        assert!(adaptive
+            .capabilities()
+            .notes
+            .iter()
+            .any(|note| note.contains("request-bounded native context sizing")));
+        assert_eq!(adaptive.capabilities().max_context_tokens, Some(8192));
+
+        let report = adaptive.unload_with_report();
+        assert_eq!(report.state_after, ServiceState::Terminated);
+        assert_eq!(adaptive.adaptive_context_tokens, None);
+        assert_eq!(adaptive.adaptive_loaded_decision, None);
+        assert_eq!(adaptive.adaptive_initial_decision, None);
+        assert!(adaptive.adaptive_device_memory.is_none());
+        assert_eq!(adaptive.adaptive_host_available, None);
+        assert!(!adaptive
+            .capabilities()
+            .notes
+            .iter()
+            .any(|note| note.contains("request-bounded native context sizing")));
+    }
 
     fn llama_architecture() -> crate::model_architecture::ModelArchitecture {
         crate::model_architecture::ModelArchitecture {

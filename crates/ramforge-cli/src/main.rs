@@ -7228,6 +7228,7 @@ fn run_service_stdio(
         .unwrap_or(ramforge_runtime::DEFAULT_STAGING_SAFETY_MARGIN_BYTES);
     let mut service = ramforge_runtime::InferenceService::new(plan)
         .map_err(|error| anyhow::anyhow!(error))?
+        .with_adaptive_gpu_context()
         .with_prefix_reuse(prefix_reuse);
     if bounded_cpu {
         service = service
